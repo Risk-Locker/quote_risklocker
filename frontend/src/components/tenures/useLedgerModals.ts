@@ -70,6 +70,11 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [covernoteUploadTenure, setCovernoteUploadTenure] = useState<TenureRow | null>(null);
   const [uploadingCovernote, setUploadingCovernote] = useState(false);
 
+  // Revert Hit Modal State
+  const [revertHitModalTenure, setRevertHitModalTenure] = useState<TenureRow | null>(null);
+  const [revertingHit, setRevertingHit] = useState(false);
+  const [revertHitError, setRevertHitError] = useState<string | null>(null);
+
   // Add Custom Vehicle Modal State
   const [addVehicleModalOpen, setAddVehicleModalOpen] = useState(false);
   const [newVehPlate, setNewVehPlate] = useState("");
@@ -83,6 +88,7 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [newVehStartDate, setNewVehStartDate] = useState(() => todayLocalYyyyMmDd());
   const [newVehEndDate, setNewVehEndDate] = useState(() => addOnePolicyYear(todayLocalYyyyMmDd()));
   const [newVehWindscreen, setNewVehWindscreen] = useState("");
+  const [newVehSubagent, setNewVehSubagent] = useState("unassigned");
   const [savingNewVehicle, setSavingNewVehicle] = useState(false);
 
   const handleNewVehStartDateChange = (val: string) => {
@@ -311,6 +317,26 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
       });
 
       const createdId = res?.id || res?.tenure?.id;
+      if (createdId && newVehSubagent && newVehSubagent !== "unassigned") {
+        try {
+          await api(`/tenures/${createdId}/subagent`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              mode: newVehSubagent === "individual" ? "individual" : "subagent",
+              subagent_id: newVehSubagent === "individual" ? null : newVehSubagent,
+              scope: "auto",
+            }),
+          });
+        } catch (subErr) {
+          toast(
+            subErr instanceof Error
+              ? `Vehicle added, but subagent save failed: ${subErr.message}`
+              : "Vehicle added, but subagent assignment failed.",
+            "warning"
+          );
+        }
+      }
+      setNewVehSubagent("unassigned");
       toast("Vehicle added to ledger.", "success");
       setAddVehicleModalOpen(false);
       state.loadTenures();
@@ -371,6 +397,79 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setMissReason("");
   };
 
+  const handleOpenRevertHitModal = (tenure: TenureRow) => {
+    setRevertHitError(null);
+    setRevertHitModalTenure(tenure);
+  };
+
+  const handleCloseRevertHitModal = () => {
+    if (revertingHit) return;
+    setRevertHitError(null);
+    setRevertHitModalTenure(null);
+  };
+
+  const _refreshLedgerAfterHitRevert = () => {
+    state.loadTenures();
+    state.loadStageSummary();
+    state.loadMonths();
+    state.loadYoyStats();
+  };
+
+  const handleRevertJustHit = async () => {
+    if (!revertHitModalTenure) return;
+    setRevertingHit(true);
+    setRevertHitError(null);
+    try {
+      await state.patchTenureField(revertHitModalTenure.id, { stage: "Issue Policy", status: "draft" });
+      toast("Hit status reverted to Issue Policy.", "success");
+      setRevertHitModalTenure(null);
+      _refreshLedgerAfterHitRevert();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRevertHitError(msg || "Failed to revert Hit status.");
+      toast("Failed to revert Hit status: " + msg, "error");
+    } finally {
+      setRevertingHit(false);
+    }
+  };
+
+  const handleRevertAndReplaceCovernote = async () => {
+    if (!revertHitModalTenure) return;
+    const target = revertHitModalTenure;
+    setRevertingHit(true);
+    setRevertHitError(null);
+    try {
+      await state.patchTenureField(target.id, { stage: "Issue Policy", status: "draft" });
+      setRevertHitModalTenure(null);
+      _refreshLedgerAfterHitRevert();
+      setCovernoteUploadTenure(target);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRevertHitError(msg || "Failed to reset Hit status.");
+      toast("Failed to reset Hit status: " + msg, "error");
+    } finally {
+      setRevertingHit(false);
+    }
+  };
+
+  const handleRevertAndUnlinkCovernote = async () => {
+    if (!revertHitModalTenure) return;
+    setRevertingHit(true);
+    setRevertHitError(null);
+    try {
+      await api(`/comparison/${revertHitModalTenure.id}/covernote`, { method: "DELETE" });
+      toast("Cover note unlinked and Hit status reset.", "success");
+      setRevertHitModalTenure(null);
+      _refreshLedgerAfterHitRevert();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRevertHitError(msg || "Failed to unlink cover note.");
+      toast("Failed to unlink cover note: " + msg, "error");
+    } finally {
+      setRevertingHit(false);
+    }
+  };
+
   return {
     activeDrawerTenureId,
     setActiveDrawerTenureId,
@@ -422,6 +521,15 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     uploadingCovernote,
     handleUploadCovernoteForTenure,
 
+    revertHitModalTenure,
+    revertingHit,
+    revertHitError,
+    handleOpenRevertHitModal,
+    handleCloseRevertHitModal,
+    handleRevertJustHit,
+    handleRevertAndReplaceCovernote,
+    handleRevertAndUnlinkCovernote,
+
     addVehicleModalOpen,
     setAddVehicleModalOpen,
     newVehPlate,
@@ -446,6 +554,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     handleNewVehEndDateChange,
     newVehWindscreen,
     setNewVehWindscreen,
+    newVehSubagent,
+    setNewVehSubagent,
     savingNewVehicle,
     handleCreateCustomVehicle,
   };

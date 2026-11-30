@@ -54,7 +54,7 @@ export function TenureBulkActions({
         "Won Premium (RM)",
         "Road Tax (RM)",
         "Runner Fee (RM)",
-        "PIC / Agent",
+        "Subagent",
         "Policy Number",
       ];
 
@@ -73,7 +73,10 @@ export function TenureBulkActions({
         const wonPrem = t.won_premium != null ? t.won_premium.toFixed(2) : "—";
         const roadTax = t.road_tax != null ? t.road_tax.toFixed(2) : "0.00";
         const runnerFee = t.runner_fee != null ? t.runner_fee.toFixed(2) : "0.00";
-        const pic = t.sub_agent_name || "—";
+        const subagentLabel =
+          (t.subagent?.mode ?? t.subagent_mode) === "individual"
+            ? "Individual"
+            : t.subagent?.subagent_name || t.subagent_name || t.sub_agent_name || "Unassigned";
 
         return [
           escapeCsv(vehicleDisplay),
@@ -88,7 +91,7 @@ export function TenureBulkActions({
           escapeCsv(wonPrem),
           escapeCsv(roadTax),
           escapeCsv(runnerFee),
-          escapeCsv(pic),
+          escapeCsv(subagentLabel),
           escapeCsv(policyNo),
         ].join(",");
       });

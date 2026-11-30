@@ -2040,9 +2040,26 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         db.commit()
         needs_commit = False
 
+    from app.services.subagent_service import serialize_subagent_assignment
+
+    comp_cust = getattr(tenure, "customer", None) or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
+    comp_veh = getattr(tenure, "tracked_vehicle", None)
+    comp_veh_cnt = 0
+    if comp_cust is not None:
+        comp_veh_cnt = int(
+            db.scalar(select(func.count(TrackedVehicle.id)).where(TrackedVehicle.customer_id == comp_cust.id)) or 0
+        )
+    subagent_info = serialize_subagent_assignment(
+        tenure,
+        comp_veh,
+        comp_cust,
+        company_vehicles_count=comp_veh_cnt,
+    )
+
     return {
         "tenure": {
             "id": tenure.id,
+            "subagent": subagent_info,
             "vehicle_no": final_plate_display,
             "is_plate_undetected": is_plate_undetected,
             "tracking_by_chassis": tracking_by_chassis,

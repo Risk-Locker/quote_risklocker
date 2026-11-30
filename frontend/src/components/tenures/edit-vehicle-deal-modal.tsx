@@ -7,16 +7,18 @@ import {
   X,
   CheckCircle,
 } from "@phosphor-icons/react";
+import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
-import type { TenureRow, PicItem } from "./tenure-timeline-ledger";
+import type { SubagentItem } from "@/components/subagents/types";
+import type { TenureRow } from "./tenure-timeline-ledger";
 import { STAGE_ORDER } from "./tenure-timeline-ledger";
 
 interface EditVehicleDealModalProps {
   isOpen: boolean;
   onClose: () => void;
   tenure: TenureRow | null;
-  pics?: PicItem[];
+  subagents?: SubagentItem[];
   onSave: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
 }
 
@@ -24,7 +26,7 @@ export function EditVehicleDealModal({
   isOpen,
   onClose,
   tenure,
-  pics = [],
+  subagents = [],
   onSave,
 }: EditVehicleDealModalProps) {
   const { toast } = useToast();
@@ -38,8 +40,7 @@ export function EditVehicleDealModal({
   const [engineCc, setEngineCc] = useState("");
   const [stage, setStage] = useState("Quotations");
   const [businessType, setBusinessType] = useState("Renewal");
-  const [picId, setPicId] = useState<string>("");
-  const [subAgentName, setSubAgentName] = useState("");
+  const [subagentChoice, setSubagentChoice] = useState<string>("__unassigned__");
   const [roadTax, setRoadTax] = useState("0");
   const [runnerFee, setRunnerFee] = useState("0");
   const [comment, setComment] = useState("");
@@ -58,8 +59,15 @@ export function EditVehicleDealModal({
       setEngineCc(tenure.engine_cc || "");
       setStage(tenure.stage || "Quotations");
       setBusinessType(tenure.business_type || "Renewal");
-      setPicId(tenure.pic_id || "");
-      setSubAgentName(tenure.sub_agent_name || "");
+      const effMode = tenure.subagent?.mode ?? tenure.subagent_mode ?? "unassigned";
+      const effSubId = tenure.subagent?.subagent_id ?? tenure.subagent_id;
+      if (effMode === "individual") {
+        setSubagentChoice("__individual__");
+      } else if (effMode === "subagent" && effSubId) {
+        setSubagentChoice(effSubId);
+      } else {
+        setSubagentChoice("__unassigned__");
+      }
       setRoadTax(String(tenure.road_tax || 0));
       setRunnerFee(String(tenure.runner_fee || 0));
       setComment(tenure.comment || "");
@@ -78,7 +86,27 @@ export function EditVehicleDealModal({
 
     setSaving(true);
     try {
-      const selectedPic = pics.find((p) => p.id === picId);
+      const nextMode =
+        subagentChoice === "__individual__"
+          ? "individual"
+          : subagentChoice === "__unassigned__"
+            ? "unassigned"
+            : "subagent";
+      const nextSubId = nextMode === "subagent" ? subagentChoice : null;
+      const curMode = tenure.subagent?.mode ?? tenure.subagent_mode ?? "unassigned";
+      const curSubId = tenure.subagent?.subagent_id ?? tenure.subagent_id ?? null;
+
+      if (nextMode !== curMode || nextSubId !== curSubId) {
+        await api(`/tenures/${tenure.id}/subagent`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            mode: nextMode,
+            subagent_id: nextSubId,
+            scope: "auto",
+          }),
+        });
+      }
+
       await onSave(tenure.id, {
         customer_name: customerName.trim(),
         customer_ic_no: customerIcNo.trim() || undefined,
@@ -90,8 +118,6 @@ export function EditVehicleDealModal({
         engine_cc: engineCc.trim() || undefined,
         stage,
         business_type: businessType,
-        pic_id: picId || null,
-        sub_agent_name: selectedPic ? selectedPic.name : subAgentName.trim(),
         road_tax: parseFloat(roadTax) || 0,
         runner_fee: parseFloat(runnerFee) || 0,
         comment: comment.trim(),
@@ -286,25 +312,22 @@ export function EditVehicleDealModal({
             </div>
           </div>
 
-          {/* Person In Charge & Cost Details */}
+          {/* Subagent & Cost Details */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                SubAgent / PIC
+                Subagent Assignment
               </label>
               <select
-                value={picId}
-                onChange={(e) => {
-                  setPicId(e.target.value);
-                  const found = pics.find((p) => p.id === e.target.value);
-                  if (found) setSubAgentName(found.name);
-                }}
+                value={subagentChoice}
+                onChange={(e) => setSubagentChoice(e.target.value)}
                 className="w-full h-8 px-2 text-xs font-semibold rounded border border-neutral-300 bg-white focus:border-black outline-none cursor-pointer"
               >
-                <option value="">Direct Agency / In-House</option>
-                {pics.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} {p.agency_group ? `(${p.agency_group})` : ""}
+                <option value="__unassigned__">Unassigned (+ Assign)</option>
+                <option value="__individual__">Individual (No Subagent)</option>
+                {subagents.map((sa) => (
+                  <option key={sa.id} value={sa.id}>
+                    {sa.name} {sa.whatsapp_number ? `(${sa.whatsapp_number})` : ""}
                   </option>
                 ))}
               </select>

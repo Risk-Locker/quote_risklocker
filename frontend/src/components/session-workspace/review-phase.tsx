@@ -12,6 +12,10 @@ import {
   useWorkspaceRealtime,
 } from "@/components/session-workspace/provider";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
+import { useToast } from "@/components/ui/toast";
+import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
+import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api, fileUrl } from "@/lib/api";
 
 import { ReviewHeaderCard } from "./review-components/ReviewHeaderCard";
@@ -53,6 +57,42 @@ export function ReviewPhase({
   const { queueOperation, reload, save, discard, decideField } = useWorkspaceActions();
   const mutation = useWorkspaceMutation();
   const realtime = useWorkspaceRealtime();
+  const { toast } = useToast();
+  const { subagents, reloadSubagents } = useSubagentDirectory(true);
+
+  const [subagentOverride, setSubagentOverride] = useState<SubagentAssignmentState | null>(null);
+  const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
+  const autoPromptedSessionRef = useRef<string | null>(null);
+
+  const effectiveSubagent = subagentOverride ?? workspace?.subagent ?? null;
+  const isUnassignedLiveSession = Boolean(
+    workspace &&
+      !workspace.is_test &&
+      workspace.tenure_id &&
+      (effectiveSubagent?.mode ?? "unassigned") === "unassigned"
+  );
+
+  useEffect(() => {
+    setSubagentOverride(workspace?.subagent ?? null);
+  }, [workspace?.session_id, workspace?.subagent]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      workspace &&
+      !workspace.is_test &&
+      workspace.tenure_id &&
+      (effectiveSubagent?.mode ?? "unassigned") === "unassigned" &&
+      autoPromptedSessionRef.current !== workspace.session_id
+    ) {
+      autoPromptedSessionRef.current = workspace.session_id;
+      setSubagentGateMessage(
+        "Assign a Subagent (or mark Individual) for this vehicle before proceeding."
+      );
+      setSubagentModalOpen(true);
+    }
+  }, [loading, workspace, effectiveSubagent?.mode]);
 
   const [globalConcepts, setGlobalConcepts] = useState<GlobalConcept[]>([]);
   const [templateCollapsed, setTemplateCollapsed] = useState(false);
@@ -482,7 +522,9 @@ export function ReviewPhase({
         </div>
       ) : null}
       <ReviewHeaderCard
-        workspace={workspace}
+        workspace={
+          subagentOverride ? { ...workspace, subagent: subagentOverride } : workspace
+        }
         companyName={companyName}
         mutation={mutation}
         formValues={formValues}
@@ -499,16 +541,45 @@ export function ReviewPhase({
         saveAndCheckLearning={state.saveAndCheckLearning}
         copiedPng={exports.copiedPng}
         copyingPng={exports.copyingPng}
-        handleCopyPng={exports.handleCopyPng}
+        handleCopyPng={() => {
+          if (isUnassignedLiveSession) {
+            toast("Assign a Subagent (or mark Individual) before exporting.", "warning");
+            setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting.");
+            setSubagentModalOpen(true);
+            return;
+          }
+          exports.handleCopyPng();
+        }}
         downloadingPng={exports.downloadingPng}
-        handleDownloadPng={exports.handleDownloadPng}
+        handleDownloadPng={() => {
+          if (isUnassignedLiveSession) {
+            toast("Assign a Subagent (or mark Individual) before exporting.", "warning");
+            setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting.");
+            setSubagentModalOpen(true);
+            return;
+          }
+          exports.handleDownloadPng();
+        }}
         ownershipConflict={conflictAndAi.ownershipConflict}
-        handleDownloadPdf={exports.handleDownloadPdf}
+        handleDownloadPdf={() => {
+          if (isUnassignedLiveSession) {
+            toast("Assign a Subagent (or mark Individual) before exporting PDF.", "warning");
+            setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting PDF.");
+            setSubagentModalOpen(true);
+            return;
+          }
+          exports.handleDownloadPdf();
+        }}
         pdfLoading={exports.pdfLoading}
         handleCopySummary={exports.handleCopyExtractedInfo}
         copiedSummary={exports.copiedInfo}
         redetecting={deepRedetect.isRunning}
         onStartRedetect={() => void deepRedetect.startSessionRedetect(workspace.session_id)}
+        subagentHighlighted={isUnassignedLiveSession}
+        onOpenSubagentModal={() => {
+          setSubagentGateMessage(null);
+          setSubagentModalOpen(true);
+        }}
       />
 
       <section className="flex flex-col flex-1 min-h-0 gap-1 w-full px-1.5 py-1">
@@ -714,6 +785,44 @@ export function ReviewPhase({
           onSave={state.saveAndCheckLearning}
           onDiscard={discard}
         />
+
+        {workspace.tenure_id && !workspace.is_test && (
+          <SubagentAssignDialog
+            open={subagentModalOpen}
+            onOpenChange={(open) => {
+              setSubagentModalOpen(open);
+              if (!open) setSubagentGateMessage(null);
+            }}
+            target={{
+              tenureId: workspace.tenure_id,
+              vehicleNo: formValues.vehicle_no || undefined,
+              customerName: formValues.customer_name || undefined,
+              isBusinessAccount: Boolean(effectiveSubagent?.is_business_account),
+              companyName: effectiveSubagent?.company_name ?? formValues.customer_name ?? undefined,
+              companyVehiclesCount: effectiveSubagent?.company_vehicles_count,
+              currentMode: effectiveSubagent?.mode ?? "unassigned",
+              currentSubagentId: effectiveSubagent?.subagent_id ?? null,
+              currentScope: effectiveSubagent?.scope ?? null,
+            }}
+            subagents={subagents}
+            gateMessage={subagentGateMessage}
+            onSubagentsChanged={reloadSubagents}
+            onAssigned={async (result) => {
+              setSubagentGateMessage(null);
+              if (result.subagent) {
+                setSubagentOverride(result.subagent);
+              } else {
+                setSubagentOverride({
+                  mode: result.mode,
+                  subagent_id: result.subagent_id,
+                  subagent_name: result.subagent_name,
+                  whatsapp_number: result.whatsapp_number,
+                });
+              }
+              await reload();
+            }}
+          />
+        )}
       </section>
     </div>
   );

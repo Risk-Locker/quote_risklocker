@@ -346,3 +346,54 @@ def test_ledger_sorting_and_calendar_sessions(client: TestClient, db_session: Se
     assert len(sessions_plotted) == 1
     assert sessions_plotted[0]["vehicle_no"] == "CAL1111"
     assert sessions_plotted[0]["quotation_date"] == "2026-03-15"
+
+
+def test_first_of_month_boundary_deduplication_across_all_endpoints(
+    client: TestClient, db_session: Session, admin_user: User
+):
+    from app.services.insurance_tenure_service import create_next_year_renewal_tenure
+
+    veh = TrackedVehicle(id=new_id(), vehicle_no="BND0101")
+    db_session.add(veh)
+    db_session.flush()
+
+    parent = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        vehicle_no="BND0101",
+        customer_name="Boundary Owner",
+        coverage_start_date=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 11, 30, tzinfo=timezone.utc),
+        expiry_month="2027-11",
+        status="hit",
+        stage="Close - Win",
+        covernote_session_id=new_id(),
+        is_discarded=False,
+    )
+    db_session.add(parent)
+    db_session.flush()
+
+    child = create_next_year_renewal_tenure(db_session, parent, user_id=admin_user.id)
+    assert child is not None
+    assert child.coverage_start_date.strftime("%Y-%m-%d") == "2027-12-01"
+    db_session.commit()
+
+    # In Nov 2027 (anchor=all), parent ending 2027-11-30 must NOT appear because consecutive child starts 2027-12-01
+    nov_list = client.get("/api/tenures?year=2027&month=11&anchor=all&search=BND0101").json()
+    nov_kpi = client.get("/api/tenures/stage-summary?year=2027&month=11&anchor=all&search=BND0101").json()
+    assert nov_list["total"] == 0
+    assert nov_kpi["total"] == 0
+
+    # In Dec 2027 (anchor=all), child starting 2027-12-01 appears ONCE
+    dec_list = client.get("/api/tenures?year=2027&month=12&anchor=all&search=BND0101").json()
+    dec_kpi = client.get("/api/tenures/stage-summary?year=2027&month=12&anchor=all&search=BND0101").json()
+    assert dec_list["total"] == 1
+    assert dec_kpi["total"] == 1
+    assert dec_list["items"][0]["id"] == child.id
+
+    # Months aggregation & YoY stats also exclude the suppressed Nov 2027 boundary duplicate
+    months_all = client.get("/api/tenures/months?search=BND0101").json()["months"]
+    m_nov27 = next((m for m in months_all if m["month"] == "2027-11"), None)
+    m_dec27 = next((m for m in months_all if m["month"] == "2027-12"), None)
+    assert (m_nov27["total"] if m_nov27 else 0) == 0
+    assert m_dec27 is not None and m_dec27["total"] == 1

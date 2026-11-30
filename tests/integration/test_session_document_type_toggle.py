@@ -170,11 +170,17 @@ def test_session_document_type_toggle(client: TestClient, db_session: Session, t
 
     assert s1.document_type == "covernote"
     assert tenure.covernote_session_id == s1.id
-    assert tenure.stage == "Issue Policy"
+    assert tenure.stage == "Close - Win"
+    assert tenure.status == "hit"
 
     # Comparison entry should have been detached / deleted
     entries = db_session.query(TenureComparisonEntry).filter_by(tenure_id=tenure.id, session_id=s1.id).all()
     assert len(entries) == 0
+
+    # Empty next-year renewal child was auto-created upon sealing
+    child_after_seal = db_session.query(InsuranceTenure).filter_by(previous_tenure_id=tenure.id).first()
+    assert child_after_seal is not None
+    assert child_after_seal.status == "draft"
 
     # Step 2: Flip back to "quotation"
     resp2 = client.patch(f"/api/sessions/{s1.id}", json={"document_type": "quotation"})
@@ -188,5 +194,9 @@ def test_session_document_type_toggle(client: TestClient, db_session: Session, t
 
     assert s1.document_type == "quotation"
     assert tenure.covernote_session_id is None
+    assert tenure.policy_number is None
     assert tenure.stage == "Quotations"
+    assert tenure.status == "draft"
+    assert (s1.draft.display_options or {}).get("document_type_manual_override") == "quotation"
+    assert db_session.query(InsuranceTenure).filter_by(previous_tenure_id=tenure.id).first() is None
 

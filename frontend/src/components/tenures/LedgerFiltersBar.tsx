@@ -13,6 +13,7 @@ import {
   Table,
   Plus,
 } from "@phosphor-icons/react";
+import type { SubagentItem } from "@/components/subagents/types";
 import type { LedgerAnchor, YoYStatItem, TenureRow } from "./types";
 import { TenureBulkActions } from "./TenureBulkActions";
 import { LedgerSearchInput } from "./LedgerSearchInput";
@@ -58,6 +59,9 @@ export interface LedgerFiltersBarProps {
   pendingCount: number;
   search: string;
   onSearchChange: (search: string) => void;
+  subagents?: SubagentItem[];
+  subagentFilter?: string;
+  onSelectSubagentFilter?: (value: string) => void;
 
   // View modes & toggles
   viewMode: "ledger" | "calendar";
@@ -85,7 +89,6 @@ export interface LedgerFiltersBarProps {
 const OPTIONAL_COLUMNS = [
   { id: "last_activity", label: "Latest Quotes & Activity" },
   { id: "created_at", label: "Date of Ledger Creation" },
-  { id: "pic", label: "PIC & Milestones" },
 ];
 
 export function LedgerFiltersBar({
@@ -117,6 +120,9 @@ export function LedgerFiltersBar({
   pendingCount,
   search,
   onSearchChange,
+  subagents = [],
+  subagentFilter = "all",
+  onSelectSubagentFilter,
 
   viewMode,
   onSelectViewMode,
@@ -487,6 +493,28 @@ export function LedgerFiltersBar({
               onChange={onSearchChange}
               placeholder="Search plate (e.g. JRC 3838), client, IC..."
             />
+
+            {onSelectSubagentFilter && (
+              <select
+                value={subagentFilter}
+                onChange={(e) => onSelectSubagentFilter(e.target.value)}
+                aria-label="Filter by Subagent"
+                className={`rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-xs font-semibold transition-colors max-w-[165px] cursor-pointer ${
+                  subagentFilter !== "all"
+                    ? "bg-amber-50 text-amber-900 border-amber-300"
+                    : "bg-white text-neutral-700 border-[#e5e5ea] hover:text-neutral-900"
+                }`}
+              >
+                <option value="all">All Subagents</option>
+                <option value="unassigned">Unassigned (+ Assign)</option>
+                <option value="individual">Individual (No Subagent)</option>
+                {subagents.map((sa) => (
+                  <option key={sa.id} value={sa.id}>
+                    {sa.name}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="flex items-center gap-1 bg-white p-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] shadow-2xs shrink-0">
               <button

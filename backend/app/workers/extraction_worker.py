@@ -818,14 +818,37 @@ def process_extraction_job(
 
     raw_doc_text = str(full.get("raw_text") or full.get("ocr_text") or "")
     doc_page_count = len(full.get("page_text") or [])
-    from app.extraction.candidate_finder import detect_is_covernote
-    is_cn = (session.document_type == "covernote") or detect_is_covernote(
+    from app.extraction.candidate_finder import classify_document_type
+    curr_opts = dict(draft.display_options or {})
+    resolved_doc_type, doc_type_meta = classify_document_type(
         text=raw_doc_text,
         filename=uploaded.original_filename,
         page_count=doc_page_count,
+        gemini_doc_type=full.get("gemini_document_type"),
+        existing_doc_type=session.document_type,
+        manual_override=curr_opts.get("document_type_manual_override"),
     )
-
-    curr_opts = dict(draft.display_options or {})
+    is_cn = resolved_doc_type == "covernote"
+    record.company_resolution = {
+        **(record.company_resolution or {}),
+        "document_type_classification": doc_type_meta,
+    }
+    _trace(
+        88,
+        "classify_document_type",
+        f"Classified document as {resolved_doc_type} ({doc_type_meta.get('source')}, uncertain={bool(doc_type_meta.get('uncertain'))}).",
+        doc_type_meta,
+    )
+    if doc_type_meta.get("uncertain"):
+        logger.warning(
+            "Uncertain document classification for session %s (%s): %s",
+            session.id,
+            uploaded.original_filename,
+            doc_type_meta,
+        )
+        curr_opts["document_type_uncertain"] = True
+    else:
+        curr_opts.pop("document_type_uncertain", None)
     if str((fields.get("include_road_tax") or {}).get("value") or "").lower() == "false" or is_commercial_heavy_vehicle(
         vehicle_type=str((fields.get("vehicle_type") or {}).get("value") or ""),
         car_model=effective_model,
@@ -897,6 +920,9 @@ def process_extraction_job(
                 veh.car_brand = effective_brand
             if effective_model:
                 veh.car_model = effective_model
+            raw_vt = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
+            if raw_vt and "综合" not in raw_vt:
+                veh.vehicle_type = raw_vt
             if owner_alert:
                 curr_opts = draft.display_options or {}
                 curr_opts["owner_change_alert"] = owner_alert
@@ -931,7 +957,14 @@ def process_extraction_job(
             session.coverage_start_date = parsed_s_start
             session.coverage_end_date = parsed_s_end
             is_same_year = (parsed_s_start.year == tenure.coverage_start_date.year)
-            if is_same_year and not tenure.covernote_session_id:
+            # Only align planning dates on an unsealed root tenure before binding;
+            # never let a quotation overwrite a chained auto-created renewal branch or sealed policy!
+            if (
+                not is_cn
+                and is_same_year
+                and not tenure.covernote_session_id
+                and tenure.previous_tenure_id is None
+            ):
                 tenure.coverage_start_date = parsed_s_start
                 if parsed_s_end:
                     tenure.coverage_end_date = parsed_s_end
@@ -947,68 +980,29 @@ def process_extraction_job(
             if ext_ncd is not None:
                 tenure.ncd_percentage = ext_ncd
 
-        curr_opts = draft.display_options or {}
-
         if is_cn:
-            session.document_type = "covernote"
-            session.is_tenure_active = True
-            session.tenure_version = 1
-            curr_opts["document_type"] = "covernote"
+            from app.services.insurance_tenure_service import seal_tenure_with_covernote
 
             cand_pno = str((draft.fields.get("policy_number") or {}).get("value") or "").strip()
             if not cand_pno:
                 cand_qno = str((draft.fields.get("quotation_no") or {}).get("value") or "").strip()
                 if cand_qno and any(ch in cand_qno for ch in ["/", "-", "."]):
                     cand_pno = cand_qno
-            if cand_pno:
-                session.policy_number = cand_pno
-                tenure.policy_number = cand_pno
-
-            if tenure.covernote_session_id and tenure.covernote_session_id != session.id:
-                old_cn_sess = db.get(Session, tenure.covernote_session_id)
-                if old_cn_sess:
-                    old_cn_sess.status = "trash"
-                    old_cn_sess.document_type = "unlinked_covernote"
-                    old_cn_sess.tenure_id = None
-
-            tenure.covernote_session_id = session.id
-            if parsed_s_start:
-                tenure.coverage_start_date = parsed_s_start
-                if parsed_s_end:
-                    tenure.coverage_end_date = parsed_s_end
-                    tenure.expiry_month = parsed_s_end.strftime("%Y-%m")
-
-            if company_id:
-                tenure.winning_company_id = company_id
-            elif session.detected_company:
-                matching_comp = db.scalar(
-                    select(InsuranceCompany).where(
-                        InsuranceCompany.status == AccountStatus.ACTIVE.value,
-                        InsuranceCompany.name.ilike(f"%{session.detected_company.strip()}%"),
-                    )
-                )
-                if matching_comp:
-                    tenure.winning_company_id = matching_comp.id
-
-            tot_val = (draft.fields.get("total_amount") or {}).get("value") or (draft.fields.get("total_payable") or {}).get("value")
-            if tot_val:
-                try:
-                    tenure.won_premium = float(str(tot_val).replace(",", "").replace("RM", "").strip())
-                except (ValueError, TypeError):
-                    pass
-
-            if tenure.stage in ("Quotations", "Material to Client", None, "draft"):
-                tenure.stage = "Issue Policy"
-                stage_hist = dict(tenure.stage_history or {})
-                stage_hist["Issue Policy"] = datetime.now(timezone.utc).isoformat()
-                tenure.stage_history = stage_hist
-                tenure.stage_updated_at = datetime.now(timezone.utc)
-
+            draft.display_options = curr_opts
             try:
-                from app.services.insurance_tenure_service import create_next_year_renewal_tenure
-                create_next_year_renewal_tenure(db=db, tenure=tenure, user_id=session.created_by_id)
+                seal_tenure_with_covernote(
+                    db=db,
+                    tenure=tenure,
+                    session=session,
+                    user_id=getattr(session, "owner_id", None) or getattr(session, "created_by_id", None),
+                    parsed_start=parsed_s_start,
+                    parsed_end=parsed_s_end,
+                    policy_number=cand_pno or None,
+                    company_id=company_id,
+                )
             except Exception as exc:
-                logger.warning("Could not auto-create next year renewal tenure for tenure %s: %s", tenure.id, exc)
+                logger.warning("Could not seal tenure %s with covernote: %s", tenure.id, exc)
+            curr_opts = dict(draft.display_options or {})
         else:
             session.document_type = "quotation"
             curr_opts["document_type"] = "quotation"

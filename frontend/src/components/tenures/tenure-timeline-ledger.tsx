@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import { useSearchParams } from "next/navigation";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useLedgerState } from "./useLedgerState";
 import { useLedgerModals } from "./useLedgerModals";
 import { LedgerKpiCards } from "./LedgerKpiCards";
@@ -10,8 +10,13 @@ import { LedgerTable } from "./LedgerTable";
 import { LedgerCalendarView } from "./LedgerCalendarView";
 import { LedgerModalsContainer } from "./LedgerModals";
 import { Dialog } from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/toast";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
+import {
+  SubagentAssignDialog,
+  type SubagentAssignTarget,
+} from "@/components/subagents/SubagentAssignDialog";
 import type {
   LedgerSortColumn,
   YoYStatItem,
@@ -54,9 +59,100 @@ export {
 };
 
 export function TenureTimelineLedger() {
+  const router = useRouter();
+  const { toast } = useToast();
   const state = useLedgerState();
   const modals = useLedgerModals(state);
   const searchParams = useSearchParams();
+
+  // Subagent modal & Quotation Workspace gate state
+  const [subagentDialogOpen, setSubagentDialogOpen] = useState(false);
+  const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
+  const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
+  const [promptedSubagentTenureId, setPromptedSubagentTenureId] = useState<string | null>(null);
+  const [pendingWorkspaceNav, setPendingWorkspaceNav] = useState<{
+    url: string;
+    openInNewTab: boolean;
+  } | null>(null);
+
+  const navigateWorkspaceUrl = useCallback(
+    (url: string, openInNewTab: boolean) => {
+      if (openInNewTab) {
+        const win = window.open(url, "_blank", "noopener,noreferrer");
+        if (!win) {
+          router.push(url as never);
+        }
+      } else {
+        router.push(url as never);
+      }
+    },
+    [router]
+  );
+
+  const openSubagentDialogForTenure = useCallback(
+    (tenure: TenureRow, gateMsg: string | null = null) => {
+      const effectiveMode =
+        tenure.subagent?.mode ??
+        tenure.subagent_mode ??
+        (tenure.sub_agent_name ? "subagent" : "unassigned");
+      setSubagentTarget({
+        tenureId: tenure.id,
+        vehicleNo: tenure.vehicle_no,
+        customerName: tenure.customer_name,
+        isBusinessAccount: Boolean(tenure.subagent?.is_business_account ?? tenure.is_business_account),
+        companyName: tenure.subagent?.company_name ?? tenure.customer_name,
+        companyVehiclesCount:
+          tenure.subagent?.company_vehicles_count ?? tenure.company_vehicles_count,
+        currentMode: effectiveMode,
+        currentSubagentId: tenure.subagent?.subagent_id ?? tenure.subagent_id ?? null,
+        currentScope: tenure.subagent?.scope ?? tenure.subagent_scope ?? null,
+      });
+      setSubagentGateMessage(gateMsg);
+      setSubagentDialogOpen(true);
+    },
+    []
+  );
+
+  const handleOpenWorkspace = useCallback(
+    (url: string, tenure: TenureRow, openInNewTab = true) => {
+      const effectiveMode =
+        tenure.subagent?.mode ??
+        tenure.subagent_mode ??
+        (tenure.sub_agent_name ? "subagent" : "unassigned");
+      if (!tenure.is_test && effectiveMode === "unassigned") {
+        setPromptedSubagentTenureId(tenure.id);
+        setTimeout(() => {
+          document
+            .getElementById(`ledger-subagent-cell-${tenure.id}`)
+            ?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+        }, 40);
+        toast(
+          "Assign a Subagent (or mark Individual) in Column 2 before opening the Quotation Workspace",
+          "warning"
+        );
+        setPendingWorkspaceNav({ url, openInNewTab });
+        openSubagentDialogForTenure(
+          tenure,
+          "Assign a Subagent (or mark Individual) before entering the Quotation Workspace."
+        );
+        return;
+      }
+      navigateWorkspaceUrl(url, openInNewTab);
+    },
+    [navigateWorkspaceUrl, openSubagentDialogForTenure, toast]
+  );
+
+  const handleOpenWorkspaceByTenureId = useCallback(
+    (url: string, tenureId: string, openInNewTab = true) => {
+      const found = state.tenures.find((t) => t.id === tenureId);
+      if (found) {
+        handleOpenWorkspace(url, found, openInNewTab);
+        return;
+      }
+      navigateWorkspaceUrl(url, openInNewTab);
+    },
+    [handleOpenWorkspace, navigateWorkspaceUrl, state.tenures]
+  );
 
   // Highlighted tenure row(s) from notifications or Copilot deep-links
   const [highlightedTenureId, setHighlightedTenureId] = useState<string | null>(null);
@@ -289,6 +385,9 @@ export function TenureTimelineLedger() {
         pendingCount={state.pendingCount}
         search={state.search}
         onSearchChange={state.setSearch}
+        subagents={state.subagents}
+        subagentFilter={state.subagentFilter}
+        onSelectSubagentFilter={state.setSubagentFilter}
         viewMode={state.viewMode}
         onSelectViewMode={state.setViewMode}
         showHidden={state.showHidden}
@@ -353,7 +452,7 @@ export function TenureTimelineLedger() {
           selectedYear={state.selectedYear}
           highlightedTenureId={highlightedTenureId}
           highlightedTenureIds={highlightedTenureIds}
-          pics={state.pics}
+          promptedSubagentTenureId={promptedSubagentTenureId}
           density={state.density}
           hiddenColumns={state.hiddenColumns}
           search={state.search}
@@ -364,9 +463,12 @@ export function TenureTimelineLedger() {
           onPatchField={state.patchTenureField}
           onOpenCovernoteUpload={(tenure) => modals.setCovernoteUploadTenure(tenure)}
           onOpenHitModal={modals.handleOpenHitModal}
+          onOpenRevertHitModal={modals.handleOpenRevertHitModal}
           onOpenMissModal={modals.handleOpenMissModal}
           onOpenDrawer={(id) => modals.setActiveDrawerTenureId(id)}
           onOpenEditModal={(tenure) => modals.setEditingTenure(tenure)}
+          onOpenSubagentAssign={(tenure) => openSubagentDialogForTenure(tenure, null)}
+          onOpenWorkspace={handleOpenWorkspace}
           hasActiveFilters={state.hasActiveFilters}
           onResetFilters={state.resetFilters}
         />
@@ -387,7 +489,37 @@ export function TenureTimelineLedger() {
       )}
 
       {/* 5. DRAWERS & MODALS CONTAINER */}
-      <LedgerModalsContainer modals={modals} state={state} />
+      <LedgerModalsContainer
+        modals={modals}
+        state={state}
+        onOpenWorkspaceByTenureId={handleOpenWorkspaceByTenureId}
+      />
+
+      <SubagentAssignDialog
+        open={subagentDialogOpen}
+        onOpenChange={(open) => {
+          setSubagentDialogOpen(open);
+          if (!open) {
+            setSubagentGateMessage(null);
+            setPendingWorkspaceNav(null);
+            setPromptedSubagentTenureId(null);
+          }
+        }}
+        target={subagentTarget}
+        subagents={state.subagents}
+        gateMessage={subagentGateMessage}
+        onSubagentsChanged={state.loadSubagents}
+        onAssigned={async () => {
+          const pending = pendingWorkspaceNav;
+          setPendingWorkspaceNav(null);
+          setSubagentGateMessage(null);
+          setPromptedSubagentTenureId(null);
+          state.loadTenures();
+          if (pending) {
+            navigateWorkspaceUrl(pending.url, pending.openInNewTab);
+          }
+        }}
+      />
 
       {/* 6. ACCESSIBLE BULK ACTION CONFIRMATION DIALOG */}
       <Dialog

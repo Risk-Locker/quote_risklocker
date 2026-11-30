@@ -121,10 +121,15 @@ _SQLITE_SEMANTIC_VIEW_DDL: tuple[str, ...] = (
         t.print_roadtax,
         t.comment,
         t.created_at,
-        t.updated_at
+        t.updated_at,
+        t.subagent_id,
+        t.subagent_mode,
+        COALESCE(sa.name, t.sub_agent_name) AS subagent_name,
+        sa.whatsapp_number AS subagent_whatsapp
     FROM insurance_tenures t
     LEFT JOIN tracked_vehicles v ON v.id = t.tracked_vehicle_id
     LEFT JOIN person_in_charge pic ON pic.id = t.pic_id
+    LEFT JOIN subagents sa ON sa.id = t.subagent_id
     LEFT JOIN insurance_companies ic ON ic.id = t.winning_company_id
     WHERE t.deleted_at IS NULL
       AND t.is_discarded = 0

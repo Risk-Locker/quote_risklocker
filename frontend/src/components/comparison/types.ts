@@ -1,3 +1,5 @@
+import type { SubagentAssignmentState } from "@/components/subagents/types";
+
 export interface ComparisonMatrixProps {
   tenureId: string;
   highlightEntryId?: string | null;
@@ -7,6 +9,7 @@ export interface ComparisonMatrixProps {
 export interface TenureSpec {
   id: string;
   vehicle_no: string;
+  is_test?: boolean;
   is_plate_undetected?: boolean;
   tracking_by_chassis?: boolean;
   customer_name: string;
@@ -48,6 +51,7 @@ export interface TenureSpec {
   policy_number?: string | null;
   covernote_session_id?: string | null;
   review_flags?: Record<string, string>;
+  subagent?: SubagentAssignmentState;
 }
 
 export interface DynamicAddonDefinition {

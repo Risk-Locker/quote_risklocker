@@ -3,14 +3,14 @@
 import React from "react";
 import { Trash } from "@phosphor-icons/react";
 import { getVehicleDisplayName } from "@/lib/vehicle-utils";
-import type { LedgerDensity, VehicleGroup, TenureRow, PicItem } from "./types";
+import type { LedgerDensity, VehicleGroup, TenureRow } from "./types";
 import { STAGE_CONFIGS } from "./types";
 import { TenureStageSelector } from "./TenureStageSelector";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { VehicleCustomerCell } from "./row-cells/VehicleCustomerCell";
 import { CoveragePeriodCell } from "./row-cells/CoveragePeriodCell";
 import { QuotesActivityCell } from "./row-cells/QuotesActivityCell";
-import { CreatedAtCell, PicCell } from "./row-cells/PicCell";
+import { CreatedAtCell, SubagentCell } from "./row-cells/PicCell";
 import { RowActionsCell } from "./row-cells/RowActionsCell";
 
 export interface TenureRowProps {
@@ -20,16 +20,19 @@ export interface TenureRowProps {
   onDeleteTarget: (target: { id: string; vehicleNo: string; allIds: string[] }) => void;
   highlightedTenureId: string | null;
   highlightedTenureIds?: Set<string>;
-  pics: PicItem[];
+  promptedSubagentTenureId?: string | null;
   density?: LedgerDensity;
   hiddenColumns?: string[];
   search?: string;
   onPatchField: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
   onOpenCovernoteUpload: (tenure: TenureRow) => void;
   onOpenHitModal: (tenure: TenureRow) => void;
+  onOpenRevertHitModal: (tenure: TenureRow) => void;
   onOpenMissModal: (tenure: TenureRow) => void;
   onOpenDrawer: (tenureId: string) => void;
   onOpenEditModal: (tenure: TenureRow) => void;
+  onOpenSubagentAssign: (tenure: TenureRow) => void;
+  onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
 }
 
 export function TenureRowComponent({
@@ -39,16 +42,19 @@ export function TenureRowComponent({
   onDeleteTarget,
   highlightedTenureId,
   highlightedTenureIds,
-  pics,
+  promptedSubagentTenureId,
   density = "comfortable",
   hiddenColumns = [],
   search = "",
   onPatchField,
   onOpenCovernoteUpload,
   onOpenHitModal,
+  onOpenRevertHitModal,
   onOpenMissModal,
   onOpenDrawer,
   onOpenEditModal,
+  onOpenSubagentAssign,
+  onOpenWorkspace,
 }: TenureRowProps) {
   const mainTenure = group.mainTenure;
   const layout = resolveLedgerColumns(density, hiddenColumns);
@@ -121,7 +127,7 @@ export function TenureRowComponent({
         </div>
       </td>
 
-      {/* 1. Vehicle & Customer (Sticky) */}
+      {/* 1. Customer & Vehicle (Sticky) */}
       <td
         className={`sticky ${vehicleStickyLeft} z-20 border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] ${stickyBg} ${layout.cellPadding} ${layout.widths.vehicle}`}
       >
@@ -133,12 +139,22 @@ export function TenureRowComponent({
         />
       </td>
 
-      {/* 2. Period / Expiry */}
+      {/* 2. Subagent */}
+      <td className={`${layout.cellPadding} ${layout.widths.subagent}`}>
+        <SubagentCell
+          tenure={mainTenure}
+          isCompact={layout.isCompact}
+          highlighted={promptedSubagentTenureId === mainTenure.id}
+          onOpenAssign={onOpenSubagentAssign}
+        />
+      </td>
+
+      {/* 3. Period / Expiry */}
       <td className={`${layout.cellPadding} ${layout.widths.coverage}`}>
         <CoveragePeriodCell tenure={mainTenure} isCompact={layout.isCompact} />
       </td>
 
-      {/* 3. Timeline & Stage */}
+      {/* 4. Timeline & Stage */}
       <td className={`${layout.cellPadding} ${layout.widths.stage}`}>
         <div className="flex items-center gap-1">
           <TenureStageSelector
@@ -147,6 +163,7 @@ export function TenureRowComponent({
             onPatchField={onPatchField}
             onOpenCovernoteUpload={onOpenCovernoteUpload}
             onOpenHitModal={onOpenHitModal}
+            onOpenRevertHitModal={onOpenRevertHitModal}
             onOpenMissModal={onOpenMissModal}
           />
           <span
@@ -162,24 +179,22 @@ export function TenureRowComponent({
         </div>
       </td>
 
-      {/* 4. Latest Quote & Link */}
+      {/* 5. Latest Quote & Link */}
       {layout.showQuotes && (
         <td className={`${layout.cellPadding} ${layout.widths.quotes}`}>
-          <QuotesActivityCell tenure={mainTenure} isCompact={layout.isCompact} search={search} />
+          <QuotesActivityCell
+            tenure={mainTenure}
+            isCompact={layout.isCompact}
+            search={search}
+            onOpenWorkspace={onOpenWorkspace}
+          />
         </td>
       )}
 
-      {/* 5. Ledger Created */}
+      {/* 6. Ledger Created */}
       {layout.showCreatedAt && (
         <td className={`${layout.cellPadding} ${layout.widths.createdAt}`}>
           <CreatedAtCell createdAt={mainTenure.created_at} />
-        </td>
-      )}
-
-      {/* 6. PIC & Milestones */}
-      {layout.showPic && (
-        <td className={`${layout.cellPadding} ${layout.widths.pic}`}>
-          <PicCell tenure={mainTenure} pics={pics} />
         </td>
       )}
 

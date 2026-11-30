@@ -37,6 +37,13 @@ import { OpenInNewTabToggle, useOpenInNewTabPreference } from "@/hooks/useOpenIn
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { StagingBatchesTab } from "@/components/sessions/StagingBatchesTab";
+import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
+import {
+  SubagentAssignDialog,
+  type SubagentAssignTarget,
+} from "@/components/subagents/SubagentAssignDialog";
+import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import type { SubagentAssignmentState } from "@/components/subagents/types";
 
 interface SessionItem {
   id: string;
@@ -69,6 +76,7 @@ interface SessionItem {
   quotation_status?: string;
   coverage_start_date?: string | null;
   coverage_end_date?: string | null;
+  subagent?: SubagentAssignmentState | null;
   created_at: string;
   updated_at: string;
 }
@@ -135,6 +143,14 @@ function SessionsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
+  const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
+  const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
+  const [pendingWorkspaceNav, setPendingWorkspaceNav] = useState<{
+    url: string;
+    newTab: boolean;
+  } | null>(null);
   const initialTab = searchParams.get("tab") === "batches" ? "batches" : "all";
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -599,6 +615,32 @@ function SessionsPageContent() {
                                   {s.detected_company}
                                 </span>
                               )}
+                              {!s.is_test && s.tenure_id && (
+                                <SubagentBadgeButton
+                                  compact
+                                  mode={s.subagent?.mode || "unassigned"}
+                                  subagentName={s.subagent?.subagent_name}
+                                  whatsappNumber={s.subagent?.whatsapp_number}
+                                  scope={s.subagent?.scope}
+                                  isBusinessAccount={s.subagent?.is_business_account}
+                                  onClick={() => {
+                                    setSubagentGateMessage(null);
+                                    setPendingWorkspaceNav(null);
+                                    setSubagentTarget({
+                                      tenureId: s.tenure_id,
+                                      vehicleNo: s.vehicle_plate,
+                                      customerName: s.insured_name,
+                                      isBusinessAccount: Boolean(s.subagent?.is_business_account),
+                                      companyName: s.subagent?.company_name ?? s.insured_name,
+                                      companyVehiclesCount: s.subagent?.company_vehicles_count,
+                                      currentMode: s.subagent?.mode ?? "unassigned",
+                                      currentSubagentId: s.subagent?.subagent_id ?? null,
+                                      currentScope: s.subagent?.scope ?? null,
+                                    });
+                                    setSubagentModalOpen(true);
+                                  }}
+                                />
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2 flex-wrap mt-1 text-xs">
@@ -663,6 +705,38 @@ function SessionsPageContent() {
                                 href={(s.is_test ? `/sessions/sandbox/${s.id}` : `/sessions/${s.id}`) as Route}
                                 target={openInNewTab ? "_blank" : undefined}
                                 rel={openInNewTab ? "noopener noreferrer" : undefined}
+                                onClick={(e) => {
+                                  if (
+                                    !s.is_test &&
+                                    s.tenure_id &&
+                                    (s.subagent?.mode ?? "unassigned") === "unassigned"
+                                  ) {
+                                    e.preventDefault();
+                                    toast(
+                                      "Assign a Subagent (or mark Individual) before opening the Quotation Workspace",
+                                      "warning"
+                                    );
+                                    setPendingWorkspaceNav({
+                                      url: `/sessions/${s.id}`,
+                                      newTab: openInNewTab,
+                                    });
+                                    setSubagentGateMessage(
+                                      "Assign a Subagent (or mark Individual) before entering the Quotation Workspace."
+                                    );
+                                    setSubagentTarget({
+                                      tenureId: s.tenure_id,
+                                      vehicleNo: s.vehicle_plate,
+                                      customerName: s.insured_name,
+                                      isBusinessAccount: Boolean(s.subagent?.is_business_account),
+                                      companyName: s.subagent?.company_name ?? s.insured_name,
+                                      companyVehiclesCount: s.subagent?.company_vehicles_count,
+                                      currentMode: "unassigned",
+                                      currentSubagentId: null,
+                                      currentScope: null,
+                                    });
+                                    setSubagentModalOpen(true);
+                                  }
+                                }}
                                 className={`inline-flex items-center gap-1.5 h-8 px-3 bg-[var(--rl-black)] hover:bg-black text-white text-xs font-semibold transition-colors ${
                                   openInNewTab ? "rounded-[var(--rl-radius-sm)]" : "rounded-l-[var(--rl-radius-sm)]"
                                 }`}
@@ -676,6 +750,38 @@ function SessionsPageContent() {
                                   href={(s.is_test ? `/sessions/sandbox/${s.id}` : `/sessions/${s.id}`) as Route}
                                   target="_blank"
                                   rel="noopener noreferrer"
+                                  onClick={(e) => {
+                                    if (
+                                      !s.is_test &&
+                                      s.tenure_id &&
+                                      (s.subagent?.mode ?? "unassigned") === "unassigned"
+                                    ) {
+                                      e.preventDefault();
+                                      toast(
+                                        "Assign a Subagent (or mark Individual) before opening the Quotation Workspace",
+                                        "warning"
+                                      );
+                                      setPendingWorkspaceNav({
+                                        url: `/sessions/${s.id}`,
+                                        newTab: true,
+                                      });
+                                      setSubagentGateMessage(
+                                        "Assign a Subagent (or mark Individual) before entering the Quotation Workspace."
+                                      );
+                                      setSubagentTarget({
+                                        tenureId: s.tenure_id,
+                                        vehicleNo: s.vehicle_plate,
+                                        customerName: s.insured_name,
+                                        isBusinessAccount: Boolean(s.subagent?.is_business_account),
+                                        companyName: s.subagent?.company_name ?? s.insured_name,
+                                        companyVehiclesCount: s.subagent?.company_vehicles_count,
+                                        currentMode: "unassigned",
+                                        currentSubagentId: null,
+                                        currentScope: null,
+                                      });
+                                      setSubagentModalOpen(true);
+                                    }
+                                  }}
                                   className="inline-flex items-center justify-center h-8 px-1.5 rounded-r-[var(--rl-radius-sm)] border border-l-0 border-[var(--rl-black)] bg-neutral-800 hover:bg-black text-white transition-colors"
                                   title="Open Workspace in new tab"
                                   aria-label="Open Workspace in new tab"
@@ -786,6 +892,35 @@ function SessionsPageContent() {
         confirmLabel="Empty Sandbox"
         confirmVariant="danger"
         loading={purgingSandbox}
+      />
+
+      <SubagentAssignDialog
+        open={subagentModalOpen}
+        onOpenChange={(open) => {
+          setSubagentModalOpen(open);
+          if (!open) {
+            setSubagentGateMessage(null);
+            setPendingWorkspaceNav(null);
+          }
+        }}
+        target={subagentTarget}
+        subagents={subagents}
+        gateMessage={subagentGateMessage}
+        onSubagentsChanged={reloadSubagents}
+        onAssigned={async () => {
+          const pending = pendingWorkspaceNav;
+          setPendingWorkspaceNav(null);
+          setSubagentGateMessage(null);
+          await fetchSessions();
+          if (pending) {
+            if (pending.newTab) {
+              const win = window.open(pending.url, "_blank", "noopener,noreferrer");
+              if (!win) router.push(pending.url as Route);
+            } else {
+              router.push(pending.url as Route);
+            }
+          }
+        }}
       />
     </AppShell>
   );

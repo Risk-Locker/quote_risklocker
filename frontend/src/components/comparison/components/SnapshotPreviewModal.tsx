@@ -48,20 +48,6 @@ const MONTHS_SHORT = [
   "Dec",
 ] as const;
 
-function formatDateDDMMMYYYY(d: Date): string {
-  const day = String(d.getDate()).padStart(2, "0");
-  const month = MONTHS_SHORT[d.getMonth()] ?? "Jan";
-  return `${day} ${month} ${d.getFullYear()}`;
-}
-
-function formatTime12h(d: Date): string {
-  const hours24 = d.getHours();
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  const suffix = hours24 >= 12 ? "pm" : "am";
-  const hours12 = hours24 % 12 || 12;
-  return `${hours12}:${minutes} ${suffix}`;
-}
-
 function formatSingleDateToken(token: string): string | null {
   const trimmed = token.trim();
   const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
@@ -168,11 +154,9 @@ export function SnapshotPreviewModal({
   activeDynamicAddons = [],
 }: SnapshotPreviewModalProps) {
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
-  const [generatedAt, setGeneratedAt] = useState<Date>(() => new Date());
 
   useEffect(() => {
     if (isOpen) {
-      setGeneratedAt(new Date());
       setFailedLogos({});
     }
   }, [isOpen]);
@@ -181,25 +165,33 @@ export function SnapshotPreviewModal({
 
   const cardCount = snapshotVisibleCards.length;
   const isCompact = cardCount >= 3;
-  const isFourCol = cardCount === 4;
+  const isDense = cardCount >= 4;
 
-  const canvasWidth =
-    cardCount <= 1
-      ? "880px"
-      : cardCount === 2
-        ? "1024px"
-        : cardCount === 4
-          ? "1280px"
-          : "1160px";
+  const gapPx = cardCount <= 1 ? 0 : cardCount === 2 ? 20 : cardCount === 3 ? 16 : cardCount <= 6 ? 14 : 12;
+  const dynamicCardWidthPx = cardCount <= 6 ? 308 : 300;
 
-  const gridColsClass =
+  const canvasWidthPx =
     cardCount <= 1
-      ? "grid-cols-1 max-w-[460px] mx-auto"
+      ? 1140
       : cardCount === 2
-        ? "grid-cols-2 gap-5"
-        : cardCount === 4
-          ? "grid-cols-4 gap-3.5"
-          : "grid-cols-3 gap-4";
+        ? 1180
+        : cardCount === 3
+          ? 1280
+          : cardCount === 4
+            ? 1400
+            : 80 + cardCount * dynamicCardWidthPx + (cardCount - 1) * gapPx;
+
+  const gridStyle: React.CSSProperties =
+    cardCount <= 1
+      ? {
+          gridTemplateColumns: "minmax(0, 520px)",
+          justifyContent: "center",
+        }
+      : {
+          gridTemplateColumns: `repeat(${cardCount}, minmax(0, 1fr))`,
+          gridAutoFlow: "column",
+          gap: `${gapPx}px`,
+        };
 
   const headerVehicle = resolveHeaderVehicleField(tenure);
   const fixedCostsDisplay = (tenure.fixed_costs_total ?? 0).toLocaleString("en-MY", {
@@ -226,7 +218,7 @@ export function SnapshotPreviewModal({
               Executive Comparison Snapshot Grid
             </h3>
             <p className="text-xs text-[#6e6e73]">
-              High-resolution snapshot of {cardCount} ranked underwriter option{cardCount !== 1 ? "s" : ""}
+              High-resolution landscape snapshot of {cardCount} ranked underwriter option{cardCount !== 1 ? "s" : ""}
             </p>
           </div>
 
@@ -263,20 +255,22 @@ export function SnapshotPreviewModal({
         </div>
 
         {/* Modal Body: Scrollable Canvas Container */}
-        <div className="flex-1 overflow-auto p-6 bg-neutral-100 flex items-start">
-          <div className="mx-auto rounded-xl overflow-hidden shadow-2xl border border-neutral-200 shrink-0 bg-white">
-            {/* Full-Bleed Export Target for html-to-image */}
-            <div
-              ref={gridRef}
-              className="bg-white text-[#111827] overflow-hidden"
-              style={{
-                width: canvasWidth,
-                fontFamily: "var(--font-inter), Inter, system-ui, -apple-system, sans-serif",
-              }}
-            >
+        <div className="flex-1 overflow-auto bg-neutral-100">
+          <div className="min-w-full w-fit p-6 flex justify-center items-start">
+            <div className="rounded-xl overflow-hidden shadow-2xl border border-neutral-200 shrink-0 bg-white">
+              {/* Full-Bleed Export Target for html-to-image */}
+              <div
+                ref={gridRef}
+                className="bg-white text-[#111827] overflow-hidden"
+                style={{
+                  width: `${canvasWidthPx}px`,
+                  minWidth: `${canvasWidthPx}px`,
+                  fontFamily: "var(--font-inter), Inter, system-ui, -apple-system, sans-serif",
+                }}
+              >
               {/* Top Brand & Title Header */}
-              <div className="px-10 pt-8 pb-4 flex items-start justify-between gap-6">
-                <div className="pt-0.5 shrink-0">
+              <div className="px-10 pt-8 pb-4 flex items-center justify-between gap-6">
+                <div className="shrink-0">
                   <img
                     src="/assets/brand/logo-horizontal-black.png"
                     alt="Risk Locker"
@@ -293,22 +287,10 @@ export function SnapshotPreviewModal({
                     <span style={{ color: "#43464B" }}>Motor Quotation </span>
                     <span style={{ color: "#D61B22" }}>Comparison</span>
                   </h2>
-
-                  <div className="flex items-baseline justify-end gap-3 mt-1.5">
-                    <span className="font-medium" style={{ fontSize: "16px", color: "#7A7D85" }}>
-                      {headerVehicle.label}
-                    </span>
-                    <span
-                      className="font-extrabold tracking-wide"
-                      style={{ fontSize: "18px", color: "#111827" }}
-                    >
-                      {headerVehicle.value}
-                    </span>
-                  </div>
                 </div>
               </div>
 
-              {/* Metadata, Contact QR & Timestamp Row */}
+              {/* Metadata & Contact QR Row */}
               <div className="px-10 pb-5 flex items-end justify-between gap-6">
                 <div className="min-w-0">
                   <p
@@ -319,6 +301,13 @@ export function SnapshotPreviewModal({
                   </p>
 
                   <div className="text-[13px] leading-[1.45] space-y-0.5">
+                    <div className="flex items-baseline gap-1.5">
+                      <span style={{ color: "#6B7280" }}>{headerVehicle.label}</span>
+                      <span className="font-bold" style={{ color: "#111827" }}>
+                        {headerVehicle.value}
+                      </span>
+                    </div>
+
                     <div className="flex items-baseline gap-1.5">
                       <span style={{ color: "#6B7280" }}>Vehicle :</span>
                       <span className="font-bold" style={{ color: "#111827" }}>
@@ -393,8 +382,8 @@ export function SnapshotPreviewModal({
               <div className="mx-10 border-t border-[#E5E7EB]" />
 
               {/* Insurer Comparison Cards Grid */}
-              <div className="px-10 pt-6 pb-2">
-                <div className={`grid ${gridColsClass}`}>
+              <div className="px-10 pt-5 pb-2">
+                <div className="grid" style={gridStyle}>
                   {snapshotVisibleCards.map((card, idx) => {
                     const rankNum = visibleRanksMap[card.id] || card.rank || idx + 1;
                     const isTopRank = rankNum === 1;
@@ -443,11 +432,11 @@ export function SnapshotPreviewModal({
                     return (
                       <div
                         key={card.id}
-                        className="bg-[#F6F7F9] flex flex-col justify-between overflow-hidden rounded-[4px]"
+                        className="min-w-0 bg-[#F6F7F9] flex flex-col justify-between overflow-hidden rounded-[4px]"
                       >
                         <div
                           className={
-                            isFourCol
+                            isDense
                               ? "px-4 pt-4 pb-5"
                               : isCompact
                                 ? "px-5 pt-5 pb-6"
@@ -457,7 +446,7 @@ export function SnapshotPreviewModal({
                           {/* Fixed-Height Card Header: Logo Left, Rank + Ref + Name Right */}
                           <div
                             className="flex items-start justify-between gap-3 mb-4"
-                            style={{ minHeight: isFourCol ? "78px" : "84px" }}
+                            style={{ minHeight: isDense ? "78px" : "84px" }}
                           >
                             <div className="shrink-0 flex items-center pt-0.5">
                               {showLogo ? (
@@ -469,8 +458,8 @@ export function SnapshotPreviewModal({
                                     setFailedLogos((prev) => ({ ...prev, [logoKey]: true }))
                                   }
                                   style={{
-                                    height: isFourCol ? "36px" : isCompact ? "42px" : "48px",
-                                    maxWidth: isFourCol ? "84px" : isCompact ? "100px" : "126px",
+                                    height: isDense ? "36px" : isCompact ? "42px" : "48px",
+                                    maxWidth: isDense ? "84px" : isCompact ? "100px" : "126px",
                                     objectFit: "contain",
                                     objectPosition: "left center",
                                     display: "block",
@@ -480,9 +469,9 @@ export function SnapshotPreviewModal({
                                 <div
                                   className="rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center font-extrabold tracking-tight text-[#374151]"
                                   style={{
-                                    width: isFourCol ? "40px" : isCompact ? "44px" : "48px",
-                                    height: isFourCol ? "40px" : isCompact ? "44px" : "48px",
-                                    fontSize: isFourCol ? "13px" : "16px",
+                                    width: isDense ? "40px" : isCompact ? "44px" : "48px",
+                                    height: isDense ? "40px" : isCompact ? "44px" : "48px",
+                                    fontSize: isDense ? "13px" : "16px",
                                   }}
                                 >
                                   {getCompanyInitials(card.company_name)}
@@ -509,7 +498,7 @@ export function SnapshotPreviewModal({
                               </span>
 
                               <h4
-                                className={`mt-1 font-bold leading-snug line-clamp-2 max-w-full ${isFourCol
+                                className={`mt-1 font-bold leading-snug line-clamp-2 max-w-full ${isDense
                                   ? "text-[13px]"
                                   : isCompact
                                     ? "text-[14.5px]"
@@ -598,7 +587,7 @@ export function SnapshotPreviewModal({
                                     </span>
                                   </div>
                                   <span
-                                    className={`font-extrabold tabular-nums whitespace-nowrap ${isFourCol
+                                    className={`font-extrabold tabular-nums whitespace-nowrap ${isDense
                                       ? "text-[16px]"
                                       : isCompact
                                         ? "text-[18px]"
@@ -614,7 +603,7 @@ export function SnapshotPreviewModal({
                               <div className="pt-2 flex items-baseline justify-between gap-2">
                                 <div>
                                   <span
-                                    className={`font-bold block ${isFourCol
+                                    className={`font-bold block ${isDense
                                       ? "text-[13.5px]"
                                       : isCompact
                                         ? "text-[15px]"
@@ -629,7 +618,7 @@ export function SnapshotPreviewModal({
                                   </span>
                                 </div>
                                 <span
-                                  className={`font-extrabold tabular-nums whitespace-nowrap ${isFourCol
+                                  className={`font-extrabold tabular-nums whitespace-nowrap ${isDense
                                     ? "text-[16px]"
                                     : isCompact
                                       ? "text-[18px]"
@@ -645,7 +634,7 @@ export function SnapshotPreviewModal({
 
                           {/* 7 Specification Rows */}
                           <div
-                            className={`px-1.5 space-y-2.5 ${isFourCol
+                            className={`px-1.5 space-y-2.5 ${isDense
                               ? "text-[11.5px]"
                               : isCompact
                                 ? "text-[12.5px]"
@@ -744,9 +733,9 @@ export function SnapshotPreviewModal({
                               const hasVal = Boolean(addonVal && !["not included", "none", "no", "-", "—"].includes(String(addonVal).trim().toLowerCase()));
                               return (
                                 <div key={addon.key} className="flex items-center justify-between gap-2">
-                                  <span style={{ color: "#6B7280" }}>{addon.label}:</span>
+                                  <span className="shrink-0" style={{ color: "#6B7280" }}>{addon.label}:</span>
                                   <span
-                                    className={`text-right ${hasVal ? "font-bold" : "font-semibold"}`}
+                                    className={`min-w-0 break-words text-right ${hasVal ? "font-bold" : "font-semibold"}`}
                                     style={{ color: hasVal ? "#4B4F56" : "#9CA3AF" }}
                                   >
                                     {hasVal ? String(addonVal) : "Not Included"}
@@ -771,13 +760,8 @@ export function SnapshotPreviewModal({
                 </div>
               </div>
 
-              {/* Subtle Timestamp Row + Tagline */}
-              <div className="px-10 pt-3 flex items-center justify-end">
-                <span className="text-[10.5px] italic tabular-nums" style={{ color: "#8A8E96" }}>
-                  Generated on {formatDateDDMMMYYYY(generatedAt)} · {formatTime12h(generatedAt)}
-                </span>
-              </div>
-              <div className="pt-2 pb-5 text-center">
+              {/* Tagline */}
+              <div className="pt-4 pb-5 text-center">
                 <p
                   style={{
                     fontFamily: 'Georgia, "Times New Roman", Times, serif',
@@ -833,6 +817,7 @@ export function SnapshotPreviewModal({
                   </div>
                 </div>
               </div>
+            </div>
             </div>
           </div>
         </div>

@@ -43,6 +43,7 @@ export interface PreviousPolicyValuationPaneProps {
   onUnlinkCovernote: () => void;
   onOpenEditCovernote?: () => void;
   onPatchCovernoteField?: (patch: Record<string, any>) => Promise<void>;
+  onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
 }
 
 export function PreviousPolicyValuationPane({
@@ -62,6 +63,7 @@ export function PreviousPolicyValuationPane({
   onUnlinkCovernote,
   onOpenEditCovernote,
   onPatchCovernoteField,
+  onOpenWorkspace,
 }: PreviousPolicyValuationPaneProps) {
   const prevFileInputRef = React.useRef<HTMLInputElement>(null);
   const priorYear = tenure.coverage_start_date
@@ -823,6 +825,12 @@ export function PreviousPolicyValuationPane({
                   href={`/sessions/${cn.session_id}/review` as Route}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (onOpenWorkspace) {
+                      e.preventDefault();
+                      onOpenWorkspace(`/sessions/${cn.session_id}/review`, true);
+                    }
+                  }}
                   className="min-h-[32px] flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-[var(--rl-radius-sm)] text-xs font-semibold text-emerald-950 bg-emerald-100/80 hover:bg-emerald-200/90 border border-emerald-300 transition-colors"
                   title="Open issued cover note in Quotation Workspace to review extracted fields or generate documentation"
                 >

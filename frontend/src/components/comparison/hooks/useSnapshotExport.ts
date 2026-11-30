@@ -58,11 +58,18 @@ function dataUrlToBlob(dataUrl: string): Blob {
 async function captureUltraHdPngDataUrl(element: HTMLElement): Promise<string> {
   await waitForSnapshotAssets(element);
   const rect = element.getBoundingClientRect();
-  const width = Math.round(rect.width) || element.offsetWidth;
-  const height = Math.round(rect.height) || element.offsetHeight;
+  const width = element.offsetWidth || element.scrollWidth || Math.round(rect.width);
+  const height = element.offsetHeight || element.scrollHeight || Math.round(rect.height);
+
+  // Guard browser <canvas> max side/pixel limits on ultra-wide 1xN landscapes while keeping 4x for <=10 cards
+  const MAX_CANVAS_SIDE = 14400;
+  const MAX_CANVAS_PIXELS = 48_000_000;
+  const maxBySide = MAX_CANVAS_SIDE / Math.max(width, height, 1);
+  const maxByArea = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(width * height, 1));
+  const pixelRatio = Number(Math.max(1.5, Math.min(4, maxBySide, maxByArea)).toFixed(2));
 
   return await toPng(element, {
-    pixelRatio: 4,
+    pixelRatio,
     skipFonts: false,
     width,
     height,

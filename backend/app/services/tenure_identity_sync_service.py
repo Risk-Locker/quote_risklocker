@@ -201,6 +201,7 @@ def _sync_tenure_vehicle(
     chassis_no: str | None,
     engine_no: str | None,
     powertrain: str | None,
+    vehicle_type: str | None = None,
 ) -> TrackedVehicle | None:
     """Resolve or update TrackedVehicle specifications for this tenure (chassis-first + plate history)."""
     from app.services.insurance_tenure_service import (
@@ -272,6 +273,8 @@ def _sync_tenure_vehicle(
         tv.engine_no = engine_no.strip()
     if chassis_no and chassis_no.strip():
         tv.chassis_no = chassis_no.strip()
+    if vehicle_type and vehicle_type.strip():
+        tv.vehicle_type = vehicle_type.strip()
     if hasattr(tv, "powertrain") and powertrain and powertrain.strip():
         setattr(tv, "powertrain", powertrain.strip().upper())
 
@@ -639,6 +642,7 @@ def sync_tenure_identity_transaction(
         chassis_no=chassis_no,
         engine_no=engine_no,
         powertrain=powertrain,
+        vehicle_type=vehicle_type,
     )
 
     dt_start = _parse_date(coverage_start_date)

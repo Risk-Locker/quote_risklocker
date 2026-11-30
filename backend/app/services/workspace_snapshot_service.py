@@ -451,10 +451,26 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     from decimal import Decimal
     from types import SimpleNamespace
     from app.domain.motor.discount_calculator import calculate_motor_discount, to_decimal_clean
-    from app.models.tables import InsuranceTenure
+    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
+    from app.services.subagent_service import serialize_subagent_assignment
 
     raw_fields = dict(draft.fields or {})
     tenure_obj = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
+    subagent_info = None
+    if tenure_obj is not None:
+        veh_obj = db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id) if tenure_obj.tracked_vehicle_id else None
+        cust_obj = db.get(CustomerAccount, tenure_obj.customer_id) if tenure_obj.customer_id else None
+        comp_veh_cnt = 0
+        if cust_obj is not None:
+            comp_veh_cnt = int(
+                db.scalar(select(func.count(TrackedVehicle.id)).where(TrackedVehicle.customer_id == cust_obj.id)) or 0
+            )
+        subagent_info = serialize_subagent_assignment(
+            tenure_obj,
+            veh_obj,
+            cust_obj,
+            company_vehicles_count=comp_veh_cnt,
+        )
     raw_prem_f = raw_fields.get("premium") or raw_fields.get("coverage_premium") or raw_fields.get("basic_premium_vehicle")
     gross_prem_dec = to_decimal_clean(raw_prem_f, Decimal("0.00"))
     raw_pct_val = raw_fields.get("motor_discount_pct")
@@ -529,6 +545,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "tenure_id": getattr(session, "tenure_id", None),
         "tenure_version": getattr(session, "tenure_version", 1),
         "is_tenure_active": getattr(session, "is_tenure_active", True),
+        "subagent": subagent_info,
         "document_type": getattr(session, "document_type", "quotation"),
         "coverage_start_date": session.coverage_start_date.isoformat() if getattr(session, "coverage_start_date", None) else None,
         "coverage_end_date": session.coverage_end_date.isoformat() if getattr(session, "coverage_end_date", None) else None,

@@ -378,3 +378,208 @@ def test_ledger_parity_comparison_pricing_covernote_miss_trash_rbac_and_leap_yea
     app.dependency_overrides[current_user] = lambda: viewer
     forbidden = client.delete(f"/api/tenures/{t_jun.id}")
     assert forbidden.status_code == 403
+
+
+def test_tenure_status_and_generate_quote_commit_and_prev_covernote(
+    client: TestClient, db_session: Session
+):
+    from sqlalchemy.orm import sessionmaker
+    from app.services.insurance_tenure_service import seal_tenure_with_covernote
+
+    admin = db_session.scalar(select(User).where(User.email == "admin@risklocker.local"))
+    assert admin is not None
+
+    t_parent = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="CMT 4455",
+        customer_name="Commit Verifier",
+        start_date="12/11/2026",
+        end_date="11/11/2027",
+    )
+    uf_cn = new_id()
+    d_cn = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf_cn,
+        owner_id=admin.id,
+        fields={"policy_number": {"value": "POL-CMT-4455"}, "total_amount": {"value": "1200.00"}},
+    )
+    s_cn = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf_cn,
+        draft_id=d_cn.id,
+        tenure_id=t_parent.id,
+        detected_company="Allianz",
+        status="active",
+        is_tenure_active=True,
+        document_type="quotation",
+    )
+    db_session.add_all([d_cn, s_cn])
+    db_session.flush()
+
+    t_child = seal_tenure_with_covernote(
+        db_session,
+        tenure=t_parent,
+        session=s_cn,
+        user_id=admin.id,
+    )
+    assert t_child is not None
+    db_session.commit()
+
+    # GET /tenures on empty child row includes previous_covernote_policy without leaking covernote_policy
+    list_res = client.get(f"/api/tenures?search=CMT4455")
+    assert list_res.status_code == 200
+    child_item = next(i for i in list_res.json()["items"] if i["id"] == t_child.id)
+    assert child_item["is_covernote_issued"] is False
+    assert child_item["covernote_policy"] is None
+    assert child_item["previous_covernote_policy"] is not None
+    assert child_item["previous_covernote_policy"]["policy_number"] == "POL-CMT-4455"
+
+    # Test POST /generate-quote persists across a fresh DB session
+    uf_q = new_id()
+    d_q = QuotationDraft(id=new_id(), uploaded_file_id=uf_q, owner_id=admin.id, fields={})
+    s_q = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf_q,
+        draft_id=d_q.id,
+        tenure_id=t_child.id,
+        detected_company="Takaful Malaysia",
+        status="active",
+        is_tenure_active=True,
+        document_type="quotation",
+    )
+    db_session.add_all([d_q, s_q])
+    db_session.commit()
+
+    gen_res = client.post(
+        f"/api/tenures/{t_child.id}/generate-quote",
+        json={"session_id": s_q.id},
+    )
+    assert gen_res.status_code == 200
+    gen_ref = gen_res.json()["quotation_ref"]
+    assert gen_ref.startswith("RL")
+
+    # Test POST /status commits to DB
+    stat_res = client.post(
+        f"/api/tenures/{t_child.id}/status",
+        json={"status": "miss", "miss_reason": "Commit persistence check"},
+    )
+    assert stat_res.status_code == 200
+
+    # Read from an independent DB session on the same engine to prove commits ran!
+    verifier_factory = sessionmaker(bind=db_session.get_bind())
+    fresh_db = verifier_factory()
+    try:
+        persisted_s = fresh_db.get(SessionModel, s_q.id)
+        persisted_t = fresh_db.get(InsuranceTenure, t_child.id)
+        assert persisted_s is not None and persisted_s.quotation_ref == gen_ref
+        assert persisted_t is not None and persisted_t.status == "miss"
+    finally:
+        fresh_db.close()
+
+
+def test_ledger_search_parity_yoy_months_filters_and_null_stage_kpi(
+    client: TestClient, db_session: Session
+):
+    from app.models.tables import InsuranceCompany
+    from app.services.insurance_tenure_service import seal_tenure_with_covernote
+
+    admin = db_session.scalar(select(User).where(User.email == "admin@risklocker.local"))
+    assert admin is not None
+
+    comp = InsuranceCompany(id=new_id(), name="Allianz General Insurance", slug="allianz-general")
+    veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="JWK9488",
+        engine_no="ENG778899",
+        car_brand="Perodua",
+        car_model="Myvi",
+    )
+    veh_null = TrackedVehicle(id=new_id(), vehicle_no="NUL1111")
+    db_session.add_all([comp, veh, veh_null])
+    db_session.flush()
+
+    t_sealed = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        vehicle_no="JWK9488",
+        customer_name="Ali Search",
+        coverage_start_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 4, 30, tzinfo=timezone.utc),
+        expiry_month="2027-04",
+        notes="VIP agreed value requested",
+        client_preference_notes="Prefers Allianz panel workshop",
+        winning_company_id=comp.id,
+        status="draft",
+        stage="Quotations",
+    )
+    t_null_stage = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh_null.id,
+        vehicle_no="NUL1111",
+        customer_name="Legacy Null Stage",
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+        status="draft",
+        stage=None,
+    )
+    db_session.add_all([t_sealed, t_null_stage])
+    db_session.flush()
+
+    uf = new_id()
+    d_cn = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf,
+        owner_id=admin.id,
+        fields={"policy_number": {"value": "POL-ALLIANZ-9488"}, "total_amount": {"value": "1550.00"}},
+    )
+    s_cn = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf,
+        draft_id=d_cn.id,
+        tenure_id=t_sealed.id,
+        detected_company="Allianz",
+        status="active",
+        is_tenure_active=True,
+        document_type="quotation",
+    )
+    db_session.add_all([d_cn, s_cn])
+    db_session.flush()
+
+    t_child = seal_tenure_with_covernote(
+        db_session,
+        tenure=t_sealed,
+        session=s_cn,
+        user_id=admin.id,
+        company_id=comp.id,
+    )
+    assert t_child is not None
+    db_session.commit()
+
+    # 1. Search by plate WITH space finds normalized "JWK9488" (both parent & renewal child)
+    res_plate_space = client.get("/api/tenures?search=JWK 9488").json()
+    assert res_plate_space["total"] == 2
+
+    # 2. Search by engine_no, insurer company, notes, and previous policy number
+    assert client.get("/api/tenures?search=ENG778899").json()["total"] == 2
+    assert client.get("/api/tenures?search=VIP agreed value").json()["total"] == 1
+    assert client.get("/api/tenures?search=panel workshop").json()["total"] == 1
+    assert client.get("/api/tenures?search=Allianz General").json()["total"] == 2
+    assert client.get("/api/tenures?search=POL-ALLIANZ-9488").json()["total"] == 2
+
+    # 3. /months and /stats/yoy (/yoy-stats) respect policy_status, stage, and search identically to /tenures
+    yoy_issued = client.get("/api/tenures/yoy-stats?policy_status=issued&search=JWK 9488").json()
+    months_issued = client.get("/api/tenures/months?policy_status=issued&search=JWK 9488").json()
+    assert yoy_issued["all_years"]["total"] == 1
+    may_26 = next(m for m in months_issued["months"] if m["month"] == "2026-05")
+    assert may_26["total"] == 1
+
+    # 4. Legacy stage=None row counts under KPI Quotations and total identically to GET /tenures
+    res_null_list = client.get("/api/tenures?search=NUL1111").json()
+    res_null_kpi = client.get("/api/tenures/stage-summary?search=NUL1111").json()
+    assert res_null_list["total"] == 1
+    assert res_null_kpi["total"] == 1
+    assert res_null_kpi["quotations"] == 1

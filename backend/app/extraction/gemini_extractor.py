@@ -292,6 +292,15 @@ GEMINI_EXTRACTION_SCHEMA = {
                 "required": ["package_name"],
             },
         },
+        "document_type": {
+            "type": "string",
+            "enum": ["quotation", "covernote"],
+            "description": "Official issued Cover Note / Policy Schedule ('covernote') vs pre-binding Quotation / Proposal ('quotation'). Return 'covernote' ONLY for an official issued cover note, e-Cover Note, policy schedule, or certificate of insurance. Return 'quotation' if it is a quote, proposal, or states it is not a policy.",
+        },
+        "policy_number": {
+            "type": "string",
+            "description": "Official Cover Note number or Policy number if present on an issued Cover Note / Policy Schedule (else empty string).",
+        },
     },
     "required": [
         "customer_name",
@@ -472,6 +481,8 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - Extract EVERY itemized Optional Cover / Rider with its exact `premium_cost` so their sum equals `total_optional_cover_amount`.
    - IGNORE post-total conditional footnotes (such as "Compulsory Excess RM 400.00 applies to drivers under 21 / L-license / unnamed driver"), ISM-ABI market value guides, or PA benefit payout tables — those are NOT `total_amount` and NOT `excess_amount`.
    - If the quotation contains handwritten pen annotations/corrections on premium, excess, sum insured, or plate, read the handwritten ink digits carefully and prefer explicit handwritten corrections over crossed-out print.
+16. **DOCUMENT TYPE CLASSIFICATION (`document_type`, `policy_number`)**:
+   - Classify strictly as `'covernote'` vs `'quotation'`. Output `'covernote'` ONLY when the document is an official issued Cover Note, e-Cover Note, Nota Perlindungan, Certificate of Insurance, Sijil Insurans/Takaful, or Policy Schedule carrying a Cover Note / Policy / Certificate number and official schedule wording. Output `'quotation'` whenever it says Quotation, Sebut Harga, Proposal Form, or carries disclaimers such as "This is a quotation", "This is not an insurance policy", or validity countdowns ("Valid for 14/30 days"). Put any Cover Note or Policy number in `policy_number`.
 
 {grounding_context}
 Return strictly structured JSON adhering to the provided schema.

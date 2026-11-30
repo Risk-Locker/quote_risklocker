@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -13,8 +13,10 @@ from sqlalchemy.orm import Session, aliased
 
 from app.models.tables import (
     CustomerAccount,
+    InsuranceCompany,
     InsuranceTenure,
     Session as SessionModel,
+    Subagent,
     TenureComparisonEntry,
     TrackedVehicle,
 )
@@ -33,6 +35,7 @@ class LedgerFilterSpec:
     status: str | None = None
     policy_status: PolicyStatusFilter = "all"
     sub_agent: str | None = None
+    subagent_filter: str | None = None
     search: str | None = None
     tenure_ids: tuple[str, ...] | None = None
     show_hidden: bool = False
@@ -172,15 +175,24 @@ def apply_period_anchor_filter(
             return query.where(and_(can_project_expiry_expr(), end_in_period))
 
         child = aliased(InsuranceTenure)
+        boundary_start = next_period_start - timedelta(days=7)
+        grace_end = next_period_start + timedelta(days=7)
         has_child_starting_in_period = exists(
             select(child.id).where(
                 child.previous_tenure_id == InsuranceTenure.id,
                 child.deleted_at.is_(None),
                 child.is_projected == False,
                 child.is_discarded == False,
+                child.is_hidden == False,
                 child.coverage_start_date.is_not(None),
                 child.coverage_start_date >= period_start,
-                child.coverage_start_date < next_period_start,
+                or_(
+                    child.coverage_start_date < next_period_start,
+                    and_(
+                        InsuranceTenure.coverage_end_date >= boundary_start,
+                        child.coverage_start_date < grace_end,
+                    ),
+                ),
             )
         )
         return query.where(
@@ -209,16 +221,33 @@ def apply_period_anchor_filter(
             return query.where(and_(can_project_expiry_expr(), end_in_month))
 
         child = aliased(InsuranceTenure)
+        next_month = 1 if month == 12 else month + 1
+        next_year_expr = (
+            extract("year", InsuranceTenure.coverage_end_date) + 1
+            if month == 12
+            else extract("year", InsuranceTenure.coverage_end_date)
+        )
         has_child_starting_in_month = exists(
             select(child.id).where(
                 child.previous_tenure_id == InsuranceTenure.id,
                 child.deleted_at.is_(None),
                 child.is_projected == False,
                 child.is_discarded == False,
+                child.is_hidden == False,
                 child.coverage_start_date.is_not(None),
-                extract("month", child.coverage_start_date) == month,
-                extract("year", child.coverage_start_date)
-                == extract("year", InsuranceTenure.coverage_end_date),
+                or_(
+                    and_(
+                        extract("month", child.coverage_start_date) == month,
+                        extract("year", child.coverage_start_date)
+                        == extract("year", InsuranceTenure.coverage_end_date),
+                    ),
+                    and_(
+                        extract("day", InsuranceTenure.coverage_end_date) >= 24,
+                        extract("month", child.coverage_start_date) == next_month,
+                        extract("year", child.coverage_start_date) == next_year_expr,
+                        extract("day", child.coverage_start_date) <= 7,
+                    ),
+                ),
             )
         )
         return query.where(
@@ -276,18 +305,40 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
     if sub_agent and str(sub_agent).strip():
         query = query.where(InsuranceTenure.sub_agent_name.ilike(f"%{str(sub_agent).strip()}%"))
 
+    sf = _unwrap_param(spec.subagent_filter, None)
+    if sf and str(sf).strip() and str(sf).strip().lower() != "all":
+        sf_clean = str(sf).strip()
+        sf_lower = sf_clean.lower()
+        if sf_lower == "unassigned":
+            query = query.where(
+                or_(
+                    InsuranceTenure.subagent_mode.is_(None),
+                    InsuranceTenure.subagent_mode == "unassigned",
+                ),
+                InsuranceTenure.subagent_id.is_(None),
+                or_(InsuranceTenure.sub_agent_name.is_(None), func.trim(InsuranceTenure.sub_agent_name) == ""),
+            )
+        elif sf_lower in ("individual", "direct"):
+            query = query.where(InsuranceTenure.subagent_mode == "individual")
+        else:
+            query = query.where(InsuranceTenure.subagent_id == sf_clean)
+
     if spec.tenure_ids:
         clean_ids = tuple(str(tid).strip() for tid in spec.tenure_ids if str(tid).strip())
         if clean_ids:
             query = query.where(InsuranceTenure.id.in_(clean_ids))
 
     if search and str(search).strip():
-        term = f"%{str(search).strip()}%"
+        raw_q = str(search).strip()
+        term = f"%{raw_q}%"
+        compact_q = "".join(raw_q.split())
+        compact_term = f"%{compact_q}%"
         veh_match = exists(
             select(TrackedVehicle.id).where(
                 TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id,
                 or_(
                     TrackedVehicle.chassis_no.ilike(term),
+                    TrackedVehicle.engine_no.ilike(term),
                     TrackedVehicle.car_brand.ilike(term),
                     TrackedVehicle.car_model.ilike(term),
                 ),
@@ -299,15 +350,60 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
                 CustomerAccount.id_number.ilike(term),
             )
         )
+        comp_match = exists(
+            select(InsuranceCompany.id).where(
+                InsuranceCompany.id == InsuranceTenure.winning_company_id,
+                InsuranceCompany.name.ilike(term),
+            )
+        )
+        sess_match = exists(
+            select(SessionModel.id).where(
+                SessionModel.tenure_id == InsuranceTenure.id,
+                SessionModel.status != "trash",
+                or_(
+                    SessionModel.detected_company.ilike(term),
+                    SessionModel.policy_number.ilike(term),
+                ),
+            )
+        )
+        prev_t = aliased(InsuranceTenure)
+        prev_comp = aliased(InsuranceCompany)
+        prev_match = exists(
+            select(prev_t.id).where(
+                prev_t.id == InsuranceTenure.previous_tenure_id,
+                or_(
+                    prev_t.policy_number.ilike(term),
+                    exists(
+                        select(prev_comp.id).where(
+                            prev_comp.id == prev_t.winning_company_id,
+                            prev_comp.name.ilike(term),
+                        )
+                    ),
+                ),
+            )
+        )
+        subagent_match = exists(
+            select(Subagent.id).where(
+                Subagent.id == InsuranceTenure.subagent_id,
+                Subagent.name.ilike(term),
+            )
+        )
         query = query.where(
             or_(
                 InsuranceTenure.vehicle_no.ilike(term),
+                func.replace(InsuranceTenure.vehicle_no, " ", "").ilike(compact_term),
                 InsuranceTenure.customer_name.ilike(term),
                 InsuranceTenure.comment.ilike(term),
+                InsuranceTenure.notes.ilike(term),
+                InsuranceTenure.client_preference_notes.ilike(term),
                 InsuranceTenure.sub_agent_name.ilike(term),
                 InsuranceTenure.policy_number.ilike(term),
                 veh_match,
                 cust_match,
+                comp_match,
+                sess_match,
+                prev_match,
+                subagent_match,
             )
         )
 
@@ -340,6 +436,7 @@ def compute_stage_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, int]
         status=spec.status,
         policy_status=spec.policy_status,
         sub_agent=spec.sub_agent,
+        subagent_filter=spec.subagent_filter,
         search=spec.search,
         show_hidden=spec.show_hidden,
         show_discarded=spec.show_discarded,
@@ -349,8 +446,7 @@ def compute_stage_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, int]
 
     stage_counts: dict[str, int] = defaultdict(int)
     for stg in rows:
-        if stg:
-            stage_counts[stg] += 1
+        stage_counts[stg or "Quotations"] += 1
 
     return {
         "quotations": stage_counts.get("Quotations", 0),
@@ -370,7 +466,7 @@ def compute_stage_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, int]
 def _load_aggregation_rows(
     db: Session,
     spec: LedgerFilterSpec,
-) -> tuple[list[Any], set[str], set[tuple[str, int]], set[tuple[str, int, int]]]:
+) -> tuple[list[Any], set[str], dict[str, list[datetime]]]:
     """Load base-filtered tenures + covernote session flags + active child renewal coordinates."""
     base_spec = LedgerFilterSpec(
         year=None,
@@ -381,6 +477,7 @@ def _load_aggregation_rows(
         status=spec.status,
         policy_status=spec.policy_status,
         sub_agent=spec.sub_agent,
+        subagent_filter=spec.subagent_filter,
         search=spec.search,
         show_hidden=spec.show_hidden,
         show_discarded=spec.show_discarded,
@@ -410,7 +507,7 @@ def _load_aggregation_rows(
         ).all()
     )
 
-    # Active non-deleted, non-discarded child renewals (for deduplicating anchor="all")
+    # Active non-deleted, non-discarded, non-hidden child renewals (for deduplicating anchor="all")
     child_rows = db.execute(
         select(
             InsuranceTenure.previous_tenure_id,
@@ -420,18 +517,44 @@ def _load_aggregation_rows(
             InsuranceTenure.deleted_at.is_(None),
             InsuranceTenure.is_projected == False,
             InsuranceTenure.is_discarded == False,
+            InsuranceTenure.is_hidden == False,
             InsuranceTenure.coverage_start_date.is_not(None),
         )
     ).all()
 
-    child_start_years: set[tuple[str, int]] = set()
-    child_start_yms: set[tuple[str, int, int]] = set()
+    child_starts_by_parent: dict[str, list[datetime]] = defaultdict(list)
     for prev_id, c_start in child_rows:
         if prev_id and c_start:
-            child_start_years.add((prev_id, c_start.year))
-            child_start_yms.add((prev_id, c_start.year, c_start.month))
+            child_starts_by_parent[prev_id].append(c_start)
 
-    return rows, cn_tenure_ids, child_start_years, child_start_yms
+    return rows, cn_tenure_ids, child_starts_by_parent
+
+
+def _has_child_for_end(
+    t_id: str,
+    end_dt: datetime | None,
+    child_starts_by_parent: dict[str, list[datetime]],
+    *,
+    by_month: bool,
+) -> bool:
+    """Return True if an active child renewal starts in the same period OR within 0..7 days after end_dt."""
+    if not end_dt:
+        return False
+    children = child_starts_by_parent.get(t_id)
+    if not children:
+        return False
+    end_d = end_dt.date()
+    for c_start in children:
+        if by_month:
+            if c_start.year == end_dt.year and c_start.month == end_dt.month:
+                return True
+        else:
+            if c_start.year == end_dt.year:
+                return True
+        delta_days = (c_start.date() - end_d).days
+        if 0 <= delta_days <= 7:
+            return True
+    return False
 
 
 def _row_can_project_expiry(
@@ -456,7 +579,7 @@ def _row_can_project_expiry(
 
 def compute_months_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, Any]:
     """Compute per-month counts matching the exact active anchor lens + start/end breakdown."""
-    rows, cn_tenure_ids, _, child_start_yms = _load_aggregation_rows(db, spec)
+    rows, cn_tenure_ids, child_starts_by_parent = _load_aggregation_rows(db, spec)
 
     month_data: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
@@ -507,7 +630,7 @@ def compute_months_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, Any
         else:
             if s_ym:
                 matched_yms.add(s_ym)
-            if e_ym and end_dt and (t_id, end_dt.year, end_dt.month) not in child_start_yms:
+            if e_ym and end_dt and not _has_child_for_end(t_id, end_dt, child_starts_by_parent, by_month=True):
                 matched_yms.add(e_ym)
 
         for ym in matched_yms:
@@ -530,7 +653,7 @@ def compute_months_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, Any
         else:
             if start_dt:
                 matched_m_nums.add(start_dt.month)
-            if can_project and end_dt and (t_id, end_dt.year, end_dt.month) not in child_start_yms:
+            if can_project and end_dt and not _has_child_for_end(t_id, end_dt, child_starts_by_parent, by_month=True):
                 matched_m_nums.add(end_dt.month)
 
         for m_num in matched_m_nums:
@@ -613,7 +736,7 @@ def compute_months_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, Any
 
 def compute_yoy_stats(db: Session, spec: LedgerFilterSpec) -> dict[str, Any]:
     """Compute year-over-year tenure counts guaranteed to equal GET /tenures totals per year."""
-    rows, cn_tenure_ids, child_start_years, _ = _load_aggregation_rows(db, spec)
+    rows, cn_tenure_ids, child_starts_by_parent = _load_aggregation_rows(db, spec)
 
     year_data: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
@@ -663,7 +786,7 @@ def compute_yoy_stats(db: Session, spec: LedgerFilterSpec) -> dict[str, Any]:
         else:
             if s_yr is not None:
                 matched_years.add(s_yr)
-            if e_yr is not None and (t_id, e_yr) not in child_start_years:
+            if e_yr is not None and not _has_child_for_end(t_id, end_dt, child_starts_by_parent, by_month=False):
                 matched_years.add(e_yr)
 
         for yr in matched_years:

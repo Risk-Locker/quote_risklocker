@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.extraction.entity_classifier import is_business_registration, is_corporate_name
-from app.models.tables import Session as SessionModel, TrackedVehicle, VehicleOwnership
+from app.models.tables import CustomerAccount, InsuranceTenure, Session as SessionModel, Subagent, TrackedVehicle, VehicleOwnership
+from app.services.subagent_service import resolve_effective_mode
 from app.services.vehicle_tracking_service import is_same_customer, is_valid_malaysian_plate, normalize_plate
 
 
@@ -98,8 +99,8 @@ def get_client_dossiers(
         .where(SessionModel.is_test.is_(False))
         .options(
             joinedload(SessionModel.draft),
-            joinedload(SessionModel.tenure),
-            joinedload(SessionModel.customer),
+            joinedload(SessionModel.tenure).joinedload(InsuranceTenure.subagent),
+            joinedload(SessionModel.customer).joinedload(CustomerAccount.subagent),
             joinedload(SessionModel.tracked_vehicle).joinedload(TrackedVehicle.ownerships),
         )
         .order_by(SessionModel.created_at.desc())
@@ -381,11 +382,43 @@ def get_client_dossiers(
             "evs": sum(1 for v in vehicle_dict.values() if v.get("category") == "ev"),
         }
 
+        latest_tenure = processed_tenures[0] if processed_tenures else None
+        cust_sub_mode = (
+            resolve_effective_mode(cust_acc.subagent_mode, cust_acc.subagent_id, None)
+            if cust_acc
+            else "unassigned"
+        )
+        cust_sub_name = (
+            cust_acc.subagent.name
+            if (cust_acc and cust_sub_mode == "subagent" and cust_acc.subagent and cust_acc.subagent.deleted_at is None)
+            else None
+        )
+        cust_sub_wa = (
+            (cust_acc.subagent.whatsapp_number or cust_acc.subagent.phone)
+            if (cust_acc and cust_sub_mode == "subagent" and cust_acc.subagent and cust_acc.subagent.deleted_at is None)
+            else None
+        )
+
         dossier = {
+            "client_id": cust_acc.id if cust_acc else key,
+            "customer_account_id": cust_acc.id if cust_acc else None,
             "customer_name": name,
-            "client_type": "Company" if is_comp else "Individual",
+            "name": name,
+            "client_type": "corporate" if is_comp else "individual",
+            "client_type_label": "Company" if is_comp else "Individual",
             "is_corporate": is_comp,
+            "id_number": brn_val or client_ic or None,
             "brn": brn_val or client_ic or None,
+            "phone": client_phone or None,
+            "email": client_email or None,
+            "active_vehicles_count": len(vehicle_dict),
+            "total_policies": len(processed_tenures),
+            "latest_tenure_id": latest_tenure["tenure_id"] if latest_tenure else None,
+            "latest_expiry_month": latest_tenure["expiry_month"] if latest_tenure else None,
+            "subagent_mode": cust_sub_mode,
+            "subagent_id": cust_acc.subagent_id if (cust_acc and cust_sub_mode == "subagent") else None,
+            "subagent_name": cust_sub_name,
+            "subagent_whatsapp": cust_sub_wa,
             "profile": {
                 "ic_or_brn": brn_val or client_ic or None,
                 "phone": client_phone or None,

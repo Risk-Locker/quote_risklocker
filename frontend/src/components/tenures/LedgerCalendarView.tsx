@@ -428,11 +428,14 @@ export function LedgerCalendarView({
                             )}
                             <span className="text-neutral-400">·</span>
                             <span>{t.sourced_quotes.length} Quotes</span>
-                            {t.sub_agent_name && (
+                            {(t.subagent_mode === "individual" || t.subagent_name || t.sub_agent_name) && (
                               <>
                                 <span className="text-neutral-400">·</span>
                                 <span className="text-emerald-700 font-medium">
-                                  PIC: {t.sub_agent_name}
+                                  Subagent:{" "}
+                                  {t.subagent_mode === "individual"
+                                    ? "Individual"
+                                    : t.subagent_name || t.sub_agent_name}
                                 </span>
                               </>
                             )}

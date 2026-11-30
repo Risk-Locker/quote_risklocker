@@ -236,11 +236,14 @@ class CustomerAccount(Base, TimestampMixin):
     passport_history: Mapped[list[dict]] = mapped_column(JSON, nullable=False, default=list)
     is_fleet: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    subagent_id: Mapped[str | None] = mapped_column(ForeignKey("subagents.id", ondelete="SET NULL"), nullable=True, index=True)
+    subagent_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="unassigned", server_default=text("'unassigned'"), index=True)
 
     vehicles: Mapped[list["TrackedVehicle"]] = relationship(back_populates="customer")
     tenures: Mapped[list["InsuranceTenure"]] = relationship(back_populates="customer")
     ownerships: Mapped[list["VehicleOwnership"]] = relationship(back_populates="customer")
     sessions: Mapped[list["Session"]] = relationship(back_populates="customer")
+    subagent: Mapped["Subagent | None"] = relationship(back_populates="customers", foreign_keys=[subagent_id])
 
 
 class Session(Base, TimestampMixin):
@@ -285,6 +288,24 @@ class Session(Base, TimestampMixin):
     customer: Mapped["CustomerAccount | None"] = relationship(back_populates="sessions")
     activities: Mapped[list["QuotationActivity"]] = relationship(back_populates="session", cascade="all, delete-orphan")
     duplicate_of: Mapped["Session | None"] = relationship(remote_side="Session.id", foreign_keys=[duplicate_of_session_id])
+
+
+class Subagent(Base, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "subagents"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    whatsapp_number: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    agency_group: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    commission_rate: Mapped[float] = mapped_column(Numeric(5, 2), nullable=False, default=0.00, server_default=text("0.00"))
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+
+    customers: Mapped[list["CustomerAccount"]] = relationship(back_populates="subagent", foreign_keys="[CustomerAccount.subagent_id]")
+    vehicles: Mapped[list["TrackedVehicle"]] = relationship(back_populates="subagent", foreign_keys="[TrackedVehicle.subagent_id]")
+    tenures: Mapped[list["InsuranceTenure"]] = relationship(back_populates="subagent", foreign_keys="[InsuranceTenure.subagent_id]")
 
 
 class PersonInCharge(Base, TimestampMixin):
@@ -345,6 +366,8 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     stage: Mapped[str] = mapped_column(String(50), nullable=False, default="Quotations", server_default=text("'Quotations'"), index=True)
     business_type: Mapped[str] = mapped_column(String(50), nullable=False, default="Renewal", server_default=text("'Renewal'"), index=True)
     pic_id: Mapped[str | None] = mapped_column(ForeignKey("person_in_charge.id", ondelete="SET NULL"), nullable=True, index=True)
+    subagent_id: Mapped[str | None] = mapped_column(ForeignKey("subagents.id", ondelete="SET NULL"), nullable=True, index=True)
+    subagent_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="unassigned", server_default=text("'unassigned'"), index=True)
     sub_agent_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     key_in_ucd: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     date_of_key_in: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -373,6 +396,7 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
     customer: Mapped["CustomerAccount | None"] = relationship(back_populates="tenures")
     pic: Mapped["PersonInCharge | None"] = relationship(back_populates="tenures")
+    subagent: Mapped["Subagent | None"] = relationship(back_populates="tenures", foreign_keys=[subagent_id])
     created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_id])
     comparison_entries: Mapped[list["TenureComparisonEntry"]] = relationship(back_populates="tenure", cascade="all, delete-orphan")
     previous_tenure: Mapped["InsuranceTenure | None"] = relationship(remote_side="InsuranceTenure.id", foreign_keys=[previous_tenure_id])
@@ -452,7 +476,10 @@ class TrackedVehicle(Base, TimestampMixin):
     chassis_no: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     engine_no: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     manufacture_year: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    vehicle_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
+    subagent_id: Mapped[str | None] = mapped_column(ForeignKey("subagents.id", ondelete="SET NULL"), nullable=True, index=True)
+    subagent_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="unassigned", server_default=text("'unassigned'"), index=True)
 
     ownerships: Mapped[list["VehicleOwnership"]] = relationship(
         back_populates="vehicle", cascade="all, delete-orphan", order_by="VehicleOwnership.sequence_order.asc()"
@@ -465,6 +492,7 @@ class TrackedVehicle(Base, TimestampMixin):
     )
     sessions: Mapped[list["Session"]] = relationship(back_populates="tracked_vehicle")
     customer: Mapped["CustomerAccount | None"] = relationship(back_populates="vehicles")
+    subagent: Mapped["Subagent | None"] = relationship(back_populates="vehicles", foreign_keys=[subagent_id])
 
 
     @property
