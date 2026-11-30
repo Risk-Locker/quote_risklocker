@@ -43,6 +43,7 @@ import {
   type SubagentAssignTarget,
 } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
 
 interface SessionItem {
@@ -144,6 +145,7 @@ function SessionsPageContent() {
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
   const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
@@ -707,6 +709,7 @@ function SessionsPageContent() {
                                 rel={openInNewTab ? "noopener noreferrer" : undefined}
                                 onClick={(e) => {
                                   if (
+                                    requireSubagentBeforeWorkspace &&
                                     !s.is_test &&
                                     s.tenure_id &&
                                     (s.subagent?.mode ?? "unassigned") === "unassigned"
@@ -752,6 +755,7 @@ function SessionsPageContent() {
                                   rel="noopener noreferrer"
                                   onClick={(e) => {
                                     if (
+                                      requireSubagentBeforeWorkspace &&
                                       !s.is_test &&
                                       s.tenure_id &&
                                       (s.subagent?.mode ?? "unassigned") === "unassigned"

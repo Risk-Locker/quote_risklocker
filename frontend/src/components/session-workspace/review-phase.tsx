@@ -15,6 +15,7 @@ import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBa
 import { useToast } from "@/components/ui/toast";
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api, fileUrl } from "@/lib/api";
 
@@ -59,6 +60,7 @@ export function ReviewPhase({
   const realtime = useWorkspaceRealtime();
   const { toast } = useToast();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
 
   const [subagentOverride, setSubagentOverride] = useState<SubagentAssignmentState | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
@@ -72,6 +74,7 @@ export function ReviewPhase({
       workspace.tenure_id &&
       (effectiveSubagent?.mode ?? "unassigned") === "unassigned"
   );
+  const enforceSubagentGate = Boolean(requireSubagentBeforeWorkspace && isUnassignedLiveSession);
 
   useEffect(() => {
     setSubagentOverride(workspace?.subagent ?? null);
@@ -79,6 +82,7 @@ export function ReviewPhase({
 
   useEffect(() => {
     if (
+      requireSubagentBeforeWorkspace &&
       !loading &&
       workspace &&
       !workspace.is_test &&
@@ -92,7 +96,7 @@ export function ReviewPhase({
       );
       setSubagentModalOpen(true);
     }
-  }, [loading, workspace, effectiveSubagent?.mode]);
+  }, [loading, workspace, effectiveSubagent?.mode, requireSubagentBeforeWorkspace]);
 
   const [globalConcepts, setGlobalConcepts] = useState<GlobalConcept[]>([]);
   const [templateCollapsed, setTemplateCollapsed] = useState(false);
@@ -542,7 +546,7 @@ export function ReviewPhase({
         copiedPng={exports.copiedPng}
         copyingPng={exports.copyingPng}
         handleCopyPng={() => {
-          if (isUnassignedLiveSession) {
+          if (enforceSubagentGate) {
             toast("Assign a Subagent (or mark Individual) before exporting.", "warning");
             setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting.");
             setSubagentModalOpen(true);
@@ -552,7 +556,7 @@ export function ReviewPhase({
         }}
         downloadingPng={exports.downloadingPng}
         handleDownloadPng={() => {
-          if (isUnassignedLiveSession) {
+          if (enforceSubagentGate) {
             toast("Assign a Subagent (or mark Individual) before exporting.", "warning");
             setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting.");
             setSubagentModalOpen(true);
@@ -562,7 +566,7 @@ export function ReviewPhase({
         }}
         ownershipConflict={conflictAndAi.ownershipConflict}
         handleDownloadPdf={() => {
-          if (isUnassignedLiveSession) {
+          if (enforceSubagentGate) {
             toast("Assign a Subagent (or mark Individual) before exporting PDF.", "warning");
             setSubagentGateMessage("Assign a Subagent (or mark Individual) before exporting PDF.");
             setSubagentModalOpen(true);
@@ -575,7 +579,7 @@ export function ReviewPhase({
         copiedSummary={exports.copiedInfo}
         redetecting={deepRedetect.isRunning}
         onStartRedetect={() => void deepRedetect.startSessionRedetect(workspace.session_id)}
-        subagentHighlighted={isUnassignedLiveSession}
+        subagentHighlighted={enforceSubagentGate}
         onOpenSubagentModal={() => {
           setSubagentGateMessage(null);
           setSubagentModalOpen(true);

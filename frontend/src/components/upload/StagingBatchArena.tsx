@@ -31,6 +31,7 @@ import {
   type SubagentAssignTarget,
 } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api } from "@/lib/api";
 
@@ -120,6 +121,7 @@ export function StagingBatchArena({ runId }: { runId: string }) {
   const { toast } = useToast();
   const { openInNewTab } = useOpenInNewTabPreference();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
   const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
@@ -523,6 +525,7 @@ export function StagingBatchArena({ runId }: { runId: string }) {
                       variant="primary"
                       onClick={() => {
                         if (
+                          requireSubagentBeforeWorkspace &&
                           !run.is_test &&
                           item.tenure_id &&
                           (item.subagent?.mode ?? "unassigned") === "unassigned"

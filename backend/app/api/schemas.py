@@ -759,6 +759,10 @@ class CopilotPolicyUpdateRequest(StrictRequest):
     copilot_allow_shared_spillover: bool | None = None
 
 
+class WorkflowPolicyUpdateRequest(StrictRequest):
+    require_subagent_before_workspace: bool
+
+
 # --- Quotation Insights & Hit and Miss Tracking ---
 
 class QuotationActivityCreateRequest(BaseModel):

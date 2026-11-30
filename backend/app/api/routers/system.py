@@ -93,6 +93,7 @@ from app.api.schemas import (
     CopilotChatRequest,
     CopilotChatResponse,
     CopilotPolicyUpdateRequest,
+    WorkflowPolicyUpdateRequest,
     GeminiWorkloadScopeRequest,
     SessionCleanupRequest,
     ProfileCleanupRequest,
@@ -1365,6 +1366,81 @@ def settings_copilot_policy_put(
     ))
     db.commit()
     return get_fleet_gateway().get_copilot_governance_summary(db)
+
+
+def _get_subagent_workflow_policy(db: Session) -> tuple[dict[str, bool], str | None]:
+    setting = db.get(AppSetting, "subagent_workflow_policy")
+    raw_val = (setting.value if setting and isinstance(setting.value, dict) else {}) or {}
+    enabled = bool(raw_val.get("require_subagent_before_workspace", False))
+    updated_at = (
+        setting.updated_at.isoformat()
+        if setting is not None and getattr(setting, "updated_at", None) is not None
+        else None
+    )
+    return {"require_subagent_before_workspace": enabled}, updated_at
+
+
+@router.get("/settings/workflow-policy")
+def settings_workflow_policy_get(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Return workflow policy toggles (read-only)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    policy, updated_at = _get_subagent_workflow_policy(db)
+    return {
+        **policy,
+        "updated_at": updated_at,
+        "can_edit": user.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value},
+    }
+
+
+@router.put("/settings/workflow-policy")
+def settings_workflow_policy_put(
+    payload: WorkflowPolicyUpdateRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Update workflow policy toggles (admin-configurable)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services.realtime_hub import publish_realtime_update
+
+    next_val = {
+        "require_subagent_before_workspace": bool(payload.require_subagent_before_workspace),
+    }
+    setting = db.get(AppSetting, "subagent_workflow_policy")
+    if not setting:
+        setting = AppSetting(key="subagent_workflow_policy", value=next_val)
+        db.add(setting)
+    else:
+        setting.value = next_val
+        flag_modified(setting, "value")
+
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="settings.workflow_policy.update",
+        entity_type="app_settings",
+        entity_id="subagent_workflow_policy",
+        details=next_val,
+    ))
+    db.commit()
+    db.refresh(setting)
+
+    publish_realtime_update(
+        scope="subagents",
+        resource_id="workflow-policy",
+        actor=user,
+        summary="Workflow policy updated",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "comparison", "sessions", "workspace"),
+    )
+    return {
+        **next_val,
+        "updated_at": setting.updated_at.isoformat() if getattr(setting, "updated_at", None) else None,
+        "can_edit": True,
+    }
 
 
 @router.get("/settings/gemini/model-config")

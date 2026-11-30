@@ -57,6 +57,7 @@ import { useToast } from "@/components/ui/toast";
 import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { Dialog } from "@/components/ui/dialog";
@@ -142,6 +143,7 @@ export function ComparisonMatrix({
   const router = useRouter();
   const { toast } = useToast();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
   const [subagentGatePrompted, setSubagentGatePrompted] = useState(false);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
@@ -353,7 +355,7 @@ export function ComparisonMatrix({
   const handleOpenQuotationWorkspace = (url: string, openInNewTab = true) => {
     const t = data?.tenure;
     const mode = t?.subagent?.mode ?? "unassigned";
-    if (t && !t.is_test && mode === "unassigned") {
+    if (requireSubagentBeforeWorkspace && t && !t.is_test && mode === "unassigned") {
       setSubagentGatePrompted(true);
       setPendingWorkspaceNav({ url, openInNewTab });
       document
