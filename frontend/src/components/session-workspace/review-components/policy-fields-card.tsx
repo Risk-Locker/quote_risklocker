@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { WorkspaceField, WorkspaceSnapshot } from "../types";
 import { WorkspaceDiscountControl } from "./WorkspaceDiscountControl";
+import { formatShortIssueDate } from "@/lib/quotation-date";
 
 export type FieldKind = "text" | "date" | "percent" | "money" | "total" | "vehicle_type" | "valuation_type" | "coverage_type";
 
@@ -23,6 +24,7 @@ export type FormField = { name: string; label: string; kind: FieldKind };
 
 export const HEADER_IDENTITY_FIELDS: FormField[] = [
   { name: "quotation_reference", label: "Quotation Ref", kind: "text" },
+  { name: "valid_until", label: "Validity Date", kind: "date" },
   { name: "vehicle_no", label: "Vehicle No. / Plate", kind: "text" },
   { name: "insurance_company", label: "Insurer Name", kind: "text" },
 ];
@@ -715,7 +717,15 @@ export function PolicyFieldsCard({
                   : formValues[field.name] ?? ""
               }
               placeholder={
-                empty ? "Missing" : field.name === "engine_cc" ? (isCurrentEV ? "150 kW" : "1498 CC") : ""
+                field.name === "valid_until"
+                  ? "e.g. 6 December 2026 or 06-12-2026"
+                  : empty
+                  ? "Missing"
+                  : field.name === "engine_cc"
+                  ? isCurrentEV
+                    ? "150 kW"
+                    : "1498 CC"
+                  : ""
               }
               list={field.name === "insurance_company" ? "company-suggestions" : undefined}
               className={`${
@@ -788,6 +798,16 @@ export function PolicyFieldsCard({
             />
           </span>
         )}
+        {field.name === "valid_until" && (() => {
+          const rawIssue = (workspace.fields?.issue_date as WorkspaceField | undefined)?.value;
+          const shortIssue = rawIssue ? formatShortIssueDate(String(rawIssue)) : "";
+          if (!shortIssue) return null;
+          return (
+            <span className="text-[10px] font-medium text-[var(--rl-text-muted)]">
+              From PDF issue date: {shortIssue} (+6d)
+            </span>
+          );
+        })()}
       </label>
     );
   };
@@ -849,7 +869,7 @@ export function PolicyFieldsCard({
       ) : (
         <>
           {/* Section 1: Top Header & Identity */}
-          <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-gray-50/70 p-3 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-gray-50/70 p-3 grid gap-3 sm:grid-cols-2">
             {HEADER_IDENTITY_FIELDS.map((field) => renderField(field, false))}
           </div>
 

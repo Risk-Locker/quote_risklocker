@@ -454,7 +454,50 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
     from app.services.subagent_service import serialize_subagent_assignment
 
-    raw_fields = dict(draft.fields or {})
+    raw_fields = deepcopy(draft.fields or {})
+    valid_until_entry = raw_fields.get("valid_until")
+    valid_until_val = valid_until_entry.get("value") if isinstance(valid_until_entry, dict) else valid_until_entry
+    valid_until_cleared = ((draft.scalar_decisions or {}).get("valid_until") or {}).get("decision") == "clear"
+    if not str(valid_until_val or "").strip() and not valid_until_cleared:
+        from app.domain.motor.quotation_validity import resolve_quotation_validity
+
+        raw_txt = ""
+        if draft.uploaded_file_id:
+            raw_txt = str(
+                db.scalar(
+                    select(ExtractionRecord.raw_text).where(ExtractionRecord.uploaded_file_id == draft.uploaded_file_id)
+                )
+                or ""
+            )
+        src_fn = ""
+        if getattr(draft, "uploaded_file", None) is not None:
+            src_fn = str(getattr(draft.uploaded_file, "original_filename", "") or "")
+        elif draft.uploaded_file_id:
+            uf_obj = db.get(UploadedFile, draft.uploaded_file_id)
+            src_fn = str(getattr(uf_obj, "original_filename", "") or "") if uf_obj is not None else ""
+        issue_dt, validity_dt, val_src = resolve_quotation_validity(
+            raw_fields,
+            raw_text=raw_txt,
+            source_filename=src_fn,
+        )
+        if issue_dt is not None and validity_dt is not None:
+            existing_issue = raw_fields.get("issue_date")
+            existing_issue_val = existing_issue.get("value") if isinstance(existing_issue, dict) else existing_issue
+            if not str(existing_issue_val or "").strip():
+                raw_fields["issue_date"] = {
+                    "value": issue_dt.isoformat(),
+                    "detected_value": issue_dt.isoformat(),
+                    "status": "ready",
+                    "message": "",
+                    "source": val_src,
+                }
+            raw_fields["valid_until"] = {
+                "value": validity_dt.isoformat(),
+                "detected_value": validity_dt.isoformat(),
+                "status": "ready",
+                "message": "",
+                "source": f"derived_from_{val_src}",
+            }
     tenure_obj = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
     subagent_info = None
     if tenure_obj is not None:

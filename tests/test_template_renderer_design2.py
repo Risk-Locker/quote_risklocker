@@ -269,3 +269,71 @@ def test_non_uuid_template_ids_never_crash_postgres_queries():
     )
     payload = serialize_session(cast(Any, fake_session), db=db)
     assert payload["id"] == fake_session.id
+
+
+def test_design2_header_validity_order_variants_and_pdf_parity(tmp_path):
+    from app.rendering.pdf_generator import PdfRendererUnavailable, html_to_pdf
+
+    fields_with_validity = {
+        **_base_fields(),
+        "quotation_reference": {"value": "RL260001732"},
+        "valid_until": {"value": "2026-12-06"},
+        "vehicle_no": {"value": "DEW56"},
+        "insurance_company": {"value": "AMASSURANCE"},
+    }
+
+    for cfg in (
+        {"language_mode": "bilingual"},
+        {"language_mode": "en"},
+        {"language_mode": "bilingual", "hide_addon_upgrades": True, "page_profile": {"height": 580}},
+        {"language_mode": "en", "hide_addon_upgrades": True, "page_profile": {"height": 580}},
+    ):
+        html = render_design2_html(fields_with_validity, template_config=cfg)
+        qref_idx = html.index("Quotation Ref :")
+        val_idx = html.index("Validity :")
+        veh_idx = html.index("Vehicle No :")
+        ins_idx = html.index("Insurer :")
+        assert qref_idx < val_idx < veh_idx < ins_idx
+        assert "RL260001732" in html
+        assert "6 December 2026" in html
+        assert "DEW56" in html
+
+    # Omitted cleanly when both valid_until and issue_date are absent (or explicitly empty)
+    html_empty = render_design2_html({**_base_fields(), "valid_until": {"value": ""}})
+    assert "Validity :" not in html_empty
+
+    # Full A4 with 24 cards + discount + validity AND TPO 580px with discount + validity must each stay 1 page
+    full_24_addons = [
+        {"id": f"addon-{i}", "label": f"Benefit Item {i}", "description": "Standard rider protection."}
+        for i in range(1, 25)
+    ]
+    full_fields = {
+        **fields_with_validity,
+        "motor_discount_pct": {"value": "5.00"},
+    }
+    html_full = render_design2_html(
+        full_fields,
+        template_config={"language_mode": "bilingual", "fill_to_slots": 24},
+        render_context={"current_benefits": [], "available_addons": full_24_addons},
+    )
+    html_tpo = render_design2_html(
+        full_fields,
+        template_config={"language_mode": "bilingual", "hide_addon_upgrades": True, "page_profile": {"height": 580}},
+    )
+
+    try:
+        full_pdf = tmp_path / "design2_full_validity.pdf"
+        tpo_pdf = tmp_path / "design2_tpo_validity.pdf"
+        html_to_pdf(html_full, full_pdf, width=794, height=1123)
+        html_to_pdf(html_tpo, tpo_pdf, width=794, height=580)
+        assert full_pdf.read_bytes().startswith(b"%PDF-")
+        assert tpo_pdf.read_bytes().startswith(b"%PDF-")
+        import fitz
+
+        with fitz.open(str(full_pdf)) as doc_full:
+            assert doc_full.page_count == 1
+        with fitz.open(str(tpo_pdf)) as doc_tpo:
+            assert doc_tpo.page_count == 1
+    except PdfRendererUnavailable as exc:
+        pytest.skip(f"Pinned browser renderer unavailable: {exc}")
+

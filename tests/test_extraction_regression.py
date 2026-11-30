@@ -271,7 +271,8 @@ def test_valuation_negative_qualifier_excess_default_and_validity_fallback():
     draft, _, _ = build_draft(candidates)
     assert draft["valuation_type"]["value"] == "Market Value"
     assert draft["excess_amount"]["value"] == "0.00"
-    assert draft["valid_until"]["value"] == "09-07-2025"
+    assert draft["valid_until"]["value"] == ""
+    assert draft["valid_until"]["status"] == "check_needed"
 
 
 def test_rag_system_prompt_string_tiers_and_benefits_defensive():
@@ -429,5 +430,78 @@ def test_period_of_insurans_and_malay_keywords_extraction():
     f3, _, _ = build_draft(c3)
     assert f3["cover_start_date"]["value"] == "2026-10-10"
     assert f3["cover_end_date"]["value"] == "2027-10-09"
+
+
+def test_quotation_validity_date_extraction_and_7day_math():
+    from app.domain.motor.quotation_validity import (
+        compute_quotation_validity_date,
+        format_quotation_validity_display,
+        parse_source_date,
+    )
+
+    # 1. Exact multiline bilingual PDF snippet from user spec
+    bilingual_text = (
+        "Tarikh Cadangan atau\n"
+        "Pengisytiharan\n\n"
+        "Date of Issue / Time\n"
+        "Tarikh Dikeluarkan / Waktu\n\n"
+        "07-01-2026\n\n"
+        "07-01-2026 12:15:09 PM\n"
+        "Vehicle No: DEW56\n"
+    )
+    c_bi = find_candidates(bilingual_text, [{"page": 1, "text": bilingual_text}], source_filename="quote.pdf")
+    f_bi, _, _ = build_draft(c_bi, raw_text=bilingual_text, source_filename="quote.pdf")
+    assert f_bi["issue_date"]["value"] == "2026-01-07"
+    assert f_bi["valid_until"]["value"] == "2026-01-13"
+    assert format_quotation_validity_display(f_bi["valid_until"]["value"]) == "13 January 2026"
+
+    # 2. Month rollover, year rollover, leap year, non-leap Feb, and loose spacing
+    assert compute_quotation_validity_date("30 -11-2026").isoformat() == "2026-12-06"
+    assert format_quotation_validity_display("2026-12-06") == "6 December 2026"
+    assert compute_quotation_validity_date("2026 - 01 -07").isoformat() == "2026-01-13"
+    assert compute_quotation_validity_date("28-12-2026").isoformat() == "2027-01-03"
+    assert format_quotation_validity_display("2027-01-03") == "3 January 2027"
+    assert compute_quotation_validity_date("26-02-2024").isoformat() == "2024-03-03"
+    assert compute_quotation_validity_date("26-02-2026").isoformat() == "2026-03-04"
+    assert parse_source_date("07-01-2026 12:15:09 PM").isoformat() == "2026-01-07"
+
+    # 3. Kurnia / AmAssurance fixture: Issued Date 22-05-2026 overrides insurer's 90-day Valid Until 20-08-2026
+    amgen_fields = extract_fixture("amgen_motor.txt", "20260928_TST1234_Quotation_Amgen.pdf")["fields"]
+    assert amgen_fields["issue_date"]["value"] == "2026-05-22"
+    assert amgen_fields["valid_until"]["value"] == "2026-05-28"
+
+    # 4. Kurnia corporate name with '&'
+    kurnia_corp = (
+        "Liberty General Insurance Berhad\n"
+        "Insured Name\nIssued Date\nVehicle Class\nCapacity\nVehicle No\nTrailer No\nNamed Driver\n"
+        "CSH BAKERY & CONFECTIONERY SDN BHD\n28-09-2026\n'C' PERMIT GOODS VEHICLE\n3000 KG\nJVU3005\n"
+    )
+    c_corp = find_candidates(kurnia_corp, [{"page": 1, "text": kurnia_corp}], source_filename="quote.pdf")
+    f_corp, _, _ = build_draft(c_corp, raw_text=kurnia_corp, source_filename="quote.pdf")
+    assert f_corp["customer_name"]["value"] == "CSH BAKERY & CONFECTIONERY SDN BHD"
+    assert f_corp["issue_date"]["value"] == "2026-09-28"
+    assert f_corp["valid_until"]["value"] == "2026-10-04"
+
+    # 5. Berjaya Sompo inverted value-above-label row
+    sompo_txt = "QM12390133\nQuotation no.\n07-05-2026\nIssued date\nMOTOR QUOTATION"
+    c_sompo = find_candidates(sompo_txt, [{"page": 1, "text": sompo_txt}], source_filename="sompo.pdf")
+    f_sompo, _, _ = build_draft(c_sompo, raw_text=sompo_txt, source_filename="sompo.pdf")
+    assert f_sompo["issue_date"]["value"] == "2026-05-07"
+    assert f_sompo["valid_until"]["value"] == "2026-05-13"
+
+    # 6. Filename fallback when PDF body has no issue date, and PDF body precedence when both exist
+    no_date_body = "MOTOR QUOTATION\nVehicle No: DEW56\nPeriod of Insurance: 01-12-2026 to 30-11-2027"
+    c_fn = find_candidates(no_date_body, [{"page": 1, "text": no_date_body}], source_filename="20260928_JVU3005_Quotation_Kurnia.pdf")
+    f_fn, _, _ = build_draft(c_fn, raw_text=no_date_body, source_filename="20260928_JVU3005_Quotation_Kurnia.pdf")
+    assert f_fn["issue_date"]["value"] == "2026-09-28"
+    assert f_fn["valid_until"]["value"] == "2026-10-04"
+
+    # 7. Missing issue date in both PDF & filename -> empty valid_until with check_needed (never cover_start_date or today)
+    c_miss = find_candidates(no_date_body, [{"page": 1, "text": no_date_body}], source_filename="quotation.pdf")
+    f_miss, _, status_miss = build_draft(c_miss, raw_text=no_date_body, source_filename="quotation.pdf")
+    assert f_miss["valid_until"]["value"] == ""
+    assert f_miss["valid_until"]["status"] == "check_needed"
+    assert status_miss in {"Check Needed", "Cannot Read"}
+
 
 

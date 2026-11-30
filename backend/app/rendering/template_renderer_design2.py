@@ -35,6 +35,8 @@ def _get_val(fields: dict, key: str, fallback: str = "") -> str:
     aliases = {
         "customer_name": ("customer_name", "insured_name"),
         "quotation_reference": ("quotation_reference", "quotation_ref", "quote_ref", "reference_no", "quote_no"),
+        "valid_until": ("valid_until", "quotation_validity", "validity_date"),
+        "issue_date": ("issue_date",),
         "vehicle_no": ("vehicle_no", "vehicle_plate", "car_plate", "plate_no"),
         "insurance_company": ("insurance_company", "company_name", "insurer_name"),
         "car_model": ("car_model",),
@@ -115,6 +117,25 @@ def render_design2_html(
 
     cust_name = _get_val(draft_fields, "customer_name", "Valued Customer")
     quote_ref = _get_val(draft_fields, "quotation_reference", "QT-PREVIEW")
+    from app.domain.motor.quotation_validity import (
+        compute_quotation_validity_date,
+        format_quotation_validity_display,
+    )
+
+    raw_valid = _get_val(draft_fields, "valid_until", "")
+    if not raw_valid and "valid_until" not in draft_fields and "quotation_validity" not in draft_fields:
+        issue_raw = _get_val(draft_fields, "issue_date", "")
+        if issue_raw:
+            computed_valid = compute_quotation_validity_date(issue_raw)
+            if computed_valid is not None:
+                raw_valid = computed_valid.isoformat()
+    validity_display = format_quotation_validity_display(raw_valid) if raw_valid else ""
+    validity_header_row_html = (
+        f'<span style="font-weight: 600; color: #334155;">Validity :</span>'
+        f'<span style="font-weight: 700; color: #010000;">{escape(validity_display)}</span>'
+        if validity_display
+        else ""
+    )
     veh_plate = _get_val(draft_fields, "vehicle_no", "ABC 1234")
     insurer = _get_val(draft_fields, "insurance_company", "ETIQA GENERAL INSURANCE BERHAD")
     agency_acc_name = escape(_get_val(draft_fields, "agency_account_name") or template_config.get("agency_account_name") or "RISKLOCKER SDN. BHD.")
@@ -491,6 +512,7 @@ body {{
                     <div style="display: grid; grid-template-columns: auto auto; justify-content: end; column-gap: 6px; row-gap: 1px; margin-top: 3px; font-size: 9.2px; line-height: 1.3;">
                         <span style="font-weight: 600; color: #334155;">Quotation Ref :</span>
                         <span style="font-weight: 700; color: #010000;">{escape(quote_ref)}</span>
+                        {validity_header_row_html}
                         <span style="font-weight: 600; color: #334155;">Vehicle No :</span>
                         <span style="font-weight: 700; color: #010000;">{escape(veh_plate)}</span>
                         <span style="font-weight: 600; color: #334155;">Insurer :</span>

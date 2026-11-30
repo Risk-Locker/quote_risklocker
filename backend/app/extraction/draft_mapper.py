@@ -317,6 +317,7 @@ def build_draft(
     candidates: dict[str, list[CandidateValue]],
     benefit_lines: list[dict] | None = None,
     raw_text: str = "",
+    source_filename: str = "",
 ) -> tuple[dict, list[str], str]:
     selections = select_all(candidates, DRAFT_FIELDS)
     fields = {field: selection.to_draft_field() for field, selection in selections.items()}
@@ -472,19 +473,14 @@ def build_draft(
             "message": "",
         }
 
-    # Ensure valid_until falls back to cover_start_date or start_dmy if missing or empty
-    if "valid_until" not in fields or not str(fields.get("valid_until", {}).get("value") or "").strip():
-        fallback_validity = start_dmy or start_raw or ""
-        if fallback_validity:
-            fields["valid_until"] = {
-                "value": str(fallback_validity),
-                "status": "ready",
-                "warnings": [],
-                "message": "",
-            }
-            if "quotation_validity" in fields:
-                fields["quotation_validity"]["value"] = str(fallback_validity)
-                fields["quotation_validity"]["status"] = "ready"
+    # Compute authoritative 7-day quotation validity (issue_date + 6 days) from source PDF / filename
+    from app.domain.motor.quotation_validity import apply_quotation_validity_to_fields
+
+    apply_quotation_validity_to_fields(
+        fields,
+        raw_text=raw_text,
+        source_filename=source_filename,
+    )
 
     # Determine Valuation Type / Basis: "Agreed Value" or "Market Value"
     raw_val_type = str(fields.get("valuation_type", {}).get("value") or "").strip().lower()

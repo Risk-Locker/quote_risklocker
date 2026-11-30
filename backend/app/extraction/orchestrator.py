@@ -242,9 +242,16 @@ class ExtractionOrchestrator:
                             candidates[auth_key] = []
 
                 for key, val in gemini_res.items():
-                    if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number"} or val is None or str(val).strip() == "":
+                    if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number", "valid_until"} or val is None or str(val).strip() == "":
                         continue
                     clean_val = str(val).strip()
+                    if key == "issue_date":
+                        from app.domain.motor.quotation_validity import parse_source_date
+
+                        parsed_issue = parse_source_date(clean_val)
+                        if parsed_issue is None:
+                            continue
+                        clean_val = parsed_issue.isoformat()
                     if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no"} and is_blocked_vehicle_field_value(clean_val):
                         continue
                     if key == "vehicle_no" and not is_valid_malaysian_plate(clean_val):
@@ -518,6 +525,7 @@ class ExtractionOrchestrator:
             candidates,
             benefit_lines=benefit_lines,
             raw_text=operative_text,
+            source_filename=source_filename or file_path.name,
         )
         warnings.extend(draft_warnings)
 

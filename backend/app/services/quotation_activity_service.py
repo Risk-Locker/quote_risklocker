@@ -76,7 +76,7 @@ def log_quotation_activity(
 
     # Link tracked vehicle if not already linked
     if not session.tracked_vehicle_id and plate:
-        valid_until = _safe_field_val(draft_fields, "valid_until") or _safe_field_val(draft_fields, "cover_end_date")
+        valid_until = _safe_field_val(draft_fields, "cover_end_date") or _safe_field_val(draft_fields, "valid_until")
         veh, _ = get_or_create_vehicle_tracking(db, plate, customer, valid_until, session.id)
         if veh:
             session.tracked_vehicle_id = veh.id
@@ -659,7 +659,7 @@ def preview_backfill_sessions(db: Session) -> dict[str, Any]:
         raw_plate = _safe_field_val(draft_fields, "vehicle_no")
         norm_plate = normalize_plate(raw_plate)
         customer = _safe_field_val(draft_fields, "customer_name")
-        valid_until = _safe_field_val(draft_fields, "valid_until") or _safe_field_val(draft_fields, "cover_end_date")
+        valid_until = _safe_field_val(draft_fields, "cover_end_date") or _safe_field_val(draft_fields, "valid_until")
         model = _safe_field_val(draft_fields, "car_model")
         company = s.detected_company or _safe_field_val(draft_fields, "insurance_company") or "Unknown"
         premium = _safe_field_val(draft_fields, "total_amount")
@@ -749,8 +749,8 @@ def backfill_existing_sessions(
         customer = (overrides.get("customer_name") or _safe_field_val(draft_fields, "customer_name")).strip()
         valid_until = (
             overrides.get("validity_date")
-            or _safe_field_val(draft_fields, "valid_until")
             or _safe_field_val(draft_fields, "cover_end_date")
+            or _safe_field_val(draft_fields, "valid_until")
         )
         model = _safe_field_val(draft_fields, "car_model")
         brand = _safe_field_val(draft_fields, "car_brand")
