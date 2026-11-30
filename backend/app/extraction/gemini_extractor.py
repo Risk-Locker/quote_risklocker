@@ -248,7 +248,7 @@ GEMINI_EXTRACTION_SCHEMA = {
                     },
                     "plan_tier": {
                         "type": "string",
-                        "description": "Explicit plan number/tier if the benefit or bundle mentions a plan (e.g. 'Plan 1', 'Plan 2', 'Plan 3', 'Plan 4', 'EV Plan', 'Plan A', 'Plan B'). Empty string if no plan tier exists.",
+                        "description": "Explicit plan number/tier if the benefit or bundle mentions a plan (e.g. 'Plan 1', 'Plan 2', 'Plan 3', 'Plan 4', 'EV Plan', 'Plan A', 'Plan B', 'Bronze Plan', 'Silver Plan', 'Gold Plan', 'Platinum Plan', 'Diamond Plan'). Empty string if no plan tier exists.",
                     },
                     "coverage_limit": {
                         "type": "string",
@@ -467,7 +467,7 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - **No Coverage Limit**: If the benefit is a legal liability endorsement or service rider without an explicit sum insured (e.g. `Legal Liability to Passengers ... RM 41.85`, `Legal Liability of Passengers ... RM 7.50`, `All Drivers ... RM 20.00`, `24-hr Towing`), `coverage_limit` MUST BE EMPTY `""` or null. NEVER put the premium cost or price into `coverage_limit`.
 11. **BENEFITS, PERILS & COVER NOTE ENDORSEMENTS**:
    - **Quotations**: Extract concrete coverages, riders, or add-ons that are explicitly listed in the quotation's pricing schedule, benefits table, or endorsements summary.
-   - **Bundled Riders & Plan Tiers**: Always preserve exact plan numbers/tiers in both `label` and `plan_tier` (e.g. `Private Car 365 Plan 1` / `Plan 2` / `Plan 3` / `Plan 4`, `Motor PA Plus Plan 1..4`, `E-Assist Smart Driver Plan 1 / Plan 2 / EV Plan`, `Motor Easy Bundle`, `AutoBuddy`, `Motor Shield`, `OTO 360`, `Driver & Passenger Protector N4`). NEVER extract the base AmAssurance policy title (`auto365 Comprehensive Lite`, `auto365 Comprehensive Plus`, `auto365 Comprehensive Premier`) as an extra add-on benefit — that goes in `detected_package_name` only.
+   - **Bundled Riders & Plan Tiers**: Always preserve exact plan numbers/tiers (including named tiers such as `Bronze Plan`, `Silver Plan`, `Gold Plan`, `Platinum Plan`, `Diamond Plan`) in both `label` and `plan_tier` (e.g. `Private Car 365 Plan 1` / `Plan 2` / `Plan 3` / `Plan 4`, `Motor PA Plus Plan 1..4`, `E-Assist Smart Driver Plan 1 / Plan 2 / EV Plan`, `Motor Easy Bundle`, `AutoBuddy`, `Motor Shield`, `OTO 360`, `Driver & Passenger Protector N4`, `Private Car Driver and Passenger Takaful Plan 1..3`, `Takaful Cash Care PA Bronze..Diamond`). If a separate optional PA/rider is printed on a contribution row such as `Basic Contribution (<Rider Name>)`, extract that rider as a detected benefit (while still excluding bare motor `Basic Contribution` / `Basic Premium`). NEVER extract the base AmAssurance policy title (`auto365 Comprehensive Lite`, `auto365 Comprehensive Plus`, `auto365 Comprehensive Premier`) as an extra add-on benefit — that goes in `detected_package_name` only.
    - **Cover Notes & Policy Schedules**: Always extract all active endorsements and perils listed under 'Endorsements:', 'Endorsements Attached', 'Perils Covered', or 'Clauses' (such as Endorsement 57 / Flood / Special Perils, Endorsement 72 / LLOP, Endorsement 100 / LLP, Endorsement 97 or 89 / Windscreen, Endorsement 112 / CART, Endorsement 113 / Betterment, Endorsement 111 / NCD Relief, Endorsement 25 / SRCC, DPA, DPP, SDPA, AutoBuddy, OTO 360, etc.) even when no separate price is listed. Set value to 'Included' and is_optional_cover to true.
    - DO NOT extract contact phone numbers (e.g. '03-2262 8666'), email addresses, document revision codes, basic premium, NCD deduction, Service Tax, or generic PDS disclaimer examples as benefits.
 12. **QUOTATION REFERENCE**:
@@ -476,9 +476,10 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - NEVER extract road tax from the quotation document under any circumstances. Road tax is an internal, dynamically computed government tariff.
 14. **ENGINE CAPACITY, WEIGHT (KG/TON) & EV MOTOR OUTPUT (PRESERVE EXACT UNIT)**:
    - Set `capacity_unit` strictly to `'CC'`, `'kW'`, `'W'`, `'KG'`, or `'TON'` matching the real physical quantity in `engine_cc`.
-   - **Commercial Trucks / Lorries**: ALWAYS preserve weight units (`KG` or `TON`, e.g. `'12000 KG'`, `'11 TON'`). NEVER rewrite `12000 KG` as `12000 CC`, and NEVER coerce commercial tonnage (`2 TON`, `11 TON`) into EV `kW`!
-   - **Electric Vehicles (EV)**: ALWAYS output motor power in `kW` or `W` (e.g. `'70 kW'`, `'70000 W'`, `'150 kW'`). NEVER classify `70000 W` as `'70000 CC'`.
+   - **Commercial Trucks / Lorries**: ALWAYS preserve weight units (`KG` or `TON`, e.g. `'12000 KG'`, `'5 TON'`). NEVER rewrite `12000 KG` as `12000 CC`, NEVER report `15000 TON` (that is `15000 KG`), and NEVER coerce commercial tonnage (`2 TON`, `11 TON`) into EV `kW`!
+   - **Electric Vehicles (EV)**: ALWAYS output motor power in `kW` or `W` matching what is printed (e.g. `'70 kW'`, `'70000 W'`, `'150 kW'`). NEVER classify `70000 W` as `'70000 CC'`.
    - **Combustion Passenger Cars**: Typical engine displacement is `600 CC` to `7000 CC`. NEVER copy chassis numbers, policy numbers, or account IDs into `engine_cc`.
+   - **Blank / Missing Capacity Guard (CRITICAL)**: If no engine capacity, BDM/BTM weight, tonnage, or EV kW/W is printed on the quotation, return empty string `""`. NEVER copy adjacent column labels such as `'Tempat Duduk Termasuk Pemandu'`, `'Seating Capacity'`, `'Keupayaan Enjin'`, seat counts, or policy numbers into `engine_cc`.
 15. **CLOSED-LOOP PRICING & HANDWRITING / FOOTNOTE PRECISION (CRITICAL)**:
    - Read the pricing schedule Visually from top to bottom AND verify from bottom to top:
      `Basic Premium/Contribution` - `NCD Amount` + `Loading` + `Sum(Optional Covers/Riders)` = `Gross Premium/Contribution`;

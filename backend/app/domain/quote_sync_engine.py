@@ -396,23 +396,56 @@ def sync_towing_and_insurer_bundle_to_draft(
                 removed_applied += _deactivate_selection_row(sel, user_id, by_comparison_sync=True)
         return removed_applied
 
-    # Find matching (bundle, tier) for the target towing value (e.g. "Unlimited" or "300 km")
+    # Find matching (bundle, tier) for the target towing value (e.g. "Unlimited" or "300 km").
+    # Prefer an already-active towing bundle on the draft (e.g., Takaful Cash Care PA vs DPP on Etiqa)
+    # before falling back to the first matching bundle by sort_order.
     matched_bundle = None
     matched_tier = None
-    for b in comp_bundles:
-        if not bundle_matches_catalog(b, cat_name) or b.id not in towing_bundle_ids:
+    for sel in selections:
+        if sel.state != "current":
             continue
-        tiers = sorted(
-            list(getattr(b, "tiers", []) or []),
+        mb = match_bundle_for_selection(
+            sel,
+            None,
+            concepts_by_id.get(sel.concept_id) if sel.concept_id else None,
+            comp_bundles,
+            catalog_name=cat_name,
+        )
+        if mb is None or not bundle_matches_catalog(mb, cat_name) or mb.id not in towing_bundle_ids:
+            continue
+        tiers_for_active = sorted(
+            list(getattr(mb, "tiers", []) or []),
             key=lambda t: (-int(getattr(t, "sort_order", 0) or 0), str(getattr(t, "tier_key", "") or "")),
         )
-        for t in tiers:
+        saved_tid = str(getattr(sel, "bundle_tier_id", None) or "")
+        saved_tier = next((t for t in tiers_for_active if str(t.id) == saved_tid), None) if saved_tid else None
+        if saved_tier is not None and _tier_matches_target_towing(_bundle_towing_effect_value(saved_tier, concepts_by_id), tow_clean):
+            matched_bundle = mb
+            matched_tier = saved_tier
+            break
+        for t in tiers_for_active:
             if _tier_matches_target_towing(_bundle_towing_effect_value(t, concepts_by_id), tow_clean):
-                matched_bundle = b
+                matched_bundle = mb
                 matched_tier = t
                 break
         if matched_bundle is not None:
             break
+
+    if matched_bundle is None:
+        for b in comp_bundles:
+            if not bundle_matches_catalog(b, cat_name) or b.id not in towing_bundle_ids:
+                continue
+            tiers = sorted(
+                list(getattr(b, "tiers", []) or []),
+                key=lambda t: (-int(getattr(t, "sort_order", 0) or 0), str(getattr(t, "tier_key", "") or "")),
+            )
+            for t in tiers:
+                if _tier_matches_target_towing(_bundle_towing_effect_value(t, concepts_by_id), tow_clean):
+                    matched_bundle = b
+                    matched_tier = t
+                    break
+            if matched_bundle is not None:
+                break
 
     # Deactivate any OTHER active towing bundle when switching bundle/downgrading to base towing
     for sel in selections:

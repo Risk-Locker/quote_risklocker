@@ -771,8 +771,8 @@ export function PolicyFieldsCard({
                     Boolean(detectEVCategory(formValues["car_brand"] || "", currentModel, currentCCInput));
                   const isLorryVehicle =
                     /lorry|truck|commercial|haulage|trailer/i.test(vtypeVal) ||
-                    /\bkg\b/i.test(currentCCInput);
-                  const hasExplicitNonCCUnit = /\b(?:kw|kwh|kg|ton|hp|bhp|ps)\b/i.test(currentCCInput);
+                    /\b(?:kg|ton|tons|tonne|tonnes|mt)\b/i.test(currentCCInput);
+                  const hasExplicitNonCCUnit = /\b(?:kw|kwh|watt|watts|w|kg|kgs|kgm|ton|tons|tonne|tonnes|mt|tan|hp|bhp|ps)\b/i.test(currentCCInput);
 
                   if (!isEvVehicle && !isLorryVehicle && !hasExplicitNonCCUnit) {
                     const currentCCStr =
@@ -804,13 +804,28 @@ export function PolicyFieldsCard({
             valField?.source === "manual" ||
             valField?.source === "manual_clear" ||
             isFieldModified("valid_until");
+          const companyLabel = String(
+            workspace.pinned_names?.company_name ||
+              formValues.insurance_company ||
+              workspace.fields?.insurance_company?.value ||
+              ""
+          );
+          const isStmbRule =
+            valField?.source === "workspace_today_stmb_1d" ||
+            /\bSTMB\b|SYARIKAT[\s_-]+TAKAFUL|^\s*TAKAFUL[\s_-]+MALAYSIA(?:\b|$)/i.test(companyLabel);
           const baseDateLabel = valField?.base_date
             ? formatShortIssueDate(String(valField.base_date))
             : "";
           return (
             <span className="text-[10px] font-medium text-[var(--rl-text-muted)]">
               {isManualToday
-                ? "Custom for today · resets to today (+6d) next day"
+                ? isStmbRule
+                  ? "Custom for today · resets to today (STMB · 1 day) next day"
+                  : "Custom for today · resets to today (+6d) next day"
+                : isStmbRule
+                ? baseDateLabel
+                  ? `Auto-set from today: ${baseDateLabel} (STMB · 1 day)`
+                  : "Auto-set from today (STMB · 1 day)"
                 : baseDateLabel
                 ? `Auto-set from today: ${baseDateLabel} (+6d)`
                 : "Auto-set from today (+6d)"}

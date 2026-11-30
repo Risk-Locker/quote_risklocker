@@ -263,8 +263,23 @@ def _sync_tenure_vehicle(
         tv.car_brand = car_brand.strip()
     if manufacture_year and manufacture_year > 1900:
         tv.manufacture_year = manufacture_year
-    if engine_cc and engine_cc.strip():
-        tv.engine_cc = engine_cc.strip()
+    if engine_cc is not None:
+        raw_cc_in = engine_cc.strip()
+        if raw_cc_in == "":
+            tv.engine_cc = None
+        else:
+            from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+            parsed_cap = VehicleCapacityParser.parse(
+                raw_cc_in,
+                vehicle_type=vehicle_type or tv.vehicle_type,
+                allow_bare_number=True,
+            )
+            if parsed_cap is None:
+                raise ValueError(
+                    "Invalid engine capacity. Enter a valid number with CC, kW, W, KG, or TON, or leave blank."
+                )
+            tv.engine_cc = parsed_cap.format_canonical()
     if car_model and car_model.strip():
         tv.car_model = car_model.strip()
         if not (car_brand and car_brand.strip()):
@@ -306,6 +321,7 @@ def _update_single_draft_fields(
     dt_end: datetime | None,
     eff_rt: Decimal,
     eff_rf: Decimal,
+    clear_engine_cc: bool = False,
 ) -> dict[str, Any]:
     """Return updated draft fields dictionary with canonical identity and fee totals."""
     f = dict(fields)
@@ -327,8 +343,18 @@ def _update_single_draft_fields(
         if tv.car_model:
             _set_draft_field(f, "car_model", tv.car_model)
             _update_existing_aliases(f, ("vehicle_model",), tv.car_model)
-        if tv.engine_cc:
+        if clear_engine_cc:
+            f["engine_cc"] = {
+                "value": "",
+                "source": "manual_clear",
+                "status": "ready",
+                "warnings": [],
+                "message": "",
+            }
+        elif tv.engine_cc:
             _set_draft_field(f, "engine_cc", tv.engine_cc)
+            if isinstance(f.get("engine_cc"), dict):
+                f["engine_cc"]["source"] = "manual"
         if tv.manufacture_year:
             _set_draft_field(f, "vehicle_year", str(tv.manufacture_year))
         if tv.chassis_no:
@@ -415,6 +441,7 @@ def _sync_vehicle_spec_draft_fields(
     vehicle_type: str | None,
     powertrain: str | None,
     sync_plate: bool = True,
+    clear_engine_cc: bool = False,
 ) -> dict[str, Any]:
     """Update only physical vehicle specifications on a draft (never dates/fees)."""
     f = dict(fields)
@@ -425,8 +452,18 @@ def _sync_vehicle_spec_draft_fields(
             _set_draft_field(f, "car_brand", tv.car_brand)
         if tv.car_model:
             _set_draft_field(f, "car_model", tv.car_model)
-        if tv.engine_cc:
+        if clear_engine_cc:
+            f["engine_cc"] = {
+                "value": "",
+                "source": "manual_clear",
+                "status": "ready",
+                "warnings": [],
+                "message": "",
+            }
+        elif tv.engine_cc:
             _set_draft_field(f, "engine_cc", tv.engine_cc)
+            if isinstance(f.get("engine_cc"), dict):
+                f["engine_cc"]["source"] = "manual"
         if tv.chassis_no:
             _set_draft_field(f, "chassis_no", tv.chassis_no)
         if tv.engine_no:
@@ -454,6 +491,7 @@ def _propagate_to_session_drafts(
     dt_end: datetime | None,
     eff_rt: Decimal,
     eff_rf: Decimal,
+    clear_engine_cc: bool = False,
 ) -> None:
     """Propagate canonical changes with strict vehicle/tenure vs customer-only isolation."""
     session_conditions = [SessionModel.tenure_id == tenure.id]
@@ -498,6 +536,7 @@ def _propagate_to_session_drafts(
                     dt_end=dt_end,
                     eff_rt=eff_rt,
                     eff_rf=eff_rf,
+                    clear_engine_cc=clear_engine_cc,
                 )
                 flag_modified(s.draft, "fields")
             continue
@@ -525,6 +564,7 @@ def _propagate_to_session_drafts(
                 vehicle_type=vehicle_type,
                 powertrain=powertrain,
                 sync_plate=not is_historical_or_closed,
+                clear_engine_cc=clear_engine_cc,
             )
             s.draft.fields = updated
             flag_modified(s.draft, "fields")
@@ -539,6 +579,7 @@ def _propagate_to_comparison_entries(
     tenure: InsuranceTenure,
     eff_rt: Decimal,
     eff_rf: Decimal,
+    clear_engine_cc: bool = False,
 ) -> None:
     """Propagate effective road tax and runner fee to all TenureComparisonEntry rows."""
     all_entries = list(
@@ -655,6 +696,7 @@ def sync_tenure_identity_transaction(
 
     eff_rt = _to_decimal(tenure.road_tax) if (tenure.include_road_tax is not False) else Decimal("0.00")
     eff_rf = _to_decimal(tenure.runner_fee) if (tenure.include_runner_fee is not False) else Decimal("0.00")
+    clear_engine_cc = engine_cc is not None and engine_cc.strip() == ""
 
     _propagate_to_session_drafts(
         db,
@@ -667,6 +709,7 @@ def sync_tenure_identity_transaction(
         dt_end=dt_end,
         eff_rt=eff_rt,
         eff_rf=eff_rf,
+        clear_engine_cc=clear_engine_cc,
     )
     _propagate_to_comparison_entries(db, tenure, eff_rt, eff_rf)
     return tenure

@@ -472,7 +472,17 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
     fields = deepcopy(draft.fields or {})
     from app.domain.motor.quotation_validity import resolve_workspace_validity_field
 
-    resolved_validity = resolve_workspace_validity_field(fields, draft.scalar_decisions)
+    resolved_company = company or (db.get(InsuranceCompany, draft.company_id) if getattr(draft, "company_id", None) else None)
+    detected_company_name = None
+    if resolved_company is None:
+        session_obj = db.scalar(select(Session).where(Session.draft_id == draft.id))
+        detected_company_name = getattr(session_obj, "detected_company", None) if session_obj else None
+    resolved_validity = resolve_workspace_validity_field(
+        fields,
+        draft.scalar_decisions,
+        company=resolved_company,
+        company_name=detected_company_name,
+    )
     fields["valid_until"] = resolved_validity
     if "quotation_validity" in fields:
         fields["quotation_validity"] = dict(resolved_validity)

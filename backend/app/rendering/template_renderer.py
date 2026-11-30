@@ -767,28 +767,18 @@ def _element_html(
         if var_id == "engine_cc":
             raw_val = _variable_value(fields, config, "engine_cc")
             if raw_val:
-                from app.extraction.entity_classifier import classify_vehicle_ev_status
-                cbrand = _value(fields, "car_brand")
-                cmodel = _value(fields, "car_model")
+                from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
                 vtype = _value(fields, "vehicle_type")
-                is_ev, _ = classify_vehicle_ev_status(cbrand, cmodel, raw_val)
-                if not is_ev and "ev" in vtype.lower():
-                    is_ev = True
-                
-                clean_num = re.sub(r"(?i)\s*(?:cc|kw|kilowatt|watt|w)\b", "", raw_val).strip()
-                try:
-                    num = float(clean_num)
-                    if is_ev:
-                        if num >= 1000.0:
-                            num = num / 1000.0
-                        disp_val = f"{int(num)}" if num == int(num) else f"{num:.1f}"
-                        value = f"{disp_val} kW"
-                    else:
-                        disp_val = f"{int(num)}" if num == int(num) else f"{num:.1f}"
-                        value = f"{disp_val} cc"
-                except Exception:
-                    value = f"{clean_num} kW" if is_ev else f"{clean_num} cc"
-                return f'<div style="{_style(element)}">{escape(value)}</div>'
+                parsed_cap = VehicleCapacityParser.parse(
+                    raw_val,
+                    vehicle_type=vtype or None,
+                    allow_bare_number=True,
+                )
+                value = parsed_cap.to_display_pdf() if parsed_cap is not None else ""
+            else:
+                value = ""
+            return f'<div style="{_style(element)}">{escape(value)}</div>'
         if eid in {"ref_val", "vehicle_no_val", "header_insurer_name"} and element.get("style", {}).get("textAlign") == "right":
             prefix = str(element.get("prefix") or "")
             raw_val = _variable_value(fields, config, var_id)

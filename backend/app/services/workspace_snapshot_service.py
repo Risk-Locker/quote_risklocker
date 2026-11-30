@@ -60,7 +60,7 @@ from app.rendering.render_context import (
 )
 from app.services.catalog_review_service import _resolve_vehicle_category, auto_apply_extracted_benefits, initialize_catalog_review, pin_catalog_context, seed_base_benefits
 from app.extraction.validators import normalize_date, normalize_money, normalize_valuation_type
-from app.extraction.benefit_lines import is_spurious_benefit_line
+from app.extraction.benefit_lines import has_named_rider_in_accounting_line, is_spurious_benefit_line
 from app.services.bundle_plan_matcher import is_base_auto365_policy_label
 
 
@@ -457,7 +457,12 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     raw_fields = deepcopy(draft.fields or {})
     from app.domain.motor.quotation_validity import resolve_workspace_validity_field
 
-    resolved_validity = resolve_workspace_validity_field(raw_fields, draft.scalar_decisions)
+    resolved_validity = resolve_workspace_validity_field(
+        raw_fields,
+        draft.scalar_decisions,
+        company=company,
+        company_name=getattr(session, "detected_company", None),
+    )
     raw_fields["valid_until"] = resolved_validity
     if "quotation_validity" in raw_fields:
         raw_fields["quotation_validity"] = dict(resolved_validity)
@@ -699,7 +704,10 @@ def _workspace_extracted_benefits_section(
         # Reject pure amounts, tariff markers, base policy titles, accounting rows, or negative flags
         if re.match(r"^[:\-•*+~]?\s*(?:RM|MYR)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:[TtNn]{1,2}|%)?\s*$", norm_label, re.IGNORECASE):
             continue
-        if re.match(r"^(?:total|basic contribution|gross contribution|total contribution|takaful contribution|\+ additional|\- ncd|\+ service tax|\+ stamp duty|quotation type|agent code|takaful scheme|insurance scheme|agreed value|market value|acceptance of any|this quotation|endorsement attaching|cbc regulation)\b", norm_label, re.IGNORECASE):
+        if (
+            re.match(r"^(?:total|basic contribution|gross contribution|total contribution|takaful contribution|\+ additional|\- ncd|\+ service tax|\+ stamp duty|quotation type|agent code|takaful scheme|insurance scheme|agreed value|market value|acceptance of any|this quotation|endorsement attaching|cbc regulation)\b", norm_label, re.IGNORECASE)
+            and not has_named_rider_in_accounting_line(norm_label)
+        ):
             continue
         if re.search(r"[:=\-]?\s*(?:no|tidak|false)\b", norm_label, re.IGNORECASE):
             continue

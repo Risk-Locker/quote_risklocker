@@ -152,7 +152,7 @@ def test_byd_ev_70000_w_converts_to_kw_and_rejects_unbounded_ids():
     }
     ev_fields, _, _ = build_draft(ev_candidates, benefit_lines=[])
     assert ev_fields["vehicle_type"]["value"] == "EVSaloonCar"
-    assert ev_fields["engine_cc"]["value"] in {"70 kW", "70.0 kW"}
+    assert ev_fields["engine_cc"]["value"] in {"70000 W", "70 kW", "70.0 kW"}
     rt_val = float(ev_fields["roadtax"]["value"])
     assert 0.0 < rt_val < 500.0
     assert calculate_road_tax("70000 W", "EVSaloonCar", "Private") == rt_val

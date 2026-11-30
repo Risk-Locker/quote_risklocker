@@ -475,3 +475,117 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session, mo
     assert "16 December 2026" in html_day11
 
 
+def test_stmb_workspace_validity_1day_and_company_switch_parity(db_session, monkeypatch):
+    """STMB displays present date (1-day validity) in workspace + Design 2 template, while non-STMB uses today + 6d."""
+    from datetime import date, datetime, timezone
+    from app.domain.motor import quotation_validity as qv_mod
+    from app.models.tables import (
+        InsuranceCompany,
+        OutputTemplateConfig,
+        QuotationDraft,
+        TemplatePageProfile,
+        TemplateRevision,
+        new_id,
+    )
+    from app.rendering.template_renderer_design2 import render_design2_html
+    from app.services import workspace_patch_service as patch_mod
+    from app.services.generation_service import build_render_snapshot_context
+    from app.services.workspace_service import apply_workspace_patch, build_workspace_snapshot
+
+    user, _, s1, d1, _, _, _, _ = _seed_workspace_and_comparison(db_session)
+    liberty_comp = db_session.get(InsuranceCompany, d1.company_id)
+    stmb_comp = InsuranceCompany(
+        id=new_id(),
+        slug="takaful-malaysia",
+        name="Syarikat Takaful Malaysia Am Berhad",
+        status="active",
+    )
+    db_session.add(stmb_comp)
+
+    page_prof = TemplatePageProfile(
+        id=new_id(),
+        profile_key="a4-d2-stmb-test",
+        name="A4",
+        width=794,
+        height=1123,
+        safe_margins={},
+    )
+    tmpl = OutputTemplateConfig(
+        id=new_id(),
+        name="Design 2 Test",
+        status="active",
+        fixed_fields={"layout_engine": "design2", "v7_master_key": "motor_modern_design_2"},
+    )
+    db_session.add_all([page_prof, tmpl])
+    db_session.flush()
+    rev = TemplateRevision(
+        id=new_id(),
+        template_id=tmpl.id,
+        revision_number=1,
+        page_profile_id=page_prof.id,
+        state="published",
+        config={"version": 7, "layout_engine": "design2", "template_key": "motor_modern_design_2", "canvas": {"width": 794, "height": 1123, "elements": []}},
+        config_hash="hash-d2-stmb",
+    )
+    db_session.add(rev)
+    d1.company_id = stmb_comp.id
+    d1.fields = {
+        **(d1.fields or {}),
+        "insurance_company": {"value": stmb_comp.name, "status": "ready", "message": ""},
+        "valid_until": {"value": "2025-01-10", "status": "ready", "message": ""},
+    }
+    d1.template_revision_id = rev.id
+    s1.detected_company = stmb_comp.name
+    db_session.commit()
+
+    current_day = date(2026, 11, 30)
+    monkeypatch.setattr(qv_mod, "get_malaysia_today", lambda: current_day)
+    monkeypatch.setattr(patch_mod, "_utcnow", lambda: datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc))
+
+    # 1. STMB shows present date (2026-11-30 / 30 November 2026) in BOTH workspace and Design 2 render
+    snap_stmb = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_stmb["fields"]["valid_until"]["value"] == "2026-11-30"
+    assert snap_stmb["fields"]["valid_until"]["source"] == "workspace_today_stmb_1d"
+    ctx_stmb, _ = build_render_snapshot_context(db_session, db_session.get(QuotationDraft, d1.id), rev)
+    assert ctx_stmb["fields"]["valid_until"]["value"] == "2026-11-30"
+    html_stmb = render_design2_html(ctx_stmb["fields"], template_config=ctx_stmb["template_config"], render_context=ctx_stmb, db=db_session)
+    assert "30 November 2026" in html_stmb
+
+    # 2. Switching company away from STMB (even after a same-day edit) flips immediately to today + 6d (6 December 2026)
+    apply_workspace_patch(
+        db_session,
+        user,
+        d1.id,
+        base_revision=snap_stmb["revision"],
+        operations=[{"op": "scalar_decision", "field": "valid_until", "decision": "edit", "value": "2 December 2026"}],
+    )
+    d1_ref = db_session.get(QuotationDraft, d1.id)
+    apply_workspace_patch(
+        db_session,
+        user,
+        d1.id,
+        base_revision=d1_ref.revision,
+        operations=[{"op": "pin_catalog", "company_id": liberty_comp.id}],
+    )
+    snap_other = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_other["fields"]["valid_until"]["value"] == "2026-12-06"
+    assert snap_other["fields"]["valid_until"]["source"] == "workspace_today_plus_6d"
+    ctx_other, _ = build_render_snapshot_context(db_session, db_session.get(QuotationDraft, d1.id), rev)
+    assert ctx_other["fields"]["valid_until"]["value"] == "2026-12-06"
+    html_other = render_design2_html(ctx_other["fields"], template_config=ctx_other["template_config"], render_context=ctx_other, db=db_session)
+    assert "6 December 2026" in html_other
+
+    # 3. Switching back to STMB returns immediately to present date (1-day validity)
+    d1_ref2 = db_session.get(QuotationDraft, d1.id)
+    apply_workspace_patch(
+        db_session,
+        user,
+        d1.id,
+        base_revision=d1_ref2.revision,
+        operations=[{"op": "pin_catalog", "company_id": stmb_comp.id}],
+    )
+    snap_stmb_again = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_stmb_again["fields"]["valid_until"]["value"] == "2026-11-30"
+    assert snap_stmb_again["fields"]["valid_until"]["source"] == "workspace_today_stmb_1d"
+
+

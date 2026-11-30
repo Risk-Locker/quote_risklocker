@@ -115,7 +115,7 @@ export function EditVehicleDealModal({
         engine_no: engineNo.trim() || undefined,
         car_brand: carBrand.trim() || undefined,
         car_model: carModel.trim() || undefined,
-        engine_cc: engineCc.trim() || undefined,
+        engine_cc: engineCc.trim(),
         stage,
         business_type: businessType,
         road_tax: parseFloat(roadTax) || 0,

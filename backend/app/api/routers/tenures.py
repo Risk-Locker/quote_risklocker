@@ -1161,7 +1161,23 @@ def update_tenure_ledger_fields(
         if payload.car_model is not None:
             tenure.tracked_vehicle.car_model = payload.car_model.strip() or None
         if payload.engine_cc is not None:
-            tenure.tracked_vehicle.engine_cc = payload.engine_cc.strip() or None
+            raw_cc_patch = payload.engine_cc.strip()
+            if raw_cc_patch == "":
+                tenure.tracked_vehicle.engine_cc = None
+            else:
+                from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+                parsed_cc = VehicleCapacityParser.parse(
+                    raw_cc_patch,
+                    vehicle_type=tenure.tracked_vehicle.vehicle_type,
+                    allow_bare_number=True,
+                )
+                if parsed_cc is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Invalid engine capacity. Enter a valid number with CC, kW, W, KG, or TON, or leave blank.",
+                    )
+                tenure.tracked_vehicle.engine_cc = parsed_cc.format_canonical()
 
     # Customer Name / IC updates with full propagation across all tenures and drafts
     if (payload.customer_name and payload.customer_name.strip()) or (payload.customer_ic_no and payload.customer_ic_no.strip()):

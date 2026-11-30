@@ -1755,7 +1755,7 @@ def _resolve_comparison_benefits(
             "is_included": True,
         })
 
-    if "PA" in canonical_perils_list and not _is_peril_already_represented(("personal accident", "driver pa", "oto 360", "motor pa plus", "dpa", "dpp", "sdpa", "autobuddy")):
+    if "PA" in canonical_perils_list and not _is_peril_already_represented(("personal accident", "driver pa", "oto 360", "motor pa plus", "dpa", "dppp", "dpp", "sdpa", "autobuddy", "cash care")):
         seen_peril_names.add("personal accident")
         detailed_perils.append({
             "name": "Personal Accident (Driver & Passengers)",

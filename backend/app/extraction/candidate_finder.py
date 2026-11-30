@@ -98,7 +98,14 @@ DEFAULT_ALIASES = {
     "cover_end_date": ["cover end", "period to", "to date", "expiry date", "until date", "sehingga", "tarikh tamat"],
     "car_brand": ["make", "brand", "car"],
     "car_model": ["model", "vehicle model"],
-    "engine_cc": ["c.c / watts", "c.c/watts", "cc / watts", "tonnage", "engine cc", "capacity", "cubic capacity", "engine capacity", "keupayaan enjin", "cc", "motor capacity", "keupayaan motor", "electric motor", "motor output", "kw", "kilowatt"],
+    "engine_cc": [
+        "c.c / watts", "c.c/watts", "cc / watts", "tonnage", "engine cc", "capacity",
+        "cubic capacity", "engine capacity", "keupayaan enjin", "cc", "motor capacity",
+        "keupayaan motor", "electric motor", "motor output", "motor power", "kuasa motor",
+        "bdm", "btm", "berat dengan muatan", "berat tanpa muatan", "carrying capacity",
+        "laden weight", "gross vehicle weight", "gvw", "berat kasar", "tonnes", "tons",
+        "kw", "kilowatt",
+    ],
     "excess_amount": ["excess amount", "excess all claims", "excess", "policy excess", "voluntary excess", "ekses", "ekses polisi", "ekses sukarela", "lebihan"],
     "compulsory_excess": ["compulsory excess", "ekses wajib", "ekses mandatori"],
     "issue_date": [
@@ -556,25 +563,22 @@ def _add(results: dict[str, list[CandidateValue]], field: str, value: str | None
         else:
             cleaned = "Comprehensive" if not cleaned or "PERLINDUNGAN" in upper_c else cleaned
     if field == "engine_cc":
-        weight_match = re.search(r"\b\d{1,6}(?:\.\d+)?\s*(?:KG|KILOGRAMS?|TON(?:S|NES?)?|MT)\b", cleaned, re.IGNORECASE)
-        kw_match = re.search(
-            r"\b\d{1,4}(?:\.\d+)?\s*(?:KW|KILOWATT)\b|\b\d{3,6}(?:\.\d+)?\s*(?:W|WATT(?:S)?)\b",
-            cleaned,
-            re.IGNORECASE,
-        )
-        if weight_match:
-            cleaned = re.sub(r"\s+", " ", weight_match.group(0).strip().upper())
-        elif kw_match:
-            cleaned = re.sub(r"\s+", " ", kw_match.group(0).strip())
-        else:
-            cc_match = re.search(r"\b\d{2,5}(?:\.\d+)?(?:\s*CC)?\b", cleaned, re.IGNORECASE)
-            if cc_match:
-                num_check = re.search(r"\d+(?:\.\d+)?", cc_match.group(0))
-                if num_check and float(num_check.group(0)) > 16_000.0:
-                    return
-                cleaned = cc_match.group(0).strip()
-            else:
-                return
+        from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+        allow_bare = source in {
+            "2d_spatial_alignment",
+            "semantic_label",
+            "label_nearby",
+            "profile_header",
+            "gemini_vision",
+            "gemini_multimodal",
+        }
+        parsed = VehicleCapacityParser.extract_from_text(cleaned)
+        if parsed is None and allow_bare:
+            parsed = VehicleCapacityParser.parse(cleaned, allow_bare_number=True)
+        if parsed is None:
+            return
+        cleaned = parsed.format_canonical()
     if field in {"cover_start_date", "cover_end_date", "issue_date", "valid_until"}:
         norm_date = normalize_date(cleaned)
         if not norm_date:
@@ -718,6 +722,137 @@ def _add_2d_spatial_candidates(
                 if found_for_field:
                     break
 
+    _add_2d_spatial_vehicle_capacity(pages, results)
+
+
+_SPATIAL_CAP_STOP_TOKENS = frozenset({
+    "seating", "seat", "seats", "tempat", "duduk", "pemandu", "penumpang",
+    "chassis", "engine", "enjin", "casis", "year", "tahun", "trailer", "treler",
+    "sum", "insured", "jumlah", "make", "model", "buatan", "vehicle", "registration",
+})
+
+_SPATIAL_CAP_HEADERS: tuple[tuple[tuple[str, ...], str | None], ...] = (
+    (("c.c", "/", "watts"), None),
+    (("cc", "/", "watts"), None),
+    (("c.c/watts",), None),
+    (("cubic", "capacity"), "CC"),
+    (("engine", "capacity"), None),
+    (("keupayaan", "enjin"), None),
+    (("keupayaan", "motor"), None),
+    (("motor", "output"), None),
+    (("motor", "power"), None),
+    (("kuasa", "motor"), None),
+    (("carrying", "capacity"), None),
+    (("laden", "weight"), None),
+    (("gross", "vehicle", "weight"), None),
+    (("berat", "dengan", "muatan"), "KG"),
+    (("berat", "tanpa", "muatan"), "KG"),
+    (("tonnage",), "TON"),
+    (("bdm",), "KG"),
+    (("btm",), "KG"),
+    (("gvw",), "KG"),
+    (("c.c.",), "CC"),
+    (("capacity",), None),
+)
+
+
+def _add_2d_spatial_vehicle_capacity(
+    pages: dict[int, list[dict]],
+    results: dict[str, list[CandidateValue]],
+) -> None:
+    """Extract engine capacity / BDM KG / tonnage / EV kW-W via 2D PyMuPDF word bounding boxes."""
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    for p, p_words in pages.items():
+        sorted_words = sorted(p_words, key=lambda x: (round(float(x.get("top", 0)), 1), float(x.get("x0", 0))))
+        for group, unit_hint in _SPATIAL_CAP_HEADERS:
+            for i, w in enumerate(sorted_words):
+                tok0 = str(w.get("text", "")).lower().strip(" :-*")
+                if tok0 != group[0]:
+                    continue
+                w_top = float(w.get("top", 0))
+                w_x0 = float(w.get("x0", 0))
+                last_x1 = float(w.get("x1", 0))
+                last_bot = float(w.get("bottom", w_top + 10.0))
+                matched = True
+                for offset, tok in enumerate(group[1:], 1):
+                    if i + offset >= len(sorted_words):
+                        matched = False
+                        break
+                    nw = sorted_words[i + offset]
+                    if abs(float(nw.get("top", 0)) - w_top) > 5.0 or str(nw.get("text", "")).lower().strip(" :-*") != tok:
+                        matched = False
+                        break
+                    last_x1 = float(nw.get("x1", 0))
+                    last_bot = max(last_bot, float(nw.get("bottom", w_top + 10.0)))
+                if not matched:
+                    continue
+
+                # Skip if label itself sits inside a seating/passenger phrase
+                left_ctx = " ".join(
+                    str(rw.get("text", ""))
+                    for rw in sorted_words[max(0, i - 4) : i]
+                    if abs(float(rw.get("top", 0)) - w_top) <= 5.0
+                ).lower()
+                if any(k in left_ctx for k in ("seating", "passenger", "tempat duduk", "muatan tempat")):
+                    continue
+
+                # 1. Horizontal same-row scan (stop before adjacent column label)
+                row_tokens: list[str] = []
+                for rw in sorted_words:
+                    if abs(float(rw.get("top", 0)) - w_top) <= 6.0 and float(rw.get("x0", 0)) >= last_x1 - 2.0:
+                        txt = str(rw.get("text", "")).strip()
+                        if not txt or txt == ":":
+                            continue
+                        low_t = txt.lower().strip(" :-/")
+                        if low_t in _SPATIAL_CAP_STOP_TOKENS and row_tokens:
+                            break
+                        if low_t in {"seating", "tempat", "duduk", "pemandu", "passenger"}:
+                            break
+                        row_tokens.append(txt)
+                        if len(row_tokens) >= 6:
+                            break
+                row_str = " ".join(row_tokens)
+                parsed = VehicleCapacityParser.extract_from_text(row_str)
+                if parsed is None and row_str:
+                    first_two = " ".join(row_tokens[:2])
+                    parsed = VehicleCapacityParser.parse(first_two, explicit_unit=unit_hint, allow_bare_number=True)
+                    if parsed is None and row_tokens:
+                        parsed = VehicleCapacityParser.parse(row_tokens[0], explicit_unit=unit_hint, allow_bare_number=True)
+
+                # 2. Vertical column-header scan (value directly below header cell within x-column)
+                if parsed is None:
+                    col_words = [
+                        rw
+                        for rw in sorted_words
+                        if float(rw.get("top", 0)) > last_bot - 2.0
+                        and float(rw.get("top", 0)) <= last_bot + 42.0
+                        and float(rw.get("x1", 0)) >= w_x0 - 14.0
+                        and float(rw.get("x0", 0)) <= last_x1 + 28.0
+                    ]
+                    if col_words:
+                        first_row_top = float(col_words[0].get("top", 0))
+                        cell_words = [cw for cw in col_words if abs(float(cw.get("top", 0)) - first_row_top) <= 6.0]
+                        cell_str = " ".join(str(cw.get("text", "")).strip() for cw in cell_words if str(cw.get("text", "")).strip())
+                        parsed = VehicleCapacityParser.extract_from_text(cell_str)
+                        if parsed is None and cell_str:
+                            parsed = VehicleCapacityParser.parse(cell_str, explicit_unit=unit_hint, allow_bare_number=True)
+
+                if parsed is not None:
+                    canon = parsed.format_canonical()
+                    results.setdefault("engine_cc", []).insert(
+                        0,
+                        CandidateValue(
+                            field="engine_cc",
+                            value=canon,
+                            source_method="2d_spatial_alignment",
+                            score=0.96,
+                            page=p,
+                            evidence=f"2D capacity ({' '.join(group)} -> {canon})",
+                        ),
+                    )
+                    return
+
 
 def _clean_model(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip(" :-")
@@ -733,7 +868,8 @@ BILINGUAL_SUBTITLE_LABELS = {
     "jumlah diinsuranskan", "jumlah treler diinsuranskan", "kelas kenderaan", "jenis perlindungan",
     "sewa beli", "premium asas", "semua pemandu", "premium treler", "dtt", "tarikh berkuatkuasa dtt",
     "manfaat tambahan", "buatan & jenis badan", "keupayaan enjin", "muatan tempat duduk termasuk pemandu",
-    "muatan tempat duduk", "premium kasar", "cukai perkhidmatan", "setem hasil", "pemandu yang diberi kuasa",
+    "muatan tempat duduk", "tempat duduk termasuk pemandu", "tempat duduk", "bilangan tempat duduk", "kapasiti tempat duduk",
+    "premium kasar", "cukai perkhidmatan", "setem hasil", "pemandu yang diberi kuasa",
     "jumlah", "akta", "tarikh dikeluarkan", "kawasan geografi", "perniagaan/pekerjaan",
     "no k/p baru/no pendaftaran perniagaan", "no k/p", "no perakuan pendaftaran", "no perakuan",
     "no treler", "no quotation", "no. quotation", "no. akaun / nama ejen", "no akaun", "nama ejen",
@@ -859,8 +995,20 @@ def _semantic_label_map() -> list[tuple[str, str]]:
         ("cc / watts", "engine_cc"),
         ("c.c.", "engine_cc"),
         ("tonnage", "engine_cc"),
+        ("bdm", "engine_cc"),
+        ("btm", "engine_cc"),
+        ("berat dengan muatan", "engine_cc"),
+        ("berat tanpa muatan", "engine_cc"),
+        ("carrying capacity", "engine_cc"),
+        ("laden weight", "engine_cc"),
+        ("gross vehicle weight", "engine_cc"),
+        ("gvw", "engine_cc"),
+        ("motor output", "engine_cc"),
+        ("motor power", "engine_cc"),
+        ("kuasa motor", "engine_cc"),
         ("engine capacity", "engine_cc"),
         ("cubic capacity", "engine_cc"),
+        ("keupayaan enjin", "engine_cc"),
         ("capacity", "engine_cc"),
         ("chassis number", "chassis_no"),
         ("chassis no", "chassis_no"),
@@ -969,7 +1117,7 @@ def _add_semantic_label_values(text: str, page_text: list[dict], results: dict[s
                     continue
             if field == "compulsory_excess" and any(k in head or k in normalized for k in ["policy", "polisi", "voluntary"]):
                 continue
-            if field == "engine_cc" and any(k in head or k in normalized for k in ("seating", "passenger", "seat")):
+            if field == "engine_cc" and any(k in head or k in normalized for k in ("seating", "passenger", "seat", "tempat duduk", "pemandu", "penumpang")):
                 continue
             if field == "issue_date":
                 if any(
@@ -991,13 +1139,27 @@ def _add_semantic_label_values(text: str, page_text: list[dict], results: dict[s
             if matched:
                 value = _line_value(line, lines, index, field=field)
                 if field == "engine_cc" and value:
+                    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
                     val_stripped = value.strip()
-                    if label == "tonnage" and not re.search(r"(?i)\b(?:ton(?:s|nes?)?|mt|kg|cc|kw)\b", val_stripped):
-                        if re.fullmatch(r"\d{1,4}(?:\.\d+)?", val_stripped):
-                            value = f"{val_stripped} TON"
-                    elif label in {"c.c / watts", "c.c/watts", "cc / watts", "c.c."} and re.fullmatch(r"\d{3,6}(?:\.\d+)?", val_stripped):
-                        if float(val_stripped) > 16_000.0:
-                            value = f"{val_stripped} W"
+                    if (
+                        label in {"c.c / watts", "c.c/watts", "cc / watts", "c.c.", "motor output", "motor power", "kuasa motor"}
+                        and re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", val_stripped)
+                    ):
+                        raw_num = float(val_stripped.replace(",", ""))
+                        if 16_000.0 < raw_num <= 2_500_000.0:
+                            kw_val = raw_num / 1000.0
+                            value = f"{int(kw_val) if kw_val == int(kw_val) else kw_val:.1f} kW" if kw_val != int(kw_val) else f"{int(kw_val)} kW"
+                    hint_u = (
+                        "TON" if label == "tonnage"
+                        else "KG" if label in {"bdm", "btm", "berat dengan muatan", "berat tanpa muatan"}
+                        else "CC" if label in {"c.c.", "cubic capacity"}
+                        else None
+                    )
+                    parsed_sem = VehicleCapacityParser.extract_from_text(value) or VehicleCapacityParser.parse(
+                        value, explicit_unit=hint_u, allow_bare_number=True
+                    )
+                    value = parsed_sem.format_canonical() if parsed_sem else ""
                 if field == "excess_amount":
                     # Check if forward value is from a narrative disclaimer sentence
                     narrative_fwd = False
@@ -1237,22 +1399,21 @@ def _add_messy_compact_text(
         if token and token in compact:
             _add_static(results, "coverage_type", cov_val, "messy_compact_window", 0.82, coverage, text, page_text)
             break
-    cc_match = re.search(r"\b(?P<cc>\d{1,5}(?:\.\d+)?)\s*(?P<unit>KG|TONS?|CC|C\.C\.?|KW|KILOWATTS?|WATTS?)\b", text.upper())
-    if not cc_match:
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    cc_match = re.search(
+        r"\b(?P<cc>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)[ \t]*(?P<unit>KG|KGS|KGM|TONNES?|TONS?|TON|MT|CC|C\.C\.?|KILOWATTS?|KW|WATTS?|W)\b",
+        text.upper(),
+    )
+    if not cc_match and "\n" not in text:
         cc_match = re.search(
-            r"(?P<cc>\d{3,5}(?:\.\d+)?)\s*(?P<unit>KG|TON|CC|C\.C|KW)(?![A-Z])",
+            r"(?P<cc>\d{3,6}(?:\.\d+)?)[ \t]*(?P<unit>KG|TON|CC|C\.C|KW)(?![A-Z])",
             compact,
         )
     if cc_match:
-        unit_raw = cc_match.group("unit").upper()
-        unit_tok = (
-            "CC" if unit_raw in {"C.C", "C.C."}
-            else "TON" if unit_raw == "TONS"
-            else "KW" if unit_raw in {"KILOWATT", "KILOWATTS"}
-            else "W" if unit_raw in {"WATT", "WATTS"}
-            else unit_raw
-        )
-        _add_static(results, "engine_cc", f"{cc_match.group('cc')} {unit_tok}", "messy_compact_window", 0.78, cc_match.group(0), text, page_text)
+        parsed_cc = VehicleCapacityParser.parse(cc_match.group(0), allow_bare_number=False)
+        if parsed_cc is not None:
+            _add_static(results, "engine_cc", parsed_cc.format_canonical(), "messy_compact_window", 0.78, cc_match.group(0), text, page_text)
 
 
 def _add_amgen_profile(text: str, page_text: list[dict], results: dict[str, list[CandidateValue]]) -> None:
@@ -1526,8 +1687,8 @@ def find_candidates(
                     if any(k in prefix for k in ["policy", "polisi"]):
                         continue
                 if field == "engine_cc":
-                    prefix = text[max(0, match.start() - 20) : match.start()].lower()
-                    if any(k in prefix for k in ("seating", "passenger")):
+                    prefix = text[max(0, match.start() - 25) : match.start()].lower()
+                    if any(k in prefix for k in ("seating", "passenger", "seat", "tempat duduk", "pemandu", "penumpang")):
                         continue
                 if field in {"sum_insured", "coverage_amount", "market_value", "agreed_value"}:
                     surrounding = text[max(0, match.start() - 30) : min(len(text), match.end() + 30)].lower()

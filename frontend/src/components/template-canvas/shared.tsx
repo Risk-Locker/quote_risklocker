@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { fileUrl } from "@/lib/api";
 import { packFixedGrid } from "./grid-layout";
 import { getOfficialInsurerName, getInsurerShortName } from "@/lib/company-names";
+import { formatVehicleCapacityForPdf } from "@/lib/vehicle-capacity";
 
 export type CanvasStyle = {
   fontSize?: number;
@@ -607,24 +608,8 @@ export function CanvasElementView({
             raw = "All Driver";
           }
           if (element.variableId === "engine_cc" && raw !== null) {
-            const vType = String(variableValues?.vehicle_type || "").toUpperCase();
-            const cModel = String(variableValues?.car_model || variableValues?.vehicle_model || "").toUpperCase();
-            const cBrand = String(variableValues?.car_brand || "").toUpperCase();
-            const rawStr = String(raw).trim();
-            const isEV = vType.includes("EV") || /\b(BYD|SEAL|ATTO|DOLPHIN|TESLA|MODEL 3|MODEL Y|ORA|GOOD CAT|NETA|IONIQ|EV6|TAYCAN|EQA|EQB|EQC|EQE|EQS|IX3|IX|E-TRON|ZEEKR|XPENG|LUMEN|BLUESHARK)\b/i.test(`${cBrand} ${cModel}`) || /\b(?:kw|kilowatt|watt|w)\b/i.test(rawStr);
-            const cleanNum = rawStr.replace(/\s*(?:cc|kw|kilowatt|watt|w)\b/gi, "").trim();
-            const num = parseFloat(cleanNum);
-            let displayValue = cleanNum;
-            if (!isNaN(num) && num > 0) {
-              if (isEV) {
-                const kw = num >= 1000 ? num / 1000 : num;
-                displayValue = `${Number.isInteger(kw) ? kw : kw.toFixed(1)} kW`;
-              } else {
-                displayValue = `${Number.isInteger(num) ? num : num.toFixed(1)} cc`;
-              }
-            } else {
-              displayValue = isEV ? `${cleanNum} kW` : `${cleanNum} cc`;
-            }
+            const vType = String(variableValues?.vehicle_type || "");
+            const displayValue = formatVehicleCapacityForPdf(String(raw), vType);
             return (
               <span className="text-[var(--rl-red)]">
                 {displayValue}

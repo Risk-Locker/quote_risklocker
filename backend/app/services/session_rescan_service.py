@@ -306,8 +306,17 @@ def apply_gemini_result(
                 tv.car_model = f_model
             elif tv.car_model and is_blocked_vehicle_field_value(tv.car_model):
                 tv.car_model = None
-            if f_cc:
-                tv.engine_cc = f_cc
+            from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+            clean_f_cc = VehicleCapacityParser.sanitize_for_storage(
+                f_cc,
+                vehicle_type=resolved_vtype or tv.vehicle_type,
+                allow_bare_number=False,
+            )
+            if clean_f_cc:
+                tv.engine_cc = clean_f_cc
+            elif tv.engine_cc and not VehicleCapacityParser.sanitize_for_storage(tv.engine_cc, vehicle_type=tv.vehicle_type):
+                tv.engine_cc = None
             if f_chassis and not is_blocked_vehicle_field_value(f_chassis) and not tv.chassis_no:
                 tv.chassis_no = normalize_chassis(f_chassis) or f_chassis
             if f_engine and not is_blocked_vehicle_field_value(f_engine):

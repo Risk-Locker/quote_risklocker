@@ -275,6 +275,46 @@ PURE_PERCENTAGE_OR_FEE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ACCOUNTING_NAMED_RIDER_RE = re.compile(
+    r"^\s*(?:[•\-\*\+~☑☒✓✔☐□]|\[[xX ]\])?\s*"
+    r"(?:basic|additional|extra)\s+(?:contribution|premium)\s*"
+    r"\(([^()]{3,120})\)",
+    re.IGNORECASE,
+)
+_NON_RIDER_PAREN_TOKENS = frozenset({
+    "rm", "myr", "sst", "gst", "ncd", "ncb", "comprehensive", "motor",
+    "third party", "tpft", "tpo", "vehicle", "private car", "commercial",
+    "tariff", "basic", "gross", "total", "annual", "yearly", "foc", "included",
+})
+_PRIVATE_CAR_RIDER_RE = re.compile(
+    r"\b(?:private\s*car\s*365|pc\s*365|pc365)\b"
+    r"|\bprivate\s+car\s+(?:driver|passenger|takaful|protection|protector|pa)\b",
+    re.IGNORECASE,
+)
+
+
+def has_named_rider_in_accounting_line(raw: str) -> bool:
+    """True when an accounting-prefixed line names a rider in parens (e.g. 'Basic Contribution (TAKAFUL CASH CARE PA)')."""
+    m = _ACCOUNTING_NAMED_RIDER_RE.match(raw or "")
+    if not m:
+        return False
+    inner = re.sub(r"\s+", " ", m.group(1)).strip().lower()
+    alpha_only = re.sub(r"[^a-z]+", " ", inner).strip()
+    if len(alpha_only) < 3 or alpha_only in _NON_RIDER_PAREN_TOKENS:
+        return False
+    if re.fullmatch(r"(?:rm|myr)\s*[\d,.\s]+", inner, re.IGNORECASE):
+        return False
+    return True
+
+
+def _is_explicit_rider_override(raw: str) -> bool:
+    if has_named_rider_in_accounting_line(raw):
+        return True
+    norm = re.sub(r"\s+", " ", raw or "").lower()
+    return bool(_PRIVATE_CAR_RIDER_RE.search(norm)) and not any(
+        w in norm for w in ("quotation", "vehicle class", "private car ex goods", "what is")
+    )
+
 
 def is_spurious_benefit_line(raw: str) -> bool:
     """Strictly identify and reject non-benefit noise (contacts, taxes, disclaimers, vehicle specs, math formulas)."""
@@ -285,10 +325,8 @@ def is_spurious_benefit_line(raw: str) -> bool:
         return True
     norm = re.sub(r"\s+", " ", s).lower()
     norm = re.sub(r"[’‘`´\u2018\u2019\u201b\ufffd]", "'", norm)
-    # Private Car 365 Plan 1..4 is a genuine bundled add-on benefit (must not be tripped by NON_BENEFIT_PREFIXES "private car").
-    if re.search(r"\b(?:private\s*car\s*365|pc\s*365|pc365)\b", norm) and not any(
-        w in norm for w in ("quotation", "vehicle class", "private car ex goods", "what is")
-    ):
+    # Private Car 365 / Private Car Driver & Passenger Takaful / Basic Contribution (Rider) are genuine add-ons.
+    if _is_explicit_rider_override(s):
         return False
     # Reject strings with no alphabetic letters or only currency/tariff codes (e.g. '15,000.00T', '750.00 + 1,049.35 +')
     cleaned_alpha = re.sub(r"\b(?:rm|myr|t|nt|st|ex)\b", "", norm, flags=re.IGNORECASE)
@@ -525,6 +563,7 @@ def _candidate_mappings(
 ) -> list[dict]:
     scored: list[tuple[int, dict]] = []
     padded = f" {normalized} "
+    padded_alnum = f" {re.sub(r'[^a-z0-9]+', ' ', normalized).strip()} "
 
     for concept in concepts:
         best_score = 0
@@ -546,10 +585,15 @@ def _candidate_mappings(
                 a_company = a_product = a_package = None
 
             alias_norm = _normalized(raw_phrase)
+            alias_alnum = re.sub(r"[^a-z0-9]+", " ", alias_norm).strip()
             if not alias_norm:
                 continue
 
-            if f" {alias_norm} " in padded or padded.strip() == alias_norm:
+            if (
+                f" {alias_norm} " in padded
+                or padded.strip() == alias_norm
+                or (alias_alnum and f" {alias_alnum} " in padded_alnum)
+            ):
                 # Scoped priority weight
                 base_weight = 100
                 if scope == "package" and package_id and a_package == package_id:
@@ -604,6 +648,8 @@ def _candidate_mappings(
 
 
 def _heading_scope(line: str) -> tuple[str, str] | None:
+    if has_named_rider_in_accounting_line(line):
+        return None
     normalized = re.sub(r"\s+", " ", line).strip(" :-;.").lower()
     if re.match(r"^total(?:\s*[:\-].*|\s+payable.*|\s+contribution.*|\s+premium.*|\s+amount.*)?$", normalized):
         return "stop", "unknown"
@@ -658,10 +704,11 @@ def _looks_like_benefit(raw: str, concepts: list[dict], in_section: bool) -> boo
         return False
     if PURE_AMOUNT_RE.match(raw.strip()):
         return False
+    rider_override = _is_explicit_rider_override(raw)
     normalized = _normalized(raw)
-    if not normalized or normalized.startswith(NON_BENEFIT_PREFIXES):
+    if not normalized or (not rider_override and normalized.startswith(NON_BENEFIT_PREFIXES)):
         return False
-    if is_spurious_benefit_line(normalized):
+    if not rider_override and is_spurious_benefit_line(normalized):
         return False
     if PURE_AMOUNT_RE.match(normalized):
         return False
@@ -684,15 +731,15 @@ def _looks_like_benefit(raw: str, concepts: list[dict], in_section: bool) -> boo
     if re.match(r"^(?:(?:endorsement|endt\.?|clause)\s*(?:no\.?)?\s*)?(?:57|72|89|97|100|101|108|111|112|113|25|02|n4|dpa|dpp|sdpa|autobuddy|oto\s*360)\b", normalized):
         return True
 
-    # If outside any benefit section, do not loosely match sentences as benefits!
-    if not in_section:
+    # If outside any benefit section, do not loosely match sentences as benefits (unless explicit rider line)!
+    if not in_section and not rider_override:
         return False
 
-    # Within a recognized benefit section:
+    # Within a recognized benefit section (or explicit rider override):
     if any(candidate for candidate in _candidate_mappings(normalized, concepts)):
         return True
     has_amount = bool(MONEY_RE.search(raw))
-    has_keyword = any(k in normalized for k in BENEFIT_KEYWORDS)
+    has_keyword = any(k in normalized for k in (*BENEFIT_KEYWORDS, "takaful", "cash care", "pa"))
     has_bullet = raw.startswith(("•", "-", "*", "·"))
     if has_amount or has_keyword or (has_bullet and len(normalized) >= 4):
         return True
@@ -881,7 +928,8 @@ def extract_benefit_lines(
             if not _looks_like_benefit(raw, concept_rows, in_section) and not narrative:
                 continue
             normalized = _normalized(raw)
-            if not normalized or normalized.startswith(NON_BENEFIT_PREFIXES) or is_spurious_benefit_line(normalized):
+            rider_override = _is_explicit_rider_override(raw)
+            if not normalized or (not rider_override and (normalized.startswith(NON_BENEFIT_PREFIXES) or is_spurious_benefit_line(normalized))):
                 continue
             ordinal += 1
             typed_val = _typed_value(raw, normalized)

@@ -1,17 +1,12 @@
-/* eslint-disable @next/next/no-img-element */
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Camera, Copy, DownloadSimple, X } from "@phosphor-icons/react";
+import { Camera, Copy, DownloadSimple, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import { formatBenefitCoverage } from "@/lib/benefit-utils";
-import {
-  formatTitleCaseInsurerName,
-  getCompanyInitials,
-  getCompanyLogoPath,
-} from "@/lib/company-logos";
-import { formatLlpLlop, formatMoneyWithRounding, isLlpLlopIncluded } from "../types";
 import type { ComparisonEntry, DynamicAddonDefinition, RoundingMode, TenureSpec } from "../types";
+import { SnapshotControlsPanel } from "../snapshot/SnapshotControlsPanel";
+import { ExecutiveSnapshotTemplate } from "../snapshot/templates/ExecutiveSnapshotTemplate";
+import { useSnapshotPreferences } from "../snapshot/useSnapshotPreferences";
 
 interface SnapshotPreviewModalProps {
   isOpen: boolean;
@@ -33,110 +28,6 @@ interface SnapshotPreviewModalProps {
   activeDynamicAddons?: DynamicAddonDefinition[];
 }
 
-const MONTHS_SHORT = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const;
-
-function formatSingleDateToken(token: string): string | null {
-  const trimmed = token.trim();
-  const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (dmy) {
-    const day = Number(dmy[1]);
-    const monthIdx = Number(dmy[2]) - 1;
-    const year = Number(dmy[3]);
-    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
-      return `${String(day).padStart(2, "0")} ${MONTHS_SHORT[monthIdx]} ${year}`;
-    }
-  }
-  const iso = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
-  if (iso) {
-    const year = Number(iso[1]);
-    const monthIdx = Number(iso[2]) - 1;
-    const day = Number(iso[3]);
-    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
-      return `${String(day).padStart(2, "0")} ${MONTHS_SHORT[monthIdx]} ${year}`;
-    }
-  }
-  return null;
-}
-
-function formatCoveragePeriodLong(raw: string): string {
-  if (!raw || raw === "—") return "—";
-  const parts = raw.split(/\s+(?:-|to)\s+/i);
-  if (parts.length === 2) {
-    const start = formatSingleDateToken(parts[0]);
-    const end = formatSingleDateToken(parts[1]);
-    if (start && end) {
-      return `${start} - ${end}`;
-    }
-  }
-  return raw;
-}
-
-function formatVehicleSummary(tenure: TenureSpec): string {
-  const brand = (tenure.car_brand || "").trim();
-  const model = (tenure.vehicle_model || "").trim();
-  const cc = (tenure.engine_cc || "").trim();
-
-  let modelPart = model;
-  if (brand && modelPart) {
-    if (!modelPart.toLowerCase().startsWith(brand.toLowerCase())) {
-      modelPart = `${brand} ${modelPart}`;
-    }
-  } else if (brand && !modelPart) {
-    modelPart = brand;
-  }
-
-  return [modelPart, cc].filter(Boolean).join(" · ") || "Motor Vehicle";
-}
-
-function formatSnapshotTowing(raw: string): string {
-  const trimmed = (raw || "").trim();
-  if (!trimmed) return "Standard";
-  if (/^unlimited/i.test(trimmed)) return "Unlimited";
-  return trimmed
-    .replace(/^RM\s+/i, "MYR ")
-    .replace(/\s+km$/i, " KM");
-}
-
-function isFloodPerilsCovered(val?: string | null): boolean {
-  if (!val) return false;
-  const normalized = val.trim().toLowerCase();
-  return !["0", "none", "not included", "not covered", "nil", "no", "-", "—", "tiada", "tidak termasuk"].includes(
-    normalized
-  );
-}
-
-function resolveCardRef(card: ComparisonEntry): string {
-  if (card.source_quotation_no) return card.source_quotation_no;
-  if (card.quotation_ref && !card.quotation_ref.startsWith("RL")) return card.quotation_ref;
-  if (card.notes) return card.notes;
-  if (card.session_id) return card.session_id.slice(0, 8).toUpperCase();
-  return "N/A";
-}
-
-function resolveHeaderVehicleField(tenure: TenureSpec): { label: string; value: string } {
-  const isUndetected = Boolean(tenure.is_plate_undetected || !tenure.vehicle_no || tenure.vehicle_no === "N/A");
-  if (isUndetected) {
-    if (tenure.chassis_no) {
-      return { label: "Chassis No :", value: tenure.chassis_no.toUpperCase() };
-    }
-    return { label: "Vehicle No :", value: "Unregistered Vehicle" };
-  }
-  return { label: "Vehicle No :", value: tenure.vehicle_no.toUpperCase() };
-}
-
 export function SnapshotPreviewModal({
   isOpen,
   onClose,
@@ -154,6 +45,24 @@ export function SnapshotPreviewModal({
   activeDynamicAddons = [],
 }: SnapshotPreviewModalProps) {
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
+  const [showControls, setShowControls] = useState(true);
+
+  const {
+    current,
+    defaultMeta,
+    templates,
+    loading,
+    saving,
+    hasUnsavedDefaultChanges,
+    hiddenCount,
+    setTemplateId,
+    toggleSection,
+    toggleAddon,
+    setGroupVisibility,
+    resetToSavedDefault,
+    showAllSections,
+    saveAsDefault,
+  } = useSnapshotPreferences(isOpen, activeDynamicAddons);
 
   useEffect(() => {
     if (isOpen) {
@@ -164,65 +73,64 @@ export function SnapshotPreviewModal({
   if (!isOpen) return null;
 
   const cardCount = snapshotVisibleCards.length;
-  const isCompact = cardCount >= 3;
-  const isDense = cardCount >= 4;
 
-  const gapPx = cardCount <= 1 ? 0 : cardCount === 2 ? 20 : cardCount === 3 ? 16 : cardCount <= 6 ? 14 : 12;
-  const dynamicCardWidthPx = cardCount <= 6 ? 308 : 300;
-
-  const canvasWidthPx =
-    cardCount <= 1
-      ? 1140
-      : cardCount === 2
-        ? 1180
-        : cardCount === 3
-          ? 1280
-          : cardCount === 4
-            ? 1400
-            : 80 + cardCount * dynamicCardWidthPx + (cardCount - 1) * gapPx;
-
-  const gridStyle: React.CSSProperties =
-    cardCount <= 1
-      ? {
-          gridTemplateColumns: "minmax(0, 520px)",
-          justifyContent: "center",
-        }
-      : {
-          gridTemplateColumns: `repeat(${cardCount}, minmax(0, 1fr))`,
-          gridAutoFlow: "column",
-          gap: `${gapPx}px`,
-        };
-
-  const headerVehicle = resolveHeaderVehicleField(tenure);
-  const fixedCostsDisplay = (tenure.fixed_costs_total ?? 0).toLocaleString("en-MY", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  const payableSublabel =
-    tenure.include_road_tax === false && tenure.include_runner_fee === false
-      ? "(Motor Insurance only)"
-      : tenure.include_road_tax === false
-        ? "(including Runner Fee)"
-        : tenure.include_runner_fee === false
-          ? "(including Road tax)"
-          : "(including Road tax & Runner Fee)";
+  const handleLogoError = (logoKey: string) => {
+    setFailedLogos((prev) => ({ ...prev, [logoKey]: true }));
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto no-print">
-      <div className="bg-white rounded-3xl shadow-2xl border border-neutral-200 max-w-[96vw] w-full flex flex-col max-h-[94vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-white rounded-3xl shadow-2xl border border-neutral-200 max-w-[96vw] w-full flex flex-col h-[94vh] max-h-[94vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         {/* Modal Control Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#e5e5ea] bg-[#f5f5f7] shrink-0">
-          <div>
-            <h3 className="text-base font-bold text-[#1b1717] flex items-center gap-2">
-              <Camera size={20} weight="fill" className="text-[#1b1717]" />
-              Executive Comparison Snapshot Grid
-            </h3>
-            <p className="text-xs text-[#6e6e73]">
-              High-resolution landscape snapshot of {cardCount} ranked underwriter option{cardCount !== 1 ? "s" : ""}
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[#e5e5ea] bg-[#f5f5f7] shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h3 className="text-base font-bold text-[#1b1717] flex items-center gap-2">
+                <Camera size={20} weight="fill" className="text-[#1b1717]" />
+                Executive Comparison Snapshot Grid
+              </h3>
+              {defaultMeta.isCustomized && defaultMeta.updatedByName && (
+                <span className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#6e6e73]">
+                  Default by{" "}
+                  <span className="ml-1 font-bold text-[#1b1717]">
+                    {defaultMeta.updatedByName}
+                  </span>
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#6e6e73] mt-0.5">
+              High-resolution landscape snapshot of {cardCount} ranked underwriter option
+              {cardCount !== 1 ? "s" : ""}
+              {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant={showControls ? "primary" : "secondary"}
+              size="sm"
+              onClick={() => setShowControls((prev) => !prev)}
+              icon={<SlidersHorizontal size={15} weight="bold" />}
+              className={
+                showControls
+                  ? "bg-[#1b1717] hover:bg-black text-white font-bold"
+                  : "font-bold border-neutral-300 hover:border-black"
+              }
+            >
+              <span>Customize</span>
+              {(hiddenCount > 0 || hasUnsavedDefaultChanges) && (
+                <span
+                  className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    showControls
+                      ? "bg-white/20 text-white"
+                      : "bg-[#ed1c24] text-white"
+                  }`}
+                >
+                  {hiddenCount > 0 ? hiddenCount : "•"}
+                </span>
+              )}
+            </Button>
+
             <Button
               variant="secondary"
               size="sm"
@@ -246,578 +154,58 @@ export function SnapshotPreviewModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl border border-neutral-300 hover:bg-neutral-200 text-neutral-600 transition-colors ml-2 cursor-pointer"
+              className="p-1.5 rounded-xl border border-neutral-300 hover:bg-neutral-200 text-neutral-600 transition-colors ml-1 cursor-pointer"
               title="Close Snapshot"
+              aria-label="Close Snapshot"
             >
               <X size={18} weight="bold" />
             </button>
           </div>
         </div>
 
-        {/* Modal Body: Scrollable Canvas Container */}
-        <div className="flex-1 overflow-auto bg-neutral-100">
-          <div className="min-w-full w-fit p-6 flex justify-center items-start">
-            <div className="rounded-xl overflow-hidden shadow-2xl border border-neutral-200 shrink-0 bg-white">
-              {/* Full-Bleed Export Target for html-to-image */}
-              <div
-                ref={gridRef}
-                className="bg-white text-[#111827] overflow-hidden"
-                style={{
-                  width: `${canvasWidthPx}px`,
-                  minWidth: `${canvasWidthPx}px`,
-                  fontFamily: "var(--font-inter), Inter, system-ui, -apple-system, sans-serif",
-                }}
-              >
-              {/* Top Brand & Title Header */}
-              <div className="px-10 pt-8 pb-4 flex items-center justify-between gap-6">
-                <div className="shrink-0">
-                  <img
-                    src="/assets/brand/logo-horizontal-black.png"
-                    alt="Risk Locker"
-                    loading="eager"
-                    style={{ height: "44px", width: "auto", objectFit: "contain", display: "block" }}
-                  />
-                </div>
+        {/* Modal Body: Collapsible Customization Panel + Scrollable Canvas Container */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {showControls && (
+            <SnapshotControlsPanel
+              current={current}
+              defaultMeta={defaultMeta}
+              templates={templates}
+              activeDynamicAddons={activeDynamicAddons}
+              loading={loading}
+              saving={saving}
+              hasUnsavedDefaultChanges={hasUnsavedDefaultChanges}
+              onSelectTemplate={setTemplateId}
+              onToggleSection={toggleSection}
+              onToggleAddon={toggleAddon}
+              onSetGroupVisibility={setGroupVisibility}
+              onSaveAsDefault={saveAsDefault}
+              onResetToDefault={resetToSavedDefault}
+              onShowAll={showAllSections}
+            />
+          )}
 
-                <div className="text-right">
-                  <h2
-                    className="font-bold tracking-tight"
-                    style={{ fontSize: "27px", lineHeight: 1.15, letterSpacing: "-0.02em" }}
-                  >
-                    <span style={{ color: "#43464B" }}>Motor Quotation </span>
-                    <span style={{ color: "#D61B22" }}>Comparison</span>
-                  </h2>
-                </div>
-              </div>
-
-              {/* Metadata & Contact QR Row */}
-              <div className="px-10 pb-5 flex items-end justify-between gap-6">
-                <div className="min-w-0">
-                  <p
-                    className="font-extrabold uppercase tracking-tight mb-2"
-                    style={{ fontSize: "18px", color: "#111827", lineHeight: 1.2 }}
-                  >
-                    {(tenure.customer_name || "VALUED CUSTOMER").toUpperCase()}
-                  </p>
-
-                  <div className="text-[13px] leading-[1.45] space-y-0.5">
-                    <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>{headerVehicle.label}</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
-                        {headerVehicle.value}
-                      </span>
-                    </div>
-
-                    <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Vehicle :</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
-                        {formatVehicleSummary(tenure)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Roadtax &amp; Runner Fee :</span>
-                      <span className="font-bold tabular-nums" style={{ color: "#111827" }}>
-                        MYR {fixedCostsDisplay}
-                      </span>
-                    </div>
-
-                    {(tenure.motor_discount_pct ?? 0) > 0 && (
-                      <div className="flex items-baseline gap-1.5 font-semibold" style={{ color: "#15803D" }}>
-                        <span>Motor Insurance Discount :</span>
-                        <span className="font-bold tabular-nums">
-                          -{(tenure.motor_discount_pct ?? 0) % 1 === 0
-                            ? (tenure.motor_discount_pct ?? 0).toFixed(0)
-                            : tenure.motor_discount_pct}%
-                        </span>
-                      </div>
-                    )}
-
-                    {(tenure.quotation_discount ?? 0) > 0 && (
-                      <div className="flex items-baseline gap-1.5 font-semibold" style={{ color: "#15803D" }}>
-                        <span>Quotation Discount :</span>
-                        <span className="font-bold tabular-nums">
-                          - MYR{" "}
-                          {(tenure.quotation_discount ?? 0).toLocaleString("en-MY", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Coverage Period :</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
-                        {formatCoveragePeriodLong(activeWinnerPeriod)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end shrink-0">
-                  {/* Dark Contact QR flush to right margin */}
-                  <div className="flex items-center gap-3">
-                    <div className="text-[11px] font-semibold leading-[1.3] text-right" style={{ color: "#374151" }}>
-                      <div>Contact Us For</div>
-                      <div>More Information</div>
-                    </div>
-                    <img
-                      src="/assets/whatsapp_qr_dark.png"
-                      alt="Contact Us QR"
-                      loading="eager"
-                      style={{
-                        width: "64px",
-                        height: "64px",
-                        objectFit: "contain",
-                        display: "block",
-                        flexShrink: 0,
-                      }}
+          <div className="flex-1 min-w-0 overflow-auto bg-neutral-100">
+            <div className="min-w-full w-fit p-6 flex justify-center items-start">
+              <div className="rounded-xl overflow-hidden shadow-2xl border border-neutral-200 shrink-0 bg-white">
+                {/* Full-Bleed Export Target for html-to-image */}
+                <div ref={gridRef} className="w-fit bg-white">
+                  {current.template_id === "executive_v1" && (
+                    <ExecutiveSnapshotTemplate
+                      tenure={tenure}
+                      snapshotVisibleCards={snapshotVisibleCards}
+                      activeWinnerPeriod={activeWinnerPeriod}
+                      visibleRanksMap={visibleRanksMap}
+                      ncdData={ncdData}
+                      roundingMode={roundingMode}
+                      activeDynamicAddons={activeDynamicAddons}
+                      visibility={current.visibility}
+                      hiddenAddons={current.hidden_addons}
+                      failedLogos={failedLogos}
+                      onLogoError={handleLogoError}
                     />
-                  </div>
+                  )}
                 </div>
               </div>
-
-              {/* Divider */}
-              <div className="mx-10 border-t border-[#E5E7EB]" />
-
-              {/* Insurer Comparison Cards Grid */}
-              <div className="px-10 pt-5 pb-2">
-                <div className="grid" style={gridStyle}>
-                  {snapshotVisibleCards.map((card, idx) => {
-                    const rankNum = visibleRanksMap[card.id] || card.rank || idx + 1;
-                    const isTopRank = rankNum === 1;
-                    const logoPath = getCompanyLogoPath(card.company_name);
-                    const logoKey = `${card.id}:${logoPath ?? ""}`;
-                    const showLogo = Boolean(logoPath && !failedLogos[logoKey]);
-                    const displayInsurer = formatTitleCaseInsurerName(card.company_name);
-
-                    const grossTotal =
-                      roundingMode === "whole"
-                        ? (card.whole_total_payable ?? card.exact_total_payable ?? card.total_payable)
-                        : roundingMode === "5cent" || roundingMode === "bnm5"
-                          ? (card.bnm_5cent_total_payable ?? card.exact_total_payable ?? card.total_payable)
-                          : (card.exact_total_payable ?? card.total_payable);
-
-                    const effectiveDiscount = card.effective_discount ?? tenure.quotation_discount ?? 0;
-
-                    const netTotal =
-                      roundingMode === "whole"
-                        ? (card.whole_net_total_payable ?? card.net_total_payable ?? grossTotal)
-                        : roundingMode === "5cent" || roundingMode === "bnm5"
-                          ? (card.bnm_5cent_net_total_payable ?? card.net_total_payable ?? grossTotal)
-                          : (card.net_total_payable ?? grossTotal);
-
-                    const ncdValue =
-                      card.ncd_percentage ??
-                      ncdData?.next ??
-                      tenure.ncd_percentage ??
-                      ncdData?.current ??
-                      0;
-
-                    const floodCovered = isFloodPerilsCovered(card.special_perils);
-                    const llpIncluded = isLlpLlopIncluded(card.llp);
-                    const llpLabel = formatLlpLlop(card.llp);
-                    const llopIncluded = isLlpLlopIncluded(card.llop);
-                    const llopLabel = formatLlpLlop(card.llop);
-                    const rawTowing = formatBenefitCoverage(
-                      card.towing_limit || card.towing_km || "Standard",
-                      undefined,
-                      card.company_name
-                    );
-                    const towingLabel = formatSnapshotTowing(rawTowing || "Standard");
-                    const isUnlimitedTowing = /^unlimited/i.test(towingLabel);
-                    const isNoTowing = towingLabel === "No Towing";
-
-                    return (
-                      <div
-                        key={card.id}
-                        className="min-w-0 bg-[#F6F7F9] flex flex-col justify-between overflow-hidden rounded-[4px]"
-                      >
-                        <div
-                          className={
-                            isDense
-                              ? "px-4 pt-4 pb-5"
-                              : isCompact
-                                ? "px-5 pt-5 pb-6"
-                                : "px-7 pt-6 pb-7"
-                          }
-                        >
-                          {/* Fixed-Height Card Header: Logo Left, Rank + Ref + Name Right */}
-                          <div
-                            className="flex items-start justify-between gap-3 mb-4"
-                            style={{ minHeight: isDense ? "78px" : "84px" }}
-                          >
-                            <div className="shrink-0 flex items-center pt-0.5">
-                              {showLogo ? (
-                                <img
-                                  src={logoPath!}
-                                  alt={displayInsurer}
-                                  loading="eager"
-                                  onError={() =>
-                                    setFailedLogos((prev) => ({ ...prev, [logoKey]: true }))
-                                  }
-                                  style={{
-                                    height: isDense ? "36px" : isCompact ? "42px" : "48px",
-                                    maxWidth: isDense ? "84px" : isCompact ? "100px" : "126px",
-                                    objectFit: "contain",
-                                    objectPosition: "left center",
-                                    display: "block",
-                                  }}
-                                />
-                              ) : (
-                                <div
-                                  className="rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center font-extrabold tracking-tight text-[#374151]"
-                                  style={{
-                                    width: isDense ? "40px" : isCompact ? "44px" : "48px",
-                                    height: isDense ? "40px" : isCompact ? "44px" : "48px",
-                                    fontSize: isDense ? "13px" : "16px",
-                                  }}
-                                >
-                                  {getCompanyInitials(card.company_name)}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="text-right flex flex-col items-end min-w-0">
-                              <span
-                                className={`rounded-[7px] font-bold leading-none whitespace-nowrap ${isTopRank
-                                  ? "bg-[#73B83F] text-white"
-                                  : "bg-[#E4E6EA] text-[#1F2937]"
-                                  } ${isCompact ? "px-2.5 py-1 text-[12px]" : "px-3 py-1 text-[13.5px]"}`}
-                              >
-                                {`Rank#${rankNum}`}
-                              </span>
-
-                              <span
-                                className={`mt-1.5 leading-tight truncate max-w-full ${isCompact ? "text-[10px]" : "text-[11px]"
-                                  }`}
-                                style={{ color: "#6B7280" }}
-                              >
-                                {`Ref : ${resolveCardRef(card)}`}
-                              </span>
-
-                              <h4
-                                className={`mt-1 font-bold leading-snug line-clamp-2 max-w-full ${isDense
-                                  ? "text-[13px]"
-                                  : isCompact
-                                    ? "text-[14.5px]"
-                                    : "text-[16px]"
-                                  }`}
-                                style={{ color: "#111827" }}
-                                title={card.company_name}
-                              >
-                                {displayInsurer}
-                              </h4>
-                            </div>
-                          </div>
-
-                          {/* White Price Highlight Box */}
-                          <div
-                            className={`bg-white rounded-[16px] ${isCompact ? "px-3.5 py-2.5 mb-5" : "px-4 py-3 mb-6"
-                              }`}
-                            style={{
-                              border: isTopRank ? "1.5px solid #B81D2B" : "1px solid #C6CAD1",
-                            }}
-                          >
-                            <div className="flex items-baseline justify-between gap-2 pb-2 border-b border-[#E5E7EB]">
-                              <span
-                                className={`font-bold ${isCompact ? "text-[12px]" : "text-[13px]"}`}
-                                style={{ color: "#111827" }}
-                              >
-                                Sum Insured:
-                              </span>
-                              <span
-                                className={`font-extrabold tabular-nums whitespace-nowrap ${isCompact ? "text-[13px]" : "text-[14.5px]"
-                                  }`}
-                                style={{ color: "#111827" }}
-                              >
-                                MYR{" "}
-                                {card.sum_insured.toLocaleString("en-MY", {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
-                              </span>
-                            </div>
-
-                            {effectiveDiscount > 0 ? (
-                              <div className="pt-2 space-y-1">
-                                <div
-                                  className={`flex items-baseline justify-between gap-2 ${isCompact ? "text-[11px]" : "text-[12px]"
-                                    }`}
-                                  style={{ color: "#6B7280" }}
-                                >
-                                  <span>Total Payable:</span>
-                                  <span className="font-medium line-through tabular-nums whitespace-nowrap">
-                                    MYR {formatMoneyWithRounding(grossTotal, roundingMode)}
-                                  </span>
-                                </div>
-
-                                <div
-                                  className={`flex items-baseline justify-between gap-2 ${isCompact ? "text-[11px]" : "text-[12px]"
-                                    }`}
-                                  style={{ color: "#15803D" }}
-                                >
-                                  <span className="font-medium">
-                                    {(card.motor_discount_pct ?? tenure.motor_discount_pct ?? 0) > 0
-                                      ? `Motor Disc (${Number(
-                                        card.motor_discount_pct ?? tenure.motor_discount_pct
-                                      )}%):`
-                                      : "Discount:"}
-                                  </span>
-                                  <span className="font-bold tabular-nums whitespace-nowrap">
-                                    - MYR{" "}
-                                    {effectiveDiscount.toLocaleString("en-MY", {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })}
-                                  </span>
-                                </div>
-
-                                <div className="pt-1 border-t border-[#E5E7EB] flex items-baseline justify-between gap-2">
-                                  <div>
-                                    <span
-                                      className={`font-bold block ${isCompact ? "text-[13.5px]" : "text-[16px]"}`}
-                                      style={{ color: "#111827" }}
-                                    >
-                                      Net Payable:
-                                    </span>
-                                    <span className="text-[10px] font-medium block" style={{ color: "#6B7280" }}>
-                                      {payableSublabel}
-                                    </span>
-                                  </div>
-                                  <span
-                                    className={`font-extrabold tabular-nums whitespace-nowrap ${isDense
-                                      ? "text-[16px]"
-                                      : isCompact
-                                        ? "text-[18px]"
-                                        : "text-[22px]"
-                                      }`}
-                                    style={{ color: isTopRank ? "#6EB337" : "#111827" }}
-                                  >
-                                    MYR {formatMoneyWithRounding(netTotal, roundingMode)}
-                                  </span>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="pt-2 flex items-baseline justify-between gap-2">
-                                <div>
-                                  <span
-                                    className={`font-bold block ${isDense
-                                      ? "text-[13.5px]"
-                                      : isCompact
-                                        ? "text-[15px]"
-                                        : "text-[17px]"
-                                      }`}
-                                    style={{ color: "#111827" }}
-                                  >
-                                    Total Payable:
-                                  </span>
-                                  <span className="text-[10px] font-medium block" style={{ color: "#6B7280" }}>
-                                    {payableSublabel}
-                                  </span>
-                                </div>
-                                <span
-                                  className={`font-extrabold tabular-nums whitespace-nowrap ${isDense
-                                    ? "text-[16px]"
-                                    : isCompact
-                                      ? "text-[18px]"
-                                      : "text-[21px]"
-                                    }`}
-                                  style={{ color: isTopRank ? "#6EB337" : "#111827" }}
-                                >
-                                  MYR {formatMoneyWithRounding(grossTotal, roundingMode)}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* 7 Specification Rows */}
-                          <div
-                            className={`px-1.5 space-y-2.5 ${isDense
-                              ? "text-[11.5px]"
-                              : isCompact
-                                ? "text-[12.5px]"
-                                : "text-[14px]"
-                              }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>Valuation:</span>
-                              <span className="font-bold text-right" style={{ color: "#4B4F56" }}>
-                                {card.valuation_type === "agreed_value" ? "Agreed Value" : "Market Value"}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>NCD:</span>
-                              <span
-                                className="font-bold tabular-nums text-right"
-                                style={{ color: "#4B4F56" }}
-                              >
-                                {ncdValue}%
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>Windscreen:</span>
-                              <span
-                                className="font-bold tabular-nums text-right"
-                                style={{
-                                  color:
-                                    card.windscreen_sum_insured && card.windscreen_sum_insured > 0
-                                      ? "#4B4F56"
-                                      : "#9CA3AF",
-                                }}
-                              >
-                                {card.windscreen_sum_insured && card.windscreen_sum_insured > 0
-                                  ? `MYR ${card.windscreen_sum_insured.toLocaleString("en-MY")}`
-                                  : "None"}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>Flood/Perils:</span>
-                              <span
-                                className={`text-right ${floodCovered ? "font-bold" : "font-semibold"}`}
-                                style={{ color: floodCovered ? "#6BB235" : "#9CA3AF" }}
-                              >
-                                {floodCovered ? "Covered" : "Not Included"}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>Betterment Waiver:</span>
-                              <span className="font-bold text-right" style={{ color: "#4B4F56" }}>
-                                {card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No")}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>LLP:</span>
-                              <span
-                                className={`text-right ${llpIncluded ? "font-bold" : "font-semibold"}`}
-                                style={{ color: llpIncluded ? "#4B4F56" : "#9CA3AF" }}
-                              >
-                                {llpLabel}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>LLOP:</span>
-                              <span
-                                className={`text-right ${llopIncluded ? "font-bold" : "font-semibold"}`}
-                                style={{ color: llopIncluded ? "#4B4F56" : "#9CA3AF" }}
-                              >
-                                {llopLabel}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <span style={{ color: "#6B7280" }}>Towing Limit:</span>
-                              <span
-                                className={`text-right ${isNoTowing ? "font-semibold" : "font-bold"}`}
-                                style={{
-                                  color: isUnlimitedTowing
-                                    ? "#6BB235"
-                                    : isNoTowing
-                                      ? "#9CA3AF"
-                                      : "#4B4F56",
-                                }}
-                              >
-                                {towingLabel}
-                              </span>
-                            </div>
-
-                            {activeDynamicAddons.map((addon) => {
-                              const addonVal = card.extra_addons?.[addon.key];
-                              const hasVal = Boolean(addonVal && !["not included", "none", "no", "-", "—"].includes(String(addonVal).trim().toLowerCase()));
-                              return (
-                                <div key={addon.key} className="flex items-center justify-between gap-2">
-                                  <span className="shrink-0" style={{ color: "#6B7280" }}>{addon.label}:</span>
-                                  <span
-                                    className={`min-w-0 break-words text-right ${hasVal ? "font-bold" : "font-semibold"}`}
-                                    style={{ color: hasVal ? "#4B4F56" : "#9CA3AF" }}
-                                  >
-                                    {hasVal ? String(addonVal) : "Not Included"}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Bottom Accent Bar (Top Rank Only) */}
-                        <div
-                          style={{
-                            height: "7px",
-                            width: "100%",
-                            backgroundColor: isTopRank ? "#55585D" : "transparent",
-                          }}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Tagline */}
-              <div className="pt-4 pb-5 text-center">
-                <p
-                  style={{
-                    fontFamily: 'Georgia, "Times New Roman", Times, serif',
-                    fontVariant: "small-caps",
-                    fontSize: "19px",
-                    letterSpacing: "0.06em",
-                    color: "#3A3D42",
-                    margin: 0,
-                  }}
-                >
-                  Your Shield Against The Unexpected
-                </p>
-              </div>
-
-              {/* Full-Bleed Red Footer Banner */}
-              <div
-                className="h-[46px] px-10 flex items-center justify-between"
-                style={{ backgroundColor: "#DC1422", color: "#FFFFFF" }}
-              >
-                <div className="flex items-center gap-2.5 text-[14.5px] font-bold tracking-[0.03em]">
-                  <span>CONFIDENTIAL</span>
-                  <span className="opacity-85">|</span>
-                  <span>RISKLOCKER SDN.BHD.</span>
-                </div>
-
-                <div className="flex items-center gap-9 text-[12.5px] font-medium">
-                  <div className="flex items-center gap-2.5">
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      aria-hidden="true"
-                      style={{ flexShrink: 0 }}
-                    >
-                      <path d="M4 21h16v-2h-1V9h-5V4H5v15H4v2zm3-15h5v13H7V6zm7 5h3v8h-3v-8zM9 8h1.5v2H9V8zm0 3.5h1.5v2H9v-2zm0 3.5h1.5v2H9v-2z" />
-                    </svg>
-                    <span>011 1011 6880 ( Office )</span>
-                  </div>
-
-                  <div className="flex items-center gap-2.5">
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      aria-hidden="true"
-                      style={{ flexShrink: 0 }}
-                    >
-                      <path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z" />
-                    </svg>
-                    <span>admin@risklocker.com</span>
-                  </div>
-                </div>
-              </div>
-            </div>
             </div>
           </div>
         </div>

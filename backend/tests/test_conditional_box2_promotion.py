@@ -701,4 +701,254 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
         assert "white-space: pre-line;" in html
 
 
+def test_etiqa_takaful_cash_care_pa_5_tiers_extraction_and_sync_preservation():
+    """Verify Etiqa Takaful Cash Care PA (Bronze-Diamond), parenthetical extraction unblocking, Pass-3 safety, db_packs, and comparison sync preservation."""
+    from types import SimpleNamespace
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.domain.quote_sync_engine import sync_towing_and_insurer_bundle_to_draft
+    from app.extraction.benefit_lines import extract_benefit_lines, is_spurious_benefit_line
+    from app.extraction.db_lookups import get_db_packs
+    from app.models.enums import Role
+    from app.models.tables import (
+        Base,
+        Batch,
+        BenefitCatalog,
+        BenefitCatalogRevision,
+        BenefitConcept,
+        BenefitProfile,
+        CatalogOffering,
+        DraftBenefitSelection,
+        InsuranceCompany,
+        QuotationDraft,
+        Session as QuotationSession,
+        UploadedFile,
+        new_id,
+    )
+    from app.services.bundle_plan_matcher import extract_plan_tier_token, match_tier_from_text
+    from app.services.company_benefit_bundle_service import load_active_company_bundles, save_company_bundle
+    from app.services.marketing_comparison.workspace_sync import _activate_domain_selection, _deactivate_domain_selections
+
+    # 1. Parenthetical rider lines & Private Car rider names must NOT be dropped as spurious
+    assert is_spurious_benefit_line("Basic Contribution (TAKAFUL CASH CARE PA) 121.00") is False
+    assert is_spurious_benefit_line("Private Car Driver and Passenger Takaful Plan 1 65.00") is False
+    assert is_spurious_benefit_line("Basic Contribution RM 1,250.00") is True
+    assert is_spurious_benefit_line("Private Car Ex Goods") is True
+
+    concepts_payload = [
+        {
+            "id": "c-cc",
+            "concept_key": "takaful-cash-care-pa",
+            "label": "Takaful Cash Care PA",
+            "aliases": ["takaful cash care pa", "cash care pa"],
+            "match_dataset": ["takaful cash care pa"],
+        },
+        {
+            "id": "c-dpp",
+            "concept_key": "driver-passenger-protector",
+            "label": "Driver Passenger Protector",
+            "aliases": ["private car driver and passenger takaful", "dppp", "dpp"],
+            "match_dataset": ["dppp"],
+        },
+    ]
+    ext = extract_benefit_lines(
+        [
+            {
+                "page": 1,
+                "text": (
+                    "Basic Contribution RM 1,200.00\n"
+                    "Basic Contribution (TAKAFUL CASH CARE PA) 158.00\n"
+                    "Private Car Driver and Passenger Takaful Plan 2 125.00\n"
+                ),
+            }
+        ],
+        concepts=concepts_payload,
+    )
+    ext_keys = {m["concept_key"] for line in ext for m in line.get("candidate_mappings", []) if m.get("concept_key")}
+    assert "takaful-cash-care-pa" in ext_keys
+    assert "driver-passenger-protector" in ext_keys
+
+    # 2. Metal plan tier extraction
+    assert extract_plan_tier_token("Takaful Cash Care PA (Gold Plan)") == "Gold Plan"
+    assert extract_plan_tier_token("Takaful Cash Care PA Diamond") == "Diamond Plan"
+
+    # 3. Full 5-tier bundle persistence, Box 1 -> Box 2 promotion, Design 2 render, Pass-3 ambiguity guard, and sync preservation
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    u_id = new_id()
+    user = SimpleNamespace(id=u_id, role=Role.ADMIN.value)
+
+    with Session(engine) as db:
+        prof = BenefitProfile(id=new_id(), name="Active Profile", is_active=True, status="active")
+        comp = InsuranceCompany(id=new_id(), name="Etiqa", slug="etiqa", status="active")
+        c_tow = BenefitConcept(id=new_id(), concept_key="towing", label="Emergency Towing Assistance", sort_order=10, status="active")
+        c_dpp = BenefitConcept(id=new_id(), concept_key="driver-passenger-protector", label="Driver Passenger Protector", sort_order=20, status="active")
+        c_cc = BenefitConcept(id=new_id(), concept_key="takaful-cash-care-pa", label="Takaful Cash Care PA", sort_order=30, status="active")
+        cat = BenefitCatalog(id=new_id(), company_id=comp.id, name="Comprehensive Private Car Insurance / Takaful", revision=1, status="published")
+        rev = BenefitCatalogRevision(id=new_id(), catalog_id=cat.id, revision_number=1, state="published", source_document_ids=[], content_hash="")
+        o_tow = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="towing", concept_id=c_tow.id, offering_kind="base", role="included", display_value="200 km", sort_order=10, status="active")
+        o_dpp = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="driver-passenger-protector", concept_id=c_dpp.id, offering_kind="optional", role="addon_option", sort_order=20, status="active")
+        o_cc = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="takaful-cash-care-pa", concept_id=c_cc.id, offering_kind="optional", role="addon_option", sort_order=30, status="active")
+        batch = Batch(id=new_id(), owner_id=u_id, name="B", status="ready")
+        uf = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=u_id, original_filename="etiqa_cc.pdf", content_type="application/pdf", storage_path="p", storage_provider="local", storage_status="available", storage_sha256="s", size_bytes=1, status="ready")
+        draft = QuotationDraft(id=new_id(), revision=1, uploaded_file_id=uf.id, owner_id=u_id, company_id=comp.id, catalog_revision_id=rev.id, status="ready", fields={}, scalar_decisions={}, warnings=[])
+        sess = QuotationSession(id=new_id(), owner_id=u_id, uploaded_file_id=uf.id, draft_id=draft.id, quotation_ref="RL2600099", status="active", detected_company="Etiqa")
+        db.add_all([prof, comp, c_tow, c_dpp, c_cc, cat, rev, o_tow, o_dpp, o_cc, batch, uf, draft, sess])
+        db.commit()
+
+        # DPP bundle (sort_order=10) + Takaful Cash Care PA bundle (sort_order=20)
+        save_company_bundle(
+            db,
+            user,
+            comp.id,
+            {
+                "bundle_key": "etiqa-driver-passenger-protection",
+                "name": "Driver Passenger Protection",
+                "primary_concept_id": c_dpp.id,
+                "trigger_concept_ids": [c_dpp.id],
+                "match_aliases": ["driver passenger protection", "dppp", "dpp"],
+                "force_box2": True,
+                "has_plan_tiers": True,
+                "is_active": True,
+                "sort_order": 10,
+                "tiers": [
+                    {
+                        "tier_key": "plan_1",
+                        "label": "Plan 1",
+                        "match_tokens": ["plan 1"],
+                        "is_default_fallback": True,
+                        "effects": [{"target_concept_id": c_tow.id, "effect_type": "upgrade_to_box2", "display_title": "Unlimited Towing Assistance", "comparison_value": "Unlimited"}],
+                    }
+                ],
+            },
+            profile_id=prof.id,
+        )
+
+        cc_specs = [
+            ("bronze", "Bronze Plan", "10,000", "500", True, 10),
+            ("silver", "Silver Plan", "25,000", "500", False, 20),
+            ("gold", "Gold Plan", "50,000", "1,000", False, 30),
+            ("platinum", "Platinum Plan", "100,000", "2,000", False, 40),
+            ("diamond", "Diamond Plan", "150,000", "3,000", False, 50),
+        ]
+        saved_cc = save_company_bundle(
+            db,
+            user,
+            comp.id,
+            {
+                "bundle_key": "etiqa-takaful-cash-care-pa",
+                "name": "Takaful Cash Care PA",
+                "primary_concept_id": c_cc.id,
+                "trigger_concept_ids": [c_cc.id],
+                "match_aliases": ["takaful cash care pa", "cash care pa", "takaful cash care", "cash care"],
+                "force_box2": True,
+                "has_plan_tiers": True,
+                "is_active": True,
+                "sort_order": 20,
+                "tiers": [
+                    {
+                        "tier_key": tk,
+                        "label": tlabel,
+                        "display_title": f"Takaful Cash Care PA ({tlabel})",
+                        "display_description": (
+                            f"• Death and Permanent Disability - RM {dpd} / Person\n"
+                            f"• Medical Expenses - RM {med} / Person\n"
+                            f"• Funeral Expenses - RM 1,000 / Person"
+                        ),
+                        "match_tokens": [tlabel.lower(), tk],
+                        "is_default_fallback": is_def,
+                        "sort_order": s_ord,
+                        "effects": [
+                            {
+                                "target_concept_id": c_tow.id,
+                                "effect_type": "upgrade_to_box2",
+                                "display_title": "Unlimited Towing Assistance",
+                                "display_value": "",
+                                "display_description": f"24/7 emergency unlimited towing assistance nationwide (Takaful Cash Care PA - {tlabel}).",
+                                "icon_hint": "unlimited_towing",
+                                "comparison_value": "Unlimited",
+                            }
+                        ],
+                    }
+                    for tk, tlabel, dpd, med, is_def, s_ord in cc_specs
+                ],
+            },
+            profile_id=prof.id,
+        )
+        assert len(saved_cc["tiers"]) == 5
+
+        # db_packs surfaces CompanyBenefitBundle names & tiers into Gemini grounding context
+        db_packs = get_db_packs(db)
+        cc_pack = next(p for p in db_packs if p["name"] == "Takaful Cash Care PA")
+        assert cc_pack["plans"] == ["Bronze Plan", "Silver Plan", "Gold Plan", "Platinum Plan", "Diamond Plan"]
+
+        bundles = load_active_company_bundles(db, comp.id, profile_id=prof.id)
+        cc_bundle = next(b for b in bundles if b.bundle_key == "etiqa-takaful-cash-care-pa")
+
+        # Ambiguous text with Unlimited Towing must fall back to Bronze (is_uncertain=True), NOT Diamond!
+        t_ambig, is_unc_ambig = match_tier_from_text(cc_bundle, "Basic Contribution (TAKAFUL CASH CARE PA) Unlimited Towing")
+        assert t_ambig.tier_key == "bronze" and is_unc_ambig is True
+
+        t_gold, is_unc_gold = match_tier_from_text(cc_bundle, "Takaful Cash Care PA - Gold Plan")
+        assert t_gold.tier_key == "gold" and is_unc_gold is False
+
+        sel_tow = DraftBenefitSelection(
+            id=new_id(), draft_id=draft.id, selection_key="catalog:towing", catalog_offering_id=o_tow.id,
+            concept_id=c_tow.id, item_kind="catalog", state="current", cost_status="included", sort_order=10,
+        )
+        sel_cc = DraftBenefitSelection(
+            id=new_id(), draft_id=draft.id, selection_key="catalog:takaful-cash-care-pa", catalog_offering_id=o_cc.id,
+            concept_id=c_cc.id, item_kind="catalog", state="current", cost_status="paid",
+            bundle_tier_id=t_gold.id, sort_order=30,
+        )
+        db.add_all([sel_tow, sel_cc])
+        db.commit()
+
+        # Syncing "Unlimited" from Comparison Matrix must preserve active Takaful Cash Care PA (Gold Plan)
+        sels = [sel_tow, sel_cc]
+        sync_towing_and_insurer_bundle_to_draft(
+            db,
+            sess,
+            draft,
+            sels,
+            {c_tow.id: c_tow, c_dpp.id: c_dpp, c_cc.id: c_cc},
+            "Unlimited",
+            u_id,
+            activate_domain_fn=_activate_domain_selection,
+            deactivate_domain_fn=_deactivate_domain_selections,
+        )
+        assert sel_cc.state == "current"
+        assert sel_cc.bundle_tier_id == t_gold.id
+        assert not any(s.concept_id == c_dpp.id and s.state == "current" for s in sels)
+
+        resolved = resolve_benefit_cards(
+            selections=[sel_tow, sel_cc],
+            offerings=[o_tow, o_dpp, o_cc],
+            concepts=[c_tow, c_dpp, c_cc],
+            relations=[],
+            facets=[],
+            company_bundles=bundles,
+            catalog_name=cat.name,
+        )
+        free_items = extract_free_coverage_items(resolved["current_benefits"], insurer_name="Etiqa")
+        matrix = build_unified_matrix_cards(resolved["current_benefits"], resolved["available_addons"], insurer_name="Etiqa")
+        assert not any("towing" in fi["title"].lower() for fi in free_items)
+        towing_card = next(c for c in matrix if c["id"] == "towing")
+        cc_card = next(c for c in matrix if c["concept_key"] == "takaful-cash-care-pa")
+        assert towing_card["is_selected"] is True and towing_card["title"] == "Unlimited Towing Assistance"
+        assert cc_card["is_selected"] is True
+        assert cc_card["title"] == "Takaful Cash Care PA (Gold Plan)"
+        assert "Death and Permanent Disability - RM 50,000 / Person" in cc_card["description"]
+
+        html = render_design2_html(
+            draft_fields={"insurance_company": "ETIQA GENERAL TAKAFUL BERHAD", "vehicle_type": "Car"},
+            template_config={},
+            render_context={"current_benefits": resolved["current_benefits"], "available_addons": resolved["available_addons"]},
+        )
+        assert "Takaful Cash Care PA (Gold Plan)" in html
+        assert "RM 50,000 / Person" in html
+        assert "white-space: pre-line;" in html
+
+
+
 

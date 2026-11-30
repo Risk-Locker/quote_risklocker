@@ -190,11 +190,13 @@ def reconcile_vehicle_capacity_and_fees(
     fields["client_type"] = {"value": entity_type, "status": "ready", "warnings": [], "message": ""}
     fields["vehicle_type"] = {"value": resolved_vtype, "status": "ready", "warnings": [], "message": ""}
 
+    from app.domain.motor.vehicle_capacity import CapacityUnit, VehicleCapacityParser
+
     effective_cc: float | int | str | None = None
     raw_cc_str = str(cc_val or "").strip().lower()
     has_kg_token = bool(re.search(r"\b(?:kg|kilograms?|kgm)\b", raw_cc_str)) or cap_unit_cand == "kg"
-    has_ton_token = bool(re.search(r"\b(?:ton(?:s|nes?)?|mt)\b", raw_cc_str)) or cap_unit_cand == "ton"
-    has_kw_token = bool(re.search(r"\b(?:kw|kilowatt)\b", raw_cc_str)) or cap_unit_cand == "kw"
+    has_ton_token = bool(re.search(r"\b(?:ton(?:s|nes?)?|mt|tan)\b", raw_cc_str)) or cap_unit_cand == "ton"
+    has_kw_token = bool(re.search(r"\b(?:kw|kilowatts?)\b", raw_cc_str)) or cap_unit_cand == "kw"
     has_watt_token = (bool(re.search(r"(?<![a-z])w(?:att(?:s)?)?(?![a-z])", raw_cc_str)) or cap_unit_cand == "w") and not has_kw_token
     is_comm_heavy = is_commercial_heavy_vehicle(
         vehicle_type=resolved_vtype,
@@ -213,67 +215,56 @@ def reconcile_vehicle_capacity_and_fees(
         )
     ) or (resolved_vtype == "EVCommercial")
 
-    if cc_val:
-        cleaned_cc_str = re.sub(r"[^\d.]", "", str(cc_val)).strip()
-        if cleaned_cc_str:
-            try:
-                num_val = float(cleaned_cc_str)
-                if num_val > 0 and (has_kg_token or has_ton_token):
-                    if has_ton_token and num_val <= 150.0:
-                        disp_ton = f"{int(num_val)}" if num_val == int(num_val) else f"{num_val:.1f}"
-                        effective_cc = f"{disp_ton} TON"
-                        fields["engine_cc"] = {"value": f"{disp_ton} TON", "status": "ready", "warnings": [], "message": ""}
-                    elif num_val <= 100_000.0:
-                        weight_kg = round(num_val)
-                        effective_cc = f"{weight_kg} KG"
-                        fields["engine_cc"] = {"value": f"{weight_kg} KG", "status": "ready", "warnings": [], "message": ""}
+    if cc_val is not None and str(cc_val).strip():
+        parsed_cap = VehicleCapacityParser.parse(
+            str(cc_val),
+            vehicle_type=resolved_vtype,
+            explicit_unit=cap_unit_cand or None,
+            allow_bare_number=True,
+            is_commercial_heavy=is_comm_heavy,
+            is_ev=is_ev_vehicle,
+        )
+        if parsed_cap is not None:
+            canon_cc = parsed_cap.format_canonical()
+            fields["engine_cc"] = {"value": canon_cc, "status": "ready", "warnings": [], "message": ""}
+            if parsed_cap.unit in {CapacityUnit.KG, CapacityUnit.TON}:
+                effective_cc = canon_cc
+                if not is_ev_vehicle:
+                    resolved_vtype = "Lorry"
+                    fields["vehicle_type"]["value"] = "Lorry"
+            elif parsed_cap.unit in {CapacityUnit.KW, CapacityUnit.W}:
+                is_ev_vehicle = True
+                kw_val = parsed_cap.to_ev_kw()
+                kw_disp = f"{int(kw_val)}" if kw_val == kw_val.to_integral_value() else f"{float(kw_val):.1f}"
+                effective_cc = f"{kw_disp} kW"
+                if not str(fields["vehicle_type"].get("value", "")).lower().startswith("ev"):
+                    curr_vt = str(fields["vehicle_type"].get("value", "")).lower()
+                    if "motor" in curr_vt or "bike" in curr_vt:
+                        resolved_vtype = "EVMotorcycle"
+                    elif is_comm_heavy:
+                        resolved_vtype = "EVCommercial"
                     else:
-                        fields["engine_cc"] = {"value": "", "status": "check_needed", "warnings": [], "message": "Please check this value."}
-                    if not is_ev_vehicle:
-                        resolved_vtype = "Lorry"
-                        fields["vehicle_type"]["value"] = "Lorry"
-                elif num_val > 0 and (has_kw_token or has_watt_token or is_ev_vehicle):
-                    is_ev_vehicle = True
-                    kw = (num_val / 1000.0) if (has_watt_token or (not has_kw_token and num_val >= 1000.0)) else num_val
-                    if 0 < kw <= 2_500.0:
-                        effective_cc = f"{int(kw) if kw == int(kw) else round(kw, 1)} kW"
-                        disp_kw = f"{int(kw)}" if kw == int(kw) else f"{kw:.1f}"
-                        fields["engine_cc"] = {"value": f"{disp_kw} kW", "status": "ready", "warnings": [], "message": ""}
-                    if not str(fields["vehicle_type"].get("value", "")).lower().startswith("ev"):
-                        curr_vt = str(fields["vehicle_type"].get("value", "")).lower()
-                        if "motor" in curr_vt or "bike" in curr_vt:
-                            resolved_vtype = "EVMotorcycle"
-                        elif is_comm_heavy:
-                            resolved_vtype = "EVCommercial"
-                        else:
-                            resolved_vtype = "EVSaloonCar"
-                        fields["vehicle_type"]["value"] = resolved_vtype
-                elif is_comm_heavy:
-                    if num_val > 16_000.0:
-                        effective_cc = None
-                        fields["engine_cc"] = {"value": "", "status": "check_needed", "warnings": [], "message": "Please verify engine capacity or BDM weight."}
-                    elif 0.5 <= num_val < 100.0:
-                        disp_ton = f"{int(num_val)}" if num_val == int(num_val) else f"{num_val:.1f}"
-                        effective_cc = f"{disp_ton} TON"
-                        fields["engine_cc"] = {"value": f"{disp_ton} TON", "status": "ready", "warnings": [], "message": ""}
-                    elif num_val >= 100.0:
-                        effective_cc = round(num_val)
-                        fields["engine_cc"] = {"value": f"{effective_cc} CC", "status": "ready", "warnings": [], "message": ""}
-                else:
-                    if 0.5 <= num_val <= 8.0:
-                        inferred_from_litres = {1.0: 998, 1.2: 1197, 1.3: 1329, 1.5: 1496, 1.6: 1598, 1.8: 1798, 2.0: 1998, 2.5: 2494, 3.0: 2998}
-                        effective_cc = inferred_from_litres.get(round(num_val, 1), round(num_val * 1000))
-                    elif 8.0 < num_val <= 8_000.0:
-                        effective_cc = round(num_val)
-                    else:
-                        effective_cc = None
-                        fields["engine_cc"] = {"value": "", "status": "check_needed", "warnings": [], "message": "Please check this value."}
-                    if effective_cc:
-                        fields["engine_cc"] = {"value": f"{effective_cc} CC", "status": "ready", "warnings": [], "message": ""}
-            except (ValueError, TypeError):
-                pass
+                        resolved_vtype = "EVSaloonCar"
+                    fields["vehicle_type"]["value"] = resolved_vtype
+            else:
+                effective_cc = round(float(parsed_cap.value))
+        else:
+            # Wipe invalid/non-capacity text (e.g. 'Tempat Duduk Termasuk Pemandu', serial IDs) cleanly
+            effective_cc = None
+            fields["engine_cc"] = {
+                "value": "",
+                "status": "check_needed",
+                "warnings": [],
+                "message": "Please verify engine capacity, BDM weight, or EV power.",
+            }
 
-    if not effective_cc and (fields.get("engine_cc") or {}).get("status") != "check_needed":
+    if (
+        not effective_cc
+        and not is_comm_heavy
+        and not is_ev_vehicle
+        and resolved_vtype not in {"Lorry", "Truck", "Commercial", "EVCommercial"}
+        and (fields.get("engine_cc") or {}).get("status") != "check_needed"
+    ):
         effective_cc = inferred_cc
         if effective_cc and not (fields.get("engine_cc") or {}).get("value"):
             fields["engine_cc"] = {"value": f"{effective_cc} CC", "status": "ready", "warnings": [], "message": ""}

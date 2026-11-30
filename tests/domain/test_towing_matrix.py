@@ -35,12 +35,18 @@ from app.domain.motor.towing_matrix import resolve_towing_entitlement, TowingEnt
         ("STMB", None, "Motor PA Plus", "Plan 1 endorsement", "100km"),
         ("STMB", None, "Motor PA Plus", "Plan 4 endorsement", "Unlimited"),
 
-        # Etiqa
+        # Etiqa (including "Etiqa General Takaful Berhad", Basic/Flexi PA = 200km, DPPP & Takaful Cash Care PA = Unlimited)
         ("Etiqa", None, None, "", "200km"),
+        ("Etiqa General Takaful Berhad", "Basic", None, "", "200km"),
+        ("Etiqa General Takaful Berhad", "Motor Takaful", "Takaful Flexi PA", "", "200km"),
         ("Etiqa General Insurance", "Motor", "OTO 360", "", "Unlimited"),
         ("Etiqa", None, None, "Includes OTO 360 personal accident", "Unlimited"),
         ("Etiqa", "Motor", "Driver Passenger Protection Plan 1", "", "Unlimited"),
         ("Etiqa", None, "DPP Plan 3", "", "Unlimited"),
+        ("Etiqa General Takaful Berhad", "Motor", "Private Car Driver and Passenger Takaful Plan 1", "", "Unlimited"),
+        ("Etiqa General Takaful Berhad", "Motor", "Takaful Cash Care PA (Bronze Plan)", "", "Unlimited"),
+        ("Etiqa General Takaful Berhad", "Motor", "Takaful Cash Care PA (Diamond Plan)", "", "Unlimited"),
+        ("Etiqa General Takaful Berhad", None, None, "Basic Contribution (TAKAFUL CASH CARE PA) RM 121.00", "Unlimited"),
 
         # Lonpac
         ("Lonpac", None, None, "", "RM400"),

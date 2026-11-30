@@ -91,6 +91,7 @@ def render_design2_icon_svg(icon_hint: str, size: int = 38) -> str:
         "motor-pa-plus": "motor_pa_plus",
         "oto-360": "oto_360",
         "driver-passenger-protector": "driver_passenger_protector",
+        "takaful-cash-care-pa": "driver_passenger_protector",
         "motorshield-bundle": "motorshield_bundle",
         "sompo-motor-nhancer": "sompo_motor_nhancer",
         "auto-buddy-malaysia": "auto_buddy_malaysia",

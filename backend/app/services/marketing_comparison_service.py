@@ -417,6 +417,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     is_detected_ev = False
     raw_capacity_token = None
 
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    is_manual_clear_cc = False
+    tv_raw_cc = tenure.tracked_vehicle.engine_cc if tenure.tracked_vehicle else None
+    tv_sanitized_cc = VehicleCapacityParser.sanitize_for_storage(tv_raw_cc)
+    for s in sessions_desc:
+        if s.draft and isinstance(s.draft.fields, dict):
+            f_cc_obj = s.draft.fields.get("engine_cc")
+            if isinstance(f_cc_obj, dict) and f_cc_obj.get("source") == "manual_clear" and not str(f_cc_obj.get("value") or "").strip() and not tv_sanitized_cc:
+                is_manual_clear_cc = True
+                break
+
     for s in sessions_desc:
         if s.draft and isinstance(s.draft.fields, dict):
             f = s.draft.fields
@@ -424,37 +436,24 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 detected_model = _safe_str(f.get("car_model") or f.get("vehicle_model"))
             if not detected_brand:
                 detected_brand = _safe_str(f.get("car_brand") or f.get("make"))
-            if not detected_cc:
+            if not detected_cc and not is_manual_clear_cc:
                 raw_cc = _safe_str(f.get("engine_cc") or f.get("capacity"))
                 if not raw_cc and tenure.tracked_vehicle:
                     raw_cc = _safe_str(tenure.tracked_vehicle.engine_cc)
-                if raw_cc:
-                    raw_cc_lower = raw_cc.lower()
-                    m_cc = re.search(r"(\d+(?:\.\d+)?)", raw_cc)
-                    if m_cc:
-                        try:
-                            val_cc = float(m_cc.group(1))
-                            has_weight = bool(re.search(r"\b(?:kg|kilograms?|ton(?:s|nes?)?|mt)\b", raw_cc_lower)) or "kg" in raw_cc_lower
-                            has_ev_unit = bool(re.search(r"(?<![a-z])(?:k?w|kilowatt|watt(?:s)?)(?![a-z])", raw_cc_lower)) and not has_weight
-                            if has_weight:
-                                detected_cc = val_cc * 1000.0 if ("ton" in raw_cc_lower and val_cc < 200.0) else val_cc
-                                raw_capacity_token = raw_cc
-                            elif has_ev_unit:
-                                detected_cc = (val_cc / 1000.0) if ("kw" not in raw_cc_lower and val_cc >= 1000.0) else val_cc
-                                is_detected_ev = True
-                                raw_capacity_token = f"{detected_cc} kW"
-                            else:
-                                detected_cc = val_cc
-                                raw_capacity_token = raw_cc if "cc" in raw_cc_lower else f"{val_cc} CC"
-                        except Exception:
-                            pass
+                parsed_det = VehicleCapacityParser.parse(raw_cc, allow_bare_number=False)
+                if parsed_det is not None:
+                    rt_val, rt_unit = parsed_det.to_road_tax_tuple()
+                    detected_cc = rt_val
+                    if rt_unit == "kw":
+                        is_detected_ev = True
+                    raw_capacity_token = parsed_det.format_canonical()
             if f.get("client_type") and not detected_client_type:
                 detected_client_type = _safe_str(f.get("client_type"))
             if f.get("vehicle_type") and not detected_vtype:
                 detected_vtype = _safe_str(f.get("vehicle_type"))
 
     inferred_cc, inferred_vtype = infer_vehicle_cc_and_type(detected_model)
-    final_cc = detected_cc or inferred_cc
+    final_cc = detected_cc or (None if is_manual_clear_cc else inferred_cc)
     if final_cc and not raw_capacity_token:
         raw_capacity_token = f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC"
 
@@ -1207,10 +1206,11 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 chn = _safe_str(f.get("chassis_number") or f.get("chassis_no") or f.get("vin"))
                 if chn:
                     waterfall_chassis_no = chn
-            if not waterfall_engine_cc:
+            if not waterfall_engine_cc and not is_manual_clear_cc:
                 ecc = _safe_str(f.get("engine_cc") or f.get("capacity"))
-                if ecc:
-                    waterfall_engine_cc = ecc
+                clean_ecc = VehicleCapacityParser.sanitize_for_storage(ecc)
+                if clean_ecc:
+                    waterfall_engine_cc = clean_ecc
             if not waterfall_yom:
                 raw_yom = f.get("manufacture_year") or f.get("year_of_manufacture") or f.get("yom") or f.get("vehicle_year")
                 if raw_yom:
@@ -1232,7 +1232,17 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     veh_model = waterfall_model or (tenure.tracked_vehicle.car_model if tenure.tracked_vehicle else "")
     veh_engine_no = waterfall_engine_no or (tenure.tracked_vehicle.engine_no if tenure.tracked_vehicle else "")
     veh_chassis_no = waterfall_chassis_no or (tenure.tracked_vehicle.chassis_no if tenure.tracked_vehicle else "")
-    veh_engine_cc = waterfall_engine_cc or (tenure.tracked_vehicle.engine_cc if tenure.tracked_vehicle else "")
+    # Source-preserving capacity resolution: keep tracked vehicle / first uploaded PDF unit, ignore invalid legacy garbage
+    first_uploaded_cc = ""
+    if not is_manual_clear_cc:
+        for s in reversed(sessions_desc):
+            if s.draft and isinstance(s.draft.fields, dict):
+                ecc = _safe_str(s.draft.fields.get("engine_cc") or s.draft.fields.get("capacity"))
+                clean_ecc = VehicleCapacityParser.sanitize_for_storage(ecc)
+                if clean_ecc:
+                    first_uploaded_cc = clean_ecc
+                    break
+    veh_engine_cc = "" if is_manual_clear_cc else (tv_sanitized_cc or first_uploaded_cc or waterfall_engine_cc)
     veh_yom = waterfall_yom or (getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None)
     veh_seating = "5"
 
@@ -1320,6 +1330,10 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         if veh_engine_cc and tenure.tracked_vehicle.engine_cc != veh_engine_cc:
             if allow_commit:
                 tenure.tracked_vehicle.engine_cc = veh_engine_cc
+            needs_commit = True
+        elif tenure.tracked_vehicle.engine_cc and not VehicleCapacityParser.sanitize_for_storage(tenure.tracked_vehicle.engine_cc):
+            if allow_commit:
+                tenure.tracked_vehicle.engine_cc = None
             needs_commit = True
         if veh_yom and getattr(tenure.tracked_vehicle, "manufacture_year", None) != veh_yom:
             if allow_commit:
@@ -1679,10 +1693,10 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 (f_obj.get("vehicle_year", {}).get("value") if isinstance(f_obj.get("vehicle_year"), dict) else f_obj.get("vehicle_year"))
                 if f_obj else None
             ),
-            "engine_cc": (
+            "engine_cc": VehicleCapacityParser.sanitize_for_storage(
                 (f_obj.get("engine_cc", {}).get("value") if isinstance(f_obj.get("engine_cc"), dict) else f_obj.get("engine_cc"))
                 if f_obj else None
-            ),
+            ) or None,
             "vehicle_age": veh_age,
             "quotation_ref": source_quote_no or (
                 s_obj.quotation_ref
@@ -2073,7 +2087,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "phone": cust_phone,
             "email": cust_email,
             "address": cust_address,
-            "engine_cc": veh_engine_cc or ((f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC") if final_cc else "1496 CC"),
+            "engine_cc": (
+                ""
+                if is_manual_clear_cc
+                else (
+                    veh_engine_cc
+                    or (
+                        (f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC")
+                        if (final_cc and resolved_vtype not in {"Lorry", "Truck", "Commercial", "EVCommercial"})
+                        else ""
+                    )
+                )
+            ),
             "engine_no": veh_engine_no,
             "chassis_no": veh_chassis_no,
             "manufacture_year": veh_yom or 2023,
@@ -2146,7 +2171,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         "detection_logs": {
             "vehicle": {
                 "model": veh_model or detected_model or "Motor Vehicle",
-                "engine_capacity": (f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC") if final_cc else (veh_engine_cc or "1496 CC"),
+                "engine_capacity": (
+                    ""
+                    if is_manual_clear_cc
+                    else (
+                        veh_engine_cc
+                        or (
+                            (f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC")
+                            if (final_cc and resolved_vtype not in {"Lorry", "Truck", "Commercial", "EVCommercial"})
+                            else ""
+                        )
+                    )
+                ),
                 "propulsion": "Electric Vehicle (ZEV)" if is_detected_ev else "Petrol Vehicle",
                 "vehicle_type": resolved_vtype,
                 "entity_type": entity_type,

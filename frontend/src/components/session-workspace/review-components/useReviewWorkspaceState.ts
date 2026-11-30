@@ -540,15 +540,15 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     }
 
     const isEV = vtype.startsWith("EV");
-    const rawParsed = ccStr ? parseFloat(String(ccStr).replace(/[^0-9.]/g, "")) : (isEV ? null : inferCCFromCarModel(carModel));
+    const hasExplicitEvUnit = /\b(?:kw|kilowatt|watt|watts|w)\b/i.test(String(ccStr));
+    const rawParsed = ccStr ? parseFloat(String(ccStr).replace(/,/g, "").replace(/[^0-9.]/g, "")) : (isEV ? null : inferCCFromCarModel(carModel));
     const rawStoredRT = (workspace.fields?.roadtax as WorkspaceField | undefined)?.value;
     const hasStoredRT = rawStoredRT !== undefined && rawStoredRT !== null && String(rawStoredRT).trim() !== "";
     const hasExplicitRT = values.roadtax !== undefined && values.roadtax !== null && String(values.roadtax).trim() !== "";
-    if (isEV && rawParsed && rawParsed > 0) {
+    if (isEV && rawParsed && rawParsed > 0 && !hasExplicitEvUnit) {
       if (rawParsed >= 1000) {
-        const kw = rawParsed / 1000;
-        values.engine_cc = `${Number.isInteger(kw) ? kw : kw.toFixed(1)} kW`;
-      } else if (!values.engine_cc?.includes("kW")) {
+        values.engine_cc = `${Number.isInteger(rawParsed) ? rawParsed : rawParsed.toFixed(1)} W`;
+      } else {
         values.engine_cc = `${Number.isInteger(rawParsed) ? rawParsed : rawParsed.toFixed(1)} kW`;
       }
     }

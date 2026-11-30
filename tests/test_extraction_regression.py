@@ -510,4 +510,85 @@ def test_quotation_validity_date_extraction_and_7day_math():
     assert res_day11_after_edit["source"] == "workspace_today_plus_6d"
 
 
+def test_stmb_company_1day_vs_other_companies_7day_validity():
+    from datetime import date
+    from types import SimpleNamespace
+    from app.domain.motor.quotation_validity import (
+        get_workspace_validity_inclusive_days,
+        is_stmb_company,
+        resolve_workspace_validity_field,
+    )
+
+    # 1. STMB / Takaful Malaysia identification (never falsely triggers on generic Takaful)
+    assert is_stmb_company(company=SimpleNamespace(slug="takaful-malaysia", name="Syarikat Takaful Malaysia Am Berhad")) is True
+    assert is_stmb_company(company_name="STMB") is True
+    assert is_stmb_company(company_name="Syarikat Takaful Malaysia Am Berhad") is True
+    assert is_stmb_company(fields={"insurance_company": {"value": "Takaful Malaysia"}}) is True
+    assert is_stmb_company(company=SimpleNamespace(slug="etiqa", name="Etiqa General Takaful Berhad")) is False
+    assert is_stmb_company(company_name="Zurich General Takaful Malaysia Berhad") is False
+    assert is_stmb_company(company_name="QBE Insurance (Malaysia) Berhad") is False
+    assert is_stmb_company(company_name="AmAssurance") is False
+
+    # Assigned company takes precedence over stale extracted insurance_company text
+    assert (
+        is_stmb_company(
+            company=SimpleNamespace(slug="qbe", name="QBE Insurance (Malaysia) Berhad"),
+            fields={"insurance_company": {"value": "STMB"}},
+        )
+        is False
+    )
+    assert (
+        is_stmb_company(
+            company=SimpleNamespace(slug="takaful-malaysia", name="Syarikat Takaful Malaysia Am Berhad"),
+            fields={"insurance_company": {"value": "QBE"}},
+        )
+        is True
+    )
+
+    # 2. Inclusive day counts
+    assert get_workspace_validity_inclusive_days(company_name="STMB") == 1
+    assert get_workspace_validity_inclusive_days(company_name="Etiqa General Takaful Berhad") == 7
+
+    # 3. STMB resolves strictly to present date (today + 0d), keeps same-day edit/clear, resets to new today next day
+    stmb_company = SimpleNamespace(slug="takaful-malaysia", name="Syarikat Takaful Malaysia Am Berhad")
+    stmb_day1 = resolve_workspace_validity_field(
+        {"issue_date": {"value": "2025-01-01"}, "valid_until": {"value": "2025-01-07"}},
+        {},
+        today=date(2026, 11, 30),
+        company=stmb_company,
+    )
+    assert stmb_day1["value"] == "2026-11-30"
+    assert stmb_day1["detected_value"] == "2026-11-30"
+    assert stmb_day1["base_date"] == "2026-11-30"
+    assert stmb_day1["source"] == "workspace_today_stmb_1d"
+
+    stmb_same_day_edit = resolve_workspace_validity_field(
+        {"valid_until": {"value": "2026-12-03"}},
+        {"valid_until": {"decision": "edit", "decided_at": "2026-11-30T15:30:00+00:00"}},
+        today=date(2026, 11, 30),
+        company=stmb_company,
+    )
+    assert stmb_same_day_edit["value"] == "2026-12-03"
+    assert stmb_same_day_edit["source"] == "manual"
+
+    stmb_next_day = resolve_workspace_validity_field(
+        {"valid_until": {"value": "2026-12-03"}},
+        {"valid_until": {"decision": "edit", "decided_at": "2026-11-30T15:30:00+00:00"}},
+        today=date(2026, 12, 10),
+        company=stmb_company,
+    )
+    assert stmb_next_day["value"] == "2026-12-10"
+    assert stmb_next_day["source"] == "workspace_today_stmb_1d"
+
+    # Non-STMB (including Etiqa General Takaful Berhad) remains today + 6d
+    etiqa_takaful = resolve_workspace_validity_field(
+        {},
+        {},
+        today=date(2026, 11, 30),
+        company=SimpleNamespace(slug="etiqa", name="Etiqa General Takaful Berhad"),
+    )
+    assert etiqa_takaful["value"] == "2026-12-06"
+    assert etiqa_takaful["source"] == "workspace_today_plus_6d"
+
+
 
