@@ -334,7 +334,7 @@ export function BundleEditorDialog({
                         prev.map((row, i) => (i === tIdx ? { ...row, display_title: e.target.value } : row))
                       )
                     }
-                    placeholder="Optional per-tier title (e.g. Driver Passenger Protection Plan 1\n意外保险-计划1)"
+                    placeholder="Optional per-tier title (e.g. Driver Passenger Protection Plan 1)"
                     className="w-full rounded border border-[var(--rl-border)] bg-[var(--rl-surface)] px-2 py-1 text-xs focus:outline-none focus:border-[var(--rl-black)]"
                   />
                 </div>
