@@ -426,4 +426,103 @@ def test_upcoming_renewal_ledger_isolates_quotes_and_records_covernote(
 
     # Verification: Calculated renewal period for 2027
     assert target_row["coverage_start_date"].startswith("2027-04-01")
+    assert target_row["previous_covernote_policy"] is not None
+    assert target_row["previous_covernote_policy"]["policy_number"] == "POL-2026-DAVID"
+
+
+def test_seal_unseal_and_child_date_sync(
+    db_session: Session, client: TestClient, test_user: User
+):
+    from app.services.insurance_tenure_service import (
+        seal_tenure_with_covernote,
+        shift_tenure_dates,
+        unseal_tenure_covernote,
+    )
+
+    v = _make_vehicle(db_session, "SYNC 7788")
+    t_root = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=v.id,
+        vehicle_no="SYNC 7788",
+        customer_name="Sync Owner",
+        coverage_start_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 10, 31, tzinfo=timezone.utc),
+        expiry_month="2027-10",
+        status="draft",
+        stage="Quotations",
+    )
+    db_session.add(t_root)
+    db_session.flush()
+
+    uf = new_id()
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf,
+        owner_id=test_user.id,
+        fields={
+            "total_amount": {"value": "1,480.25"},
+            "policy_number": {"value": "CN-SYNC-001"},
+        },
+    )
+    cn_sess = SessionModel(
+        id=new_id(),
+        owner_id=test_user.id,
+        uploaded_file_id=uf,
+        draft_id=draft.id,
+        tenure_id=t_root.id,
+        detected_company="Allianz",
+        status="active",
+        is_tenure_active=True,
+        document_type="quotation",
+    )
+    db_session.add_all([draft, cn_sess])
+    db_session.flush()
+
+    child = seal_tenure_with_covernote(
+        db_session,
+        tenure=t_root,
+        session=cn_sess,
+        user_id=test_user.id,
+        parsed_start=datetime(2026, 11, 12, tzinfo=timezone.utc),
+        parsed_end=datetime(2027, 11, 11, tzinfo=timezone.utc),
+    )
+    assert t_root.stage == "Close - Win"
+    assert t_root.status == "hit"
+    assert t_root.policy_number == "CN-SYNC-001"
+    assert float(t_root.won_premium) == 1480.25
+    assert child is not None
+    assert child.coverage_start_date.strftime("%Y-%m-%d") == "2027-11-12"
+    db_session.commit()
+
+    # Shift parent dates via ledger-fields PATCH -> empty unsealed child follows parent_end + 1
+    patch_res = client.patch(
+        f"/api/tenures/{t_root.id}/ledger-fields",
+        json={
+            "coverage_start_date": "2026-12-01",
+            "coverage_end_date": "2027-11-30",
+        },
+    )
+    assert patch_res.status_code == 200
+    db_session.refresh(child)
+    assert child.coverage_start_date.strftime("%Y-%m-%d") == "2027-12-01"
+    assert child.coverage_end_date.strftime("%Y-%m-%d") == "2028-11-30"
+
+    # Also verify shift_tenure_dates syncs empty child cleanly
+    shift_tenure_dates(
+        db_session,
+        t_root.id,
+        new_start_date="05/12/2026",
+        new_end_date="04/12/2027",
+        user_id=test_user.id,
+        force_past=True,
+    )
+    db_session.refresh(child)
+    assert child.coverage_start_date.strftime("%Y-%m-%d") == "2027-12-05"
+
+    # Unseal clears policy_number + covernote_session_id and removes empty child
+    removed = unseal_tenure_covernote(db_session, tenure=t_root, unlink_all=True)
+    assert removed is True
+    assert t_root.covernote_session_id is None
+    assert t_root.policy_number is None
+    assert t_root.status == "draft"
 

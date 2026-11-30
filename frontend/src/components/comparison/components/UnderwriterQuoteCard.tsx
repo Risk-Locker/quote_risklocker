@@ -56,6 +56,7 @@ export interface UnderwriterQuoteCardProps {
   onPromoteToCovernote: (entry: ComparisonEntry) => void;
   onDeleteEntry: (id: string, deleteCompany: boolean) => void;
   onPatchEntryField?: (entry: ComparisonEntry, patch: Record<string, any>) => Promise<void>;
+  onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
@@ -86,6 +87,7 @@ export function UnderwriterQuoteCard({
   onPromoteToCovernote,
   onDeleteEntry,
   onPatchEntryField,
+  onOpenWorkspace,
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
@@ -929,6 +931,12 @@ export function UnderwriterQuoteCard({
             href={`/sessions/${entry.session_id}/review` as Route}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              if (onOpenWorkspace) {
+                e.preventDefault();
+                onOpenWorkspace(`/sessions/${entry.session_id}/review`, true);
+              }
+            }}
             className={`flex items-center justify-center gap-1.5 w-full min-h-[32px] py-1.5 px-3 rounded-[var(--rl-radius-sm)] text-xs font-semibold transition-colors ${isWinner
                 ? "text-[#ed1c24] bg-rose-50 hover:bg-rose-100 border border-rose-200"
                 : "text-[#1b1717] bg-white hover:bg-neutral-100 border border-[#e5e5ea]"

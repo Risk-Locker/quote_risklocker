@@ -433,13 +433,20 @@ def archive_superseded_company_sessions(
         SessionModel.tenure_id == tenure_id,
         SessionModel.id != current_session_id,
         SessionModel.status != "trash",
+        or_(
+            SessionModel.document_type.is_(None),
+            SessionModel.document_type.notin_(["covernote", "unlinked_covernote"]),
+        ),
     )
     older_sessions = list(db.scalars(query).all())
     demoted_ids: list[str] = []
 
+    from app.domain.quote_sync_engine import resolve_session_company_id
+
     for old_s in older_sessions:
         match = False
-        if company_id and getattr(old_s, "company_id", None) == company_id:
+        old_cid = resolve_session_company_id(old_s)
+        if company_id and old_cid and old_cid == company_id:
             match = True
         elif clean_comp and old_s.detected_company and old_s.detected_company.strip().lower() == clean_comp:
             match = True

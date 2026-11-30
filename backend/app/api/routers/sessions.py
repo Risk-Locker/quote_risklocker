@@ -821,7 +821,38 @@ def sessions_list(
     tab_counts = get_session_tab_counts(db)
     preloaded_templates = preload_session_templates(db, sessions)
 
-    serialized = [serialize_session(s, preloaded_templates=preloaded_templates) for s in sessions]
+    # Batch-load tenure subagent assignments for session list cards (zero N+1)
+    t_ids = list({s.tenure_id for s in sessions if s.tenure_id and not s.is_test})
+    subagent_by_tenure: dict[str, dict] = {}
+    if t_ids:
+        from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
+        from app.services.subagent_service import serialize_subagent_assignment
+        from sqlalchemy.orm import selectinload
+
+        ten_rows = list(
+            db.scalars(
+                select(InsuranceTenure)
+                .options(
+                    selectinload(InsuranceTenure.subagent),
+                    selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
+                    selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
+                )
+                .where(InsuranceTenure.id.in_(t_ids))
+            ).all()
+        )
+        for tr in ten_rows:
+            subagent_by_tenure[tr.id] = serialize_subagent_assignment(
+                tr,
+                tr.tracked_vehicle,
+                tr.customer,
+            )
+
+    serialized = []
+    for s in sessions:
+        item = serialize_session(s, preloaded_templates=preloaded_templates)
+        if s.tenure_id and not s.is_test and s.tenure_id in subagent_by_tenure:
+            item["subagent"] = subagent_by_tenure[s.tenure_id]
+        serialized.append(item)
 
     return {
         "sessions": serialized,
@@ -994,65 +1025,36 @@ def update_session(
             raise AppError("Invalid document_type. Must be 'covernote' or 'quotation'.", 400)
         session.document_type = target_type
 
+        if session.draft:
+            from sqlalchemy.orm.attributes import flag_modified as _flag_modified
+
+            opts = dict(session.draft.display_options or {})
+            opts["document_type"] = target_type
+            opts["document_type_manual_override"] = target_type
+            session.draft.display_options = opts
+            _flag_modified(session.draft, "display_options")
+
         if session.tenure_id:
             tenure = db.get(InsuranceTenure, session.tenure_id)
             if tenure:
+                from app.services.insurance_tenure_service import (
+                    seal_tenure_with_covernote,
+                    unseal_tenure_covernote,
+                )
+
                 if target_type == "covernote":
-                    # Remove any existing comparison entry for this session
-                    entries = list(
-                        db.scalars(
-                            select(TenureComparisonEntry).where(
-                                TenureComparisonEntry.tenure_id == tenure.id,
-                                TenureComparisonEntry.session_id == session.id,
-                            )
-                        ).all()
+                    seal_tenure_with_covernote(
+                        db=db,
+                        tenure=tenure,
+                        session=session,
+                        user_id=user.id,
                     )
-                    for e in entries:
-                        db.delete(e)
-
-                    # Bind as active cover note
-                    tenure.covernote_session_id = session.id
-                    if session.coverage_start_date:
-                        tenure.coverage_start_date = session.coverage_start_date
-                    if session.coverage_end_date:
-                        tenure.coverage_end_date = session.coverage_end_date
-                        tenure.expiry_month = session.coverage_end_date.strftime("%Y-%m")
-                    if getattr(session, "company_id", None):
-                        tenure.winning_company_id = session.company_id
-                    if session.policy_number:
-                        tenure.policy_number = session.policy_number
-                    if session.draft and isinstance(session.draft.fields, dict):
-                        tot_val = (session.draft.fields.get("total_amount") or {}).get("value") or (session.draft.fields.get("total_payable") or {}).get("value")
-                        if tot_val:
-                            try:
-                                tenure.won_premium = float(str(tot_val).replace(",", "").replace("RM", "").strip())
-                            except (ValueError, TypeError):
-                                pass
-
-                    if tenure.stage in ("Quotations", "Material to Client", None, "draft"):
-                        tenure.stage = "Issue Policy"
-                        stage_hist = dict(tenure.stage_history or {})
-                        stage_hist["Issue Policy"] = datetime.now(timezone.utc).isoformat()
-                        tenure.stage_history = stage_hist
-                        tenure.stage_updated_at = datetime.now(timezone.utc)
-
-                    from app.services.insurance_tenure_service import create_next_year_renewal_tenure
-                    try:
-                        create_next_year_renewal_tenure(db=db, tenure=tenure, user_id=user.id)
-                    except Exception:
-                        pass
-                else: # target_type == "quotation"
-                    if tenure.covernote_session_id == session.id:
-                        tenure.covernote_session_id = None
-                    if tenure.stage == "Issue Policy":
-                        tenure.stage = "Quotations"
-                        tenure.stage_updated_at = datetime.now(timezone.utc)
-
-                    from app.services.insurance_tenure_service import remove_auto_created_next_year_tenure
-                    try:
-                        remove_auto_created_next_year_tenure(db=db, tenure=tenure)
-                    except Exception:
-                        pass
+                else:  # target_type == "quotation"
+                    unseal_tenure_covernote(
+                        db=db,
+                        tenure=tenure,
+                        session=session,
+                    )
 
     if payload.status:
         session.status = payload.status

@@ -12,6 +12,7 @@ export interface TenureStageSelectorProps {
   onPatchField: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
   onOpenCovernoteUpload: (tenure: TenureRow) => void;
   onOpenHitModal: (tenure: TenureRow) => void;
+  onOpenRevertHitModal: (tenure: TenureRow) => void;
   onOpenMissModal: (tenure: TenureRow) => void;
 }
 
@@ -21,6 +22,7 @@ export function TenureStageSelector({
   onPatchField,
   onOpenCovernoteUpload,
   onOpenHitModal,
+  onOpenRevertHitModal,
   onOpenMissModal,
 }: TenureStageSelectorProps) {
   const { toast } = useToast();
@@ -61,9 +63,9 @@ export function TenureStageSelector({
         </span>
         <button
           type="button"
-          onClick={() => onPatchField(t.id, { stage: "Issue Policy", status: "draft" })}
+          onClick={() => onOpenRevertHitModal(t)}
           className="text-[10px] text-neutral-400 hover:text-neutral-700 underline cursor-pointer"
-          title="Revert back to Issue Policy (will delete empty auto-created next-year renewal)"
+          title="Reset Hit status or check/replace Cover Note"
         >
           Revert
         </button>

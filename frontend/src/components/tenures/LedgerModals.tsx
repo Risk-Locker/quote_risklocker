@@ -13,6 +13,7 @@ export { HitConfirmModal, type HitConfirmModalProps } from "./modals/ConfirmHitM
 export { DeleteConfirmModal, type DeleteConfirmModalProps } from "./modals/DeleteConfirmModal";
 export { CoverNoteUploadModal, type CoverNoteUploadModalProps } from "./modals/UploadCoverNoteModal";
 export { AddCustomVehicleModal, type AddCustomVehicleModalProps } from "./modals/NewVehicleModal";
+export { RevertHitModal, type RevertHitModalProps } from "./modals/RevertHitModal";
 
 import { MissModal } from "./modals/RecordMissModal";
 import { IssuePolicyModal } from "./modals/IssuePolicyModal";
@@ -20,6 +21,7 @@ import { HitConfirmModal } from "./modals/ConfirmHitModal";
 import { DeleteConfirmModal } from "./modals/DeleteConfirmModal";
 import { CoverNoteUploadModal } from "./modals/UploadCoverNoteModal";
 import { AddCustomVehicleModal } from "./modals/NewVehicleModal";
+import { RevertHitModal } from "./modals/RevertHitModal";
 
 // =========================================================================
 // COMPOSITE MODALS CONTAINER (<150 Lines)
@@ -28,9 +30,14 @@ import { AddCustomVehicleModal } from "./modals/NewVehicleModal";
 export interface LedgerModalsContainerProps {
   modals: ReturnType<typeof useLedgerModals>;
   state: ReturnType<typeof useLedgerState>;
+  onOpenWorkspaceByTenureId?: (url: string, tenureId: string, openInNewTab?: boolean) => void;
 }
 
-export function LedgerModalsContainer({ modals, state }: LedgerModalsContainerProps) {
+export function LedgerModalsContainer({
+  modals,
+  state,
+  onOpenWorkspaceByTenureId,
+}: LedgerModalsContainerProps) {
   return (
     <>
       {modals.activeDrawerTenureId && (
@@ -38,6 +45,7 @@ export function LedgerModalsContainer({ modals, state }: LedgerModalsContainerPr
           tenureId={modals.activeDrawerTenureId}
           isOpen={Boolean(modals.activeDrawerTenureId)}
           onClose={() => modals.setActiveDrawerTenureId(null)}
+          onOpenWorkspace={onOpenWorkspaceByTenureId}
           onUpdate={async () => {
             state.loadTenures();
             state.loadStageSummary();
@@ -52,7 +60,7 @@ export function LedgerModalsContainer({ modals, state }: LedgerModalsContainerPr
           isOpen={Boolean(modals.editingTenure)}
           onClose={() => modals.setEditingTenure(null)}
           tenure={modals.editingTenure}
-          pics={state.pics}
+          subagents={state.subagents}
           onSave={async (id, updates) => {
             await state.patchTenureField(id, updates);
             state.loadTenures();
@@ -114,6 +122,16 @@ export function LedgerModalsContainer({ modals, state }: LedgerModalsContainerPr
         onClose={() => modals.setCovernoteUploadTenure(null)}
       />
 
+      <RevertHitModal
+        tenure={modals.revertHitModalTenure}
+        loading={modals.revertingHit}
+        error={modals.revertHitError}
+        onJustResetHit={modals.handleRevertJustHit}
+        onReplaceCovernote={modals.handleRevertAndReplaceCovernote}
+        onUnlinkCovernote={modals.handleRevertAndUnlinkCovernote}
+        onClose={modals.handleCloseRevertHitModal}
+      />
+
       <AddCustomVehicleModal
         isOpen={modals.addVehicleModalOpen}
         onClose={() => modals.setAddVehicleModalOpen(false)}
@@ -139,6 +157,9 @@ export function LedgerModalsContainer({ modals, state }: LedgerModalsContainerPr
         onEndDateChange={modals.handleNewVehEndDateChange}
         newVehWindscreen={modals.newVehWindscreen}
         setNewVehWindscreen={modals.setNewVehWindscreen}
+        newVehSubagent={modals.newVehSubagent}
+        setNewVehSubagent={modals.setNewVehSubagent}
+        subagents={state.subagents}
         savingNewVehicle={modals.savingNewVehicle}
         onCreateVehicle={modals.handleCreateCustomVehicle}
       />

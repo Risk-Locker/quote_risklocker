@@ -1,13 +1,16 @@
+import type { SubagentAssignmentState, SubagentMode, SubagentScope } from "@/components/subagents/types";
+
 export type LedgerSortColumn =
+  | "customer_name"
+  | "subagent"
   | "vehicle_no"
   | "coverage_period"
   | "stage"
   | "last_activity"
-  | "created_at"
-  | "pic";
+  | "created_at";
 
 export type LedgerDensity = "comfortable" | "compact";
-export type LedgerOptionalColumn = "last_activity" | "created_at" | "pic";
+export type LedgerOptionalColumn = "last_activity" | "created_at";
 export type LedgerAnchor = "all" | "expiring" | "starting";
 
 export interface MonthSummaryByNum {
@@ -54,6 +57,24 @@ export interface PicItem {
   is_owner?: boolean;
 }
 
+export interface CovernotePolicyInfo {
+  session_id: string | null;
+  company: string;
+  policy_number?: string | null;
+  total_payable?: number | string | null;
+  sum_insured?: number | string | null;
+  coverage_start_date?: string | null;
+  coverage_end_date?: string | null;
+  coverage_period_formatted?: string | null;
+  perils?: string | null;
+  windscreen?: number | string | null;
+  towing?: string | null;
+  uploaded_file_id?: string | null;
+  file_name?: string | null;
+  is_previous_year_policy?: boolean;
+  previous_policy_year?: number | null;
+}
+
 export interface TenureRow {
   id: string;
   vehicle_no: string;
@@ -89,23 +110,8 @@ export interface TenureRow {
   runner_fee: number;
   covernote_session_id?: string | null;
   policy_number?: string | null;
-  covernote_policy?: {
-    session_id: string;
-    company: string;
-    policy_number?: string | null;
-    total_payable?: number | string | null;
-    sum_insured?: number | string | null;
-    coverage_start_date?: string | null;
-    coverage_end_date?: string | null;
-    coverage_period_formatted?: string | null;
-    perils?: string | null;
-    windscreen?: number | string | null;
-    towing?: string | null;
-    uploaded_file_id?: string | null;
-    file_name?: string | null;
-    is_previous_year_policy?: boolean;
-    previous_policy_year?: number | null;
-  } | null;
+  covernote_policy?: CovernotePolicyInfo | null;
+  previous_covernote_policy?: CovernotePolicyInfo | null;
   is_covernote_issued?: boolean;
   has_selected_winner?: boolean;
   is_upcoming_renewal?: boolean;
@@ -154,6 +160,15 @@ export interface TenureRow {
   created_by_id?: string | null;
   created_by_email?: string | null;
   created_by_name?: string | null;
+  is_test?: boolean;
+  subagent_id?: string | null;
+  subagent_mode?: SubagentMode;
+  subagent_name?: string | null;
+  subagent_whatsapp?: string | null;
+  subagent_scope?: SubagentScope;
+  is_business_account?: boolean;
+  company_vehicles_count?: number;
+  subagent?: SubagentAssignmentState;
 }
 
 export interface VehicleGroup {

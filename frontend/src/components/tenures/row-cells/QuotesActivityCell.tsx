@@ -130,11 +130,22 @@ function CoverNoteKeyTerms({ policy }: { policy: NonNullable<TenureRow["covernot
   );
 }
 
-export function QuotesActivityCell({ tenure, isCompact, search }: { tenure: TenureRow; isCompact: boolean; search: string }) {
+export function QuotesActivityCell({
+  tenure,
+  isCompact,
+  search,
+  onOpenWorkspace,
+}: {
+  tenure: TenureRow;
+  isCompact: boolean;
+  search: string;
+  onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
+}) {
   const headline = resolveQuoteHeadline(tenure);
   const chip = STATUS_CHIP[headline.tone];
   const quotes = tenure.sourced_quotes || [];
-  const awaitingQuotes = headline.tone === "previous" && quotes.length === 0;
+  const prevPolicy = !tenure.is_covernote_issued ? tenure.previous_covernote_policy : null;
+  const awaitingQuotes = (headline.tone === "previous" || (headline.tone === "none" && Boolean(prevPolicy))) && quotes.length === 0;
 
   return (
     <div className={`space-y-1 min-w-0 ${isCompact ? "max-w-[170px]" : "max-w-[260px]"}`}>
@@ -157,17 +168,40 @@ export function QuotesActivityCell({ tenure, isCompact, search }: { tenure: Tenu
         </span>
         {headline.pdf ? <PdfLink pdf={headline.pdf} search={search} compact={isCompact} /> : null}
         {awaitingQuotes ? (
-          <Link
-            href={`/upload?tenure_id=${tenure.id}` as Route}
-            target="_blank"
-            className="text-[10px] font-bold text-neutral-700 hover:text-black hover:underline"
-          >
-            + Add quotes
-          </Link>
+          <>
+            <Link
+              href={`/upload?tenure_id=${tenure.id}` as Route}
+              target="_blank"
+              className="text-[10px] font-bold text-neutral-700 hover:text-black hover:underline shrink-0"
+            >
+              + Add quotes
+            </Link>
+            <ComparisonLink tenureId={tenure.id} count={0} />
+          </>
         ) : (
           <ComparisonLink tenureId={tenure.id} count={quotes.length} />
         )}
       </div>
+
+      {quotes.length === 0 && !tenure.is_covernote_issued && prevPolicy && (
+        <div className="flex items-center gap-1 min-w-0 flex-wrap text-[10px] text-neutral-600">
+          <span className="truncate" title={`${prevPolicy.company}${prevPolicy.policy_number ? ` · ${prevPolicy.policy_number}` : ""}`}>
+            Prev: <HighlightText text={prevPolicy.company} query={search} />
+            {!isCompact && prevPolicy.policy_number ? ` (${prevPolicy.policy_number})` : ""}
+          </span>
+          {prevPolicy.uploaded_file_id ? (
+            <PdfLink
+              pdf={{
+                fileId: prevPolicy.uploaded_file_id,
+                label: prevPolicy.file_name || "Prev Policy PDF",
+                title: "Open Previous Cover Note PDF in new tab",
+              }}
+              search={search}
+              compact={isCompact}
+            />
+          ) : null}
+        </div>
+      )}
 
       {!isCompact && tenure.covernote_policy && (
         <CoverNoteKeyTerms policy={tenure.covernote_policy} />
@@ -175,22 +209,31 @@ export function QuotesActivityCell({ tenure, isCompact, search }: { tenure: Tenu
 
       {!isCompact && quotes.length > 0 && (
         <div className="flex items-center gap-1 flex-wrap pt-0.5">
-          {quotes.map((q) => (
-            <Link
-              key={q.session_id}
-              href={`/sessions/${q.session_id}/review` as Route}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`inline-flex items-center gap-1 px-1.5 rounded text-[10px] transition-colors border hover:border-neutral-900 ${
-                q.is_winner
-                  ? "bg-amber-50 text-amber-900 border-amber-300 font-bold"
-                  : "bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50 font-medium"
-              }`}
-              title={`Open ${q.company} quote workspace in new tab${q.total_payable ? ` · RM ${q.total_payable}` : ""}`}
-            >
-              {q.company}
-            </Link>
-          ))}
+          {quotes.map((q) => {
+            const wsUrl = `/sessions/${q.session_id}/review`;
+            return (
+              <Link
+                key={q.session_id}
+                href={wsUrl as Route}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (onOpenWorkspace) {
+                    e.preventDefault();
+                    onOpenWorkspace(wsUrl, tenure, true);
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-1.5 rounded text-[10px] transition-colors border hover:border-neutral-900 ${
+                  q.is_winner
+                    ? "bg-amber-50 text-amber-900 border-amber-300 font-bold"
+                    : "bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50 font-medium"
+                }`}
+                title={`Open ${q.company} quote workspace in new tab${q.total_payable ? ` · RM ${q.total_payable}` : ""}`}
+              >
+                {q.company}
+              </Link>
+            );
+          })}
         </div>
       )}
     </div>

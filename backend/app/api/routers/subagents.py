@@ -1,0 +1,303 @@
+"""Subagents & Corporate Fleet Assignment API router."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.deps import current_user
+from app.auth.rbac import require_role
+from app.db.session import get_db
+from app.models.enums import Role
+from app.models.tables import User
+from app.services.realtime_hub import publish_realtime_update
+from app.services.subagent_service import (
+    assign_company_subagent,
+    assign_vehicle_to_company,
+    create_company_account,
+    create_subagent,
+    delete_subagent,
+    get_subagent_detail,
+    list_company_fleets,
+    list_subagents,
+    update_subagent,
+)
+
+router = APIRouter(prefix="/subagents", tags=["subagents"])
+
+_ALLOWED_ROLES = (Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+
+
+class CreateSubagentRequest(BaseModel):
+    name: str = Field(..., min_length=1, description="Subagent display name")
+    whatsapp_number: str | None = Field(None, description="WhatsApp number")
+    phone: str | None = None
+    email: str | None = None
+    agency_group: str | None = None
+    commission_rate: float = 0.0
+    notes: str | None = None
+
+
+class UpdateSubagentRequest(BaseModel):
+    name: str | None = None
+    whatsapp_number: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    agency_group: str | None = None
+    commission_rate: float | None = None
+    notes: str | None = None
+
+
+class AssignCompanySubagentRequest(BaseModel):
+    mode: str = Field(..., description="unassigned | subagent | individual")
+    subagent_id: str | None = None
+
+
+class CreateCompanyAccountRequest(BaseModel):
+    name: str = Field(..., min_length=1)
+    id_number: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    address: str | None = None
+    subagent_mode: str = "unassigned"
+    subagent_id: str | None = None
+
+
+class AssignVehicleCompanyRequest(BaseModel):
+    customer_id: str
+    inherit_company_subagent: bool = True
+
+
+@router.get("", response_model=list[dict[str, Any]])
+def get_subagents_route(
+    search: str | None = Query(None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> list[dict[str, Any]]:
+    _ = user
+    return list_subagents(db, search=search)
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_subagent_route(
+    payload: CreateSubagentRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    sa = create_subagent(
+        db,
+        name=payload.name,
+        whatsapp_number=payload.whatsapp_number,
+        phone=payload.phone,
+        email=payload.email,
+        agency_group=payload.agency_group,
+        commission_rate=payload.commission_rate,
+        notes=payload.notes,
+    )
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=sa.id,
+        actor=user,
+        summary="Subagent created",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "clients", "comparison", "sessions"),
+    )
+    return {
+        "id": sa.id,
+        "name": sa.name,
+        "whatsapp_number": sa.whatsapp_number or sa.phone,
+        "phone": sa.phone,
+        "email": sa.email,
+        "agency_group": sa.agency_group,
+        "commission_rate": float(sa.commission_rate or 0.0),
+        "notes": sa.notes,
+        "vehicles_count": 0,
+        "companies_count": 0,
+        "tenures_count": 0,
+    }
+
+
+@router.get("/companies")
+def get_company_fleets_route(
+    search: str | None = Query(None),
+    subagent_filter: str | None = Query(None),
+    only_commercial: bool = Query(False),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    _ = user
+    return list_company_fleets(
+        db,
+        search=search,
+        subagent_filter=subagent_filter,
+        only_commercial=only_commercial,
+    )
+
+
+@router.post("/companies", status_code=status.HTTP_201_CREATED)
+def create_company_account_route(
+    payload: CreateCompanyAccountRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    cust = create_company_account(
+        db,
+        name=payload.name,
+        id_number=payload.id_number,
+        phone=payload.phone,
+        email=payload.email,
+        address=payload.address,
+        subagent_mode=payload.subagent_mode,
+        subagent_id=payload.subagent_id,
+    )
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=cust.id,
+        actor=user,
+        summary="Company created",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("clients", "ledger"),
+    )
+    return {
+        "id": cust.id,
+        "name": cust.canonical_name,
+        "id_number": None if cust.id_number.startswith("PENDING-") else cust.id_number,
+        "subagent_mode": cust.subagent_mode,
+        "subagent_id": cust.subagent_id,
+    }
+
+
+@router.patch("/companies/{customer_id}/subagent")
+def assign_company_subagent_route(
+    customer_id: str,
+    payload: AssignCompanySubagentRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    res = assign_company_subagent(
+        db,
+        customer_id,
+        mode=payload.mode,
+        subagent_id=payload.subagent_id,
+    )
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=customer_id,
+        actor=user,
+        summary="Company subagent updated",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "comparison", "sessions", "clients"),
+    )
+    return res
+
+
+@router.patch("/companies/vehicles/{vehicle_id}/assign-company")
+def assign_vehicle_to_company_route(
+    vehicle_id: str,
+    payload: AssignVehicleCompanyRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    res = assign_vehicle_to_company(
+        db,
+        vehicle_id=vehicle_id,
+        customer_id=payload.customer_id,
+        inherit_company_subagent=payload.inherit_company_subagent,
+    )
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=payload.customer_id,
+        actor=user,
+        summary="Vehicle assigned to company",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "comparison", "sessions", "clients"),
+    )
+    return res
+
+
+@router.get("/{subagent_id}")
+def get_subagent_detail_route(
+    subagent_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    _ = user
+    detail = get_subagent_detail(db, subagent_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Subagent not found")
+    return detail
+
+
+@router.patch("/{subagent_id}")
+def update_subagent_route(
+    subagent_id: str,
+    payload: UpdateSubagentRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    sa = update_subagent(
+        db,
+        subagent_id,
+        name=payload.name,
+        whatsapp_number=payload.whatsapp_number,
+        phone=payload.phone,
+        email=payload.email,
+        agency_group=payload.agency_group,
+        commission_rate=payload.commission_rate,
+        notes=payload.notes,
+    )
+    if not sa:
+        raise HTTPException(status_code=404, detail="Subagent not found")
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=sa.id,
+        actor=user,
+        summary="Subagent updated",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "clients", "comparison", "sessions"),
+    )
+    return {
+        "id": sa.id,
+        "name": sa.name,
+        "whatsapp_number": sa.whatsapp_number or sa.phone,
+        "phone": sa.phone,
+        "email": sa.email,
+        "agency_group": sa.agency_group,
+        "commission_rate": float(sa.commission_rate or 0.0),
+        "notes": sa.notes,
+    }
+
+
+@router.delete("/{subagent_id}")
+def delete_subagent_route(
+    subagent_id: str,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, *_ALLOWED_ROLES)
+    res = delete_subagent(db, subagent_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Subagent not found")
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=subagent_id,
+        actor=user,
+        summary="Subagent deleted",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("ledger", "clients", "comparison", "sessions"),
+    )
+    return res

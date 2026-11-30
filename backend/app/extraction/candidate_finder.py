@@ -290,12 +290,18 @@ def score_document_type(text: str, filename: str | None = None, page_count: int 
     cn_headers = [
         "COVER NOTE",
         "E-COVER NOTE",
+        "MOTOR COVER NOTE",
         "NOTA PERLINDUNGAN",
         "SCHEDULE OF INSURANCE",
         "CERTIFICATE OF INSURANCE",
+        "CERTIFICATE OF MOTOR INSURANCE",
         "SIJIL INSURANS",
+        "SIJIL TAKAFUL",
+        "E-CERTIFICATE",
         "OFFICIAL COVER NOTE",
         "JADUAL POLISI",
+        "POLICY SCHEDULE",
+        "OFFICIAL POLICY",
         "OFFICIAL RECEIPT AND SCHEDULE",
     ]
     if any(sig in upper_sample for sig in cn_headers):
@@ -304,6 +310,9 @@ def score_document_type(text: str, filename: str | None = None, page_count: int 
 
     quote_headers = [
         "QUOTATION",
+        "MOTOR QUOTATION",
+        "INSURANCE QUOTATION",
+        "TAKAFUL QUOTATION",
         "SEBUT HARGA",
         "SEBUTHARGA",
         "CADANGAN INSURANS",
@@ -318,8 +327,9 @@ def score_document_type(text: str, filename: str | None = None, page_count: int 
 
     # 5. Policy Number / Cover Note Number Regex (+20)
     has_cn_num = bool(
-        re.search(r"(?:COVER\s*NOTE\s*(?:NO\.?|NUMBER)|NO\.?\s*NOTA\s*PERLINDUNGAN)\s*[:#]?\s*[A-Z0-9/_\-]{5,}", upper_sample)
-        or re.search(r"(?:POLICY\s*(?:NO\.?|NUMBER)|NO\.?\s*POLISI)\s*[:#]?\s*[A-Z0-9/_\-]{6,}", upper_sample)
+        re.search(r"(?:(?:E-?)?COVER\s*NOTE\s*(?:NO\.?|NUMBER)|NO\.?\s*NOTA\s*PERLINDUNGAN)\s*[:#]?\s*[A-Z0-9/_\-]{5,}", upper_sample)
+        or re.search(r"(?:POLICY(?:\s*SCHEDULE)?\s*(?:NO\.?|NUMBER)|NO\.?\s*POLISI)\s*[:#]?\s*[A-Z0-9/_\-]{6,}", upper_sample)
+        or re.search(r"(?:CERT(?:IFICATE)?|SIJIL)\s*(?:NO\.?|NUMBER)\s*[:#]?\s*[A-Z0-9/_\-]{5,}", upper_sample)
     )
     if has_cn_num:
         breakdown["identifier_policy_no"] = 20.0
@@ -331,8 +341,15 @@ def score_document_type(text: str, filename: str | None = None, page_count: int 
         "THIS IS NOT AN INSURANCE POLICY",
         "NOT AN INSURANCE POLICY",
         "NOT A POLICY",
+        "QUOTATION ONLY - NOT A COVER NOTE",
+        "BUKAN NOTA PERLINDUNGAN",
+        "TIADA PERLINDUNGAN",
         "VALID FOR 14 DAYS",
         "VALID FOR 30 DAYS",
+        "VALIDITY OF QUOTATION",
+        "SUBJECT TO ACCEPTANCE",
+        "INDICATIVE PREMIUM",
+        "ESTIMATED PREMIUM",
         "SEBUTHARGA SAHAJA",
         "QUOTATION ONLY",
         "QUOTATION VALIDITY",
@@ -342,6 +359,24 @@ def score_document_type(text: str, filename: str | None = None, page_count: int 
         breakdown["disclaimer_quotation"] = -25.0
         total_score -= 25.0
 
+    # 7. Clean 1-3 page e-Cover Note structural boost (+45)
+    # Prevents legitimate 1-3 page e-Cover Notes without "cn" in the filename from failing due to -25 page_count penalty.
+    has_clean_cn_structure = (
+        breakdown.get("header_covernote", 0.0) > 0.0
+        and breakdown.get("identifier_policy_no", 0.0) > 0.0
+        and breakdown.get("header_quotation", 0.0) == 0.0
+        and breakdown.get("disclaimer_quotation", 0.0) == 0.0
+    )
+    if has_clean_cn_structure:
+        breakdown["verified_covernote_structure"] = 45.0
+        total_score += 45.0
+
+    # 8. Explicit quotation disclaimer hard veto (blocks misnamed CoverNote_*.pdf quotations)
+    if breakdown.get("disclaimer_quotation", 0.0) < 0.0 and not has_clean_cn_structure:
+        breakdown["quotation_disclaimer_veto"] = 1.0
+        doc_type = "quotation"
+        return doc_type, total_score, breakdown
+
     doc_type = "covernote" if total_score >= 50.0 else "quotation"
     return doc_type, total_score, breakdown
 
@@ -350,6 +385,102 @@ def detect_is_covernote(text: str, filename: str | None = None, page_count: int 
     """Classify whether an uploaded document is an official issued Cover Note / Policy Schedule vs a Quotation."""
     doc_type, _score, _breakdown = score_document_type(text=text, filename=filename, page_count=page_count)
     return doc_type == "covernote"
+
+
+def classify_document_type(
+    text: str,
+    filename: str | None = None,
+    page_count: int | None = None,
+    gemini_doc_type: str | None = None,
+    existing_doc_type: str | None = None,
+    manual_override: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Two-eye fusion combining deterministic document scoring and Gemini Vision classification."""
+    override_norm = str(manual_override or "").strip().lower()
+    if override_norm in {"covernote", "quotation"}:
+        return override_norm, {
+            "source": "manual_override",
+            "confidence": "high",
+            "uncertain": False,
+            "score": None,
+            "breakdown": {},
+            "gemini_doc_type": gemini_doc_type,
+        }
+
+    det_type, score, breakdown = score_document_type(text=text, filename=filename, page_count=page_count)
+    gem_norm_raw = str(gemini_doc_type or "").strip().lower()
+    gem_norm = gem_norm_raw if gem_norm_raw in {"covernote", "quotation"} else None
+    has_veto = bool(breakdown.get("quotation_disclaimer_veto"))
+
+    if str(existing_doc_type or "").strip().lower() == "covernote":
+        return "covernote", {
+            "source": "explicit_covernote_slot",
+            "confidence": "medium" if has_veto else "high",
+            "uncertain": has_veto,
+            "score": score,
+            "breakdown": breakdown,
+            "gemini_doc_type": gem_norm,
+        }
+
+    if has_veto:
+        return "quotation", {
+            "source": "deterministic_veto",
+            "confidence": "high",
+            "uncertain": gem_norm == "covernote",
+            "score": score,
+            "breakdown": breakdown,
+            "gemini_doc_type": gem_norm,
+        }
+
+    if det_type == "covernote":
+        if gem_norm == "quotation":
+            # Deterministic thinks covernote, Gemini says quotation -> only trust covernote if overwhelming deterministic proof
+            final = "covernote" if score >= 70.0 else "quotation"
+            return final, {
+                "source": "disagreement_resolution",
+                "confidence": "low",
+                "uncertain": True,
+                "score": score,
+                "breakdown": breakdown,
+                "gemini_doc_type": gem_norm,
+            }
+        return "covernote", {
+            "source": "deterministic_and_gemini" if gem_norm == "covernote" else "deterministic",
+            "confidence": "high",
+            "uncertain": False,
+            "score": score,
+            "breakdown": breakdown,
+            "gemini_doc_type": gem_norm,
+        }
+
+    # det_type == "quotation"
+    if gem_norm == "covernote":
+        if score >= 25.0 and breakdown.get("disclaimer_quotation", 0.0) == 0.0:
+            return "covernote", {
+                "source": "gemini_promoted_borderline",
+                "confidence": "medium",
+                "uncertain": False,
+                "score": score,
+                "breakdown": breakdown,
+                "gemini_doc_type": gem_norm,
+            }
+        return "quotation", {
+            "source": "disagreement_resolution",
+            "confidence": "low",
+            "uncertain": True,
+            "score": score,
+            "breakdown": breakdown,
+            "gemini_doc_type": gem_norm,
+        }
+
+    return "quotation", {
+        "source": "deterministic_and_gemini" if gem_norm == "quotation" else "deterministic",
+        "confidence": "high",
+        "uncertain": False,
+        "score": score,
+        "breakdown": breakdown,
+        "gemini_doc_type": gem_norm,
+    }
 
 
 def _page_for_offset(page_text: list[dict], offset: int) -> int | None:

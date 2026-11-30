@@ -1,9 +1,10 @@
 # Active Sprint State
 
 ## Active Branch & Status
-- Branch `v33.2` (branched from `main` @ `9fdd721` after `v33.1` merge): **Frontend Standalone PM2 Fix** staged & verified locally.
+- Branch `v33.3` merged into `main`: Subagents & 3-state assignment hierarchy (`migrations/101_subagents_and_assignment_hierarchy.sql`), renewal ledger & client records updates, and landscape comparison snapshot.
 
 ## Completed & Active History
+- 2026-11-30 · Antigravity Session · Completed `v33.3`: Subagents & 3-state assignment hierarchy (`migrations/101_subagents_and_assignment_hierarchy.sql`, `subagent_service.py`, `/subagents`, `/companies`), renewal ledger & revert-hit modal fixes (`RevertHitModal.tsx`), and single-row landscape Comparison Snapshot (`SnapshotPreviewModal.tsx`, `useSnapshotExport.ts`) with timestamp removed and `Vehicle No :` left-aligned under customer name.
 - 2026-11-27 · Antigravity Session · Completed `migrations/100_etiqa_dpp_bundles_and_amgen_box2_exclusions.sql`: added universal per-tier `display_title` & `display_description` to `company_benefit_bundle_tiers` + Bundle Editor UI + `white-space: pre-line` Design 2 parity, replaced Etiqa `OTO 360` with `Driver Passenger Protection` (Plans 1–3 bilingual EN/ZH + Box 1 -> Box 2 Unlimited Towing), and excluded 6 non-offered Box 2 add-ons across `AmAssurance`, `Kurnia`, and `Liberty`.
 - 2026-11-26 · Antigravity Session · Completed `v34` Enterprise Agentic AI Copilot (`migrations/098_copilot_agent_and_semantic_views.sql`): persistent private `copilot_threads` / `copilot_messages` / `copilot_artifacts` Inbox, 6 read-only `ai_v_*` semantic views + `copilot_sql_guard.py`, Zero-Token `openpyxl` Excel exports (`copilot_excel_service.py`), ReAct tool-calling orchestrator + SSE streaming (`copilot_agent_service.py`), dynamic N-key workload isolation & per-user quota governance (`ai_fleet_gateway.py`, `gemini_account_service.py`, `/settings/ai-engine`), and Dual-Mode Sidecar + `/copilot` workspace (`frontend/src/components/copilot/`).
 - 2026-11-26 · Antigravity Session · Fixed `v33.2` Next.js `output: "standalone"` PM2 startup mismatch (`frontend/package.json` `postbuild` static/public copy, `ecosystem.config.cjs` `standalone/server.js`, `.github/workflows/deploy.yml` bundle assertion + `/login` health gate).

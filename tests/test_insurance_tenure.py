@@ -253,3 +253,155 @@ def test_tenure_timeline_and_status_update(db_session: Session):
     )
     assert updated.status == "hit"
     assert float(updated.won_premium) == 995.00
+
+
+def test_resolve_or_create_routes_dec_to_jan_open_renewal_and_guards_sealed(db_session: Session):
+    from datetime import datetime, timezone
+    from app.services.insurance_tenure_service import create_next_year_renewal_tenure
+
+    user = User(email="chain@user.local", name="Chain Tester", role="admin")
+    db_session.add(user)
+    db_session.flush()
+
+    # Sealed 2026-11-12 -> 2027-11-11 parent policy + auto-created open child 2027-11-12 -> 2028-11-11
+    parent = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WXX 1234",
+        customer_name="Boundary Test",
+        start_date="12/11/2026",
+        end_date="11/11/2027",
+    )
+    parent.stage = "Close - Win"
+    parent.status = "hit"
+    parent.covernote_session_id = new_id()
+    db_session.flush()
+
+    child = create_next_year_renewal_tenure(db_session, parent, user_id=user.id)
+    assert child is not None
+    assert child.previous_tenure_id == parent.id
+
+    # Late post-expiry quote dated Jan 2028 (+64 days from 2027-11-12) must route into open child (<= +300d)
+    resolved_late = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WXX 1234",
+        customer_name="Boundary Test",
+        start_date="15/01/2028",
+        end_date="14/01/2029",
+    )
+    assert resolved_late.id == child.id
+
+    # Early quotation dated Oct 2027 (-23 days from 2027-11-12) must also route into open child (>= -90d)
+    resolved_early = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WXX 1234",
+        customer_name="Boundary Test",
+        start_date="20/10/2027",
+        end_date="19/10/2028",
+    )
+    assert resolved_early.id == child.id
+
+    # Sealed policy from 2026-01-01..2026-12-31 must NOT absorb a late Dec 2026 renewal quote (> start + 30d)
+    sealed_root = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WYY 9988",
+        customer_name="Sealed Root",
+        start_date="01/01/2026",
+        end_date="31/12/2026",
+    )
+    sealed_root.stage = "Close - Win"
+    sealed_root.status = "hit"
+    sealed_root.covernote_session_id = new_id()
+    db_session.flush()
+
+    fresh_dec = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WYY 9988",
+        customer_name="Sealed Root",
+        start_date="20/12/2026",
+        end_date="19/12/2027",
+    )
+    assert fresh_dec.id != sealed_root.id
+
+
+def test_evaluate_and_archive_exclude_covernotes_and_match_company_id(db_session: Session):
+    from app.services.session_service import archive_superseded_company_sessions
+
+    user = User(email="arch@user.local", name="Arch Tester", role="admin")
+    db_session.add(user)
+    db_session.flush()
+
+    tenure = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VBB 5544",
+        customer_name="Company ID Check",
+        start_date="01/06/2026",
+        end_date="31/05/2027",
+    )
+
+    comp_etiqa_id = new_id()
+    d_cn = QuotationDraft(id=new_id(), owner_id=user.id, uploaded_file_id=new_id(), company_id=comp_etiqa_id, fields={})
+    d_q1 = QuotationDraft(id=new_id(), owner_id=user.id, uploaded_file_id=new_id(), company_id=comp_etiqa_id, fields={})
+    d_q2 = QuotationDraft(id=new_id(), owner_id=user.id, uploaded_file_id=new_id(), company_id=comp_etiqa_id, fields={})
+    db_session.add_all([d_cn, d_q1, d_q2])
+    db_session.flush()
+
+    cn_sess = SessionModel(
+        id=new_id(),
+        owner_id=user.id,
+        uploaded_file_id=d_cn.uploaded_file_id,
+        draft_id=d_cn.id,
+        detected_company="Etiqa General Takaful",
+        document_type="covernote",
+        tenure_id=tenure.id,
+        tenure_version=1,
+        is_tenure_active=True,
+        content_hash="cn-hash",
+    )
+    q1 = SessionModel(
+        id=new_id(),
+        owner_id=user.id,
+        uploaded_file_id=d_q1.uploaded_file_id,
+        draft_id=d_q1.id,
+        detected_company="Etiqa General Takaful Berhad",
+        document_type="quotation",
+        tenure_id=tenure.id,
+        tenure_version=1,
+        is_tenure_active=True,
+        content_hash="quote-hash-1",
+    )
+    q2 = SessionModel(
+        id=new_id(),
+        owner_id=user.id,
+        uploaded_file_id=d_q2.uploaded_file_id,
+        draft_id=d_q2.id,
+        detected_company="ETIQA",
+        document_type="quotation",
+        tenure_id=tenure.id,
+        tenure_version=2,
+        is_tenure_active=True,
+        content_hash="quote-hash-2",
+    )
+    db_session.add_all([cn_sess, q1, q2])
+    db_session.flush()
+
+    # Ingesting same hash as CN for same company must NOT skip as identical quote; evaluates against q1/q2 only
+    action, _, _ver = evaluate_tenure_ingestion(
+        db_session,
+        tenure_id=tenure.id,
+        company_name="ETIQA",
+        company_id=comp_etiqa_id,
+        content_hash="cn-hash",
+        current_session_id=q2.id,
+    )
+    assert action == "CREATE_VERSION"
+
+    demoted = archive_superseded_company_sessions(
+        db_session,
+        tenure_id=tenure.id,
+        company_id=comp_etiqa_id,
+        detected_company="ETIQA",
+        current_session_id=q2.id,
+    )
+    assert q1.id in demoted
+    assert cn_sess.id not in demoted
+    assert cn_sess.is_tenure_active is True

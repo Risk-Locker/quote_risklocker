@@ -242,7 +242,7 @@ class ExtractionOrchestrator:
                             candidates[auth_key] = []
 
                 for key, val in gemini_res.items():
-                    if key in {"detected_benefits", "detected_package_name"} or val is None or str(val).strip() == "":
+                    if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number"} or val is None or str(val).strip() == "":
                         continue
                     clean_val = str(val).strip()
                     if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no"} and is_blocked_vehicle_field_value(clean_val):
@@ -589,6 +589,8 @@ class ExtractionOrchestrator:
                 "benefit_lines": benefit_lines,
                 "method_summary": method_summary,
                 "gemini_telemetry": gemini_telemetry,
+                "gemini_document_type": gemini_res.get("document_type") if isinstance(gemini_res, dict) else None,
+                "gemini_policy_number": gemini_res.get("policy_number") if isinstance(gemini_res, dict) else None,
                 "warnings": warnings,
                 "reading_quality": reading_quality,
             },

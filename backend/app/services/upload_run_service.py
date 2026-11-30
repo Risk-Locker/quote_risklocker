@@ -233,6 +233,30 @@ def get_upload_run_detail(db: DbSession, *, run_id: str, user: Any) -> dict[str,
         .order_by(Job.created_at.asc())
     ).all()
 
+    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
+    from app.services.subagent_service import serialize_subagent_assignment
+    from sqlalchemy.orm import selectinload
+
+    ten_ids = list(
+        {
+            (sess.tenure_id if sess else run.tenure_id)
+            for _j, _uf, sess, _d in rows
+            if (sess.tenure_id if sess else run.tenure_id) and not run.is_test
+        }
+    )
+    subagent_by_tenure: dict[str, dict[str, Any]] = {}
+    if ten_ids:
+        for tr in db.scalars(
+            select(InsuranceTenure)
+            .options(
+                selectinload(InsuranceTenure.subagent),
+                selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
+                selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
+            )
+            .where(InsuranceTenure.id.in_(ten_ids))
+        ).all():
+            subagent_by_tenure[tr.id] = serialize_subagent_assignment(tr, tr.tracked_vehicle, tr.customer)
+
     items: list[dict[str, Any]] = []
     for job, ufile, sess, draft in rows:
         if sess is not None and sess.status == "trash":
@@ -240,6 +264,8 @@ def get_upload_run_detail(db: DbSession, *, run_id: str, user: Any) -> dict[str,
         fields = (draft.fields if draft and isinstance(draft.fields, dict) else {})
         plate = _extract_field_val(fields, "vehicle_no")
         premium = _extract_field_val(fields, "total_amount") or _extract_field_val(fields, "premium")
+        eff_tid = sess.tenure_id if sess else run.tenure_id
+        sub_info = subagent_by_tenure.get(eff_tid) if (eff_tid and not run.is_test) else None
         items.append(
             {
                 "job_id": job.id,
@@ -255,7 +281,8 @@ def get_upload_run_detail(db: DbSession, *, run_id: str, user: Any) -> dict[str,
                 "attempt": job.attempt,
                 "max_attempts": job.max_attempts,
                 "error": (job.safe_error or {}).get("message") if isinstance(job.safe_error, dict) else None,
-                "tenure_id": sess.tenure_id if sess else run.tenure_id,
+                "tenure_id": eff_tid,
+                "subagent": sub_info,
                 "document_type": sess.document_type if sess else None,
                 "insurer": sess.detected_company if sess else None,
                 "plate": plate,

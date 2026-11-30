@@ -24,6 +24,8 @@ import {
   Columns,
   ClockCounterClockwise,
   Robot,
+  UserCheck,
+  Buildings,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useAuth, clearAuthCache } from "@/lib/auth";
@@ -54,6 +56,8 @@ const navSections: NavSection[] = [
       { href: "/sessions" as Route, label: "Sessions", icon: ClockCounterClockwise },
       { href: "/upload/marketing-comparison" as Route, label: "Upload & Intake", icon: Upload },
       { href: "/client-records" as Route, label: "Client Records", icon: Users },
+      { href: "/subagents" as Route, label: "Subagents", icon: UserCheck },
+      { href: "/companies" as Route, label: "Companies & Fleets", icon: Buildings },
       { href: "/copilot" as Route, label: "AI Copilot", icon: Robot },
     ],
   },

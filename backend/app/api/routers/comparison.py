@@ -1584,64 +1584,33 @@ def convert_session_document_type(
         raise HTTPException(status_code=400, detail="Invalid document_type. Must be 'covernote' or 'quotation'.")
 
     session.document_type = target_type
+    if session.draft:
+        from sqlalchemy.orm.attributes import flag_modified as _flag_modified
+
+        opts = dict(session.draft.display_options or {})
+        opts["document_type"] = target_type
+        opts["document_type_manual_override"] = target_type
+        session.draft.display_options = opts
+        _flag_modified(session.draft, "display_options")
+
+    from app.services.insurance_tenure_service import (
+        seal_tenure_with_covernote,
+        unseal_tenure_covernote,
+    )
 
     if target_type == "covernote":
-        # Remove any existing comparison entry for this session
-        entries = list(
-            db.scalars(
-                select(TenureComparisonEntry).where(
-                    TenureComparisonEntry.tenure_id == tenure_id,
-                    TenureComparisonEntry.session_id == session.id,
-                )
-            ).all()
+        seal_tenure_with_covernote(
+            db=db,
+            tenure=tenure,
+            session=session,
+            user_id=user.id,
         )
-        for e in entries:
-            db.delete(e)
-
-        # Bind as the active cover note for the tenure
-        tenure.covernote_session_id = session.id
-        if session.coverage_start_date:
-            tenure.coverage_start_date = session.coverage_start_date
-        if session.coverage_end_date:
-            tenure.coverage_end_date = session.coverage_end_date
-            tenure.expiry_month = session.coverage_end_date.strftime("%Y-%m")
-        if getattr(session, "company_id", None):
-            tenure.winning_company_id = session.company_id
-        if session.policy_number:
-            tenure.policy_number = session.policy_number
-        if session.draft and isinstance(session.draft.fields, dict):
-            tot_val = (session.draft.fields.get("total_amount") or {}).get("value") or (session.draft.fields.get("total_payable") or {}).get("value")
-            if tot_val:
-                try:
-                    tenure.won_premium = float(str(tot_val).replace(",", "").replace("RM", "").strip())
-                except (ValueError, TypeError):
-                    pass
-
-        if tenure.stage in ("Quotations", "Material to Client", None, "draft"):
-            tenure.stage = "Issue Policy"
-            stage_hist = dict(tenure.stage_history or {})
-            stage_hist["Issue Policy"] = datetime.now(timezone.utc).isoformat()
-            tenure.stage_history = stage_hist
-            tenure.stage_updated_at = datetime.now(timezone.utc)
-
-        # Autonomous Next-Year Renewal Invariant
-        from app.services.insurance_tenure_service import create_next_year_renewal_tenure
-        try:
-            create_next_year_renewal_tenure(db=db, tenure=tenure, user_id=user.id)
-        except Exception:
-            pass
     else:
-        # Revert back to quotation: clear covernote link if this was the covernote
-        if tenure.covernote_session_id == session.id:
-            tenure.covernote_session_id = None
-        if tenure.stage == "Issue Policy":
-            tenure.stage = "Quotations"
-            tenure.stage_updated_at = datetime.now(timezone.utc)
-        from app.services.insurance_tenure_service import remove_auto_created_next_year_tenure
-        try:
-            remove_auto_created_next_year_tenure(db=db, tenure=tenure)
-        except Exception:
-            pass
+        unseal_tenure_covernote(
+            db=db,
+            tenure=tenure,
+            session=session,
+        )
 
     db.commit()
     publish_realtime_update(
@@ -1669,31 +1638,13 @@ def unlink_tenure_covernote(
     if not tenure:
         raise HTTPException(status_code=404, detail="Tenure not found")
 
-    if tenure.covernote_session_id:
-        cn_s = db.get(SessionModel, tenure.covernote_session_id)
-        if cn_s:
-            cn_s.document_type = "unlinked_covernote"
-        tenure.covernote_session_id = None
+    from app.services.insurance_tenure_service import unseal_tenure_covernote
 
-    other_cns = db.query(SessionModel).filter(
-        SessionModel.tenure_id == tenure.id,
-        SessionModel.document_type == "covernote"
-    ).all()
-    for s in other_cns:
-        s.document_type = "unlinked_covernote"
-
-    if tenure.stage in ("Issue Policy", "Close - Win"):
-        tenure.stage = "Quotations"
-        tenure.stage_updated_at = datetime.now(timezone.utc)
-    if tenure.status == "hit":
-        tenure.status = "draft"
-    tenure.won_premium = None
-
-    from app.services.insurance_tenure_service import remove_auto_created_next_year_tenure
-    try:
-        remove_auto_created_next_year_tenure(db=db, tenure=tenure)
-    except Exception:
-        pass
+    unseal_tenure_covernote(
+        db=db,
+        tenure=tenure,
+        unlink_all=True,
+    )
 
     db.commit()
     publish_realtime_update(
@@ -1730,16 +1681,14 @@ def link_tenure_covernote(
     if not sess or sess.tenure_id != tenure_id:
         raise HTTPException(status_code=404, detail="Session not found or does not belong to this tenure")
 
-    sess.document_type = "covernote"
-    tenure.covernote_session_id = sess.id
-    tenure.stage = "Issue Policy"
-    tenure.stage_updated_at = datetime.now(timezone.utc)
+    from app.services.insurance_tenure_service import seal_tenure_with_covernote
 
-    from app.services.insurance_tenure_service import create_next_year_renewal_tenure
-    try:
-        create_next_year_renewal_tenure(db=db, tenure=tenure, user_id=user.id)
-    except Exception:
-        pass
+    seal_tenure_with_covernote(
+        db=db,
+        tenure=tenure,
+        session=sess,
+        user_id=user.id,
+    )
 
     db.commit()
     publish_realtime_update(

@@ -1,3 +1,5 @@
+import type { SubagentAssignmentState } from "@/components/subagents/types";
+
 export type ScalarDecision = "confirm" | "edit" | "clear" | "keep_check_needed";
 
 export type WorkspaceField = {
@@ -84,6 +86,7 @@ export type WorkspaceSnapshot = {
   tenure_id?: string | null;
   document_type?: "quotation" | "covernote" | string;
   is_test?: boolean;
+  subagent?: SubagentAssignmentState | null;
   discount_summary?: {
     motor_discount_pct: string;
     pct_discount_amount: string;

@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import { Car, XCircle, FilePdf, ArrowRight, ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
+import type { SubagentItem } from "@/components/subagents/types";
 import { POPULAR_BRANDS } from "../types";
 
 export interface AddCustomVehicleModalProps {
@@ -31,6 +32,9 @@ export interface AddCustomVehicleModalProps {
   onEndDateChange: (val: string) => void;
   newVehWindscreen: string;
   setNewVehWindscreen: (val: string) => void;
+  newVehSubagent?: string;
+  setNewVehSubagent?: (val: string) => void;
+  subagents?: SubagentItem[];
   savingNewVehicle: boolean;
   onCreateVehicle: (openComparison: boolean) => Promise<void>;
 }
@@ -60,6 +64,9 @@ export function AddCustomVehicleModal({
   onEndDateChange,
   newVehWindscreen,
   setNewVehWindscreen,
+  newVehSubagent = "unassigned",
+  setNewVehSubagent,
+  subagents = [],
   savingNewVehicle,
   onCreateVehicle,
 }: AddCustomVehicleModalProps) {
@@ -259,6 +266,27 @@ export function AddCustomVehicleModal({
                 className="w-full px-3 py-2 text-xs rounded-[var(--rl-radius-sm)] border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
               />
             </div>
+
+            {setNewVehSubagent && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-neutral-800 mb-1">
+                  Subagent Assignment (Optional)
+                </label>
+                <select
+                  value={newVehSubagent}
+                  onChange={(e) => setNewVehSubagent(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-[var(--rl-radius-sm)] border border-neutral-300 bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900 cursor-pointer"
+                >
+                  <option value="unassigned">Unassigned (prompt before Quotation Workspace)</option>
+                  <option value="individual">Individual (No Subagent)</option>
+                  {subagents.map((sa) => (
+                    <option key={sa.id} value={sa.id}>
+                      {sa.name} {sa.whatsapp_number ? `(${sa.whatsapp_number})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="p-3 rounded-[var(--rl-radius-sm)] bg-neutral-50 border border-neutral-200 flex items-center justify-between text-xs text-neutral-600">

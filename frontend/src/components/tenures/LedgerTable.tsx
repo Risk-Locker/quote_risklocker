@@ -2,7 +2,7 @@
 
 import React, { useRef } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
-import type { LedgerDensity, LedgerSortColumn, VehicleGroup, TenureRow, PicItem } from "./types";
+import type { LedgerDensity, LedgerSortColumn, VehicleGroup, TenureRow } from "./types";
 import { TenureRowComponent } from "./TenureRow";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { LedgerScrollRail } from "./LedgerScrollRail";
@@ -23,7 +23,7 @@ export interface LedgerTableProps {
   selectedYear: string;
   highlightedTenureId: string | null;
   highlightedTenureIds?: Set<string>;
-  pics: PicItem[];
+  promptedSubagentTenureId?: string | null;
   density?: LedgerDensity;
   hiddenColumns?: string[];
   search?: string;
@@ -34,9 +34,12 @@ export interface LedgerTableProps {
   onPatchField: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
   onOpenCovernoteUpload: (tenure: TenureRow) => void;
   onOpenHitModal: (tenure: TenureRow) => void;
+  onOpenRevertHitModal: (tenure: TenureRow) => void;
   onOpenMissModal: (tenure: TenureRow) => void;
   onOpenDrawer: (id: string) => void;
   onOpenEditModal: (tenure: TenureRow) => void;
+  onOpenSubagentAssign: (tenure: TenureRow) => void;
+  onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
   hasActiveFilters?: boolean;
   onResetFilters?: () => void;
 }
@@ -65,7 +68,7 @@ export function LedgerTable({
   selectedYear,
   highlightedTenureId,
   highlightedTenureIds,
-  pics,
+  promptedSubagentTenureId,
   density = "comfortable",
   hiddenColumns = [],
   search = "",
@@ -76,9 +79,12 @@ export function LedgerTable({
   onPatchField,
   onOpenCovernoteUpload,
   onOpenHitModal,
+  onOpenRevertHitModal,
   onOpenMissModal,
   onOpenDrawer,
   onOpenEditModal,
+  onOpenSubagentAssign,
+  onOpenWorkspace,
   hasActiveFilters = false,
   onResetFilters,
 }: LedgerTableProps) {
@@ -97,9 +103,9 @@ export function LedgerTable({
           {layout.isCompact && (
             <span
               className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-200/80 text-neutral-800 text-[10px] font-bold"
-              title="Compact 5-column layout fits 1280px+ screens cleanly. Switch to Normal for Ledger Created & PIC columns."
+              title="Compact 6-column layout fits 1280px+ screens cleanly. Switch to Normal for Ledger Created column."
             >
-              Compact View · 5 Core Cols
+              Compact View · 6 Core Cols
             </span>
           )}
           {hiddenColumns.length > 0 && (
@@ -110,7 +116,7 @@ export function LedgerTable({
         </div>
         {layout.isCompact && (
           <span className="text-[10.5px] text-neutral-400 hidden sm:inline">
-            Secondary metadata (Created &amp; PIC) available in Logs / Normal mode
+            Secondary metadata (Ledger Created) available in Normal mode
           </span>
         )}
       </div>
@@ -133,12 +139,24 @@ export function LedgerTable({
               </th>
 
               <th
-                onClick={() => onSort("vehicle_no")}
+                onClick={() => onSort("customer_name")}
                 className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.vehicle}`}
+                title="Sort A–Z / Z–A by Customer Name"
               >
                 <div className="flex items-center gap-1.5">
-                  <span>Vehicle &amp; Customer</span>
-                  <SortIndicator active={sortBy === "vehicle_no"} dir={sortDir} />
+                  <span>Customer &amp; Vehicle</span>
+                  <SortIndicator active={sortBy === "customer_name"} dir={sortDir} />
+                </div>
+              </th>
+
+              <th
+                onClick={() => onSort("subagent")}
+                className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.subagent}`}
+                title="Sort by Subagent"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span>Subagent</span>
+                  <SortIndicator active={sortBy === "subagent"} dir={sortDir} />
                 </div>
               </th>
 
@@ -182,18 +200,6 @@ export function LedgerTable({
                   <div className="flex items-center gap-1.5">
                     <span>Ledger Created</span>
                     <SortIndicator active={sortBy === "created_at"} dir={sortDir} />
-                  </div>
-                </th>
-              )}
-
-              {layout.showPic && (
-                <th
-                  onClick={() => onSort("pic")}
-                  className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.pic}`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>PIC &amp; Milestones</span>
-                    <SortIndicator active={sortBy === "pic"} dir={sortDir} />
                   </div>
                 </th>
               )}
@@ -243,16 +249,19 @@ export function LedgerTable({
                   onDeleteTarget={onDeleteTarget}
                   highlightedTenureId={highlightedTenureId}
                   highlightedTenureIds={highlightedTenureIds}
-                  pics={pics}
+                  promptedSubagentTenureId={promptedSubagentTenureId}
                   density={density}
                   hiddenColumns={hiddenColumns}
                   search={search}
                   onPatchField={onPatchField}
                   onOpenCovernoteUpload={onOpenCovernoteUpload}
                   onOpenHitModal={onOpenHitModal}
+                  onOpenRevertHitModal={onOpenRevertHitModal}
                   onOpenMissModal={onOpenMissModal}
                   onOpenDrawer={onOpenDrawer}
                   onOpenEditModal={onOpenEditModal}
+                  onOpenSubagentAssign={onOpenSubagentAssign}
+                  onOpenWorkspace={onOpenWorkspace}
                 />
               ))
             )}

@@ -1230,7 +1230,8 @@ def test_convert_session_and_unlink_covernote(db_session: Session):
     assert res_promote["status"] == "success"
     assert tenure.covernote_session_id == sess_quote.id
     assert sess_quote.document_type == "covernote"
-    assert tenure.stage == "Issue Policy"
+    assert tenure.stage == "Close - Win"
+    assert tenure.status == "hit"
 
     # Verify marketing comparison now treats sess_quote as covernote, excluded from columns
     matrix = get_marketing_comparison(db_session, tenure.id)
@@ -1247,6 +1248,8 @@ def test_convert_session_and_unlink_covernote(db_session: Session):
     )
     assert res_unlink["status"] == "success"
     assert tenure.covernote_session_id is None
+    assert tenure.stage == "Quotations"
+    assert tenure.status == "draft"
     # Matrix no longer has covernote_policy, but lists sess_quote in unlinked_covernotes
     matrix_after = get_marketing_comparison(db_session, tenure.id)
     assert matrix_after["covernote_policy"] is None
@@ -1263,7 +1266,8 @@ def test_convert_session_and_unlink_covernote(db_session: Session):
     )
     assert res_relink["status"] == "success"
     assert tenure.covernote_session_id == sess_quote.id
-    assert tenure.stage == "Issue Policy"
+    assert tenure.stage == "Close - Win"
+    assert tenure.status == "hit"
 
     matrix_relinked = get_marketing_comparison(db_session, tenure.id)
     assert matrix_relinked["covernote_policy"] is not None

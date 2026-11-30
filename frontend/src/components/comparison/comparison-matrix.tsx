@@ -53,6 +53,10 @@ import {
 } from "@phosphor-icons/react";
 import { api, fileUrl } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
+import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
+import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
+import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { Dialog } from "@/components/ui/dialog";
@@ -136,6 +140,15 @@ export function ComparisonMatrix({
   highlightCompany = null,
 }: ComparisonMatrixProps) {
   const router = useRouter();
+  const { toast } = useToast();
+  const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [subagentGatePrompted, setSubagentGatePrompted] = useState(false);
+  const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
+  const [pendingWorkspaceNav, setPendingWorkspaceNav] = useState<{
+    url: string;
+    openInNewTab: boolean;
+  } | null>(null);
   const [spotlightEntryId, setSpotlightEntryId] = useState<string | null>(null);
   const [data, setData] = useState<{
     tenure: TenureSpec;
@@ -315,6 +328,46 @@ export function ComparisonMatrix({
   const [showAdjustFeesModal, setShowAdjustFeesModal] = useState(false);
   const [togglingFee, setTogglingFee] = useState<"road_tax" | "runner_fee" | null>(null);
   const [savingDiscountPct, setSavingDiscountPct] = useState(false);
+
+  const openSubagentAssignModal = (fromGate = false) => {
+    setSubagentGatePrompted(fromGate);
+    setSubagentGateMessage(
+      fromGate
+        ? "Please select a Subagent (or mark Individual) in the Subagent box before opening the Quotation Workspace."
+        : null
+    );
+    setSubagentModalOpen(true);
+  };
+
+  const navigateComparisonWorkspaceUrl = (url: string, openInNewTab: boolean) => {
+    if (openInNewTab) {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) {
+        router.push(url as never);
+      }
+    } else {
+      router.push(url as never);
+    }
+  };
+
+  const handleOpenQuotationWorkspace = (url: string, openInNewTab = true) => {
+    const t = data?.tenure;
+    const mode = t?.subagent?.mode ?? "unassigned";
+    if (t && !t.is_test && mode === "unassigned") {
+      setSubagentGatePrompted(true);
+      setPendingWorkspaceNav({ url, openInNewTab });
+      document
+        .getElementById("comparison-subagent-box")
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      toast(
+        "Please select a Subagent (or Individual) in the Subagent box at the top before opening the Quotation Workspace",
+        "warning"
+      );
+      openSubagentAssignModal(true);
+      return;
+    }
+    navigateComparisonWorkspaceUrl(url, openInNewTab);
+  };
 
   const handleApplyMotorDiscountPct = async (rawPct: number) => {
     if (!data?.tenure) return;
@@ -970,10 +1023,10 @@ export function ComparisonMatrix({
             link.click();
             document.body.removeChild(link);
           } else {
-            window.open(`/sessions/${res.session_id}/review`, "_blank");
+            handleOpenQuotationWorkspace(`/sessions/${res.session_id}/review`, true);
           }
         } catch {
-          window.open(`/sessions/${res.session_id}/review`, "_blank");
+          handleOpenQuotationWorkspace(`/sessions/${res.session_id}/review`, true);
         }
       }
       await fetchComparison(true);
@@ -1492,6 +1545,7 @@ export function ComparisonMatrix({
           setIsManualModalOpen(true);
         }}
         onPatchEntryField={handleInlinePatchEntry}
+        onOpenWorkspace={handleOpenQuotationWorkspace}
         onPromoteToCovernote={handlePromoteToCovernote}
         onDeleteEntry={handleDeleteEntry}
         roundingMode={roundingMode}
@@ -1644,6 +1698,10 @@ export function ComparisonMatrix({
                   href={`/sessions/${winnerEntries[0].session_id}/review` as Route}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenQuotationWorkspace(`/sessions/${winnerEntries[0].session_id}/review`, true);
+                  }}
                   className="inline-flex items-center gap-1.5 text-xs font-bold text-[#ed1c24] hover:text-[#c4171e] px-3 py-1.5 rounded-lg bg-white shadow-xs border border-rose-200 shrink-0 transition-colors hover:bg-rose-50"
                 >
                   <span>Open Quote</span>
@@ -1660,6 +1718,10 @@ export function ComparisonMatrix({
                         href={`/sessions/${w.session_id}/review` as Route}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleOpenQuotationWorkspace(`/sessions/${w.session_id}/review`, true);
+                        }}
                         title={`Open ${w.company_name} quote review`}
                         className="inline-flex items-center gap-1 text-[11px] font-bold text-[#ed1c24] hover:text-[#c4171e] px-2 py-1 rounded-md bg-white shadow-2xs border border-rose-200 transition-colors hover:bg-rose-50"
                       >
@@ -1947,6 +2009,10 @@ export function ComparisonMatrix({
               {sessionEntries.length === 1 && primaryTarget?.session_id ? (
                 <Link
                   href={`/sessions/${primaryTarget.session_id}` as Route}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenQuotationWorkspace(`/sessions/${primaryTarget.session_id}`, false);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e5ea] bg-white px-3 py-1 text-xs font-semibold text-[#1b1717] hover:border-neutral-400 hover:bg-neutral-50 transition-colors shadow-2xs"
                 >
                   <span>Open Quotation Workspace</span>
@@ -1966,6 +2032,10 @@ export function ComparisonMatrix({
                       <Link
                         key={entryItem.id}
                         href={`/sessions/${entryItem.session_id}` as Route}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleOpenQuotationWorkspace(`/sessions/${entryItem.session_id}`, false);
+                        }}
                         className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#1b1717] hover:bg-[#f5f5f7]"
                       >
                         <span className="truncate">{formatShortInsurerName(entryItem.company_name)}</span>
@@ -2007,6 +2077,26 @@ export function ComparisonMatrix({
                 <span className="size-1.5 rounded-full bg-rose-500 animate-pulse" />
                 <span>Expiry Date: {formatExpiryDateDisplay(tenure, previous_policy)}</span>
               </span>
+              {!tenure.is_test && (
+                <div
+                  id="comparison-subagent-box"
+                  className="no-print print:hidden inline-flex items-center gap-1.5 rounded-lg bg-[#f5f5f7] border border-[#e5e5ea] px-2 py-1"
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                    Subagent:
+                  </span>
+                  <SubagentBadgeButton
+                    compact
+                    mode={tenure.subagent?.mode || "unassigned"}
+                    subagentName={tenure.subagent?.subagent_name}
+                    whatsappNumber={tenure.subagent?.whatsapp_number}
+                    scope={tenure.subagent?.scope}
+                    isBusinessAccount={tenure.subagent?.is_business_account}
+                    highlighted={subagentGatePrompted}
+                    onClick={() => openSubagentAssignModal(false)}
+                  />
+                </div>
+              )}
             </div>
             <div className="text-xs text-[#6e6e73] mt-2 flex items-center gap-2 flex-wrap">
               <span>Period: <strong className="text-[#1b1717] font-mono">{activeWinnerPeriod}</strong></span>
@@ -2445,6 +2535,7 @@ export function ComparisonMatrix({
             savingFixedCosts={savingFixedCosts}
             onSaveFixedCosts={handleSaveFixedCosts}
             onPopulateEditInputs={() => populateEditInputs(tenure)}
+            onOpenSubagentModal={() => openSubagentAssignModal(false)}
           />
 
           {/* ============================================================== */}
@@ -2559,6 +2650,7 @@ export function ComparisonMatrix({
             onUnlinkCovernote={handleUnlinkCovernote}
             onOpenEditCovernote={() => setShowEditCovernoteModal(true)}
             onPatchCovernoteField={handlePatchCovernote}
+            onOpenWorkspace={handleOpenQuotationWorkspace}
           />
         </div>
 
@@ -2626,6 +2718,10 @@ export function ComparisonMatrix({
                       href={`/sessions/${gq.session_id}/review` as Route}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenQuotationWorkspace(`/sessions/${gq.session_id}/review`, true);
+                      }}
                       className="flex-1 text-center py-1.5 px-2.5 rounded-lg text-xs font-bold text-white bg-[#1b1717] hover:bg-black transition-colors"
                     >
                       Review Quote
@@ -2799,6 +2895,60 @@ export function ComparisonMatrix({
               setConfirmDialog(null);
             } finally {
               setConfirmBusy(false);
+            }
+          }}
+        />
+      )}
+
+      {tenure && (
+        <SubagentAssignDialog
+          open={subagentModalOpen}
+          onOpenChange={(open) => {
+            setSubagentModalOpen(open);
+            if (!open) {
+              setSubagentGatePrompted(false);
+              setSubagentGateMessage(null);
+              setPendingWorkspaceNav(null);
+            }
+          }}
+          target={{
+            tenureId: tenure.id,
+            vehicleNo: tenure.vehicle_no,
+            customerName: tenure.customer_name,
+            isBusinessAccount: Boolean(tenure.subagent?.is_business_account),
+            companyName: tenure.subagent?.company_name ?? tenure.customer_name,
+            companyVehiclesCount: tenure.subagent?.company_vehicles_count,
+            currentMode: tenure.subagent?.mode ?? "unassigned",
+            currentSubagentId: tenure.subagent?.subagent_id ?? null,
+            currentScope: tenure.subagent?.scope ?? null,
+          }}
+          subagents={subagents}
+          gateMessage={subagentGateMessage}
+          onSubagentsChanged={reloadSubagents}
+          onAssigned={async (result) => {
+            const pending = pendingWorkspaceNav;
+            setPendingWorkspaceNav(null);
+            setSubagentGatePrompted(false);
+            setSubagentGateMessage(null);
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    tenure: {
+                      ...prev.tenure,
+                      subagent: result.subagent || {
+                        mode: result.mode,
+                        subagent_id: result.subagent_id,
+                        subagent_name: result.subagent_name,
+                        whatsapp_number: result.whatsapp_number,
+                      },
+                    },
+                  }
+                : prev
+            );
+            await fetchComparison(true);
+            if (pending) {
+              navigateComparisonWorkspaceUrl(pending.url, pending.openInNewTab);
             }
           }}
         />

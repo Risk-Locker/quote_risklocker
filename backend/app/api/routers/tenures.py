@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import current_user, settings_dep
@@ -26,6 +26,7 @@ from app.models.tables import (
     QuotationActivity,
     QuotationDraft,
     Session as SessionModel,
+    Subagent,
     TrackedVehicle,
     User,
 )
@@ -76,7 +77,9 @@ class CreateTenureRequest(BaseModel):
     phone: str | None = Field(None, description="Customer phone")
     email: str | None = Field(None, description="Customer email")
     pic_id: str | None = Field(None, description="Person in charge ID")
-    sub_agent_name: str | None = Field(None, description="PIC / sub-agent name")
+    subagent_id: str | None = Field(None, description="Assigned subagent ID")
+    subagent_mode: str | None = Field(None, description="unassigned | subagent | individual")
+    sub_agent_name: str | None = Field(None, description="Subagent name")
     windscreen_target: float | None = Field(None, description="Initial windscreen target")
     notes: str | None = Field(None, description="Notes")
     road_tax: float = 0.0
@@ -133,6 +136,8 @@ class UpdateTenureLedgerRequest(BaseModel):
     client_preference_notes: str | None = None
     sub_agent_name: str | None = None
     pic_id: str | None = None
+    subagent_id: str | None = None
+    subagent_mode: str | None = None
     key_in_ucd: bool | None = None
     date_of_key_in: str | None = None
     print_roadtax: str | None = None
@@ -172,6 +177,12 @@ class UpdateTenureLedgerRequest(BaseModel):
 
 class BulkConfirmHitRequest(BaseModel):
     tenure_ids: list[str] = Field(default_factory=list, description="List of tenure IDs to confirm as hit/won")
+
+
+class AssignTenureSubagentRequest(BaseModel):
+    mode: str = Field(..., description="unassigned | subagent | individual")
+    subagent_id: str | None = None
+    scope: str = Field("auto", description="auto | company | vehicle | tenure")
 
 
 @router.post("")
@@ -223,8 +234,22 @@ def create_tenure(
         tenure.windscreen_target = payload.windscreen_target
     if payload.pic_id:
         tenure.pic_id = payload.pic_id
-    if payload.sub_agent_name:
-        tenure.sub_agent_name = payload.sub_agent_name
+    if payload.subagent_mode or payload.subagent_id or payload.sub_agent_name:
+        from app.services.subagent_service import assign_tenure_subagent, normalize_subagent_mode
+        req_mode = normalize_subagent_mode(
+            payload.subagent_mode or ("subagent" if payload.subagent_id else "unassigned")
+        )
+        if req_mode in ("subagent", "individual"):
+            db.flush()
+            assign_tenure_subagent(
+                db,
+                tenure.id,
+                mode=req_mode,
+                subagent_id=payload.subagent_id,
+                scope="auto",
+            )
+        elif payload.sub_agent_name:
+            tenure.sub_agent_name = payload.sub_agent_name
     if payload.notes:
         tenure.notes = payload.notes
 
@@ -242,7 +267,10 @@ def create_tenure(
         if payload.engine_no:
             tenure.tracked_vehicle.engine_no = payload.engine_no.strip()
 
+    from app.services.subagent_service import serialize_subagent_assignment
+
     db.commit()
+    db.refresh(tenure)
     publish_realtime_update(
         scope="ledger",
         resource_id=tenure.id,
@@ -263,6 +291,7 @@ def create_tenure(
         "expiry_month": tenure.expiry_month,
         "coverage_start_date": tenure.coverage_start_date.isoformat(),
         "coverage_end_date": tenure.coverage_end_date.isoformat(),
+        "subagent": serialize_subagent_assignment(tenure, tenure.tracked_vehicle, tenure.customer),
     }
 
 
@@ -388,6 +417,7 @@ def get_tenure_stage_summary(
     category: str | None = Query(None, description="active, lost, or all"),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
     show_discarded: bool = False,
@@ -397,6 +427,7 @@ def get_tenure_stage_summary(
     """Retrieve live counts for the stage KPI summary cards matching active filter."""
     _ = user
     parsed_year, parsed_month = parse_year_month(year, month)
+    raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
     spec = LedgerFilterSpec(
         year=parsed_year,
         month=parsed_month,
@@ -404,6 +435,7 @@ def get_tenure_stage_summary(
         category=category,
         status=status,
         policy_status=normalize_policy_status(policy_status),
+        subagent_filter=raw_sf,
         search=search,
         show_hidden=show_hidden,
         show_discarded=show_discarded,
@@ -418,6 +450,7 @@ def list_tenure_months(
     stage: str | None = Query(None),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
     show_discarded: bool = False,
@@ -426,12 +459,14 @@ def list_tenure_months(
 ) -> dict[str, Any]:
     """Retrieve list of available months with start, end, and anchor-matched total statistics."""
     _ = user
+    raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
     spec = LedgerFilterSpec(
         anchor=normalize_anchor(anchor),
         category=category,
         stage=stage,
         status=status,
         policy_status=normalize_policy_status(policy_status),
+        subagent_filter=raw_sf,
         search=search,
         show_hidden=show_hidden,
         show_discarded=show_discarded,
@@ -450,10 +485,11 @@ def list_tenures(
     category: str | None = None,
     policy_status: str = Query("all", description="all, issued, or pending"),
     sub_agent: str | None = None,
+    subagent_filter: str | None = Query(default=None, description="all, unassigned, individual, or subagent UUID"),
     tenure_ids: str | None = Query(default=None, description="Comma-separated tenure UUIDs to isolate"),
     show_hidden: bool = False,
     show_discarded: bool = False,
-    sort_by: str | None = Query("last_activity", description="Sort by last_activity, vehicle_no, customer_name, stage, coverage_end_date, coverage_period, created_at, pic"),
+    sort_by: str | None = Query("last_activity", description="Sort by last_activity, vehicle_no, customer_name, stage, coverage_end_date, coverage_period, created_at, subagent"),
     sort_dir: str | None = Query("desc", description="Sort direction asc or desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
@@ -466,6 +502,7 @@ def list_tenures(
     target_year = parsed_year
     raw_tids = tenure_ids if isinstance(tenure_ids, str) else None
     parsed_tenure_ids = tuple(t.strip() for t in (raw_tids or "").split(",") if t.strip()) or None
+    raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
 
     spec = LedgerFilterSpec(
         year=parsed_year,
@@ -476,6 +513,7 @@ def list_tenures(
         status=status,
         policy_status=normalize_policy_status(policy_status),
         sub_agent=sub_agent,
+        subagent_filter=raw_sf,
         search=search,
         tenure_ids=parsed_tenure_ids,
         show_hidden=show_hidden,
@@ -500,8 +538,16 @@ def list_tenures(
         sort_col = InsuranceTenure.vehicle_no
         query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.coverage_end_date.asc())
     elif s_by == "customer_name":
-        sort_col = InsuranceTenure.customer_name
-        query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
+        blank_last = case(
+            (or_(InsuranceTenure.customer_name.is_(None), func.trim(InsuranceTenure.customer_name) == ""), 1),
+            else_=0,
+        ).asc()
+        norm_cust = func.lower(func.trim(InsuranceTenure.customer_name))
+        query = query.order_by(
+            blank_last,
+            norm_cust.desc() if is_desc else norm_cust.asc(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
     elif s_by == "stage":
         sort_col = InsuranceTenure.stage
         query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
@@ -511,9 +557,27 @@ def list_tenures(
     elif s_by == "created_at":
         sort_col = InsuranceTenure.created_at
         query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
-    elif s_by == "pic":
-        sort_col = InsuranceTenure.sub_agent_name
-        query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
+    elif s_by in ("subagent", "pic"):
+        sub_name_expr = func.lower(
+            func.trim(
+                func.coalesce(
+                    select(Subagent.name).where(Subagent.id == InsuranceTenure.subagent_id).scalar_subquery(),
+                    InsuranceTenure.sub_agent_name,
+                    "",
+                )
+            )
+        )
+        mode_rank = case(
+            (or_(InsuranceTenure.subagent_id.is_not(None), func.nullif(func.trim(InsuranceTenure.sub_agent_name), "").is_not(None)), 0),
+            (InsuranceTenure.subagent_mode == "individual", 1),
+            else_=2,
+        ).asc()
+        query = query.order_by(
+            mode_rank,
+            sub_name_expr.desc() if is_desc else sub_name_expr.asc(),
+            InsuranceTenure.customer_name.asc(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
     else:
         if is_desc:
             query = query.order_by(InsuranceTenure.last_activity_at.desc().nullslast(), InsuranceTenure.coverage_end_date.asc())
@@ -533,6 +597,7 @@ def list_tenures(
         status=status,
         policy_status="all",
         sub_agent=sub_agent,
+        subagent_filter=raw_sf,
         search=search,
         tenure_ids=parsed_tenure_ids,
         show_hidden=show_hidden,
@@ -551,9 +616,10 @@ def list_tenures(
     paged_query = (
         query.options(
             selectinload(InsuranceTenure.pic),
+            selectinload(InsuranceTenure.subagent),
             selectinload(InsuranceTenure.winning_company),
-            selectinload(InsuranceTenure.customer),
-            selectinload(InsuranceTenure.tracked_vehicle),
+            selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
+            selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
             selectinload(InsuranceTenure.created_by),
         )
         .offset(offset)
@@ -561,14 +627,54 @@ def list_tenures(
     )
     tenures = list(db.scalars(paged_query).all())
 
+    from app.services.subagent_service import serialize_subagent_assignment
+
+    cust_ids_page = list({t.customer_id for t in tenures if t.customer_id})
+    company_veh_counts: dict[str, int] = {}
+    if cust_ids_page:
+        company_veh_counts = {
+            cid: int(cnt or 0)
+            for cid, cnt in db.execute(
+                select(TrackedVehicle.customer_id, func.count(TrackedVehicle.id))
+                .where(TrackedVehicle.customer_id.in_(cust_ids_page))
+                .group_by(TrackedVehicle.customer_id)
+            ).all()
+            if cid
+        }
+
     tenure_ids = [t.id for t in tenures]
     comp_by_session, comp_by_company = load_authoritative_comparison_map(db, tenure_ids)
     cn_session_ids = [t.covernote_session_id for t in tenures if t.covernote_session_id]
+    prev_ids = list({t.previous_tenure_id for t in tenures if t.previous_tenure_id})
+    prev_tenures_by_id: dict[str, InsuranceTenure] = {}
+    if prev_ids:
+        prev_tenures = list(
+            db.scalars(
+                select(InsuranceTenure)
+                .options(selectinload(InsuranceTenure.winning_company))
+                .where(InsuranceTenure.id.in_(prev_ids))
+            ).all()
+        )
+        prev_tenures_by_id = {pt.id: pt for pt in prev_tenures}
+    prev_cn_session_ids = [pt.covernote_session_id for pt in prev_tenures_by_id.values() if pt.covernote_session_id]
+    all_cn_ids = list({*cn_session_ids, *prev_cn_session_ids})
+
     sessions_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
-    if tenure_ids:
-        where_cond = SessionModel.tenure_id.in_(tenure_ids)
-        if cn_session_ids:
-            where_cond = or_(where_cond, SessionModel.id.in_(cn_session_ids))
+    prev_cn_by_parent_id: dict[str, SessionModel] = {}
+    if tenure_ids or prev_ids:
+        conds = []
+        if tenure_ids:
+            conds.append(SessionModel.tenure_id.in_(tenure_ids))
+        if prev_ids:
+            conds.append(
+                and_(
+                    SessionModel.tenure_id.in_(prev_ids),
+                    SessionModel.document_type == "covernote",
+                )
+            )
+        if all_cn_ids:
+            conds.append(SessionModel.id.in_(all_cn_ids))
+        where_cond = or_(*conds) if len(conds) > 1 else conds[0]
         all_sessions = list(
             db.scalars(
                 select(SessionModel)
@@ -579,13 +685,79 @@ def list_tenures(
                 )
             ).all()
         )
+        sessions_by_id = {s.id: s for s in all_sessions}
         for s in all_sessions:
-            if s.tenure_id:
+            if s.tenure_id and s.tenure_id in set(tenure_ids):
                 if s.is_tenure_active or getattr(s, "document_type", "quotation") == "covernote" or any(t.covernote_session_id == s.id for t in tenures):
                     sessions_by_tenure[s.tenure_id].append(s)
             for t in tenures:
                 if t.covernote_session_id == s.id and s not in sessions_by_tenure[t.id]:
                     sessions_by_tenure[t.id].append(s)
+        for pt_id, pt in prev_tenures_by_id.items():
+            if pt.covernote_session_id and pt.covernote_session_id in sessions_by_id:
+                prev_cn_by_parent_id[pt_id] = sessions_by_id[pt.covernote_session_id]
+            else:
+                for s in all_sessions:
+                    if s.tenure_id == pt_id and getattr(s, "document_type", "quotation") == "covernote":
+                        prev_cn_by_parent_id[pt_id] = s
+                        break
+
+    def _build_covernote_info(target_t: InsuranceTenure, target_cn_sess: SessionModel | None) -> dict[str, Any] | None:
+        has_pol = bool(target_t.policy_number and target_t.policy_number.strip())
+        if target_cn_sess:
+            f_cn = target_cn_sess.draft.fields if target_cn_sess.draft and isinstance(target_cn_sess.draft.fields, dict) else {}
+
+            def _cn_val(k: str) -> Any:
+                item = f_cn.get(k)
+                return item.get("value") if isinstance(item, dict) else item
+
+            s_date = target_cn_sess.coverage_start_date or target_t.coverage_start_date
+            e_date = target_cn_sess.coverage_end_date or target_t.coverage_end_date
+            s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
+            e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
+            cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
+
+            ws_val = _cn_val("windscreen_sum_insured") or _cn_val("windscreen")
+            tow_val = _cn_val("towing_km") or _cn_val("towing") or _cn_val("towing_limit") or "Unlimited"
+            cov_type = str(_cn_val("coverage_type") or "Comprehensive").title()
+
+            return {
+                "session_id": target_cn_sess.id,
+                "company": target_cn_sess.detected_company or (target_t.winning_company.name if target_t.winning_company else "Underwriter"),
+                "policy_number": target_cn_sess.policy_number or target_t.policy_number,
+                "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (float(target_t.won_premium) if target_t.won_premium is not None else None),
+                "sum_insured": _cn_val("sum_insured") or _cn_val("coverage_amount"),
+                "coverage_start_date": s_date.isoformat() if s_date else None,
+                "coverage_end_date": e_date.isoformat() if e_date else None,
+                "coverage_period_formatted": cov_period_str,
+                "perils": f"{cov_type} Policy",
+                "windscreen": ws_val,
+                "towing": tow_val,
+                "uploaded_file_id": target_cn_sess.uploaded_file_id,
+                "file_name": target_cn_sess.uploaded_file.original_filename if target_cn_sess.uploaded_file else f"{target_cn_sess.detected_company or 'Policy'}.pdf",
+            }
+        if has_pol or target_t.stage == "Close - Win" or target_t.status == "hit":
+            s_date = target_t.coverage_start_date
+            e_date = target_t.coverage_end_date
+            s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
+            e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
+            cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
+            return {
+                "session_id": None,
+                "company": target_t.winning_company.name if target_t.winning_company else "Underwriter",
+                "policy_number": target_t.policy_number,
+                "total_payable": float(target_t.won_premium) if target_t.won_premium is not None else None,
+                "sum_insured": None,
+                "coverage_start_date": s_date.isoformat() if s_date else None,
+                "coverage_end_date": e_date.isoformat() if e_date else None,
+                "coverage_period_formatted": cov_period_str,
+                "perils": "Comprehensive Policy",
+                "windscreen": None,
+                "towing": "Unlimited",
+                "uploaded_file_id": None,
+                "file_name": None,
+            }
+        return None
 
     now = datetime.now(timezone.utc)
     items = []
@@ -686,61 +858,11 @@ def list_tenures(
         if not cn_sess:
             cn_sess = next((s for s in sessions if getattr(s, "document_type", "quotation") == "covernote"), None)
 
-        has_real_policy_number = bool(t.policy_number and t.policy_number.strip())
-        covernote_info = None
-        if cn_sess:
-            f_cn = cn_sess.draft.fields if cn_sess.draft and isinstance(cn_sess.draft.fields, dict) else {}
-
-            def _cn_val(k: str) -> Any:
-                item = f_cn.get(k)
-                return item.get("value") if isinstance(item, dict) else item
-
-            s_date = cn_sess.coverage_start_date or t.coverage_start_date
-            e_date = cn_sess.coverage_end_date or t.coverage_end_date
-            s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
-            e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
-            cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
-
-            ws_val = _cn_val("windscreen_sum_insured") or _cn_val("windscreen")
-            tow_val = _cn_val("towing_km") or _cn_val("towing") or _cn_val("towing_limit") or "Unlimited"
-            cov_type = str(_cn_val("coverage_type") or "Comprehensive").title()
-
-            covernote_info = {
-                "session_id": cn_sess.id,
-                "company": cn_sess.detected_company or (t.winning_company.name if t.winning_company else "Underwriter"),
-                "policy_number": cn_sess.policy_number or t.policy_number,
-                "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (float(t.won_premium) if t.won_premium is not None else None),
-                "sum_insured": _cn_val("sum_insured") or _cn_val("coverage_amount"),
-                "coverage_start_date": s_date.isoformat() if s_date else None,
-                "coverage_end_date": e_date.isoformat() if e_date else None,
-                "coverage_period_formatted": cov_period_str,
-                "perils": f"{cov_type} Policy",
-                "windscreen": ws_val,
-                "towing": tow_val,
-                "uploaded_file_id": cn_sess.uploaded_file_id,
-                "file_name": cn_sess.uploaded_file.original_filename if cn_sess.uploaded_file else f"{cn_sess.detected_company or 'Policy'}.pdf",
-            }
-        elif has_real_policy_number or t.stage == "Close - Win" or t.status == "hit":
-            s_date = t.coverage_start_date
-            e_date = t.coverage_end_date
-            s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
-            e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
-            cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
-            covernote_info = {
-                "session_id": None,
-                "company": t.winning_company.name if t.winning_company else "Underwriter",
-                "policy_number": t.policy_number,
-                "total_payable": float(t.won_premium) if t.won_premium is not None else None,
-                "sum_insured": None,
-                "coverage_start_date": s_date.isoformat() if s_date else None,
-                "coverage_end_date": e_date.isoformat() if e_date else None,
-                "coverage_period_formatted": cov_period_str,
-                "perils": "Comprehensive Policy",
-                "windscreen": None,
-                "towing": "Unlimited",
-                "uploaded_file_id": None,
-                "file_name": None,
-            }
+        covernote_info = _build_covernote_info(t, cn_sess)
+        prev_covernote_info = None
+        if t.previous_tenure_id and t.previous_tenure_id in prev_tenures_by_id:
+            pt = prev_tenures_by_id[t.previous_tenure_id]
+            prev_covernote_info = _build_covernote_info(pt, prev_cn_by_parent_id.get(pt.id))
 
         win_quote = next((sq for sq in sourced if sq.get("is_winner")), None)
         has_selected_winner = bool(t.winning_company_id or t.won_premium is not None or win_quote)
@@ -775,6 +897,13 @@ def list_tenures(
         out_cov_end = t.coverage_end_date.isoformat()
         out_exp_month = t.expiry_month
 
+        sub_info = serialize_subagent_assignment(
+            t,
+            t.tracked_vehicle,
+            t.customer,
+            company_vehicles_count=company_veh_counts.get(t.customer_id or "", 0),
+        )
+
         items.append({
             "id": t.id,
             "vehicle_no": t.vehicle_no,
@@ -798,7 +927,15 @@ def list_tenures(
             "stage": out_stage,
             "business_type": t.business_type or "Renewal",
             "pic_id": t.pic_id,
-            "sub_agent_name": t.sub_agent_name or (t.pic.name if t.pic else ""),
+            "subagent_id": sub_info["subagent_id"],
+            "subagent_mode": sub_info["mode"],
+            "subagent_name": sub_info["subagent_name"] or "",
+            "subagent_whatsapp": sub_info["whatsapp_number"],
+            "subagent_scope": sub_info["scope"],
+            "is_business_account": sub_info["is_business_account"],
+            "company_vehicles_count": sub_info["company_vehicles_count"],
+            "subagent": sub_info,
+            "sub_agent_name": sub_info["subagent_name"] or "",
             "pic_agency": t.pic.agency_group if t.pic else "",
             "key_in_ucd": t.key_in_ucd,
             "date_of_key_in": t.date_of_key_in.isoformat() if t.date_of_key_in else None,
@@ -818,7 +955,7 @@ def list_tenures(
             "covernote_session_id": t.covernote_session_id,
             "policy_number": t.policy_number or (cn_sess.policy_number if cn_sess else None),
             "covernote_policy": out_covernote_policy,
-            "previous_covernote_policy": covernote_info if is_upcoming_renewal else None,
+            "previous_covernote_policy": prev_covernote_info or (covernote_info if is_upcoming_renewal else None),
             "is_covernote_issued": out_is_covernote_issued,
             "won_premium": out_won_premium,
             "miss_reason": t.miss_reason,
@@ -916,6 +1053,21 @@ def update_tenure_ledger_fields(
         tenure.sub_agent_name = payload.sub_agent_name
     if payload.pic_id is not None:
         tenure.pic_id = payload.pic_id
+    if payload.subagent_mode is not None or payload.subagent_id is not None:
+        from app.services.subagent_service import normalize_subagent_mode
+        s_mode = normalize_subagent_mode(
+            payload.subagent_mode if payload.subagent_mode is not None else ("subagent" if payload.subagent_id else "unassigned")
+        )
+        tenure.subagent_mode = s_mode
+        if s_mode == "subagent" and payload.subagent_id:
+            sa_obj = db.get(Subagent, payload.subagent_id)
+            if not sa_obj or sa_obj.deleted_at is not None:
+                raise HTTPException(status_code=404, detail="Subagent not found")
+            tenure.subagent_id = sa_obj.id
+            tenure.sub_agent_name = sa_obj.name
+        else:
+            tenure.subagent_id = None
+            tenure.sub_agent_name = None
     if payload.key_in_ucd is not None:
         tenure.key_in_ucd = payload.key_in_ucd
     if payload.date_of_key_in is not None:
@@ -952,10 +1104,12 @@ def update_tenure_ledger_fields(
         if comp:
             tenure.winning_company_id = comp.id
 
+    dates_changed = False
     if payload.coverage_start_date is not None and payload.coverage_start_date.strip():
         try:
             s_dt = datetime.strptime(payload.coverage_start_date.strip()[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
             tenure.coverage_start_date = s_dt
+            dates_changed = True
             if not (payload.coverage_end_date and payload.coverage_end_date.strip()) and tenure.coverage_end_date:
                 tenure.expiry_month = f"{tenure.coverage_end_date.year}-{tenure.coverage_end_date.month:02d}"
         except Exception:
@@ -965,6 +1119,7 @@ def update_tenure_ledger_fields(
             e_dt = datetime.strptime(payload.coverage_end_date.strip()[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
             tenure.coverage_end_date = e_dt
             tenure.expiry_month = f"{e_dt.year}-{e_dt.month:02d}"
+            dates_changed = True
         except Exception:
             pass
     if payload.winning_quotation_ref is not None:
@@ -1129,6 +1284,7 @@ def update_tenure_ledger_fields(
     from app.services.insurance_tenure_service import (
         create_next_year_renewal_tenure,
         remove_auto_created_next_year_tenure,
+        sync_unsealed_child_renewal_dates,
     )
     is_hit = (tenure.stage == "Close - Win" or tenure.status == "hit") and not tenure.is_discarded
     is_miss = (tenure.stage == "Close - Lose" or tenure.status == "miss") and not tenure.is_discarded
@@ -1145,6 +1301,9 @@ def update_tenure_ledger_fields(
             remove_auto_created_next_year_tenure(db, tenure)
     elif was_hit and not is_hit:
         remove_auto_created_next_year_tenure(db, tenure)
+
+    if dates_changed:
+        sync_unsealed_child_renewal_dates(db, tenure)
 
     tenure.last_activity_at = now
     db.commit()
@@ -1239,6 +1398,11 @@ def set_tenure_as_main(
 def get_tenure_yoy_stats(
     anchor: str = Query("all", description="Anchor lens: all, expiring, or starting"),
     category: str | None = Query(None, description="active, lost, or all"),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    policy_status: str = Query("all", description="all, issued, or pending"),
+    subagent_filter: str | None = Query(default=None),
+    search: str | None = Query(None),
     show_hidden: bool = False,
     show_discarded: bool = False,
     db: Session = Depends(get_db),
@@ -1246,9 +1410,15 @@ def get_tenure_yoy_stats(
 ) -> dict[str, Any]:
     """Retrieve year-over-year tenure statistics matching the shared ledger filter predicate."""
     _ = user
+    raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
     spec = LedgerFilterSpec(
         anchor=normalize_anchor(anchor),
         category=category,
+        stage=stage,
+        status=status,
+        policy_status=policy_status if policy_status in ("all", "issued", "pending") else "all",
+        subagent_filter=raw_sf,
+        search=search,
         show_hidden=show_hidden,
         show_discarded=show_discarded,
     )
@@ -1336,6 +1506,11 @@ def delete_tenure_endpoint(
 def get_tenure_yoy_stats_alias(
     anchor: str = Query("all", description="Anchor lens: all, expiring, or starting"),
     category: str | None = Query(None, description="active, lost, or all"),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    policy_status: str = Query("all", description="all, issued, or pending"),
+    subagent_filter: str | None = Query(default=None),
+    search: str | None = Query(None),
     show_hidden: bool = False,
     show_discarded: bool = False,
     db: Session = Depends(get_db),
@@ -1345,6 +1520,11 @@ def get_tenure_yoy_stats_alias(
     return get_tenure_yoy_stats(
         anchor=anchor,
         category=category,
+        stage=stage,
+        status=status,
+        policy_status=policy_status,
+        subagent_filter=subagent_filter,
+        search=search,
         show_hidden=show_hidden,
         show_discarded=show_discarded,
         db=db,
@@ -1352,14 +1532,55 @@ def get_tenure_yoy_stats_alias(
     )
 
 
+@router.patch("/{tenure_id}/subagent")
+def assign_tenure_subagent_route(
+    tenure_id: str,
+    payload: AssignTenureSubagentRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Assign a Subagent, Individual, or Unassigned state on a tenure (with vehicle/company/term scope)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.subagent_service import assign_tenure_subagent
+
+    res = assign_tenure_subagent(
+        db,
+        tenure_id,
+        mode=payload.mode,
+        subagent_id=payload.subagent_id,
+        scope=payload.scope,
+    )
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Subagent assignment updated",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("comparison", "sessions", "clients", "subagents"),
+    )
+    return res
+
+
 @router.get("/pics")
 def get_tenure_pics_alias(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Retrieve person-in-charge directory for tenure filtering."""
-    from app.services.pic_service import list_pics
-    return {"pics": list_pics(db)}
+    """Retrieve subagents directory for tenure filtering."""
+    from app.services.subagent_service import list_subagents
+    items = list_subagents(db)
+    return {"pics": items, "subagents": items}
+
+
+@router.get("/subagents")
+def get_tenure_subagents_alias(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Retrieve active subagents directory for ledger filtering & assignment."""
+    from app.services.subagent_service import list_subagents
+    return {"subagents": list_subagents(db)}
 
 
 @router.get("/{tenure_id}")
@@ -1397,10 +1618,13 @@ def generate_tenure_quote(
         sess.quotation_ref = qref
         sess.quotation_status = "ready"
         if sess.draft:
+            from sqlalchemy.orm.attributes import flag_modified as _flag_modified
+
             fields = dict(sess.draft.fields or {})
             fields["quotation_reference"] = {"value": qref, "status": "ready", "message": ""}
             sess.draft.fields = fields
-        db.flush()
+            _flag_modified(sess.draft, "fields")
+        db.commit()
 
     return {
         "tenure_id": tenure_id,
@@ -1436,6 +1660,7 @@ def update_tenure_outcome(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
+    db.commit()
     publish_realtime_update(
         scope="ledger",
         resource_id=tenure_id,

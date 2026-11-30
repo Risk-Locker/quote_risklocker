@@ -23,6 +23,7 @@ import {
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
+import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import type { WorkspaceSnapshot, MutationState } from "../types";
 import { ExportActionsBar } from "./ExportActionsBar";
 
@@ -54,6 +55,8 @@ export interface ReviewHeaderCardProps {
   copiedSummary?: boolean;
   redetecting?: boolean;
   onStartRedetect?: () => void;
+  subagentHighlighted?: boolean;
+  onOpenSubagentModal?: () => void;
 }
 
 export function ReviewHeaderCard({
@@ -84,6 +87,8 @@ export function ReviewHeaderCard({
   copiedSummary,
   redetecting: externalRedetecting = false,
   onStartRedetect,
+  subagentHighlighted = false,
+  onOpenSubagentModal,
 }: ReviewHeaderCardProps) {
   const { toast } = useToast();
   const { openInNewTab } = useOpenInNewTabPreference();
@@ -280,6 +285,20 @@ export function ReviewHeaderCard({
             <span className="text-neutral-400">·</span>
             <span className="truncate">{formValues.customer_name || "Client"}</span>
           </span>
+
+          {!workspace.is_test && workspace.tenure_id && onOpenSubagentModal && (
+            <SubagentBadgeButton
+              id="workspace-subagent-box"
+              compact
+              mode={workspace.subagent?.mode || "unassigned"}
+              subagentName={workspace.subagent?.subagent_name}
+              whatsappNumber={workspace.subagent?.whatsapp_number}
+              scope={workspace.subagent?.scope}
+              isBusinessAccount={workspace.subagent?.is_business_account}
+              highlighted={subagentHighlighted}
+              onClick={onOpenSubagentModal}
+            />
+          )}
         </div>
 
         {/* Right Section: 4-Panel Layout Switcher, Save & Export Actions */}

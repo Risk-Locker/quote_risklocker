@@ -13,6 +13,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { fileUrl, api } from "@/lib/api";
+import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import type { ComparisonEntry, TenureSpec } from "../types";
 
 interface CustomerVehicleLedgerPaneProps {
@@ -70,6 +71,7 @@ interface CustomerVehicleLedgerPaneProps {
   motorDiscountPctInput: string;
   setMotorDiscountPctInput: (v: string) => void;
   entries?: ComparisonEntry[];
+  onOpenSubagentModal?: () => void;
 }
 
 export function CustomerVehicleLedgerPane({
@@ -122,6 +124,7 @@ export function CustomerVehicleLedgerPane({
   motorDiscountPctInput,
   setMotorDiscountPctInput,
   entries,
+  onOpenSubagentModal,
 }: CustomerVehicleLedgerPaneProps) {
   const activeDiscountEntries = (entries || []).filter(
     (e) => !e.is_hidden && Number(e.motor_discount_amount ?? e.effective_discount ?? 0) > 0
@@ -872,6 +875,18 @@ export function CustomerVehicleLedgerPane({
                       }%`
                     : "Not Detected"}
                 </span>
+              </div>
+              <div className="no-print print:hidden flex items-center justify-between pt-2 mt-2 border-t border-[#e5e5ea]">
+                <span className="text-[#6e6e73]">Subagent (Internal):</span>
+                <SubagentBadgeButton
+                  compact
+                  mode={tenure.subagent?.mode || "unassigned"}
+                  subagentName={tenure.subagent?.subagent_name}
+                  whatsappNumber={tenure.subagent?.whatsapp_number}
+                  scope={tenure.subagent?.scope}
+                  isBusinessAccount={tenure.subagent?.is_business_account}
+                  onClick={onOpenSubagentModal}
+                />
               </div>
             </div>
           )}

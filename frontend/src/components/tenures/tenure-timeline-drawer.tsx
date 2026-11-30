@@ -65,12 +65,14 @@ export interface TenureTimelineDrawerProps {
   onClose: () => void;
   onRefresh?: () => void;
   onUpdate?: () => void;
+  onOpenWorkspace?: (url: string, tenureId: string, openInNewTab?: boolean) => void;
 }
 
 export function TenureTimelineDrawer({
   tenureId,
   isOpen,
   onClose,
+  onOpenWorkspace,
 }: TenureTimelineDrawerProps) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<TenureDetailData | null>(null);
@@ -231,6 +233,12 @@ export function TenureTimelineDrawer({
                               href={`/sessions/${activeQuote?.session_id}/review`}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(e) => {
+                                if (onOpenWorkspace && activeQuote?.session_id) {
+                                  e.preventDefault();
+                                  onOpenWorkspace(`/sessions/${activeQuote.session_id}/review`, tenureId, true);
+                                }
+                              }}
                               className="text-[11px] font-semibold text-neutral-700 hover:text-black flex items-center gap-1 bg-white px-2 py-1 rounded border border-neutral-200"
                             >
                               Review Draft <ArrowSquareOut className="w-3 h-3" />

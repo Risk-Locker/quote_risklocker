@@ -416,6 +416,40 @@ class CustomerUpdateRequest(BaseModel):
     notes: str | None = None
 
 
+class CustomerSubagentAssignRequest(BaseModel):
+    mode: str
+    subagent_id: str | None = None
+
+
+@router.patch("/insights/customers/{customer_id}/subagent")
+def update_customer_subagent_endpoint(
+    customer_id: str,
+    payload: CustomerSubagentAssignRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Assign subagent (or individual/unassigned) across a corporate customer account."""
+    from app.auth.rbac import require_role
+    from app.models.enums import Role
+    from app.services.subagent_service import assign_company_subagent
+
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    res = assign_company_subagent(
+        db,
+        customer_id,
+        mode=payload.mode,
+        subagent_id=payload.subagent_id,
+    )
+    publish_realtime_update(
+        scope="clients",
+        resource_id=customer_id,
+        actor=user,
+        summary="Customer subagent updated",
+        extra_scopes=("ledger", "comparison", "sessions", "subagents"),
+    )
+    return res
+
+
 @router.patch("/insights/customers/{customer_id}")
 def update_customer_endpoint(
     customer_id: str,

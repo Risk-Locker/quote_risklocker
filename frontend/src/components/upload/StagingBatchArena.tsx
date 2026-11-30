@@ -25,6 +25,13 @@ import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { LiveFleetInspector } from "@/components/upload/LiveFleetInspector";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { useOpenInNewTabPreference, openTargetRoute } from "@/hooks/useOpenInNewTabPreference";
+import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
+import {
+  SubagentAssignDialog,
+  type SubagentAssignTarget,
+} from "@/components/subagents/SubagentAssignDialog";
+import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
+import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api } from "@/lib/api";
 
 interface StagingItem {
@@ -45,6 +52,7 @@ interface StagingItem {
   premium?: string | number | null;
   ref?: string | null;
   draft_status?: string | null;
+  subagent?: SubagentAssignmentState | null;
 }
 
 interface UploadRunDetailResponse {
@@ -111,6 +119,11 @@ export function StagingBatchArena({ runId }: { runId: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const { openInNewTab } = useOpenInNewTabPreference();
+  const { subagents, reloadSubagents } = useSubagentDirectory(true);
+  const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
+  const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
+  const [pendingWorkspaceRoute, setPendingWorkspaceRoute] = useState<string | null>(null);
   const [detail, setDetail] = useState<UploadRunDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -421,6 +434,31 @@ export function StagingBatchArena({ runId }: { runId: string }) {
                           {item.insurer}
                         </span>
                       ) : null}
+                      {!run.is_test && item.tenure_id ? (
+                        <SubagentBadgeButton
+                          compact
+                          mode={item.subagent?.mode || "unassigned"}
+                          subagentName={item.subagent?.subagent_name}
+                          whatsappNumber={item.subagent?.whatsapp_number}
+                          scope={item.subagent?.scope}
+                          isBusinessAccount={item.subagent?.is_business_account}
+                          onClick={() => {
+                            setSubagentGateMessage(null);
+                            setPendingWorkspaceRoute(null);
+                            setSubagentTarget({
+                              tenureId: item.tenure_id,
+                              vehicleNo: item.plate || undefined,
+                              isBusinessAccount: Boolean(item.subagent?.is_business_account),
+                              companyName: item.subagent?.company_name ?? undefined,
+                              companyVehiclesCount: item.subagent?.company_vehicles_count,
+                              currentMode: item.subagent?.mode ?? "unassigned",
+                              currentSubagentId: item.subagent?.subagent_id ?? null,
+                              currentScope: item.subagent?.scope ?? null,
+                            });
+                            setSubagentModalOpen(true);
+                          }}
+                        />
+                      ) : null}
                       {item.premium ? (
                         <span className="font-mono text-[11px] font-bold text-emerald-700">
                           RM {Number(item.premium).toLocaleString("en-MY", { minimumFractionDigits: 2 })}
@@ -483,7 +521,35 @@ export function StagingBatchArena({ runId }: { runId: string }) {
                       type="button"
                       size="sm"
                       variant="primary"
-                      onClick={() => openTargetRoute(sessionRoute, { openInNewTab, router })}
+                      onClick={() => {
+                        if (
+                          !run.is_test &&
+                          item.tenure_id &&
+                          (item.subagent?.mode ?? "unassigned") === "unassigned"
+                        ) {
+                          toast(
+                            "Assign a Subagent (or mark Individual) before opening the Quotation Workspace",
+                            "warning"
+                          );
+                          setPendingWorkspaceRoute(sessionRoute);
+                          setSubagentGateMessage(
+                            "Assign a Subagent (or mark Individual) before entering the Quotation Workspace."
+                          );
+                          setSubagentTarget({
+                            tenureId: item.tenure_id,
+                            vehicleNo: item.plate || undefined,
+                            isBusinessAccount: Boolean(item.subagent?.is_business_account),
+                            companyName: item.subagent?.company_name ?? undefined,
+                            companyVehiclesCount: item.subagent?.company_vehicles_count,
+                            currentMode: "unassigned",
+                            currentSubagentId: null,
+                            currentScope: null,
+                          });
+                          setSubagentModalOpen(true);
+                          return;
+                        }
+                        openTargetRoute(sessionRoute, { openInNewTab, router });
+                      }}
                       icon={<ArrowSquareOut size={13} weight="bold" />}
                     >
                       Open
@@ -495,6 +561,30 @@ export function StagingBatchArena({ runId }: { runId: string }) {
           })
         )}
       </Card>
+
+      <SubagentAssignDialog
+        open={subagentModalOpen}
+        onOpenChange={(open) => {
+          setSubagentModalOpen(open);
+          if (!open) {
+            setSubagentGateMessage(null);
+            setPendingWorkspaceRoute(null);
+          }
+        }}
+        target={subagentTarget}
+        subagents={subagents}
+        gateMessage={subagentGateMessage}
+        onSubagentsChanged={reloadSubagents}
+        onAssigned={async () => {
+          const nextRoute = pendingWorkspaceRoute;
+          setPendingWorkspaceRoute(null);
+          setSubagentGateMessage(null);
+          await loadDetail();
+          if (nextRoute) {
+            openTargetRoute(nextRoute, { openInNewTab, router });
+          }
+        }}
+      />
     </div>
   );
 }
