@@ -101,6 +101,13 @@ DEFAULT_ALIASES = {
     "engine_cc": ["c.c / watts", "c.c/watts", "cc / watts", "tonnage", "engine cc", "capacity", "cubic capacity", "engine capacity", "keupayaan enjin", "cc", "motor capacity", "keupayaan motor", "electric motor", "motor output", "kw", "kilowatt"],
     "excess_amount": ["excess amount", "excess all claims", "excess", "policy excess", "voluntary excess", "ekses", "ekses polisi", "ekses sukarela", "lebihan"],
     "compulsory_excess": ["compulsory excess", "ekses wajib", "ekses mandatori"],
+    "issue_date": [
+        "date of issue / time", "tarikh dikeluarkan / waktu", "tarikh dikeluarkan",
+        "date of issue", "issued date", "issue date", "date issued",
+        "quotation date", "quote date", "tarikh sebutharga", "tarikh sebut harga",
+        "tarikh cadangan atau pengisytiharan", "tarikh cadangan",
+        "printed date", "date printed", "tarikh dicetak", "date generated", "generated date",
+    ],
     "valid_until": ["quotation validity", "tarikh sah quotation", "tarikh sah", "tempoh sah", "sah laku sehingga", "valid until", "validity period", "validity date", "validity", "this quotation will expire on", "quotation will expire on", "expire on", "expiry date", "tarikh luput", "sah sehingga"],
     "coverage_amount": ["sum insured", "coverage amount", "insured value", "market value", "agreed value", "sum covered", "jumlah diinsuranskan", "nilai yang dipersetujui"],
     "sum_insured": ["sum insured", "coverage amount", "insured value", "market value", "agreed value", "sum covered", "jumlah diinsuranskan", "nilai yang dipersetujui", "nilai pasaran"],
@@ -804,9 +811,22 @@ def _semantic_label_map() -> list[tuple[str, str]]:
         ("participant name", "customer_name"),
         ("participant", "customer_name"),
         ("name", "customer_name"),
+        ("date of issue / time", "issue_date"),
+        ("tarikh dikeluarkan / waktu", "issue_date"),
+        ("tarikh dikeluarkan", "issue_date"),
+        ("tarikh cadangan atau pengisytiharan", "issue_date"),
+        ("tarikh sebutharga", "issue_date"),
+        ("tarikh sebut harga", "issue_date"),
         ("quotation date", "issue_date"),
+        ("quote date", "issue_date"),
         ("issued date", "issue_date"),
+        ("issue date", "issue_date"),
         ("date of issue", "issue_date"),
+        ("date issued", "issue_date"),
+        ("printed date", "issue_date"),
+        ("date printed", "issue_date"),
+        ("tarikh dicetak", "issue_date"),
+        ("date generated", "issue_date"),
         ("date", "issue_date"),
         ("this quotation will expire on", "valid_until"),
         ("quotation will expire on", "valid_until"),
@@ -951,6 +971,18 @@ def _add_semantic_label_values(text: str, page_text: list[dict], results: dict[s
                 continue
             if field == "engine_cc" and any(k in head or k in normalized for k in ("seating", "passenger", "seat")):
                 continue
+            if field == "issue_date":
+                if any(
+                    k in head or k in normalized
+                    for k in (
+                        "effective", "start", "expiry", "valid until", "validity",
+                        "sah sehingga", "tarikh luput", "birth", "lahir",
+                        "period of", "tempoh", "ncd", "berkuatkuasa",
+                    )
+                ):
+                    continue
+                if label == "date" and (head != "date" if has_colon else normalized != "date"):
+                    continue
             matched = False
             if has_colon:
                 matched = head == label or head.endswith(label) or head.startswith(label)
@@ -1231,9 +1263,9 @@ def _add_amgen_profile(text: str, page_text: list[dict], results: dict[str, list
     _add_static(results, "source_template_category", "Amgen / AmAssurance / Kurnia-style", "document_profile", 0.95, "AmAssurance / auto365 quotation", text, page_text)
 
     header = re.search(
-        r"Insured Name\s+Issued Date\s+Vehicle Class\s+Capacity\s+Vehicle No\s+Trailer No\s+Named Driver\s+"
-        r"(?P<name>[A-Z][A-Z ]{2,80}?)\s+"
-        r"(?P<issue>\d{1,2}[/-]\d{1,2}[/-]\d{4})\s+"
+        r"Insured Name\s+Issued Date\s+Vehicle Class\s+Capacity\s+Vehicle No\s+Trailer\s+No\s+Named Driver\s+"
+        r"(?P<name>[A-Z][A-Z0-9 &.,()/''-]{2,100}?)\s+"
+        r"(?P<issue>\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{4})\s+"
         r"(?P<class>.+?)\s+"
         r"(?P<cc>\d{1,5}(?:\.\d+)?\s*(?:CC|KG|TON(?:S|NES?)?|KW|W))\s+"
         r"(?P<vehicle>[A-Z]{1,3}\d{1,4}[A-Z]?)\b",
@@ -1461,6 +1493,17 @@ def find_candidates(
 
     _add_company_detection(source_filename, text, page_text, results, db_companies or [])
     _add_amgen_profile(text, page_text, results)
+    from app.domain.motor.quotation_validity import (
+        extract_issue_date_from_filename,
+        extract_issue_date_from_text,
+    )
+
+    text_issue_dt, text_issue_src = extract_issue_date_from_text(text)
+    if text_issue_dt is not None:
+        _add_static(results, "issue_date", text_issue_dt.isoformat(), text_issue_src or "issue_date_label", 0.96, text_issue_dt.isoformat(), text, page_text)
+    fn_issue_dt = extract_issue_date_from_filename(source_filename)
+    if fn_issue_dt is not None:
+        _add_static(results, "issue_date", fn_issue_dt.isoformat(), "filename_issue_date", 0.84, source_filename, text, page_text)
     if words:
         _add_2d_spatial_candidates(words, results, page_text)
     _add_semantic_label_values(text, page_text, results)
@@ -1590,8 +1633,9 @@ def find_candidates(
     dates = list(re.finditer(date_pattern, text))
     for match in dates:
         evidence = _compact_evidence(text, match.start(), match.end()).lower()
-        field = "cover_start_date" if any(word in evidence for word in ["from", "start", "effective"]) else "cover_end_date" if any(word in evidence for word in ["to", "end", "expiry"]) else "issue_date"
-        _add(results, field, match.group(0), "pattern_date", 0.72, text, match.start(), match.end(), page_text)
+        field = "cover_start_date" if any(word in evidence for word in ["from", "start", "effective"]) else "cover_end_date" if any(word in evidence for word in ["to", "end", "expiry"]) else None
+        if field:
+            _add(results, field, match.group(0), "pattern_date", 0.72, text, match.start(), match.end(), page_text)
     if len(dates) >= 2:
         _add(results, "cover_start_date", dates[0].group(0), "date_order_hint", 0.55, text, dates[0].start(), dates[0].end(), page_text)
         _add(results, "cover_end_date", dates[1].group(0), "date_order_hint", 0.55, text, dates[1].start(), dates[1].end(), page_text)

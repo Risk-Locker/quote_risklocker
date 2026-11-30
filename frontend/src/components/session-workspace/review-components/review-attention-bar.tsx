@@ -17,6 +17,7 @@ export interface AttentionItem {
 
 const FIELD_DISPLAY_LABELS: Record<string, string> = {
   quotation_reference: "Quotation Ref",
+  valid_until: "Validity Date",
   vehicle_no: "Vehicle Plate",
   insurance_company: "Insurer Name",
   customer_name: "Customer Name",
@@ -82,6 +83,7 @@ export function collectWorkspaceAttentionItems(
     "vehicle_model",
     "coverage_start_date",
     "coverage_end_date",
+    "quotation_validity",
   ]);
   const seenFields = new Set<string>();
   const fields = workspace.fields || {};

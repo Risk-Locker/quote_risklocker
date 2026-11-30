@@ -37,6 +37,7 @@ _CRITICAL_AUDIT_FIELDS: tuple[str, ...] = (
     "vehicle_type",
     "cover_start_date",
     "cover_end_date",
+    "issue_date",
     "valuation_type",
     "coverage_amount",
     "ncd_percent",
@@ -129,7 +130,7 @@ def _run_pass1_native_and_logo_crop(
         db_models=db_context.get("db_models"),
         db_companies=db_context.get("db_companies"),
     )
-    native_fields, _, _ = build_draft(candidates, raw_text=operative_text)
+    native_fields, _, _ = build_draft(candidates, raw_text=operative_text, source_filename=source_filename)
     logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
     p1_signals = extract_page1_primary_brand_signals(page1_text)
     spatial_brand = extract_liberty_group_spatial_brand(

@@ -164,6 +164,10 @@ GEMINI_EXTRACTION_SCHEMA = {
             "type": "string",
             "description": "Valuation basis for vehicle sum insured: either 'Agreed Value' or 'Market Value'. Check if the quotation specifies 'Agreed Value', 'Agreed Value = Yes', 'Agreed Value Basis', 'Market Value = Yes', 'Market Value Basis', or if an Agreed Value endorsement/addon was selected. Output exactly 'Agreed Value' or 'Market Value'.",
         },
+        "issue_date": {
+            "type": "string",
+            "description": "The generation / issue date printed on the source PDF in DD-MM-YYYY or YYYY-MM-DD format (strip any time suffix like '12:15:09 PM'). Look for 'Date of Issue / Time', 'Tarikh Dikeluarkan / Waktu', 'Issued Date', 'Quotation Date', 'Tarikh Sebutharga', 'Tarikh Cadangan atau Pengisytiharan', 'Printed Date'. NEVER copy Cover Period start/end dates or insurer 30/90-day expiry dates here.",
+        },
         "cover_start_date": {
             "type": "string",
             "description": "Coverage period start date in DD/MM/YYYY or DD-MM-YYYY format. Look for 'Period of Insurance', 'Period of Insurans', 'Tempoh Insurans', 'Period of Cover', 'Period of Takaful', 'Tempoh Perlindungan', 'Cover Period', 'From', 'Effective Date'.",
@@ -451,10 +455,11 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - NEVER report or infer a package if it is not purchased with an explicit price. Do NOT report marketing notices, generic headings, or standard policy names as packages. If no explicit purchased package is present, `detected_packs` MUST BE EMPTY `[]`.
    - Known packs and their plan levels for reference:
 {packs_str}
-9. **EXCESS AMOUNT, COMPULSORY EXCESS, VALIDITY & OPTIONAL COVER BREAKDOWN**:
+9. **EXCESS AMOUNT, COMPULSORY EXCESS, ISSUE DATE, VALIDITY & OPTIONAL COVER BREAKDOWN**:
    - Extract `excess_amount` for Policy Excess if stated (e.g. 'Policy Excess: RM 500.00' -> '500.00', 'Excess / Lebihan 0.00' -> '0.00', '*Excess Amount : RM 1,000.00' -> '1,000.00', 'Ekses Polisi'). Output '0.00' if excess is 0 or zero.
    - Extract `compulsory_excess` for Compulsory Excess if stated (e.g. 'Compulsory Excess: RM 400.00' -> '400.00', 'Ekses Wajib: RM 400.00' -> '400.00'). Output '0.00' if zero, not mentioned, or nominal schedule terms.
-   - Extract `valid_until` date (e.g. 'This quotation will expire on 18-03-2026' -> '18-03-2026', 'Valid Until 05-07-2026', 'Tarikh Luput').
+   - Extract `issue_date` as the source PDF's quotation generation / issue / proposal / printed date (strip time like '12:15:09 PM', e.g. 'Date of Issue / Time: 07-01-2026 12:15:09 PM' -> '07-01-2026', 'Tarikh Dikeluarkan / Waktu', 'Issued Date', 'Quotation Date', 'Tarikh Cadangan atau Pengisytiharan'). Keep `issue_date` strictly separate from `cover_start_date` and insurer-printed expiry dates.
+   - Extract `valid_until` date if printed (e.g. 'This quotation will expire on 18-03-2026' -> '18-03-2026', 'Valid Until 05-07-2026', 'Tarikh Luput').
    - Extract `total_optional_cover_amount` (e.g. 'Total Optional Cover Amount : RM 845.35' or 'Extra Benefit / Manfaat Tambahan : RM 20.00').
 10. **DISTINGUISHING COVERAGE LIMIT vs PREMIUM COST**:
    - In `detected_benefits`, read the extras table with extreme precision.

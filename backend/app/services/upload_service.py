@@ -209,8 +209,8 @@ def _persist_upload(
             or fields_dict.get("engine_number", {}).get("value")
         )
         valid_until = (
-            fields_dict.get("valid_until", {}).get("value")
-            or fields_dict.get("cover_end_date", {}).get("value")
+            fields_dict.get("cover_end_date", {}).get("value")
+            or fields_dict.get("valid_until", {}).get("value")
             or fields_dict.get("issue_date", {}).get("value")
         )
         model = fields_dict.get("car_model", {}).get("value")

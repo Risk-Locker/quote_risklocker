@@ -8,6 +8,7 @@ import {
   type UnifiedAddonCard,
 } from "@/lib/unified-addon-engine";
 import { fileUrl } from "@/lib/api";
+import { formatValidityDisplayDate } from "@/lib/quotation-date";
 import { Design2BenefitIconSvg, FreeCoverageGiftSvg } from "./design2-icons";
 
 export interface Design2CanvasProps {
@@ -33,6 +34,7 @@ export const D2_CANVAS_NOTES_FONT_FAMILY =
 const FIELD_ALIASES: Record<string, string[]> = {
   customer_name: ["customer_name", "insured_name"],
   quotation_reference: ["quotation_reference", "quotation_ref", "quote_ref", "reference_no", "quote_no"],
+  valid_until: ["valid_until", "quotation_validity", "validity_date"],
   vehicle_no: ["vehicle_no", "vehicle_plate", "car_plate", "plate_no"],
   insurance_company: ["insurance_company", "company_name", "insurer_name"],
   car_model: ["car_model"],
@@ -318,6 +320,8 @@ export function Design2CanvasView({
   }, [selectedIds]);
 
   const quoteRef = getVal(fields, "quotation_reference", "QT-SAMPLE-001");
+  const rawValidity = getVal(fields, "valid_until", "");
+  const validityDisplay = formatValidityDisplayDate(rawValidity);
   const vehPlate = getVal(fields, "vehicle_no", "ABC 1234");
   const insurer = getVal(fields, "insurance_company", companyName || "ETIQA GENERAL INSURANCE BERHAD");
   const custName = getVal(fields, "customer_name", "Valued Customer");
@@ -475,6 +479,12 @@ export function Design2CanvasView({
                 >
                   <span style={{ fontWeight: 600, color: "#334155" }}>Quotation Ref :</span>
                   <span style={{ fontWeight: 700, color: "#010000" }}>{quoteRef}</span>
+                  {validityDisplay ? (
+                    <>
+                      <span style={{ fontWeight: 600, color: "#334155" }}>Validity :</span>
+                      <span style={{ fontWeight: 700, color: "#010000" }}>{validityDisplay}</span>
+                    </>
+                  ) : null}
                   <span style={{ fontWeight: 600, color: "#334155" }}>Vehicle No :</span>
                   <span style={{ fontWeight: 700, color: "#010000" }}>{vehPlate}</span>
                   <span style={{ fontWeight: 600, color: "#334155" }}>Insurer :</span>

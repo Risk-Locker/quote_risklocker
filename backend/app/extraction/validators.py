@@ -37,6 +37,11 @@ def normalize_money(value: str | None) -> str | None:
 def normalize_date(value: str | None) -> str | None:
     if not value:
         return None
+    from app.domain.motor.quotation_validity import parse_source_date
+
+    parsed = parse_source_date(value)
+    if parsed is not None:
+        return parsed.isoformat()
     cleaned = value.strip()
     for fmt in DATE_FORMATS:
         try:

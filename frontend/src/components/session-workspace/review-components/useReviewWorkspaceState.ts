@@ -9,6 +9,7 @@ import {
 import type { WorkspaceField } from "@/components/session-workspace/types";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { formatValidityDisplayDate } from "@/lib/quotation-date";
 import {
   FORM_FIELDS,
   type FieldKind,
@@ -31,12 +32,7 @@ export function formatMoney(raw: string | null | undefined): string {
 }
 
 export function formatDate(raw: string | null | undefined): string {
-  const value = String(raw ?? "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const [year, month, day] = value.split("-");
-    return `${day}/${month}/${year}`;
-  }
-  return value;
+  return formatValidityDisplayDate(raw);
 }
 
 export function formatCoverPeriod(raw: string | null | undefined): string {
@@ -210,6 +206,12 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     }
     // Overlay real-time active form values on every keystroke
     for (const [name, val] of Object.entries(formValues)) {
+      if (name === "valid_until") {
+        if (val !== undefined && val !== null) {
+          fields[name] = String(val);
+        }
+        continue;
+      }
       if (val !== undefined && val !== null && String(val).trim() !== "") {
         fields[name] = String(val);
       }
@@ -338,12 +340,13 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       fields["insurance_premium_total"] = fields["premium"];
     }
 
-    // Validity date aliases
-    const vUntil = formValues["valid_until"] || fields["valid_until"] || formValues["quotation_validity"] || fields["quotation_validity"] || "";
-    if (vUntil) {
-      fields["valid_until"] = vUntil;
-      fields["quotation_validity"] = vUntil;
-    }
+    // Validity date aliases (respect explicit clearing in formValues)
+    const hasFormValidUntil = formValues["valid_until"] !== undefined && formValues["valid_until"] !== null;
+    const vUntil = hasFormValidUntil
+      ? String(formValues["valid_until"])
+      : (fields["valid_until"] || formValues["quotation_validity"] || fields["quotation_validity"] || "");
+    fields["valid_until"] = vUntil;
+    fields["quotation_validity"] = vUntil;
 
     // Authorized Driver aliases
     const authDriver = formValues["authorized_driver"] || fields["authorized_driver"] || "";

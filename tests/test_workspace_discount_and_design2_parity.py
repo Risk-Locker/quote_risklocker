@@ -360,3 +360,90 @@ def test_design2_html_and_pdf_discount_parity_bilingual_and_english(db_session, 
     assert pdf_5.startswith(b"%PDF-") and len(pdf_5) > 5000
     assert pdf_0.startswith(b"%PDF-") and len(pdf_0) > 5000
     assert pdf_tpo.startswith(b"%PDF-") and len(pdf_tpo) > 5000
+
+
+def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
+    from app.core.errors import AppError
+    from app.models.tables import ExtractionRecord, OutputTemplateConfig, TemplatePageProfile, TemplateRevision
+    from app.services.generation_service import build_render_snapshot_context
+
+    user, _, s1, d1, _, _, _, _ = _seed_workspace_and_comparison(db_session)
+
+    # Seed ExtractionRecord & published Design 2 template for snapshot context test
+    rec = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=d1.uploaded_file_id,
+        raw_text="Date of Issue / Time\nTarikh Dikeluarkan / Waktu\n30-11-2026\n30-11-2026 09:30:00 AM\n",
+        ocr_text="",
+        candidates={},
+        benefit_lines=[],
+    )
+    page_prof = TemplatePageProfile(id=new_id(), profile_key="a4-d2-test", name="A4", width=794, height=1123, safe_margins={})
+    tmpl = OutputTemplateConfig(
+        id=new_id(),
+        name="Design 2",
+        status="active",
+        fixed_fields={"layout_engine": "design2", "v7_master_key": "motor_modern_design_2"},
+    )
+    db_session.add_all([rec, page_prof, tmpl])
+    db_session.flush()
+    rev = TemplateRevision(
+        id=new_id(),
+        template_id=tmpl.id,
+        revision_number=1,
+        page_profile_id=page_prof.id,
+        state="published",
+        config={"version": 7, "layout_engine": "design2", "template_key": "motor_modern_design_2", "canvas": {"width": 794, "height": 1123, "elements": []}},
+        config_hash="hash-d2",
+    )
+    db_session.add(rev)
+    d1.template_revision_id = rev.id
+    db_session.commit()
+
+    # 1. Read-only fallback on legacy draft missing valid_until -> derives 2026-12-06 without mutating DB
+    snap_fallback = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_fallback["fields"]["valid_until"]["value"] == "2026-12-06"
+    assert snap_fallback["fields"]["issue_date"]["value"] == "2026-11-30"
+    ctx_fallback, _ = build_render_snapshot_context(db_session, d1, rev)
+    assert ctx_fallback["fields"]["valid_until"]["value"] == "2026-12-06"
+    db_session.refresh(d1)
+    assert "valid_until" not in (d1.fields or {})
+
+    # 2. Manual edit via apply_workspace_patch persists canonical ISO date
+    apply_workspace_patch(
+        db_session,
+        user,
+        d1.id,
+        base_revision=d1.revision,
+        operations=[{"op": "scalar_decision", "field": "valid_until", "decision": "edit", "value": "15 December 2026"}],
+    )
+    db_session.expire_all()
+    d1_fresh = db_session.get(QuotationDraft, d1.id)
+    assert d1_fresh.fields["valid_until"]["value"] == "2026-12-15"
+
+    # 3. Invalid date returns 422
+    with pytest.raises(AppError) as exc:
+        apply_workspace_patch(
+            db_session,
+            user,
+            d1.id,
+            base_revision=d1_fresh.revision,
+            operations=[{"op": "scalar_decision", "field": "valid_until", "decision": "edit", "value": "not-a-date"}],
+        )
+    assert exc.value.status_code == 422
+
+    # 4. Explicit clear keeps valid_until empty in both snapshot and render context (fallback does NOT resurrect it)
+    apply_workspace_patch(
+        db_session,
+        user,
+        d1.id,
+        base_revision=d1_fresh.revision,
+        operations=[{"op": "scalar_decision", "field": "valid_until", "decision": "clear"}],
+    )
+    snap_cleared = build_workspace_snapshot(db_session, user, s1.id)
+    assert not snap_cleared["fields"]["valid_until"]["value"]
+    ctx_cleared, _ = build_render_snapshot_context(db_session, db_session.get(QuotationDraft, d1.id), rev)
+    assert not ctx_cleared["fields"]["valid_until"]["value"]
+    html_cleared = render_design2_html(ctx_cleared["fields"], template_config=ctx_cleared["template_config"], render_context=ctx_cleared, db=db_session)
+    assert "Validity :" not in html_cleared
+

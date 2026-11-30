@@ -444,7 +444,7 @@ export function SubagentAssignDialog({
                 autoFocus
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. Gina Tee"
+                placeholder="e.g. Ashley"
                 className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2.5 py-1.5 text-xs text-[#1b1717] focus:outline-none focus:ring-1 focus:ring-[#1b1717]"
               />
             </div>

@@ -210,7 +210,7 @@ def _normalize_edited_value(field_name: str, raw) -> str | None:
     if field_name in DATE_FIELDS:
         normalized = normalize_date(str(raw))
         if normalized is None:
-            raise AppError("Enter a valid date, for example 25/01/2026.", 422)
+            raise AppError("Enter a valid date, for example 06-12-2026 or 6 December 2026.", 422)
         return normalized
     if field_name in {"ncd_percent", "ncd_percentage"}:
         text = re.sub(r"[^0-9.]", "", str(raw))
