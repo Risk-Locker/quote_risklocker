@@ -24,5 +24,6 @@ Knowledge index: `docs/core/START-HERE.md` | Working memory: `docs/core/STATE.md
 - **Test Hygiene:** Add new tests into consolidated domain test files; never create one-off version/hotfix test files (`test_v31_hotfix_*.py`).
 
 ## 3. Git & Verification Discipline
-- **Branches:** Version/numeric branch names only (`v31`, `v31.1`, `30.11`). Never create descriptive slug branches (`refactor/...`) and never merge/push to `main` without explicit owner confirmation.
+- **Branches:** All branches must start with `v` followed by a numeric version (`v33.3`, `v40`, `v40.1`) — never create descriptive slug branches (`refactor/...`) or bare numeric branches, and never leave branches local-only (always publish to `origin` via `git push -u origin <branch>`).
+- **Commit / Push / Merge:** Never merge or push to `main` without explicit owner confirmation. When the owner requests to commit, push, and merge, commit and push to the current active version branch (`v<number>`), merge (`--no-ff`) into `origin/main` and push `origin/main`, then remain checked out on the latest active version branch.
 - **Strict Readiness Gate:** Never say "all okay", "0 issues", or "deploy will work" unless you have actually run and observed the full verification suite (`pytest -q`, `npx tsc --noEmit`, `npm run lint`, `npm run build`, and CI checks) pass with 0 failures in the current state. Explicitly state anything skipped or not yet checked.
