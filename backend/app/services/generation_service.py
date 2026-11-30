@@ -470,38 +470,12 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
     config, assets, asset_hashes = _snapshot_assets(db, config, cards, draft)
     extras = build_extras(selections, concepts, offerings)
     fields = deepcopy(draft.fields or {})
-    valid_until_entry = fields.get("valid_until")
-    valid_until_val = valid_until_entry.get("value") if isinstance(valid_until_entry, dict) else valid_until_entry
-    valid_until_cleared = ((draft.scalar_decisions or {}).get("valid_until") or {}).get("decision") == "clear"
-    if not str(valid_until_val or "").strip() and not valid_until_cleared:
-        from app.domain.motor.quotation_validity import resolve_quotation_validity
-        from app.models.tables import ExtractionRecord
+    from app.domain.motor.quotation_validity import resolve_workspace_validity_field
 
-        raw_txt = str(
-            db.scalar(
-                select(ExtractionRecord.raw_text).where(ExtractionRecord.uploaded_file_id == draft.uploaded_file_id)
-            )
-            or ""
-        )
-        issue_dt, validity_dt, val_src = resolve_quotation_validity(
-            fields,
-            raw_text=raw_txt,
-            source_filename=str(uploaded.original_filename or ""),
-        )
-        if issue_dt is not None and validity_dt is not None:
-            fields.setdefault("issue_date", {
-                "value": issue_dt.isoformat(),
-                "detected_value": issue_dt.isoformat(),
-                "status": "ready",
-                "message": "",
-            })
-            fields["valid_until"] = {
-                "value": validity_dt.isoformat(),
-                "detected_value": validity_dt.isoformat(),
-                "status": "ready",
-                "message": "",
-                "source": f"derived_from_{val_src}",
-            }
+    resolved_validity = resolve_workspace_validity_field(fields, draft.scalar_decisions)
+    fields["valid_until"] = resolved_validity
+    if "quotation_validity" in fields:
+        fields["quotation_validity"] = dict(resolved_validity)
     disp_opts = draft.display_options or {}
     round_tot = bool(disp_opts.get("round_total", False))
     inc_rt = disp_opts.get("include_road_tax") if "include_road_tax" in disp_opts else None

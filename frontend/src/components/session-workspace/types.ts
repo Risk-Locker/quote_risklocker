@@ -7,6 +7,8 @@ export type WorkspaceField = {
   detected_value?: string | null;
   status: string;
   message?: string;
+  source?: string | null;
+  base_date?: string | null;
   decision?: { decision: ScalarDecision } | null;
 };
 

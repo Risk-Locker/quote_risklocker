@@ -362,22 +362,17 @@ def test_design2_html_and_pdf_discount_parity_bilingual_and_english(db_session, 
     assert pdf_tpo.startswith(b"%PDF-") and len(pdf_tpo) > 5000
 
 
-def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
+def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session, monkeypatch):
+    from datetime import date
     from app.core.errors import AppError
-    from app.models.tables import ExtractionRecord, OutputTemplateConfig, TemplatePageProfile, TemplateRevision
-    from app.services.generation_service import build_render_snapshot_context
+    from app.domain.motor import quotation_validity as qv_mod
+    from app.models.tables import OutputTemplateConfig, TemplatePageProfile, TemplateRevision
+    from app.services import workspace_patch_service as patch_mod
+    from app.services.generation_service import build_render_snapshot_context, canonical_context_hash
 
-    user, _, s1, d1, _, _, _, _ = _seed_workspace_and_comparison(db_session)
+    user, tenure, s1, d1, _, _, _, _ = _seed_workspace_and_comparison(db_session)
 
-    # Seed ExtractionRecord & published Design 2 template for snapshot context test
-    rec = ExtractionRecord(
-        id=new_id(),
-        uploaded_file_id=d1.uploaded_file_id,
-        raw_text="Date of Issue / Time\nTarikh Dikeluarkan / Waktu\n30-11-2026\n30-11-2026 09:30:00 AM\n",
-        ocr_text="",
-        candidates={},
-        benefit_lines=[],
-    )
+    # Seed published Design 2 template and stale 2025 issue/valid_until dates (must be ignored!)
     page_prof = TemplatePageProfile(id=new_id(), profile_key="a4-d2-test", name="A4", width=794, height=1123, safe_margins={})
     tmpl = OutputTemplateConfig(
         id=new_id(),
@@ -385,7 +380,7 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
         status="active",
         fixed_fields={"layout_engine": "design2", "v7_master_key": "motor_modern_design_2"},
     )
-    db_session.add_all([rec, page_prof, tmpl])
+    db_session.add_all([page_prof, tmpl])
     db_session.flush()
     rev = TemplateRevision(
         id=new_id(),
@@ -397,19 +392,34 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
         config_hash="hash-d2",
     )
     db_session.add(rev)
+    d1.fields = {
+        **(d1.fields or {}),
+        "issue_date": {"value": "2025-01-01", "status": "ready", "message": ""},
+        "valid_until": {"value": "2025-01-10", "status": "ready", "message": ""},
+    }
     d1.template_revision_id = rev.id
     db_session.commit()
 
-    # 1. Read-only fallback on legacy draft missing valid_until -> derives 2026-12-06 without mutating DB
-    snap_fallback = build_workspace_snapshot(db_session, user, s1.id)
-    assert snap_fallback["fields"]["valid_until"]["value"] == "2026-12-06"
-    assert snap_fallback["fields"]["issue_date"]["value"] == "2026-11-30"
-    ctx_fallback, _ = build_render_snapshot_context(db_session, d1, rev)
-    assert ctx_fallback["fields"]["valid_until"]["value"] == "2026-12-06"
-    db_session.refresh(d1)
-    assert "valid_until" not in (d1.fields or {})
+    # Day 1 = 2026-11-30 MYT -> dynamically computes 2026-12-06 (6 December 2026) without mutating DB
+    current_day = date(2026, 11, 30)
+    monkeypatch.setattr(qv_mod, "get_malaysia_today", lambda: current_day)
+    monkeypatch.setattr(patch_mod, "_utcnow", lambda: datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc))
 
-    # 2. Manual edit via apply_workspace_patch persists canonical ISO date
+    snap_day1 = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_day1["fields"]["valid_until"]["value"] == "2026-12-06"
+    assert snap_day1["fields"]["valid_until"]["base_date"] == "2026-11-30"
+    assert snap_day1["fields"]["valid_until"]["source"] == "workspace_today_plus_6d"
+    ctx_day1, _ = build_render_snapshot_context(db_session, d1, rev)
+    assert ctx_day1["fields"]["valid_until"]["value"] == "2026-12-06"
+    hash_day1 = canonical_context_hash(ctx_day1)
+    db_session.refresh(d1)
+    assert d1.fields["valid_until"]["value"] == "2025-01-10"
+
+    # Comparison Workspace remains completely isolated from workspace validity date
+    comp_before = get_marketing_comparison(db_session, tenure.id)
+    assert "valid_until" not in comp_before["tenure"]
+
+    # 2. Same-day manual edit via apply_workspace_patch persists canonical ISO date & overrides today
     apply_workspace_patch(
         db_session,
         user,
@@ -420,6 +430,9 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
     db_session.expire_all()
     d1_fresh = db_session.get(QuotationDraft, d1.id)
     assert d1_fresh.fields["valid_until"]["value"] == "2026-12-15"
+    snap_same_day_edit = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_same_day_edit["fields"]["valid_until"]["value"] == "2026-12-15"
+    assert snap_same_day_edit["fields"]["valid_until"]["source"] == "manual"
 
     # 3. Invalid date returns 422
     with pytest.raises(AppError) as exc:
@@ -432,7 +445,7 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
         )
     assert exc.value.status_code == 422
 
-    # 4. Explicit clear keeps valid_until empty in both snapshot and render context (fallback does NOT resurrect it)
+    # 4. Same-day explicit clear keeps valid_until empty for that same day
     apply_workspace_patch(
         db_session,
         user,
@@ -442,8 +455,23 @@ def test_workspace_validity_date_edit_clear_and_readonly_fallback(db_session):
     )
     snap_cleared = build_workspace_snapshot(db_session, user, s1.id)
     assert not snap_cleared["fields"]["valid_until"]["value"]
+    assert snap_cleared["fields"]["valid_until"]["source"] == "manual_clear"
     ctx_cleared, _ = build_render_snapshot_context(db_session, db_session.get(QuotationDraft, d1.id), rev)
     assert not ctx_cleared["fields"]["valid_until"]["value"]
     html_cleared = render_design2_html(ctx_cleared["fields"], template_config=ctx_cleared["template_config"], render_context=ctx_cleared, db=db_session)
     assert "Validity :" not in html_cleared
+
+    # 5. Reopen 10 days later (2026-12-10): auto-updates to 2026-12-16 in BOTH workspace and PDF render context
+    current_day = date(2026, 12, 10)
+    snap_day11 = build_workspace_snapshot(db_session, user, s1.id)
+    assert snap_day11["fields"]["valid_until"]["value"] == "2026-12-16"
+    assert snap_day11["fields"]["valid_until"]["base_date"] == "2026-12-10"
+    assert snap_day11["fields"]["valid_until"]["source"] == "workspace_today_plus_6d"
+    assert snap_day11["fields"]["valid_until"]["decision"] is None
+    ctx_day11, _ = build_render_snapshot_context(db_session, db_session.get(QuotationDraft, d1.id), rev)
+    assert ctx_day11["fields"]["valid_until"]["value"] == "2026-12-16"
+    assert canonical_context_hash(ctx_day11) != hash_day1
+    html_day11 = render_design2_html(ctx_day11["fields"], template_config=ctx_day11["template_config"], render_context=ctx_day11, db=db_session)
+    assert "16 December 2026" in html_day11
+
 

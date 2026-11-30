@@ -231,13 +231,23 @@ def _field_summary(draft: QuotationDraft, session_ref: str | None = None, *, rec
                 det_val = cands[0].get("value")
             if det_val is None:
                 det_val = field.get("value")
-        output[name] = {
+        decision_payload = (
+            None
+            if (name in {"valid_until", "quotation_validity"} and field.get("source") == "workspace_today_plus_6d")
+            else (draft.scalar_decisions or {}).get(name)
+        )
+        entry = {
             "value": field.get("value"),
             "detected_value": det_val,
             "status": field.get("status", "check_needed" if is_dict_field else "ready"),
             "message": field.get("message", ""),
-            "decision": (draft.scalar_decisions or {}).get(name),
+            "decision": decision_payload,
         }
+        if field.get("source"):
+            entry["source"] = field.get("source")
+        if field.get("base_date"):
+            entry["base_date"] = field.get("base_date")
+        output[name] = entry
     current_qref = output.get("quotation_reference", {}).get("value")
     if (not current_qref or not str(current_qref).startswith("RL")) and session_ref and session_ref.startswith("RL"):
         output["quotation_reference"] = {

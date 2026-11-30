@@ -799,12 +799,21 @@ export function PolicyFieldsCard({
           </span>
         )}
         {field.name === "valid_until" && (() => {
-          const rawIssue = (workspace.fields?.issue_date as WorkspaceField | undefined)?.value;
-          const shortIssue = rawIssue ? formatShortIssueDate(String(rawIssue)) : "";
-          if (!shortIssue) return null;
+          const valField = workspace.fields?.valid_until as WorkspaceField | undefined;
+          const isManualToday =
+            valField?.source === "manual" ||
+            valField?.source === "manual_clear" ||
+            isFieldModified("valid_until");
+          const baseDateLabel = valField?.base_date
+            ? formatShortIssueDate(String(valField.base_date))
+            : "";
           return (
             <span className="text-[10px] font-medium text-[var(--rl-text-muted)]">
-              From PDF issue date: {shortIssue} (+6d)
+              {isManualToday
+                ? "Custom for today · resets to today (+6d) next day"
+                : baseDateLabel
+                ? `Auto-set from today: ${baseDateLabel} (+6d)`
+                : "Auto-set from today (+6d)"}
             </span>
           );
         })()}

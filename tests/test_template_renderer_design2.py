@@ -298,9 +298,11 @@ def test_design2_header_validity_order_variants_and_pdf_parity(tmp_path):
         assert "6 December 2026" in html
         assert "DEW56" in html
 
-    # Omitted cleanly when both valid_until and issue_date are absent (or explicitly empty)
+    # Omitted cleanly when valid_until is absent or empty (never falls back to issue_date)
     html_empty = render_design2_html({**_base_fields(), "valid_until": {"value": ""}})
     assert "Validity :" not in html_empty
+    html_issue_only = render_design2_html({**_base_fields(), "issue_date": {"value": "2026-01-07"}})
+    assert "Validity :" not in html_issue_only
 
     # Full A4 with 24 cards + discount + validity AND TPO 580px with discount + validity must each stay 1 page
     full_24_addons = [
