@@ -581,7 +581,6 @@ Generated file map. Line spans are navigational hints and are refreshed by the m
 - `migrations/099_betterment_10yr_pc365_and_catalog_hygiene.sql` L1-331: ordered Supabase/Postgres schema migration.
 - `migrations/100_etiqa_dpp_bundles_and_amgen_box2_exclusions.sql` L1-595: ordered Supabase/Postgres schema migration.
 - `migrations/101_subagents_and_assignment_hierarchy.sql` L1-293: ordered Supabase/Postgres schema migration. Symbols: `public.subagents` L10; `idx_subagents_whatsapp` L30; `idx_subagents_deleted_at` L33; `idx_customer_accounts_subagent_id` L89; `idx_customer_accounts_subagent_mode` L91; `idx_tracked_vehicles_subagent_id` L94; `idx_tracked_vehicles_subagent_mode` L96; `idx_insurance_tenures_subagent_id` L99; `idx_insurance_tenures_subagent_mode` L101.
-- `migrations/102_etiqa_dpp_english_only.sql` L1-64: ordered Supabase/Postgres schema migration.
 
 ## Tests
 
