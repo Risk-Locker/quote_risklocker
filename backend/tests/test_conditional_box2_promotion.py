@@ -602,8 +602,8 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
                     {
                         "tier_key": "plan_1",
                         "label": "Plan 1",
-                        "display_title": "Driver Passenger Protection Plan 1\n意外保险-计划1",
-                        "display_description": "Death and Disability - RM 15,000 / Passenger\n死亡/永久性残疾-RM 15,000/每位乘客",
+                        "display_title": "Driver Passenger Protection Plan 1",
+                        "display_description": "Death and Disability - RM 15,000 / Passenger\nMedical Expenses - RM 500 / Passenger\nFuneral Expenses - RM 1,000 / Passenger",
                         "match_tokens": ["plan 1", "p1"],
                         "is_default_fallback": True,
                         "effects": [
@@ -621,8 +621,8 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
                     {
                         "tier_key": "plan_2",
                         "label": "Plan 2",
-                        "display_title": "Driver Passenger Protection Plan 2\n意外保险-计划2",
-                        "display_description": "Death and Disability - RM 30,000 / Passenger\n死亡/永久性残疾-RM 30,000/每位乘客",
+                        "display_title": "Driver Passenger Protection Plan 2",
+                        "display_description": "Death and Disability - RM 30,000 / Passenger\nMedical Expenses - RM 1,000 / Passenger\nFuneral Expenses - RM 1,000 / Passenger",
                         "match_tokens": ["plan 2", "p2"],
                         "is_default_fallback": False,
                         "effects": [
@@ -642,8 +642,12 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
             profile_id=prof.id,
         )
         assert len(saved["tiers"]) == 2
-        assert saved["tiers"][0]["display_title"] == "Driver Passenger Protection Plan 1\n意外保险-计划1"
-        assert saved["tiers"][1]["display_description"] == "Death and Disability - RM 30,000 / Passenger\n死亡/永久性残疾-RM 30,000/每位乘客"
+        assert saved["tiers"][0]["display_title"] == "Driver Passenger Protection Plan 1"
+        assert saved["tiers"][1]["display_description"] == (
+            "Death and Disability - RM 30,000 / Passenger\n"
+            "Medical Expenses - RM 1,000 / Passenger\n"
+            "Funeral Expenses - RM 1,000 / Passenger"
+        )
 
         bundles = load_active_company_bundles(db, comp.id, profile_id=prof.id)
         sel_tow = DraftBenefitSelection(
@@ -684,7 +688,7 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
         dpp_card = next(c for c in matrix if c["concept_key"] == "driver-passenger-protector")
         assert towing_card["is_selected"] is True and towing_card["title"] == "Unlimited Towing Assistance"
         assert dpp_card["is_selected"] is True
-        assert dpp_card["title"] == "Driver Passenger Protection Plan 2\n意外保险-计划2"
+        assert dpp_card["title"] == "Driver Passenger Protection Plan 2"
         assert "RM 30,000" in dpp_card["description"]
 
         html = render_design2_html(
@@ -692,7 +696,8 @@ def test_tiered_bundle_display_title_and_description_switch_and_promote_unlimite
             template_config={},
             render_context={"current_benefits": resolved["current_benefits"], "available_addons": resolved["available_addons"]},
         )
-        assert "Driver Passenger Protection Plan 2\n意外保险-计划2" in html
+        assert "Driver Passenger Protection Plan 2" in html
+        assert "Medical Expenses - RM 1,000 / Passenger\nFuneral Expenses - RM 1,000 / Passenger" in html
         assert "white-space: pre-line;" in html
 
 
