@@ -1,17 +1,21 @@
 """Authoritative Quotation Validity Date domain engine.
 
-Computes RiskLocker's 7-day inclusive quotation validity window (`issue_date + 6 days`)
-from the source PDF's generation/issue date (or filename date fallback), independent of
-system upload timestamps or insurer-printed 30/90-day expiry dates.
+In the Quotation Workspace, validity is computed dynamically from the current calendar
+date in Malaysia (`Asia/Kuala_Lumpur`, `today + 6 days` = 7 days inclusive) whenever the
+workspace is opened or rendered, independent of source PDF upload/issue dates or tenure
+years. Same-day manual overrides/clears are respected for the rest of that Malaysia day.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Any
+from zoneinfo import ZoneInfo
 
 QUOTATION_VALIDITY_INCLUSIVE_DAYS = 7
+_MALAYSIA_TZ = ZoneInfo("Asia/Kuala_Lumpur")
+_MYT_FALLBACK_TZ = timezone(timedelta(hours=8))
 
 MONTH_NAMES: tuple[str, ...] = (
     "January",
@@ -302,11 +306,102 @@ def compute_quotation_validity_date(
     *,
     inclusive_days: int = QUOTATION_VALIDITY_INCLUSIVE_DAYS,
 ) -> date | None:
-    """Compute inclusive N-day quotation validity date (`issue_date + (N - 1) days`)."""
+    """Compute inclusive N-day quotation validity date (`base_date + (N - 1) days`)."""
     parsed = parse_source_date(issue_date)
     if parsed is None:
         return None
     return parsed + timedelta(days=max(0, inclusive_days - 1))
+
+
+def get_malaysia_today() -> date:
+    """Return today's calendar date in Malaysia (`Asia/Kuala_Lumpur`, UTC+8)."""
+    try:
+        return datetime.now(_MALAYSIA_TZ).date()
+    except Exception:
+        return datetime.now(_MYT_FALLBACK_TZ).date()
+
+
+def compute_today_validity_date(
+    today: date | None = None,
+    *,
+    inclusive_days: int = QUOTATION_VALIDITY_INCLUSIVE_DAYS,
+) -> date:
+    """Compute Quotation Workspace validity date from today (`today + (N - 1) days`)."""
+    base_dt = today if today is not None else get_malaysia_today()
+    return base_dt + timedelta(days=max(0, inclusive_days - 1))
+
+
+def _iso_timestamp_to_malaysia_date(raw_ts: str | None) -> date | None:
+    """Convert an ISO-8601 decision timestamp into its Malaysia (`Asia/Kuala_Lumpur`) date."""
+    if not raw_ts or not str(raw_ts).strip():
+        return None
+    text = str(raw_ts).strip()
+    iso_candidate = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+    except ValueError:
+        return parse_source_date(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return dt.astimezone(_MALAYSIA_TZ).date()
+    except Exception:
+        return dt.astimezone(_MYT_FALLBACK_TZ).date()
+
+
+def resolve_workspace_validity_field(
+    fields: dict[str, Any] | None,
+    scalar_decisions: dict[str, Any] | None = None,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Resolve the dynamic `valid_until` field strictly for Quotation Workspace & export.
+
+    Defaults on every workspace open/render to `today (MYT) + 6 days`, regardless of source
+    PDF issue dates, upload dates, cover notes, or tenure years. Manual edits or clears made
+    on the same Malaysia calendar day remain active for that day and automatically reset to
+    the new `today + 6 days` on any subsequent calendar day.
+    """
+    today_dt = today if today is not None else get_malaysia_today()
+    auto_iso = compute_today_validity_date(today_dt).isoformat()
+    today_iso = today_dt.isoformat()
+
+    decision_meta = (scalar_decisions or {}).get("valid_until")
+    if isinstance(decision_meta, dict) and _iso_timestamp_to_malaysia_date(decision_meta.get("decided_at")) == today_dt:
+        decision_kind = decision_meta.get("decision")
+        if decision_kind == "clear":
+            return {
+                "value": "",
+                "detected_value": auto_iso,
+                "base_date": today_iso,
+                "status": "ready",
+                "warnings": [],
+                "message": "",
+                "source": "manual_clear",
+            }
+        if decision_kind == "edit":
+            existing_dt = parse_source_date(_extract_field_scalar(fields, "valid_until"))
+            if existing_dt is not None:
+                existing_iso = existing_dt.isoformat()
+                return {
+                    "value": existing_iso,
+                    "detected_value": auto_iso,
+                    "base_date": today_iso,
+                    "status": "ready",
+                    "warnings": [],
+                    "message": "",
+                    "source": "workspace_today_plus_6d" if existing_iso == auto_iso else "manual",
+                }
+
+    return {
+        "value": auto_iso,
+        "detected_value": auto_iso,
+        "base_date": today_iso,
+        "status": "ready",
+        "warnings": [],
+        "message": "",
+        "source": "workspace_today_plus_6d",
+    }
 
 
 def format_quotation_validity_display(raw: date | datetime | str | None) -> str:

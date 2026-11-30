@@ -14,6 +14,7 @@ import { usePathname, useRouter } from "next/navigation";
 import type { Route } from "next";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { parseQuotationDateParts } from "@/lib/quotation-date";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -672,6 +673,16 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                 return str;
               }
 
+              function normalizeComparableDate(raw: unknown): string {
+                const str = String(raw ?? "").trim();
+                if (!str) return "";
+                const parts = parseQuotationDateParts(str);
+                if (!parts) return str;
+                const mm = String(parts.month).padStart(2, "0");
+                const dd = String(parts.day).padStart(2, "0");
+                return `${parts.year}-${mm}-${dd}`;
+              }
+
               function isOperationNoOpAgainstBase(
                 base: WorkspaceSnapshot | null,
                 operation: WorkspaceOperation
@@ -682,6 +693,12 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   const baseField = base.fields?.[fieldName];
                   if (operation.decision === "confirm" && baseField?.status === "check_needed") {
                     return false;
+                  }
+                  if (fieldName === "valid_until" || fieldName === "quotation_validity") {
+                    const baseDate = normalizeComparableDate(baseField?.value);
+                    const nextDate =
+                      operation.decision === "clear" ? "" : normalizeComparableDate(operation.value);
+                    return baseDate === nextDate;
                   }
                   const baseVal = normalizeComparableScalar(baseField?.value);
                   const nextVal =

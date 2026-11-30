@@ -473,14 +473,12 @@ def build_draft(
             "message": "",
         }
 
-    # Compute authoritative 7-day quotation validity (issue_date + 6 days) from source PDF / filename
-    from app.domain.motor.quotation_validity import apply_quotation_validity_to_fields
-
-    apply_quotation_validity_to_fields(
-        fields,
-        raw_text=raw_text,
-        source_filename=source_filename,
-    )
+    # Quotation Validity Date is computed dynamically per Quotation Workspace session (today + 6 days);
+    # keep extracted draft valid_until neutral so source PDF issue/expiry dates never pollute it or trigger blockers.
+    neutral_valid = {"value": "", "status": "ready", "warnings": [], "message": ""}
+    fields["valid_until"] = neutral_valid
+    if "quotation_validity" in fields:
+        fields["quotation_validity"] = dict(neutral_valid)
 
     # Determine Valuation Type / Basis: "Agreed Value" or "Market Value"
     raw_val_type = str(fields.get("valuation_type", {}).get("value") or "").strip().lower()

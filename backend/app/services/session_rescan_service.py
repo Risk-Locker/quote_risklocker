@@ -229,13 +229,13 @@ def apply_gemini_result(
 
     fields["quotation_reference"] = {"value": quotation_ref, "status": "ready", "message": ""}
 
-    from app.domain.motor.quotation_validity import apply_quotation_validity_to_fields
-
-    apply_quotation_validity_to_fields(
-        fields,
-        raw_text=evidence_text,
-        source_filename=uploaded.original_filename or "",
-    )
+    # Quotation Validity Date is resolved dynamically on Quotation Workspace open/render (today + 6d).
+    # Keep extracted/legacy valid_until neutral during rescan without marking check_needed.
+    existing_valid = fields.get("valid_until")
+    if isinstance(existing_valid, dict) and existing_valid.get("status") == "check_needed":
+        fields["valid_until"] = {"value": "", "status": "ready", "message": ""}
+    elif "valid_until" not in fields:
+        fields["valid_until"] = {"value": "", "status": "ready", "message": ""}
 
     from app.extraction.vehicle_grounding_service import (
         finalize_catalog_and_3eye_gate,

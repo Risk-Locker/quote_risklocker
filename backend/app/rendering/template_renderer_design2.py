@@ -117,18 +117,9 @@ def render_design2_html(
 
     cust_name = _get_val(draft_fields, "customer_name", "Valued Customer")
     quote_ref = _get_val(draft_fields, "quotation_reference", "QT-PREVIEW")
-    from app.domain.motor.quotation_validity import (
-        compute_quotation_validity_date,
-        format_quotation_validity_display,
-    )
+    from app.domain.motor.quotation_validity import format_quotation_validity_display
 
     raw_valid = _get_val(draft_fields, "valid_until", "")
-    if not raw_valid and "valid_until" not in draft_fields and "quotation_validity" not in draft_fields:
-        issue_raw = _get_val(draft_fields, "issue_date", "")
-        if issue_raw:
-            computed_valid = compute_quotation_validity_date(issue_raw)
-            if computed_valid is not None:
-                raw_valid = computed_valid.isoformat()
     validity_display = format_quotation_validity_display(raw_valid) if raw_valid else ""
     validity_header_row_html = (
         f'<span style="font-weight: 600; color: #334155;">Validity :</span>'
