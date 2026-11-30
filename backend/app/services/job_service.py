@@ -233,14 +233,24 @@ def complete_job(db, job: Job, worker_id: str, result: dict) -> None:
     db.commit()
 
 
-def fail_job(db, job: Job, *, worker_id: str, code: str, message: str) -> None:
+def fail_job(
+    db,
+    job: Job,
+    *,
+    worker_id: str,
+    code: str,
+    message: str,
+    retryable: bool = True,
+) -> bool:
+    """Fail or schedule retry for a leased job. Returns True when permanently failed."""
     _require_lease(job, worker_id)
     now = _utcnow()
     job.safe_error = {"code": code[:80], "message": message[:500]}
     job.lease_owner = None
     job.lease_expires_at = None
     job.heartbeat_at = now
-    if job.attempt < job.max_attempts:
+    permanently_failed = (not retryable) or (job.attempt >= job.max_attempts)
+    if not permanently_failed:
         job.state = "queued"
         _transition_phase(job, "retry_wait", now)
         job.available_at = now + timedelta(seconds=min(300, 15 * (2 ** max(0, job.attempt - 1))))
@@ -258,13 +268,16 @@ def fail_job(db, job: Job, *, worker_id: str, code: str, message: str) -> None:
         _transition_phase(job, "failed", now)
         job.completed_at = now
         logger.error(
-            "Job %s failed permanently after %d attempts: [%s] %s",
+            "Job %s failed permanently after %d/%d attempts (retryable=%s): [%s] %s",
             job.id,
+            job.attempt,
             job.max_attempts,
+            retryable,
             code,
             message,
         )
     db.commit()
+    return permanently_failed
 
 
 def requeue_job_for_quota(

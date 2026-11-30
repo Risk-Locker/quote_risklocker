@@ -22,6 +22,7 @@ class NotificationEventType(StrEnum):
     INVITATION = "invitation"
     ROLE_CHANGE = "role_change"
     STATUS_CHANGE = "status_change"
+    EXTRACTION_JOB_FAILED = "extraction_job_failed"
 
 
 class DeliveryState(StrEnum):

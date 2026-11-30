@@ -34,7 +34,14 @@ from app.models.tables import (
     VehiclePlateHistory,
     new_id,
 )
-from app.services.vehicle_tracking_service import is_valid_malaysian_plate, normalize_plate, parse_date_safe
+from app.services.vehicle_tracking_service import (
+    is_valid_malaysian_plate,
+    normalize_chassis_strict,
+    normalize_engine_strict,
+    normalize_plate,
+    parse_date_safe,
+    resolve_or_create_vehicle_record,
+)
 
 
 def normalize_chassis(chassis: str | None) -> str:
@@ -281,72 +288,44 @@ def resolve_or_create_tenure(
 
     start_dt, end_dt, expiry_month = normalize_tenure_dates(start_date, end_date)
 
-    # 1. Resolve vehicle (Priority: ID -> Normalized Chassis -> Engine -> Registration Plate if chassis agrees)
+    # 1. Resolve vehicle via unified 3-fingerprint identity engine (chassis, engine, plate)
     veh: TrackedVehicle | None = None
     if tracked_vehicle_id:
         veh = db.get(TrackedVehicle, tracked_vehicle_id)
-    if not veh and clean_chassis:
-        veh = db.scalar(
-            select(TrackedVehicle).where(
-                or_(
-                    TrackedVehicle.chassis_no == clean_chassis,
-                    func.upper(TrackedVehicle.chassis_no) == clean_chassis,
-                    func.replace(func.upper(TrackedVehicle.chassis_no), "-", "") == clean_chassis,
-                    TrackedVehicle.vehicle_no == clean_chassis,
-                )
-            )
-        )
-    if not veh and clean_engine:
-        veh = db.scalar(
-            select(TrackedVehicle).where(
-                or_(
-                    TrackedVehicle.engine_no == clean_engine,
-                    func.upper(TrackedVehicle.engine_no) == clean_engine,
-                )
-            )
-        )
-    if not veh and has_valid_plate:
-        candidate_veh = db.scalar(
-            select(TrackedVehicle).where(
-                or_(
-                    TrackedVehicle.vehicle_no == norm_plate,
-                    TrackedVehicle.vehicle_no == clean_v,
-                )
-            )
-        )
-        # Prevent recycled plate on a different physical chassis from colliding with an old car
-        if candidate_veh is not None:
-            cand_chassis = normalize_chassis(candidate_veh.chassis_no)
-            if not clean_chassis or not cand_chassis or cand_chassis == clean_chassis:
-                veh = candidate_veh
-
-    pending_plate_assignment = False
-    if not veh and (primary_veh_no or clean_chassis or clean_engine or is_placeholder_plate):
-        if not primary_veh_no:
-            primary_veh_no = f"UNPLATED-{new_id()[:6].upper()}"
-        veh = TrackedVehicle(
-            id=new_id(),
-            vehicle_no=primary_veh_no,
+    if not veh:
+        veh = resolve_or_create_vehicle_record(
+            db,
+            vehicle_no=clean_v,
             chassis_no=clean_chassis or None,
             engine_no=clean_engine or None,
             customer_id=customer_id,
+            record_plate_history=False,
         )
-        db.add(veh)
-        db.flush()
-        if has_valid_plate:
-            pending_plate_assignment = True
-    elif veh:
+    else:
         if has_valid_plate and normalize_plate(veh.vehicle_no) != norm_plate:
-            veh.vehicle_no = norm_plate
-            pending_plate_assignment = True
-        elif not is_valid_malaysian_plate(veh.vehicle_no) and has_valid_chassis and veh.vehicle_no != clean_chassis:
-            veh.vehicle_no = clean_chassis
-        if clean_chassis and not veh.chassis_no:
-            veh.chassis_no = clean_chassis
-        if clean_engine and not veh.engine_no:
-            veh.engine_no = clean_engine
-        if customer_id and not veh.customer_id:
-            veh.customer_id = customer_id
+            veh = resolve_or_create_vehicle_record(
+                db,
+                vehicle_no=norm_plate,
+                chassis_no=clean_chassis or veh.chassis_no,
+                engine_no=clean_engine or veh.engine_no,
+                customer_id=customer_id,
+                record_plate_history=False,
+            )
+        else:
+            norm_c = normalize_chassis_strict(clean_chassis)
+            norm_e = normalize_engine_strict(clean_engine)
+            if norm_c and not normalize_chassis_strict(veh.chassis_no):
+                veh.chassis_no = norm_c
+            if norm_e and not normalize_engine_strict(veh.engine_no):
+                veh.engine_no = norm_e
+            if customer_id and not veh.customer_id:
+                veh.customer_id = customer_id
+
+    pending_plate_assignment = bool(has_valid_plate and veh and normalize_plate(veh.vehicle_no) == norm_plate)
+    if veh and is_valid_malaysian_plate(veh.vehicle_no):
+        primary_veh_no = normalize_plate(veh.vehicle_no)
+        norm_plate = primary_veh_no
+        has_valid_plate = True
 
     vehicle_id = veh.id if veh else new_id()
 
@@ -446,9 +425,13 @@ def resolve_or_create_tenure(
                 new_plate=norm_plate,
                 source_tenure_id=existing_tenure.id,
             )
-        # If customer name is more informative in the new quote, update it
-        if customer_name and len(customer_name.strip()) > len(existing_tenure.customer_name.strip()):
-            existing_tenure.customer_name = customer_name.strip()
+        # If customer name is real and more informative (or replacing a placeholder), update it
+        clean_cname = (customer_name or "").strip()
+        is_placeholder_cname = clean_cname.lower() in ("", "valued client", "unknown customer", "unknown")
+        existing_cname = (existing_tenure.customer_name or "").strip()
+        existing_is_placeholder = existing_cname.lower() in ("", "valued client", "unknown customer", "unknown")
+        if clean_cname and not is_placeholder_cname and (existing_is_placeholder or len(clean_cname) > len(existing_cname)):
+            existing_tenure.customer_name = clean_cname
         if ownership_id and not existing_tenure.ownership_id:
             existing_tenure.ownership_id = ownership_id
         if customer_id and not existing_tenure.customer_id:

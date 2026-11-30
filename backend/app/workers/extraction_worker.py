@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -9,9 +10,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from app.services.vehicle_tracking_service import is_valid_malaysian_plate, parse_date_safe
+from app.services.vehicle_tracking_service import (
+    is_valid_malaysian_plate,
+    normalize_chassis_strict,
+    normalize_engine_strict,
+    normalize_plate,
+    parse_date_safe,
+)
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 
 from app.core.errors import AIExtractionUnavailableException
 from app.core.workspace import QC_TEMP_ROOT, REPOSITORY_ROOT, qc_temp_directory, resolve_qc_path
@@ -27,6 +35,7 @@ from app.models.tables import (
     BenefitAlias,
     BenefitConcept,
     CompanyAlias,
+    CustomerAccount,
     DraftSourceLineDecision,
     ExtractionBenefitLine,
     ExtractionRecord,
@@ -742,7 +751,7 @@ def process_extraction_job(
                 break
 
     clean_chassis = normalize_chassis(raw_chassis) if (raw_chassis and not is_blocked_vehicle_field_value(raw_chassis)) else ""
-    clean_engine = re.sub(r"[^A-Z0-9-]", "", raw_engine.upper().strip()) if (raw_engine and not is_blocked_vehicle_field_value(raw_engine)) else ""
+    clean_engine = re.sub(r"[^A-Z0-9]", "", raw_engine.upper().strip()) if (raw_engine and not is_blocked_vehicle_field_value(raw_engine)) else ""
     if is_valid_malaysian_plate(clean_plate):
         effective_veh_no = clean_plate
     elif is_valid_chassis(clean_chassis):
@@ -873,7 +882,28 @@ def process_extraction_job(
         draft.display_options = curr_opts
         tenure_id_out = None
     else:
-        # Customer account resolution
+        def _autofill_draft_field(key: str, value: object) -> bool:
+            if value is None or not isinstance(draft.fields, dict):
+                return False
+            str_val = str(value).strip()
+            if not str_val:
+                return False
+            existing = draft.fields.get(key)
+            existing_val = (
+                str(existing.get("value") or "").strip()
+                if isinstance(existing, dict)
+                else str(existing or "").strip()
+            )
+            if existing_val and not is_blocked_vehicle_field_value(existing_val):
+                return False
+            draft.fields[key] = {
+                "value": str_val,
+                "status": "ready",
+                "source": "vehicle_profile_autofill",
+            }
+            return True
+
+        # Customer account resolution when PDF includes customer name/IC; otherwise vehicle-first auto-hydration runs
         cust_account = None
         if customer or raw_id:
             cust_account, discrepancies = resolve_or_create_customer(
@@ -888,40 +918,122 @@ def process_extraction_job(
                     curr_opts["customer_discrepancies"] = discrepancies
                     draft.display_options = curr_opts
 
-        # Vehicle Tracking & Full Spec Persistence
+        # Vehicle Tracking & Full Spec Persistence (3-fingerprint identity: chassis, engine, plate)
         veh, owner_alert = get_or_create_vehicle_tracking(
             db=db,
-            vehicle_no=effective_veh_no,
-            customer_name=customer or "Valued Client",
+            vehicle_no=clean_plate or None,
+            customer_name=customer or None,
             validity_date=cover_end or cover_start or None,
             session_id=session.id,
             brand=effective_brand,
             model=effective_model,
+            engine_cc=raw_cc or None,
             chassis_no=clean_chassis or None,
             engine_no=clean_engine or None,
             customer_id=cust_account.id if cust_account else None,
         )
+        autofill_mutated = False
         if veh:
             session.tracked_vehicle_id = veh.id
+
+            # Auto-hydrate missing customer from matched master vehicle / active ownership
+            if not customer and not raw_id:
+                if veh.customer_id:
+                    cust_account = db.get(CustomerAccount, veh.customer_id)
+                if not cust_account and veh.current_owner and getattr(veh.current_owner, "customer_id", None):
+                    cust_account = db.get(CustomerAccount, veh.current_owner.customer_id)
+                hydrated_name = (
+                    (cust_account.canonical_name if cust_account else None)
+                    or veh.current_owner_name
+                    or ""
+                ).strip()
+                if hydrated_name.lower() in ("valued client", "unknown customer", "unknown"):
+                    hydrated_name = ""
+                hydrated_ic = (
+                    cust_account.id_number
+                    if (cust_account and getattr(cust_account, "id_number", None) and not str(cust_account.id_number).upper().startswith(("AUTO-", "TEMP-")))
+                    else None
+                )
+                if cust_account:
+                    session.customer_id = cust_account.id
+                if hydrated_name:
+                    customer = hydrated_name
+                    if _autofill_draft_field("customer_name", hydrated_name):
+                        autofill_mutated = True
+                    if isinstance(draft.fields, dict) and "insured_name" in draft.fields:
+                        if _autofill_draft_field("insured_name", hydrated_name):
+                            autofill_mutated = True
+                if hydrated_ic:
+                    raw_id = hydrated_ic
+                    if _autofill_draft_field("ic_or_brn", hydrated_ic):
+                        autofill_mutated = True
+
+            # Auto-hydrate missing vehicle plate/specs from matched TrackedVehicle onto draft.fields
             if is_valid_malaysian_plate(veh.vehicle_no) and not is_valid_malaysian_plate(clean_plate):
                 effective_veh_no = veh.vehicle_no
+                clean_plate = normalize_plate(veh.vehicle_no)
                 if isinstance(draft.fields, dict):
-                    draft.fields["vehicle_no"] = {"value": veh.vehicle_no, "status": "ready", "source": "chassis_match"}
-                    flag_modified(draft, "fields")
+                    draft.fields["vehicle_no"] = {
+                        "value": veh.vehicle_no,
+                        "status": "ready",
+                        "source": "vehicle_profile_autofill",
+                    }
+                    autofill_mutated = True
+            if veh.chassis_no and not clean_chassis:
+                clean_chassis = veh.chassis_no
+                if _autofill_draft_field("chassis_no", veh.chassis_no):
+                    autofill_mutated = True
+            if veh.engine_no and not clean_engine:
+                clean_engine = veh.engine_no
+                if _autofill_draft_field("engine_no", veh.engine_no):
+                    autofill_mutated = True
+            if veh.car_brand and not effective_brand:
+                effective_brand = veh.car_brand
+                if _autofill_draft_field("car_brand", veh.car_brand):
+                    autofill_mutated = True
+            if veh.car_model and not effective_model:
+                effective_model = veh.car_model
+                if _autofill_draft_field("car_model", veh.car_model):
+                    autofill_mutated = True
+            if effective_brand or effective_model:
+                combined_vm = " ".join(p for p in (effective_brand, effective_model) if p)
+                if _autofill_draft_field("vehicle_model", combined_vm):
+                    autofill_mutated = True
+            if veh.engine_cc and not raw_cc:
+                raw_cc = veh.engine_cc
+                if _autofill_draft_field("engine_cc", veh.engine_cc):
+                    autofill_mutated = True
+            if veh.manufacture_year and not veh_yom_val:
+                veh_yom_val = veh.manufacture_year
+                if _autofill_draft_field("vehicle_year", veh.manufacture_year):
+                    autofill_mutated = True
+                if isinstance(draft.fields, dict) and "manufacture_year" in draft.fields:
+                    if _autofill_draft_field("manufacture_year", veh.manufacture_year):
+                        autofill_mutated = True
+            if veh.vehicle_type:
+                if _autofill_draft_field("vehicle_type", veh.vehicle_type):
+                    autofill_mutated = True
+
+            if autofill_mutated:
+                flag_modified(draft, "fields")
+
+            # Reverse-enrich TrackedVehicle with any newly extracted specs from this PDF
             if veh_yom_val and not veh.manufacture_year:
                 veh.manufacture_year = veh_yom_val
             if raw_cc and not veh.engine_cc:
                 veh.engine_cc = raw_cc
-            if clean_chassis and not veh.chassis_no:
-                veh.chassis_no = clean_chassis
-            if clean_engine and not veh.engine_no:
-                veh.engine_no = clean_engine
-            if effective_brand:
+            strict_chassis = normalize_chassis_strict(clean_chassis)
+            if strict_chassis and not normalize_chassis_strict(veh.chassis_no):
+                veh.chassis_no = strict_chassis
+            strict_engine = normalize_engine_strict(clean_engine)
+            if strict_engine and not normalize_engine_strict(veh.engine_no):
+                veh.engine_no = strict_engine
+            if effective_brand and not veh.car_brand:
                 veh.car_brand = effective_brand
-            if effective_model:
+            if effective_model and not veh.car_model:
                 veh.car_model = effective_model
             raw_vt = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
-            if raw_vt and "综合" not in raw_vt:
+            if raw_vt and "综合" not in raw_vt and not veh.vehicle_type:
                 veh.vehicle_type = raw_vt
             if owner_alert:
                 curr_opts = draft.display_options or {}
@@ -989,19 +1101,25 @@ def process_extraction_job(
                 if cand_qno and any(ch in cand_qno for ch in ["/", "-", "."]):
                     cand_pno = cand_qno
             draft.display_options = curr_opts
+            savepoint_ctx = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
             try:
-                seal_tenure_with_covernote(
-                    db=db,
-                    tenure=tenure,
-                    session=session,
-                    user_id=getattr(session, "owner_id", None) or getattr(session, "created_by_id", None),
-                    parsed_start=parsed_s_start,
-                    parsed_end=parsed_s_end,
-                    policy_number=cand_pno or None,
-                    company_id=company_id,
-                )
+                with savepoint_ctx:
+                    seal_tenure_with_covernote(
+                        db=db,
+                        tenure=tenure,
+                        session=session,
+                        user_id=getattr(session, "owner_id", None) or getattr(session, "created_by_id", None),
+                        parsed_start=parsed_s_start,
+                        parsed_end=parsed_s_end,
+                        policy_number=cand_pno or None,
+                        company_id=company_id,
+                    )
             except Exception as exc:
-                logger.warning("Could not seal tenure %s with covernote: %s", tenure.id, exc)
+                logger.warning("Could not seal tenure %s with covernote (savepoint rolled back cleanly): %s", tenure.id, exc)
+                curr_opts = dict(curr_opts)
+                curr_opts["covernote_seal_warning"] = f"Covernote seal skipped ({type(exc).__name__})."
+                draft.display_options = curr_opts
+                flag_modified(draft, "display_options")
             curr_opts = dict(draft.display_options or {})
         else:
             session.document_type = "quotation"
@@ -1060,7 +1178,8 @@ def process_extraction_job(
                         detected_company=session.detected_company,
                         current_session_id=session.id,
                     )
-        draft.display_options = curr_opts
+        draft.display_options = dict(curr_opts)
+        flag_modified(draft, "display_options")
         tenure_id_out = tenure.id
         _trace(
             95,
@@ -1303,7 +1422,7 @@ def run_one_job(
         db.rollback()
         fresh_job = db.get(Job, job_id)
         if fresh_job is not None:
-            fail_job(db, fresh_job, worker_id=worker_id, code=exc.code, message=exc.safe_message)
+            permanently_failed = fail_job(db, fresh_job, worker_id=worker_id, code=exc.code, message=exc.safe_message)
             if upload_run_id:
                 try:
                     from app.services.upload_run_service import sync_upload_run_status
@@ -1312,6 +1431,14 @@ def run_one_job(
                     db.commit()
                 except Exception:
                     pass
+            if permanently_failed:
+                _safe_notify_job_failed(
+                    db,
+                    job=fresh_job,
+                    upload_run_id=upload_run_id,
+                    error_code=exc.code,
+                    error_message=exc.safe_message,
+                )
             returned_job = fresh_job
     except AIExtractionUnavailableException as exc:
         logger.error(
@@ -1323,7 +1450,7 @@ def run_one_job(
         db.rollback()
         fresh_job = db.get(Job, job_id)
         if fresh_job is not None:
-            fail_job(
+            permanently_failed = fail_job(
                 db,
                 fresh_job,
                 worker_id=worker_id,
@@ -1338,6 +1465,14 @@ def run_one_job(
                     db.commit()
                 except Exception:
                     pass
+            if permanently_failed:
+                _safe_notify_job_failed(
+                    db,
+                    job=fresh_job,
+                    upload_run_id=upload_run_id,
+                    error_code="ai_quota_exhausted",
+                    error_message=exc.message,
+                )
             returned_job = fresh_job
     except RenderJobProcessingError as exc:
         logger.error(
@@ -1352,17 +1487,22 @@ def run_one_job(
         if fresh_job is not None:
             fail_job(db, fresh_job, worker_id=worker_id, code=exc.code, message=exc.safe_message)
             returned_job = fresh_job
-    except Exception:
+    except Exception as exc:
         logger.exception("Job %s (%s) failed with unhandled exception", job_id, job_type)
         db.rollback()
         fresh_job = db.get(Job, job_id)
         if fresh_job is not None:
-            fail_job(
+            err_code, err_msg, retryable = _classify_unhandled_job_error(
+                exc,
+                will_retry=(fresh_job.attempt < fresh_job.max_attempts),
+            )
+            permanently_failed = fail_job(
                 db,
                 fresh_job,
                 worker_id=worker_id,
-                code="processing_failed",
-                message="The background task failed safely and will be retried.",
+                code=err_code,
+                message=err_msg,
+                retryable=retryable,
             )
             if upload_run_id:
                 try:
@@ -1372,5 +1512,63 @@ def run_one_job(
                     db.commit()
                 except Exception:
                     pass
+            if permanently_failed:
+                _safe_notify_job_failed(
+                    db,
+                    job=fresh_job,
+                    upload_run_id=upload_run_id,
+                    error_code=err_code,
+                    error_message=err_msg,
+                )
             returned_job = fresh_job
     return returned_job
+
+
+def _classify_unhandled_job_error(exc: Exception, *, will_retry: bool) -> tuple[str, str, bool]:
+    """Map unhandled exceptions to safe, actionable diagnostics without leaking customer PII."""
+    if isinstance(exc, (IntegrityError, DataError, ProgrammingError)):
+        orig = getattr(exc, "orig", None)
+        diag = getattr(orig, "diag", None) if orig is not None else None
+        constraint = getattr(diag, "constraint_name", None) if diag is not None else None
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        detail_parts = [p for p in (constraint, sqlstate) if p]
+        suffix = f" ({', '.join(detail_parts)})" if detail_parts else ""
+        return (
+            "database_integrity_error",
+            f"Database constraint conflict while saving extracted record{suffix}. Please inspect vehicle or quotation identifiers.",
+            False,
+        )
+    exc_name = type(exc).__name__
+    if will_retry:
+        return (
+            "processing_failed",
+            f"Extraction step encountered {exc_name} and is scheduled for retry.",
+            True,
+        )
+    return (
+        "processing_failed",
+        f"Extraction failed permanently due to {exc_name}. Please retry or replace the PDF.",
+        False,
+    )
+
+
+def _safe_notify_job_failed(
+    db,
+    *,
+    job: Job,
+    upload_run_id: str | None,
+    error_code: str,
+    error_message: str,
+) -> None:
+    try:
+        from app.services.notification_service import notify_extraction_job_failed
+
+        notify_extraction_job_failed(
+            db,
+            job=job,
+            upload_run_id=upload_run_id,
+            error_code=error_code,
+            error_message=error_message,
+        )
+    except Exception:
+        logger.warning("Failed to dispatch permanent job failure notification for job %s", getattr(job, "id", "?"))
