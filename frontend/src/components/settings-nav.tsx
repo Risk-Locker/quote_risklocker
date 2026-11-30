@@ -9,6 +9,7 @@ const items: Array<{ href: Route; label: string }> = [
   { href: "/settings/ai-engine" as Route, label: "Gemini AI Fleet" },
   { href: "/settings/system-checks" as Route, label: "System Checks" },
   { href: "/settings/storage" as Route, label: "Storage" },
+  { href: "/settings/workflow" as Route, label: "Workflow" },
 ];
 
 export function SettingsNav() {

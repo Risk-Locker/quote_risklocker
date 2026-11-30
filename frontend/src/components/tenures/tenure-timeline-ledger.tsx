@@ -17,6 +17,7 @@ import {
   SubagentAssignDialog,
   type SubagentAssignTarget,
 } from "@/components/subagents/SubagentAssignDialog";
+import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type {
   LedgerSortColumn,
   YoYStatItem,
@@ -64,6 +65,7 @@ export function TenureTimelineLedger() {
   const state = useLedgerState();
   const modals = useLedgerModals(state);
   const searchParams = useSearchParams();
+  const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
 
   // Subagent modal & Quotation Workspace gate state
   const [subagentDialogOpen, setSubagentDialogOpen] = useState(false);
@@ -119,7 +121,7 @@ export function TenureTimelineLedger() {
         tenure.subagent?.mode ??
         tenure.subagent_mode ??
         (tenure.sub_agent_name ? "subagent" : "unassigned");
-      if (!tenure.is_test && effectiveMode === "unassigned") {
+      if (requireSubagentBeforeWorkspace && !tenure.is_test && effectiveMode === "unassigned") {
         setPromptedSubagentTenureId(tenure.id);
         setTimeout(() => {
           document
@@ -139,7 +141,7 @@ export function TenureTimelineLedger() {
       }
       navigateWorkspaceUrl(url, openInNewTab);
     },
-    [navigateWorkspaceUrl, openSubagentDialogForTenure, toast]
+    [navigateWorkspaceUrl, openSubagentDialogForTenure, requireSubagentBeforeWorkspace, toast]
   );
 
   const handleOpenWorkspaceByTenureId = useCallback(

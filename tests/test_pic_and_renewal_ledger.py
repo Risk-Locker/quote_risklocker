@@ -740,3 +740,54 @@ def test_pdf_and_snapshot_isolation_excludes_subagent(client: TestClient, db_ses
     assert all("subagent" not in str(k).lower() for k in ws_data["fields"].keys())
 
 
+def test_subagent_workflow_policy_get_put_rbac_and_persistence(client: TestClient, db_session: Session, test_user: User):
+    """Workflow policy defaults OFF via read-only GET, enforces admin RBAC on PUT, and persists across fresh DB queries."""
+    from app.models.tables import AppSetting
+
+    # 1. Read-only GET defaults to False and writes zero AppSetting rows
+    res_staff_get = client.get("/api/settings/workflow-policy")
+    assert res_staff_get.status_code == 200
+    assert res_staff_get.json()["require_subagent_before_workspace"] is False
+    assert res_staff_get.json()["can_edit"] is False
+    assert db_session.get(AppSetting, "subagent_workflow_policy") is None
+
+    # 2. Staff user cannot toggle workflow policy (403)
+    res_staff_put = client.put(
+        "/api/settings/workflow-policy",
+        json={"require_subagent_before_workspace": True},
+    )
+    assert res_staff_put.status_code == 403
+
+    # 3. Admin user can toggle ON and OFF with real DB persistence
+    test_user.role = "admin"
+    db_session.commit()
+
+    res_on = client.put(
+        "/api/settings/workflow-policy",
+        json={"require_subagent_before_workspace": True},
+    )
+    assert res_on.status_code == 200
+    assert res_on.json()["require_subagent_before_workspace"] is True
+    assert res_on.json()["can_edit"] is True
+
+    db_session.expire_all()
+    row_on = db_session.get(AppSetting, "subagent_workflow_policy")
+    assert row_on is not None
+    assert row_on.value == {"require_subagent_before_workspace": True}
+    assert client.get("/api/settings/workflow-policy").json()["require_subagent_before_workspace"] is True
+
+    res_off = client.put(
+        "/api/settings/workflow-policy",
+        json={"require_subagent_before_workspace": False},
+    )
+    assert res_off.status_code == 200
+    assert res_off.json()["require_subagent_before_workspace"] is False
+
+    db_session.expire_all()
+    row_off = db_session.get(AppSetting, "subagent_workflow_policy")
+    assert row_off is not None
+    assert row_off.value == {"require_subagent_before_workspace": False}
+    assert client.get("/api/settings/workflow-policy").json()["require_subagent_before_workspace"] is False
+
+
+
