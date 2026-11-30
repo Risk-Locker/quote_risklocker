@@ -1,0 +1,244 @@
+import { formatBenefitCoverage } from "@/lib/benefit-utils";
+import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
+import { formatLlpLlop, isLlpLlopIncluded } from "../types";
+import type { ComparisonEntry, DynamicAddonDefinition, TenureSpec } from "../types";
+import type { SnapshotVisibilityMap } from "./types";
+
+const MONTHS_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export function formatSingleDateToken(token: string): string | null {
+  const trimmed = token.trim();
+  const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const monthIdx = Number(dmy[2]) - 1;
+    const year = Number(dmy[3]);
+    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+      return `${String(day).padStart(2, "0")} ${MONTHS_SHORT[monthIdx]} ${year}`;
+    }
+  }
+  const iso = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const monthIdx = Number(iso[2]) - 1;
+    const day = Number(iso[3]);
+    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+      return `${String(day).padStart(2, "0")} ${MONTHS_SHORT[monthIdx]} ${year}`;
+    }
+  }
+  return null;
+}
+
+export function formatCoveragePeriodLong(raw: string): string {
+  if (!raw || raw === "—") return "—";
+  const parts = raw.split(/\s+(?:-|to)\s+/i);
+  if (parts.length === 2) {
+    const start = formatSingleDateToken(parts[0]);
+    const end = formatSingleDateToken(parts[1]);
+    if (start && end) {
+      return `${start} - ${end}`;
+    }
+  }
+  return raw;
+}
+
+export function formatVehicleSummary(tenure: TenureSpec): string {
+  const brand = (tenure.car_brand || "").trim();
+  const model = (tenure.vehicle_model || "").trim();
+  const cc = formatVehicleCapacity(tenure.engine_cc, tenure.vehicle_type);
+
+  let modelPart = model;
+  if (brand && modelPart) {
+    if (!modelPart.toLowerCase().startsWith(brand.toLowerCase())) {
+      modelPart = `${brand} ${modelPart}`;
+    }
+  } else if (brand && !modelPart) {
+    modelPart = brand;
+  }
+
+  return [modelPart, cc].filter(Boolean).join(" · ") || "Motor Vehicle";
+}
+
+export function formatSnapshotTowing(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "Standard";
+  if (/^unlimited/i.test(trimmed)) return "Unlimited";
+  return trimmed.replace(/^RM\s+/i, "MYR ").replace(/\s+km$/i, " KM");
+}
+
+export function isFloodPerilsCovered(val?: string | null): boolean {
+  if (!val) return false;
+  const normalized = val.trim().toLowerCase();
+  return ![
+    "0",
+    "none",
+    "not included",
+    "not covered",
+    "nil",
+    "no",
+    "-",
+    "—",
+    "tiada",
+    "tidak termasuk",
+  ].includes(normalized);
+}
+
+export function resolveCardRef(card: ComparisonEntry): string {
+  if (card.source_quotation_no) return card.source_quotation_no;
+  if (card.quotation_ref && !card.quotation_ref.startsWith("RL")) return card.quotation_ref;
+  if (card.notes) return card.notes;
+  if (card.session_id) return card.session_id.slice(0, 8).toUpperCase();
+  return "N/A";
+}
+
+export function resolveHeaderVehicleField(tenure: TenureSpec): { label: string; value: string } {
+  const isUndetected = Boolean(
+    tenure.is_plate_undetected || !tenure.vehicle_no || tenure.vehicle_no === "N/A"
+  );
+  if (isUndetected) {
+    if (tenure.chassis_no) {
+      return { label: "Chassis No :", value: tenure.chassis_no.toUpperCase() };
+    }
+    return { label: "Vehicle No :", value: "Unregistered Vehicle" };
+  }
+  return { label: "Vehicle No :", value: tenure.vehicle_no.toUpperCase() };
+}
+
+export interface SnapshotSpecRowItem {
+  key: string;
+  label: string;
+  value: string;
+  color: string;
+  weightClass: string;
+  tabular?: boolean;
+}
+
+/**
+ * Build ordered coverage specification rows for a snapshot card:
+ * 1. Towing, 2. NCD, 3. Windscreen, 4. Flood/Perils, 5. Betterment Waiver,
+ * 6. LLP, 7. LLOP, 8+. Active dynamic add-ons.
+ */
+export function buildCardSpecRows(
+  card: ComparisonEntry,
+  ncdValue: number,
+  visibility: SnapshotVisibilityMap,
+  visibleDynamicAddons: DynamicAddonDefinition[]
+): SnapshotSpecRowItem[] {
+  const rows: SnapshotSpecRowItem[] = [];
+
+  if (visibility.towing) {
+    const rawTowing = formatBenefitCoverage(
+      card.towing_limit || card.towing_km || "Standard",
+      undefined,
+      card.company_name
+    );
+    const towingLabel = formatSnapshotTowing(rawTowing || "Standard");
+    const isUnlimitedTowing = /^unlimited/i.test(towingLabel);
+    const isNoTowing = towingLabel === "No Towing";
+    rows.push({
+      key: "towing",
+      label: "Towing Limit:",
+      value: towingLabel,
+      color: isUnlimitedTowing ? "#6BB235" : isNoTowing ? "#9CA3AF" : "#4B4F56",
+      weightClass: isNoTowing ? "font-semibold" : "font-bold",
+    });
+  }
+
+  if (visibility.ncd) {
+    rows.push({
+      key: "ncd",
+      label: "NCD:",
+      value: `${ncdValue}%`,
+      color: "#4B4F56",
+      weightClass: "font-bold",
+      tabular: true,
+    });
+  }
+
+  if (visibility.windscreen) {
+    const hasWindscreen = Boolean(card.windscreen_sum_insured && card.windscreen_sum_insured > 0);
+    rows.push({
+      key: "windscreen",
+      label: "Windscreen:",
+      value: hasWindscreen
+        ? `MYR ${card.windscreen_sum_insured!.toLocaleString("en-MY")}`
+        : "None",
+      color: hasWindscreen ? "#4B4F56" : "#9CA3AF",
+      weightClass: "font-bold",
+      tabular: true,
+    });
+  }
+
+  if (visibility.flood_perils) {
+    const floodCovered = isFloodPerilsCovered(card.special_perils);
+    rows.push({
+      key: "flood_perils",
+      label: "Flood/Perils:",
+      value: floodCovered ? "Covered" : "Not Included",
+      color: floodCovered ? "#6BB235" : "#9CA3AF",
+      weightClass: floodCovered ? "font-bold" : "font-semibold",
+    });
+  }
+
+  if (visibility.betterment_waiver) {
+    rows.push({
+      key: "betterment_waiver",
+      label: "Betterment Waiver:",
+      value: card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No"),
+      color: "#4B4F56",
+      weightClass: "font-bold",
+    });
+  }
+
+  if (visibility.llp) {
+    const llpIncluded = isLlpLlopIncluded(card.llp);
+    rows.push({
+      key: "llp",
+      label: "LLP:",
+      value: formatLlpLlop(card.llp),
+      color: llpIncluded ? "#4B4F56" : "#9CA3AF",
+      weightClass: llpIncluded ? "font-bold" : "font-semibold",
+    });
+  }
+
+  if (visibility.llop) {
+    const llopIncluded = isLlpLlopIncluded(card.llop);
+    rows.push({
+      key: "llop",
+      label: "LLOP:",
+      value: formatLlpLlop(card.llop),
+      color: llopIncluded ? "#4B4F56" : "#9CA3AF",
+      weightClass: llopIncluded ? "font-bold" : "font-semibold",
+    });
+  }
+
+  for (const addon of visibleDynamicAddons) {
+    const addonVal = card.extra_addons?.[addon.key];
+    const hasVal = Boolean(
+      addonVal &&
+        !["not included", "none", "no", "-", "—"].includes(String(addonVal).trim().toLowerCase())
+    );
+    rows.push({
+      key: `addon:${addon.key}`,
+      label: `${addon.label}:`,
+      value: hasVal ? String(addonVal) : "Not Included",
+      color: hasVal ? "#4B4F56" : "#9CA3AF",
+      weightClass: hasVal ? "font-bold" : "font-semibold",
+    });
+  }
+
+  return rows;
+}

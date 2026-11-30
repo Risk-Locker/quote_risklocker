@@ -42,6 +42,10 @@ def extract_plan_tier_token(raw: str | None) -> str | None:
     if re.search(r"\bev\s*plan\b|\bsmart\s*driver\s*ev\b|\bplan\s*ev\b", low):
         return "EV Plan"
 
+    m_metal = re.search(r"\b(bronze|silver|gold|platinum|diamond)(?:\s+(?:plan|pelan|tier))?\b", low)
+    if m_metal:
+        return f"{m_metal.group(1).title()} Plan"
+
     m = re.search(r"\b(?:plan|pelan|tier|pakej)\s*(?:no\.?\s*)?([1-9]|[a-d])\b", low)
     if m:
         tok = m.group(1).upper()
@@ -194,14 +198,9 @@ def match_tier_from_text(bundle: Any, raw_text: str) -> tuple[Any | None, bool]:
             if re.search(rf"\b{re.escape(norm_c)}\b", padded_norm):
                 return tier, False
 
-    # Pass 3: match against tier effect towing limits (non-fallback tiers first, highest sort_order first)
-    neg_unlim_re = re.compile(r"\b(?:not|no|non|without)\s+unlimited\b", re.IGNORECASE)
-    pass3_tiers = sorted(
-        tiers,
-        key=lambda t: (1 if getattr(t, "is_default_fallback", False) else 0, -int(getattr(t, "sort_order", 0) or 0)),
-    )
-    for tier in pass3_tiers:
-        for eff in sorted(list(getattr(tier, "effects", None) or []), key=lambda x: int(getattr(x, "sort_order", 0) or 0)):
+    # Pass 3: match against tier effect towing limits ONLY when that limit uniquely identifies 1 tier
+    def _tier_towing_sig(t: Any) -> str | None:
+        for eff in sorted(list(getattr(t, "effects", None) or []), key=lambda x: int(getattr(x, "sort_order", 0) or 0)):
             eff_type = str(getattr(eff, "effect_type", "") or "")
             if eff_type not in ("upgrade_to_box2", "add_to_box2"):
                 continue
@@ -211,23 +210,45 @@ def match_tier_from_text(bundle: Any, raw_text: str) -> tuple[Any | None, bool]:
                 continue
             eff_blob = f"{cv} {title}".lower()
             if "unlimited" in eff_blob:
-                if (
-                    re.search(r"\bunlimited(?:\s+(?:towing|mileage|distance|km|auto\s+assistance))?\b", padded_norm)
-                    and not neg_unlim_re.search(range_free)
-                ):
-                    return tier, False
-                continue
+                return "unlimited"
             m_km = re.search(r"\b(\d+)\s*km\b", eff_blob)
             if m_km:
-                num = re.escape(m_km.group(1))
-                if re.search(rf"\b{num}\s*km\b", padded_norm):
-                    return tier, False
-                continue
+                return f"km:{int(m_km.group(1))}"
             m_rm = re.search(r"\b(?:rm|myr)\s*([\d,]+)\b", eff_blob)
             if m_rm:
-                num = re.escape(m_rm.group(1).replace(",", ""))
-                if re.search(rf"\b(?:rm|myr)\s*{num}\b", padded_norm):
-                    return tier, False
+                return f"rm:{int(m_rm.group(1).replace(',', ''))}"
+        return None
+
+    sig_counts: dict[str, int] = {}
+    tier_sigs: list[tuple[Any, str | None]] = []
+    for t in tiers:
+        sig = _tier_towing_sig(t)
+        tier_sigs.append((t, sig))
+        if sig:
+            sig_counts[sig] = sig_counts.get(sig, 0) + 1
+
+    neg_unlim_re = re.compile(r"\b(?:not|no|non|without)\s+unlimited\b", re.IGNORECASE)
+    pass3_tiers = sorted(
+        tier_sigs,
+        key=lambda item: (1 if getattr(item[0], "is_default_fallback", False) else 0, -int(getattr(item[0], "sort_order", 0) or 0)),
+    )
+    for tier, sig in pass3_tiers:
+        if not sig or sig_counts.get(sig, 0) != 1:
+            continue
+        if sig == "unlimited":
+            if (
+                re.search(r"\bunlimited(?:\s+(?:towing|mileage|distance|km|auto\s+assistance))?\b", padded_norm)
+                and not neg_unlim_re.search(range_free)
+            ):
+                return tier, False
+        elif sig.startswith("km:"):
+            num = re.escape(sig.split(":", 1)[1])
+            if re.search(rf"\b{num}\s*km\b", padded_norm):
+                return tier, False
+        elif sig.startswith("rm:"):
+            num = re.escape(sig.split(":", 1)[1])
+            if re.search(rf"\b(?:rm|myr)\s*{num}\b", padded_norm):
+                return tier, False
 
     return fallback, True
 

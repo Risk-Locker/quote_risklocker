@@ -365,6 +365,19 @@ def _reset_draft_benefits_for_catalog(db, draft: QuotationDraft) -> None:
 
 
 
+def _clear_validity_decisions_on_company_change(draft: QuotationDraft) -> None:
+    """Drop prior valid_until overrides on company switch so the new insurer rule applies."""
+    if not isinstance(draft.scalar_decisions, dict):
+        return
+    removed = False
+    for key in ("valid_until", "quotation_validity"):
+        if key in draft.scalar_decisions:
+            draft.scalar_decisions.pop(key, None)
+            removed = True
+    if removed:
+        flag_modified(draft, "scalar_decisions")
+
+
 def _reconcile_catalog_pin(db, draft: QuotationDraft, *, changed_field: str) -> None:
     """Re-resolve the pinned catalog after a staff edit; never guess ambiguous names."""
     prev_company_id = draft.company_id
@@ -390,6 +403,9 @@ def _reconcile_catalog_pin(db, draft: QuotationDraft, *, changed_field: str) -> 
 
     if prev_company_id != draft.company_id:
         _reset_draft_benefits_for_catalog(db, draft)
+        _clear_validity_decisions_on_company_change(draft)
+    elif changed_field == "insurance_company":
+        _clear_validity_decisions_on_company_change(draft)
 
     _sync_detected_company(db, draft)
     initialize_catalog_review(db, draft)
@@ -411,6 +427,7 @@ def _apply_pin_catalog(db, draft: QuotationDraft, user, operation: dict) -> str:
     company_changed = draft.company_id != company.id
     if company_changed:
         _reset_draft_benefits_for_catalog(db, draft)
+        _clear_validity_decisions_on_company_change(draft)
 
     draft.company_id = company.id
     draft.product_id = None
@@ -1774,6 +1791,7 @@ def apply_workspace_patch(
                     v_brand = _get_v("car_brand") or _get_v("make")
                     v_model = _get_v("car_model") or _get_v("vehicle_model")
                     v_cc = _get_v("engine_cc")
+                    cc_patched = any("engine_cc" in p for p in changed_paths)
                     v_year_raw = _get_v("vehicle_year")
                     v_year = int(v_year_raw) if (v_year_raw and str(v_year_raw).isdigit()) else None
                     v_type = _get_v("vehicle_type")
@@ -1790,7 +1808,7 @@ def apply_workspace_patch(
                         vehicle_no=str(v_no).strip() if v_no else None,
                         car_brand=str(v_brand).strip() if v_brand else None,
                         car_model=str(v_model).strip() if v_model else None,
-                        engine_cc=str(v_cc).strip() if v_cc else None,
+                        engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else (str(v_cc).strip() if v_cc else None),
                         manufacture_year=v_year,
                         vehicle_type=str(v_type).strip() if v_type else None,
                         powertrain=str(v_pt).strip() if v_pt else None,

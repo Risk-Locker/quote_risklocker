@@ -858,6 +858,8 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
         (("drive less save more", "pay as you drive"), "payd-telematics"),
         (("motor pa plus", "smart driver pa"), "motor-pa-plus"),
         (("private car 365", "pc365", "pc 365", "365 plan"), "private-car-365"),
+        (("takaful cash care pa", "takaful cash care", "cash care pa"), "takaful-cash-care-pa"),
+        (("private car driver and passenger takaful", "driver and passenger takaful", "driver passenger protection", "dppp"), "driver-passenger-protector"),
         (("oto 360",), "oto-360"),
     )
 

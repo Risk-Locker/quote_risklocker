@@ -34,6 +34,10 @@ from app.services.marketing_comparison_service import (
     update_tenure_fixed_costs,
 )
 from app.services.insurance_tenure_service import record_stage_timestamp
+from app.services.snapshot_preferences_service import (
+    get_global_snapshot_preferences,
+    save_global_snapshot_preferences,
+)
 from app.services.upload_intake_service import create_queued_upload
 
 logger = logging.getLogger(__name__)
@@ -177,6 +181,36 @@ class ToggleFeesRequest(BaseModel):
         return _parse_flexible_float(v)
 
 
+class SnapshotPreferencesUpdateRequest(BaseModel):
+    template_id: str = Field("executive_v1", description="Snapshot template ID")
+    visibility: dict[str, bool] = Field(default_factory=dict)
+    hidden_addons: dict[str, bool] = Field(default_factory=dict)
+
+
+@router.get("/snapshot-preferences")
+def get_snapshot_preferences(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Retrieve the globally shared team default snapshot preferences (read-only)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    return get_global_snapshot_preferences(db)
+
+
+@router.put("/snapshot-preferences")
+def update_snapshot_preferences(
+    payload: SnapshotPreferencesUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Update the globally shared team default snapshot preferences."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return save_global_snapshot_preferences(db, user, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
 @router.get("/{tenure_id}")
 def get_comparison(
     tenure_id: str,
@@ -187,7 +221,10 @@ def get_comparison(
     try:
         return get_marketing_comparison(db, tenure_id, allow_commit=False)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to retrieve marketing comparison for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load comparison")
@@ -206,7 +243,10 @@ def materialize_comparison(
     try:
         return materialize_comparison_entries(db, tenure_id)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to materialize comparison for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to materialize comparison")
@@ -223,7 +263,10 @@ def refresh_ledger(
     try:
         return refresh_tenure_ledger(db, tenure_id)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to refresh ledger for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to refresh ledger")
@@ -277,7 +320,10 @@ def update_fixed_costs(
         return res
 
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to update fixed costs for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update fixed costs")
@@ -325,7 +371,10 @@ def toggle_tenure_fees(
         )
         return res
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to toggle fees for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to toggle fees")
@@ -387,7 +436,10 @@ def delete_entry(
         )
         return res
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to delete entry %s in tenure %s: %s", entry_id, tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete entry")
@@ -416,7 +468,10 @@ def reset_entry(
         )
         return res
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to reset entry %s in tenure %s: %s", entry_id, tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reset entry")
@@ -451,7 +506,10 @@ def choose_winner(
         )
         return res
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to select winner for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to select winner")
@@ -468,7 +526,10 @@ def get_whatsapp_teaser(
         teaser_text = format_whatsapp_teaser(db, tenure_id)
         return {"status": "success", "teaser_text": teaser_text}
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to generate WhatsApp teaser for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to format teaser")
@@ -565,7 +626,10 @@ def generate_single_entry_quote(
     try:
         return generate_quotation_for_entry(db, tenure_id, entry_id, user.id)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to generate quote for entry %s under tenure %s: %s", entry_id, tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to generate quote")
@@ -588,7 +652,10 @@ def generate_all_deal_quotes(
             "quotes": results,
         }
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
 class ComparisonRescanRequest(BaseModel):
     session_id: str | None = None
     deep: bool = True
@@ -635,7 +702,10 @@ def rescan_comparison(
             deep=payload.deep if payload else True,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
     except Exception as e:
         logger.exception("Failed to rescan comparison tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to rescan comparison")

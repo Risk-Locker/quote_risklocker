@@ -83,6 +83,7 @@ import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPan
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
 import { decodeMalaysianIC } from "@/lib/mykad";
 import { formatBenefitCoverage, formatShortInsurerName } from "@/lib/benefit-utils";
+import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
 
 function formatExpiryDateDisplay(tenure?: any, prevPolicy?: any): string {
   if (prevPolicy?.coverage_end_date) {
@@ -980,7 +981,7 @@ export function ComparisonMatrix({
           ic_no: icNoInput || undefined,
           vehicle_no: vehicleNoInput.trim() ? vehicleNoInput.trim().toUpperCase() : undefined,
           car_brand: carBrandInput.trim() || undefined,
-          engine_cc: engineCcInput || undefined,
+          engine_cc: engineCcInput.trim(),
           engine_no: engineNoInput || undefined,
           chassis_no: chassisNoInput || undefined,
           vehicle_model: vehicleModelInput || undefined,
@@ -1596,7 +1597,9 @@ export function ComparisonMatrix({
             </div>
             <div className="text-right space-y-0.5">
               <p className="font-bold text-xs text-[#1b1717]">{tenure.customer_name} {tenure.ic_no ? `(${tenure.ic_no})` : ""}</p>
-              <p className="text-[11px] text-[#6e6e73]">{tenure.vehicle_model} · {tenure.engine_cc}</p>
+              <p className="text-[11px] text-[#6e6e73]">
+                {[tenure.vehicle_model, formatVehicleCapacity(tenure.engine_cc, tenure.vehicle_type)].filter(Boolean).join(" · ")}
+              </p>
               <p className="text-[11px] font-semibold text-[#454545]">
                 Roadtax and Runner fee :{" "}
                 <span className="font-mono font-bold text-[#1b1717]">
@@ -2103,7 +2106,12 @@ export function ComparisonMatrix({
             <div className="text-xs text-[#6e6e73] mt-2 flex items-center gap-2 flex-wrap">
               <span>Period: <strong className="text-[#1b1717] font-mono">{activeWinnerPeriod}</strong></span>
               <span>•</span>
-              <span>Model: <strong className="text-[#1b1717]">{tenure.vehicle_model || "Motor Vehicle"}</strong> ({tenure.engine_cc || "N/A"})</span>
+              <span>
+                Model: <strong className="text-[#1b1717]">{tenure.vehicle_model || "Motor Vehicle"}</strong>
+                {formatVehicleCapacity(tenure.engine_cc, tenure.vehicle_type)
+                  ? ` (${formatVehicleCapacity(tenure.engine_cc, tenure.vehicle_type)})`
+                  : ""}
+              </span>
               {(tenure.formatted_ic || tenure.ic_no) && (
                 <>
                   <span>•</span>

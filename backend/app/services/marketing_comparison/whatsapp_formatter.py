@@ -18,10 +18,12 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
     ncd = tenure.get("ncd_percentage")
     ncd_str = f"{ncd:.0f}%" if ncd is not None else "Not Detected"
 
+    raw_cc = str(tenure.get("engine_cc") or "").strip()
+    cc_suffix = f" ({raw_cc})" if raw_cc else ""
     lines = [
         f"🚗 *Insurance Renewal Comparison for {plate}*",
         f"👤 Customer: {customer}",
-        f"🚘 Vehicle: {model} ({tenure['engine_cc']})",
+        f"🚘 Vehicle: {model}{cc_suffix}",
         f"📅 Period: {period} | NCD: {ncd_str}",
         f"🛣️ Roadtax and Runner fee : RM {tenure['fixed_costs_total']:.2f}",
         "",

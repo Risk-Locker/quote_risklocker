@@ -167,11 +167,18 @@ def run_orchestrator_vision_step(
     accounting_verdict: AccountingProofVerdict | None = None
 
     if _has_multi_slot_consensus_fleet(pool):
+        from app.extraction.draft_mapper import build_draft
+
+        native_fields, _, _ = build_draft(
+            candidates,
+            raw_text=operative_text,
+            source_filename=source_filename or file_path.name,
+        )
         precomputed_p1 = {
             "raw_text": operative_text,
             "operative_pdf_bytes": operative_pdf_bytes,
             "page1_text": page1_text,
-            "native_fields": {},
+            "native_fields": native_fields,
             "candidates": candidates,
             "logo_crop_png": logo_crop_png,
             "logo_color_meta": logo_color_meta,

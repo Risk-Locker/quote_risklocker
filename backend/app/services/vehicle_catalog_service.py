@@ -53,12 +53,18 @@ def infer_vehicle_cc_and_type(car_model_text: str | None) -> tuple[int | None, s
     # Detect Vehicle Type
     vehicle_type = "Car"
     motorcycle_keywords = ["YAMAHA", "HONDA MOTOR", "MODENAS", "SYM", "KAWASAKI", "SUZUKI MOTOR", "KTM", "DUCATI", "BENELLI", "VESPA", "Y15", "Y16", "NVX", "RS150", "VARIO", "LC135", "EX5"]
-    lorry_keywords = ["LORRY", "TRUCK", "ISUZU NPR", "ISUZU ELF", "HINO", "FUSO", "CANTER", "DAIHATSU DELTA", "VOLVO TRUCK", "SCANIA", "PRIME MOVER"]
+    lorry_keywords = ["LORRY", "TRUCK", "ISUZU NPR", "ISUZU NQR", "ISUZU ELF", "HINO", "FUSO", "CANTER", "DAIHATSU DELTA", "VOLVO TRUCK", "SCANIA", "PRIME MOVER", "SANY", "HOHAN"]
+    ev_keywords = ["TESLA", "BYD", "ZEEKR", "XPENG", "ORA", "GOOD CAT", "NETA", "IONIQ", "EV6", "E.MAS", "DEEPAL", "DOLPHIN", "ATTO", "SEAL", "TAYCAN", "EX30", "EX90", "BLUESHARK"]
 
     if any(k in norm_text for k in motorcycle_keywords):
         vehicle_type = "Motorcycle"
     elif any(k in norm_text for k in lorry_keywords):
         vehicle_type = "Lorry"
+    elif any(k in norm_text for k in ev_keywords):
+        return None, "EVSaloonCar"
+
+    if vehicle_type == "Lorry":
+        return None, "Lorry"
 
     # 1. Check direct CC in text (e.g. "1798 CC", "2494CC", "150CC")
     direct_match = _CC_DIRECT_RE.search(text)

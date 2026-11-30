@@ -1,9 +1,12 @@
 """Authoritative Quotation Validity Date domain engine.
 
 In the Quotation Workspace, validity is computed dynamically from the current calendar
-date in Malaysia (`Asia/Kuala_Lumpur`, `today + 6 days` = 7 days inclusive) whenever the
-workspace is opened or rendered, independent of source PDF upload/issue dates or tenure
-years. Same-day manual overrides/clears are respected for the rest of that Malaysia day.
+date in Malaysia (`Asia/Kuala_Lumpur`) whenever the workspace is opened or rendered,
+independent of source PDF upload/issue dates or tenure years:
+- STMB (`Syarikat Takaful Malaysia Am Berhad` / `Takaful Malaysia` / `STMB`): 1 day
+  inclusive (present date only, `today + 0 days`).
+- All other companies: 7 days inclusive (`today + 6 days`).
+Same-day manual overrides/clears are respected for the rest of that Malaysia day.
 """
 
 from __future__ import annotations
@@ -14,6 +17,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 QUOTATION_VALIDITY_INCLUSIVE_DAYS = 7
+STMB_QUOTATION_VALIDITY_INCLUSIVE_DAYS = 1
+AUTO_WORKSPACE_VALIDITY_SOURCES = frozenset({
+    "workspace_today_plus_6d",
+    "workspace_today_stmb_1d",
+})
+_STMB_WORD_RE = re.compile(r"\bSTMB\b")
 _MALAYSIA_TZ = ZoneInfo("Asia/Kuala_Lumpur")
 _MYT_FALLBACK_TZ = timezone(timedelta(hours=8))
 
@@ -349,21 +358,85 @@ def _iso_timestamp_to_malaysia_date(raw_ts: str | None) -> date | None:
         return dt.astimezone(_MYT_FALLBACK_TZ).date()
 
 
+def is_stmb_company(
+    *,
+    company: Any | None = None,
+    company_name: str | None = None,
+    fields: dict[str, Any] | None = None,
+) -> bool:
+    """Return True strictly when the quotation is assigned to STMB / Takaful Malaysia.
+
+    Never matches generic Takaful operators such as Etiqa General Takaful or Zurich General Takaful.
+    When an explicit assigned `company` is supplied, its attributes are authoritative so stale
+    extracted text never overrides the assigned insurer.
+    """
+    candidates: list[str] = []
+    if company is not None:
+        getter = company.get if isinstance(company, dict) else (lambda k: getattr(company, k, None))
+        for attr in ("slug", "company_key", "name"):
+            val = str(getter(attr) or "").strip()
+            if val:
+                candidates.append(val)
+    elif company_name is not None and str(company_name).strip():
+        candidates.append(str(company_name).strip())
+    else:
+        for key in ("insurance_company", "insurer", "company_name", "insurer_name"):
+            val = _extract_field_scalar(fields, key)
+            if val:
+                candidates.append(val)
+
+    for candidate in candidates:
+        norm = re.sub(r"[^A-Z0-9]+", " ", candidate.upper()).strip()
+        if (
+            _STMB_WORD_RE.search(norm)
+            or "SYARIKAT TAKAFUL" in norm
+            or norm == "TAKAFUL MALAYSIA"
+            or norm.startswith("TAKAFUL MALAYSIA ")
+        ):
+            return True
+    return False
+
+
+def get_workspace_validity_inclusive_days(
+    *,
+    company: Any | None = None,
+    company_name: str | None = None,
+    fields: dict[str, Any] | None = None,
+) -> int:
+    """Return 1 inclusive day for STMB (present date only) and 7 (+6 days) for all others."""
+    if is_stmb_company(company=company, company_name=company_name, fields=fields):
+        return STMB_QUOTATION_VALIDITY_INCLUSIVE_DAYS
+    return QUOTATION_VALIDITY_INCLUSIVE_DAYS
+
+
 def resolve_workspace_validity_field(
     fields: dict[str, Any] | None,
     scalar_decisions: dict[str, Any] | None = None,
     *,
     today: date | None = None,
+    company: Any | None = None,
+    company_name: str | None = None,
 ) -> dict[str, Any]:
     """Resolve the dynamic `valid_until` field strictly for Quotation Workspace & export.
 
-    Defaults on every workspace open/render to `today (MYT) + 6 days`, regardless of source
-    PDF issue dates, upload dates, cover notes, or tenure years. Manual edits or clears made
-    on the same Malaysia calendar day remain active for that day and automatically reset to
-    the new `today + 6 days` on any subsequent calendar day.
+    Defaults on every workspace open/render to `today (MYT)` for STMB (1 day inclusive)
+    or `today (MYT) + 6 days` (7 days inclusive) for all other insurers, regardless of
+    source PDF issue dates, upload dates, cover notes, or tenure years. Manual edits or
+    clears made on the same Malaysia calendar day remain active for that day and reset
+    automatically to the company rule on any subsequent calendar day.
     """
     today_dt = today if today is not None else get_malaysia_today()
-    auto_iso = compute_today_validity_date(today_dt).isoformat()
+    inclusive_days = get_workspace_validity_inclusive_days(
+        company=company,
+        company_name=company_name,
+        fields=fields,
+    )
+    auto_iso = compute_today_validity_date(today_dt, inclusive_days=inclusive_days).isoformat()
+    auto_source = (
+        "workspace_today_stmb_1d"
+        if inclusive_days == STMB_QUOTATION_VALIDITY_INCLUSIVE_DAYS
+        else "workspace_today_plus_6d"
+    )
     today_iso = today_dt.isoformat()
 
     decision_meta = (scalar_decisions or {}).get("valid_until")
@@ -390,7 +463,7 @@ def resolve_workspace_validity_field(
                     "status": "ready",
                     "warnings": [],
                     "message": "",
-                    "source": "workspace_today_plus_6d" if existing_iso == auto_iso else "manual",
+                    "source": auto_source if existing_iso == auto_iso else "manual",
                 }
 
     return {
@@ -400,7 +473,7 @@ def resolve_workspace_validity_field(
         "status": "ready",
         "warnings": [],
         "message": "",
-        "source": "workspace_today_plus_6d",
+        "source": auto_source,
     }
 
 

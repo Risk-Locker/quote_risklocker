@@ -215,6 +215,8 @@ def _template_for_draft(db, draft: QuotationDraft) -> TemplateRevision | None:
 
 
 def _field_summary(draft: QuotationDraft, session_ref: str | None = None, *, rec_candidates: dict | None = None) -> dict[str, dict]:
+    from app.domain.motor.quotation_validity import AUTO_WORKSPACE_VALIDITY_SOURCES
+
     output: dict[str, dict] = {}
     if rec_candidates is None:
         rec_candidates = {}
@@ -233,7 +235,7 @@ def _field_summary(draft: QuotationDraft, session_ref: str | None = None, *, rec
                 det_val = field.get("value")
         decision_payload = (
             None
-            if (name in {"valid_until", "quotation_validity"} and field.get("source") == "workspace_today_plus_6d")
+            if (name in {"valid_until", "quotation_validity"} and field.get("source") in AUTO_WORKSPACE_VALIDITY_SOURCES)
             else (draft.scalar_decisions or {}).get(name)
         )
         entry = {

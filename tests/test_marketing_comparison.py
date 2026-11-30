@@ -1581,10 +1581,18 @@ def test_underwriter_towing_rules_deterministic():
     assert resolve_insurer_towing_limit("Tune Protect", "Motor Easy Bundle", "", None) == "Unlimited"
     assert resolve_insurer_towing_limit("Tune Protect", "Motor Easy with AutoBuddy", "", None) == "Unlimited"
 
-    # Etiqa (Base KM: default 200 km, DPP Plans 1-3 / OTO 360 -> Unlimited)
+    # Etiqa (Base KM: default 200 km incl. Basic & Takaful Flexi PA; DPP/DPPP & Takaful Cash Care PA / OTO 360 -> Unlimited)
     assert resolve_insurer_towing_limit("Etiqa", "", "", None) == "200 km"
+    assert resolve_insurer_towing_limit("Etiqa General Takaful Berhad", "Takaful Flexi PA", "", None) == "200 km"
     assert resolve_insurer_towing_limit("Etiqa", "OTO 360 PA rider", "", None) == "Unlimited"
     assert resolve_insurer_towing_limit("Etiqa", "Driver Passenger Protection Plan 2", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Private Car Driver and Passenger Takaful Plan 1", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Private Car Driver and Passenger Takaful Plan 3", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Basic Contribution (TAKAFUL CASH CARE PA) Bronze Plan", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Takaful Cash Care PA Silver Plan", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Takaful Cash Care PA Gold Plan", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Takaful Cash Care PA Platinum Plan", "", None) == "Unlimited"
+    assert resolve_insurer_towing_limit("Etiqa", "Takaful Cash Care PA Diamond Plan", "", None) == "Unlimited"
 
     # Takaful Malaysia / STMB (Base KM: default 50 km, Motor PA Plus Plan 1-4)
     assert resolve_insurer_towing_limit("Takaful Malaysia", "", "", None) == "50 km"

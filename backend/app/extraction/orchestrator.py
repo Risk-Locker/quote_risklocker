@@ -254,6 +254,18 @@ class ExtractionOrchestrator:
                         clean_val = parsed_issue.isoformat()
                     if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no"} and is_blocked_vehicle_field_value(clean_val):
                         continue
+                    if key == "engine_cc":
+                        from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+                        parsed_cap = VehicleCapacityParser.parse(
+                            clean_val,
+                            vehicle_type=str(gemini_res.get("vehicle_type") or "") or None,
+                            explicit_unit=str(gemini_res.get("capacity_unit") or "") or None,
+                            allow_bare_number=True,
+                        )
+                        if parsed_cap is None:
+                            continue
+                        clean_val = parsed_cap.format_canonical()
                     if key == "vehicle_no" and not is_valid_malaysian_plate(clean_val):
                         continue
                     keys_to_populate = [key]

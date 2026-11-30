@@ -35,7 +35,9 @@ os.environ.update(
 
 from app.api import routes
 from app.api.deps import current_user, get_db
+from app.core.errors import register_error_handlers
 from app.models.tables import (
+    AppSetting,
     Base,
     InsuranceTenure,
     QuotationDraft,
@@ -270,5 +272,225 @@ def test_comparison_handles_whitespace_mismatch_without_unique_violation(client:
     data = res.json()
     assert data["tenure"] is not None
     assert data["tenure"]["id"] == tenure.id
+
+
+def test_comparison_explicit_clear_engine_cc_and_ignore_legacy_garbage(client: TestClient, db_session: Session):
+    """Clearing engine_cc persists empty string cleanly without resurrecting old garbage or 1496 CC."""
+    owner_id = db_session.query(User.id).scalar() or new_id()
+    vehicle = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="BQR9011",
+        car_brand="Isuzu",
+        car_model="Isuzu NPR",
+        engine_cc="Tempat Duduk Termasuk Pemandu",
+    )
+    db_session.add(vehicle)
+    db_session.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="BQR9011",
+        customer_name="SUCIYUMMY SDN BHD",
+        coverage_start_date=datetime(2026, 11, 4, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 11, 3, tzinfo=timezone.utc),
+        expiry_month="2027-11",
+        status="draft",
+        road_tax=0.0,
+        runner_fee=0.0,
+    )
+    db_session.add(tenure)
+    db_session.flush()
+
+    file_id = new_id()
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=file_id,
+        owner_id=owner_id,
+        fields={
+            "vehicle_no": {"value": "BQR9011", "status": "ready"},
+            "car_model": {"value": "Isuzu NPR", "status": "ready"},
+            "vehicle_type": {"value": "Lorry", "status": "ready"},
+            "engine_cc": {"value": "Tempat Duduk Termasuk Pemandu", "status": "check_needed"},
+        },
+        status="ready",
+    )
+    db_session.add(draft)
+    sess = SessionModel(
+        id=new_id(),
+        owner_id=owner_id,
+        tenure_id=tenure.id,
+        tracked_vehicle_id=vehicle.id,
+        uploaded_file_id=file_id,
+        draft_id=draft.id,
+        status="active",
+        is_tenure_active=True,
+    )
+    db_session.add(sess)
+    db_session.commit()
+
+    # 1. GET comparison must sanitize invalid garbage to "" (never "Tempat Duduk..." or "1496 CC")
+    res_get = client.get(f"/api/comparison/{tenure.id}")
+    assert res_get.status_code == 200
+    assert res_get.json()["tenure"]["engine_cc"] == ""
+
+    # 2. Save explicit valid TON capacity -> persisted verbatim
+    res_ton = client.post(
+        f"/api/comparison/{tenure.id}/fixed-costs",
+        json={"road_tax": 0.0, "runner_fee": 0.0, "engine_cc": "5 TON", "vehicle_type": "Lorry"},
+    )
+    assert res_ton.status_code == 200
+    assert res_ton.json()["tenure"]["engine_cc"] == "5 TON"
+
+    # 3. Clear engine_cc explicitly via "" -> stays "" across reloads
+    res_clear = client.post(
+        f"/api/comparison/{tenure.id}/fixed-costs",
+        json={"road_tax": 0.0, "runner_fee": 0.0, "engine_cc": "", "vehicle_type": "Lorry"},
+    )
+    assert res_clear.status_code == 200
+    assert res_clear.json()["tenure"]["engine_cc"] == ""
+
+    res_reload = client.get(f"/api/comparison/{tenure.id}")
+    assert res_reload.status_code == 200
+    assert res_reload.json()["tenure"]["engine_cc"] == ""
+
+
+def test_snapshot_preferences_get_returns_factory_defaults_readonly(
+    client: TestClient,
+    db_session: Session,
+):
+    res = client.get("/api/comparison/snapshot-preferences")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["template_id"] == "executive_v1"
+    assert body["is_customized"] is False
+    assert body["updated_by_name"] is None
+    assert body["updated_by_email"] is None
+    assert body["updated_at"] is None
+    assert body["hidden_addons"] == {}
+    assert body["visibility"]["llp"] is True
+    assert body["visibility"]["llop"] is True
+    assert body["visibility"]["valuation_badge"] is True
+    assert [t["id"] for t in body["templates"]] == ["executive_v1"]
+
+    # Strictly read-only: must not auto-insert any AppSetting row on GET
+    assert db_session.get(AppSetting, "comparison_snapshot_default") is None
+
+
+def test_snapshot_preferences_put_persists_globally_with_actor_attribution(
+    db_session: Session,
+):
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api")
+
+    staff_one = User(
+        id=str(uuid4()),
+        name="Aisyah Rahman",
+        email="aisyah@risklocker.local",
+        password_hash="mock",
+        role="staff",
+    )
+    staff_two = User(
+        id=str(uuid4()),
+        name="Danial Lim",
+        email="danial@risklocker.local",
+        password_hash="mock",
+        role="staff",
+    )
+    db_session.add_all([staff_one, staff_two])
+    db_session.commit()
+
+    active_user = {"user": staff_one}
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[current_user] = lambda: active_user["user"]
+
+    with TestClient(app) as test_client:
+        put_res = test_client.put(
+            "/api/comparison/snapshot-preferences",
+            json={
+                "template_id": "executive_v1",
+                "visibility": {
+                    "llp": False,
+                    "llop": False,
+                    "valuation_badge": True,
+                    "unknown_ignored_key": False,
+                },
+                "hidden_addons": {
+                    "ehailing": True,
+                    "srcc": False,
+                },
+            },
+        )
+        assert put_res.status_code == 200
+        saved = put_res.json()
+        assert saved["is_customized"] is True
+        assert saved["updated_by_name"] == "Aisyah Rahman"
+        assert saved["updated_by_email"] == "aisyah@risklocker.local"
+        assert saved["updated_at"] is not None
+        assert saved["visibility"]["llp"] is False
+        assert saved["visibility"]["llop"] is False
+        assert saved["visibility"]["towing"] is True
+        assert "unknown_ignored_key" not in saved["visibility"]
+        assert saved["hidden_addons"] == {"ehailing": True}
+
+        # Verify committed in fresh session state and visible globally to a second team member
+        db_session.expire_all()
+        active_user["user"] = staff_two
+        get_res = test_client.get("/api/comparison/snapshot-preferences")
+        assert get_res.status_code == 200
+        shared = get_res.json()
+        assert shared["is_customized"] is True
+        assert shared["updated_by_name"] == "Aisyah Rahman"
+        assert shared["visibility"]["llp"] is False
+        assert shared["visibility"]["llop"] is False
+        assert shared["hidden_addons"] == {"ehailing": True}
+
+
+def test_snapshot_preferences_rejects_invalid_template_and_viewer_role(
+    db_session: Session,
+):
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(routes.router, prefix="/api")
+
+    viewer = User(
+        id=str(uuid4()),
+        name="Read Only Viewer",
+        email="viewer@risklocker.local",
+        password_hash="mock",
+        role="viewer",
+    )
+    staff = User(
+        id=str(uuid4()),
+        name="Staff Editor",
+        email="staff@risklocker.local",
+        password_hash="mock",
+        role="staff",
+    )
+    db_session.add_all([viewer, staff])
+    db_session.commit()
+
+    active_user = {"user": viewer}
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[current_user] = lambda: active_user["user"]
+
+    with TestClient(app) as test_client:
+        # Unrecognized/non-team role is rejected on both GET and PUT
+        assert test_client.get("/api/comparison/snapshot-preferences").status_code == 403
+        forbidden = test_client.put(
+            "/api/comparison/snapshot-preferences",
+            json={"template_id": "executive_v1", "visibility": {}, "hidden_addons": {}},
+        )
+        assert forbidden.status_code == 403
+
+        # Staff cannot save an unknown template_id
+        active_user["user"] = staff
+        invalid_tpl = test_client.put(
+            "/api/comparison/snapshot-preferences",
+            json={"template_id": "nonexistent_v99", "visibility": {}, "hidden_addons": {}},
+        )
+        assert invalid_tpl.status_code == 422
+
+
 
 

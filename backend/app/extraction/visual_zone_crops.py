@@ -12,6 +12,25 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+_VEHICLE_SPEC_ANCHOR_TOKENS = (
+    "registration",
+    "vehicle no",
+    "make",
+    "model",
+    "capacity",
+    "cubic capacity",
+    "keupayaan",
+    "tonnage",
+    "bdm",
+    "btm",
+    "chassis",
+    "engine",
+    "year of",
+    "buatan",
+    "watt",
+    "kw",
+)
+
 _PRICING_ANCHOR_TOKENS = (
     "basic",
     "ncd",
@@ -133,6 +152,39 @@ def render_schedule_and_pricing_crops(
                         f"Operative Page {page_no} High-Resolution Scan ({dpi} DPI): inspect printed and handwritten values carefully.",
                     )
                 )
+
+            if page_no == 1:
+                try:
+                    p1_blocks = page.get_text("blocks") or []
+                except Exception:
+                    p1_blocks = []
+                v_ymins: list[float] = []
+                v_ymaxs: list[float] = []
+                for blk in p1_blocks:
+                    if len(blk) < 5:
+                        continue
+                    by0, by1, btext = blk[1], blk[3], str(blk[4] or "")
+                    low = btext.lower()
+                    if any(tok in low for tok in _VEHICLE_SPEC_ANCHOR_TOKENS):
+                        v_ymins.append(float(by0))
+                        v_ymaxs.append(float(by1))
+                if v_ymins and v_ymaxs:
+                    v_top = max(0.0, min(v_ymins) - 24.0)
+                    v_bot = min(h, max(v_ymaxs) + 32.0)
+                    if v_bot - v_top < h * 0.22:
+                        v_top = max(0.0, v_top - h * 0.06)
+                        v_bot = min(h, v_bot + h * 0.08)
+                else:
+                    v_top = h * 0.14
+                    v_bot = h * 0.56
+                spec_png = _render_clip_png(page, fitz.Rect(0, v_top, w, v_bot), dpi=dpi)
+                if spec_png:
+                    crops.append(
+                        (
+                            spec_png,
+                            f"Page 1 Vehicle Specification & Capacity Crop ({dpi} DPI): read Registration No, Make/Model, Year, and exact Engine Capacity / BDM KG / Tonnage / EV kW or W verbatim — leave engine_cc empty if blank, never copy Seating Capacity / Tempat Duduk.",
+                        )
+                    )
 
             if include_pricing_zoom:
                 y_mins: list[float] = []

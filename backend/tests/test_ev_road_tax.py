@@ -161,5 +161,5 @@ def test_template_renderer_engine_capacity_formatting():
         "vehicle_type": {"value": "EVSaloonCar"},
     }
     html_ev_watts = render_quotation_html(ev_watts_fields)
-    assert "150 kW" in html_ev_watts
+    assert "150000 W" in html_ev_watts
 

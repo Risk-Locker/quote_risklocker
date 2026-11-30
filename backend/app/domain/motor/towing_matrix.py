@@ -4,7 +4,7 @@ Implements the official Malaysian Motor Insurance Towing Reference table
 grounded in insurer PDS (Product Disclosure Sheets) and policy wording:
   - QBE: Standard RM500; Driver/Passenger Protector (N4) -> Unlimited
   - STMB / Takaful Malaysia: Standard 50km; Motor PA Plus P1=100km, P2=200km, P3=300km, P4=Unlimited
-  - Etiqa: Standard 200km; OTO 360 -> Unlimited
+  - Etiqa: Standard 200km (including Basic & Takaful Flexi PA); Driver Passenger Protection / DPPP (Plans 1-3), Takaful Cash Care PA (Bronze-Diamond), OTO 360 -> Unlimited
   - Lonpac: Standard RM400; E-Assist Smart Driver P1=RM600, P2/EV=Unlimited
   - Berjaya Sompo: Standard Unlimited Nationwide (no upgrade required)
   - Tune Protect: Standard RM300; Motor Easy Bundle / AutoBuddy / Motor Shield -> Unlimited
@@ -69,7 +69,38 @@ def resolve_towing_entitlement(
             return TowingEntitlement.unlimited("Unlimited - Plan 1")
         return TowingEntitlement.from_rm(500)
 
-    # 2. STMB / Takaful Malaysia
+    # 2. Etiqa (checked before generic "TAKAFUL" so "Etiqa General Takaful Berhad" never falls into STMB)
+    if "ETIQA" in comp:
+        if any(
+            k in combined
+            for k in (
+                "driver passenger protection",
+                "driver & passenger protection",
+                "driver and passenger protection",
+                "driver passenger protector",
+                "driver & passenger pa",
+                "private car driver and passenger takaful",
+                "private car driver & passenger takaful",
+                "driver and passenger takaful",
+                "driver & passenger takaful",
+                "driver passenger takaful",
+                "dppp",
+                "dpp",
+                "driver plan",
+                "takaful cash care pa",
+                "cash care pa",
+                "takaful cash care",
+                "cash care",
+                "oto 360",
+                "oto360",
+                "oto-360",
+                "unlimited",
+            )
+        ):
+            return TowingEntitlement.unlimited("Unlimited")
+        return TowingEntitlement.from_km(200)
+
+    # 3. STMB / Takaful Malaysia
     if "STMB" in comp or "TAKAFUL" in comp:
         # Check specific Motor PA Plus plans
         if any(k in combined for k in ("plan 4", "plan4", "p4", "motor pa 4", "motor pa plus 4", "unlimited", "tanpa had")):
@@ -81,27 +112,6 @@ def resolve_towing_entitlement(
         if any(k in combined for k in ("plan 1", "plan1", "p1", "motor pa 1", "motor pa plus 1")):
             return TowingEntitlement.from_km(100)
         return TowingEntitlement.from_km(50)
-
-    # 3. Etiqa
-    if "ETIQA" in comp:
-        if any(
-            k in combined
-            for k in (
-                "driver passenger protection",
-                "driver & passenger protection",
-                "driver and passenger protection",
-                "driver passenger protector",
-                "driver & passenger pa",
-                "dpp",
-                "driver plan",
-                "oto 360",
-                "oto360",
-                "oto-360",
-                "unlimited",
-            )
-        ):
-            return TowingEntitlement.unlimited("Unlimited")
-        return TowingEntitlement.from_km(200)
 
     # 4. Lonpac
     if "LONPAC" in comp:

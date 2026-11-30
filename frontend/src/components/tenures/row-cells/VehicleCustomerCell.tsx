@@ -3,6 +3,7 @@
 import React from "react";
 import { Car } from "@phosphor-icons/react";
 import { getVehicleDisplayName, shouldDisplayBrand } from "@/lib/vehicle-utils";
+import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
 import type { VehicleGroup, TenureRow } from "../types";
 import { HighlightText } from "../HighlightText";
 
@@ -27,9 +28,7 @@ function resolveIdentifierKind(displayName: string): keyof typeof IDENTIFIER_BAD
 }
 
 function formatEngineCapacity(raw?: string | null): string {
-  const cleaned = (raw || "").trim();
-  if (!cleaned) return "";
-  return /(?:cc|kw|kg)$/i.test(cleaned) ? cleaned : `${cleaned} CC`;
+  return formatVehicleCapacity(raw);
 }
 
 function VehicleSpecLine({ group, search, isCompact }: { group: VehicleGroup; search: string; isCompact: boolean }) {

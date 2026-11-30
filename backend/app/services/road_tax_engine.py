@@ -832,15 +832,21 @@ def parse_engine_capacity(
     """Parse raw capacity input into (numeric_value, unit). Unit is 'cc', 'kw', or 'kg'."""
     if capacity is None:
         return 0.0, "cc"
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    parsed = VehicleCapacityParser.parse(capacity, vehicle_type=vehicle_type, allow_bare_number=True)
+    if parsed is not None:
+        return parsed.to_road_tax_tuple()
+
     val_str = str(capacity).strip().lower()
-    m = re.search(r"[\d.]+", val_str)
+    m = re.search(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", val_str)
     if not m:
         return 0.0, "cc"
     try:
-        num = float(m.group(0))
+        num = float(m.group(0).replace(",", ""))
     except ValueError:
         return 0.0, "cc"
-    if re.search(r"\b(?:ton(?:s|nes?)?|mt)\b", val_str):
+    if re.search(r"\b(?:ton(?:s|nes?)?|mt|tan)\b", val_str):
         return (num * 1000.0 if num < 200 else num), "kg"
     if re.search(r"\b(?:kg|kilograms?|kgm)\b", val_str) or "kg" in val_str:
         return num, "kg"
@@ -872,6 +878,9 @@ def calculate_road_tax_unified(
     if final_unit == "ton":
         raw_num = raw_num * 1000.0 if raw_num < 200 else raw_num
         final_unit = "kg"
+    elif final_unit == "w":
+        raw_num = raw_num / 1000.0 if raw_num >= 1000.0 else raw_num
+        final_unit = "kw"
 
     if vehicle_type and vehicle_type.lower() in {"lorry", "truck", "commercial", "evcommercial"} and final_unit == "kw":
         final_unit = "kg"
