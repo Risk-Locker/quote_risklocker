@@ -24,6 +24,8 @@ interface UploadRunSummary {
   status: string;
   is_test: boolean;
   total_files: number;
+  last_error?: string | null;
+  last_error_code?: string | null;
   created_at?: string | null;
   counts: {
     total: number;
@@ -150,6 +152,17 @@ export function StagingBatchesTab({ searchQuery = "" }: { searchQuery?: string }
               <div className="h-1.5 w-full max-w-md rounded-full bg-neutral-200 overflow-hidden">
                 <div className="h-full bg-[var(--rl-black)] transition-all" style={{ width: `${pct}%` }} />
               </div>
+
+              {run.counts.failed > 0 && run.last_error ? (
+                <div className="text-[11px] font-medium text-[var(--rl-red)] flex items-center gap-1.5 flex-wrap">
+                  {run.last_error_code ? (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-700">
+                      {run.last_error_code}
+                    </span>
+                  ) : null}
+                  <span>{run.last_error}</span>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">

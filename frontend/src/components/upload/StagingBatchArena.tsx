@@ -46,6 +46,7 @@ interface StagingItem {
   phase: string;
   paused_reason?: string | null;
   error?: string | null;
+  error_code?: string | null;
   tenure_id?: string | null;
   document_type?: string | null;
   insurer?: string | null;
@@ -363,6 +364,29 @@ export function StagingBatchArena({ runId }: { runId: string }) {
         onDismiss={deepRedetect.dismissBanner}
       />
 
+      {run.counts.failed > 0 ? (
+        <Card className="p-4 border-red-300 bg-red-50/80 flex items-start gap-2.5 text-xs text-red-950">
+          <WarningCircle size={18} weight="bold" className="text-[var(--rl-red)] shrink-0 mt-0.5" />
+          <div className="min-w-0 space-y-1">
+            <div className="font-bold">
+              {run.counts.failed} PDF(s) Failed Extraction
+            </div>
+            <div className="space-y-0.5">
+              {items
+                .filter((it) => it.state === "failed")
+                .slice(0, 3)
+                .map((it) => (
+                  <div key={it.job_id} className="truncate">
+                    <span className="font-semibold">{it.filename}</span>
+                    {it.error_code ? <span className="font-mono text-[10px] ml-1.5">[{it.error_code}]</span> : null}
+                    {it.error ? <span> — {it.error}</span> : <span> — Extraction failed.</span>}
+                  </div>
+                ))}
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
       {run.counts.paused_quota > 0 ? (
         <Card className="p-4 border-amber-300 bg-amber-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-amber-950">
@@ -471,6 +495,11 @@ export function StagingBatchArena({ runId }: { runId: string }) {
                       <span className="font-mono">{item.progress}% · {item.phase}</span>
                       {item.ref ? <span>· Ref: {item.ref}</span> : null}
                       {item.paused_reason ? <span className="text-amber-800">· {item.paused_reason}</span> : null}
+                      {item.error_code ? (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-700">
+                          {item.error_code}
+                        </span>
+                      ) : null}
                       {item.error ? <span className="text-[var(--rl-red)] font-semibold">· {item.error}</span> : null}
                     </div>
                   </div>

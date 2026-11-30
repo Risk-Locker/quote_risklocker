@@ -189,9 +189,30 @@ def list_upload_runs(
     run_ids = [r.id for r in runs]
     counts_map = _aggregate_counts_for_runs(db, run_ids)
 
+    latest_errors: dict[str, tuple[str | None, str | None]] = {}
+    if run_ids:
+        failed_jobs = list(
+            db.scalars(
+                select(Job)
+                .where(Job.upload_run_id.in_(run_ids), Job.state == "failed")
+                .order_by(desc(Job.updated_at))
+            ).all()
+        )
+        for fjob in failed_jobs:
+            rkey = str(fjob.upload_run_id)
+            if rkey not in latest_errors and isinstance(fjob.safe_error, dict):
+                err_msg = fjob.safe_error.get("message")
+                err_code = fjob.safe_error.get("code")
+                if err_msg or err_code:
+                    latest_errors[rkey] = (
+                        str(err_msg) if err_msg else None,
+                        str(err_code) if err_code else None,
+                    )
+
     items = []
     for run in runs:
         counts = counts_map.get(run.id, {})
+        last_err_msg, last_err_code = latest_errors.get(run.id, (None, None))
         items.append(
             {
                 "id": run.id,
@@ -203,6 +224,8 @@ def list_upload_runs(
                 "is_test": run.is_test,
                 "total_files": max(run.total_files, counts.get("total", 0)),
                 "counts": counts,
+                "last_error": last_err_msg,
+                "last_error_code": last_err_code,
                 "created_at": run.created_at.isoformat() if run.created_at else None,
                 "updated_at": run.updated_at.isoformat() if run.updated_at else None,
             }
@@ -281,6 +304,7 @@ def get_upload_run_detail(db: DbSession, *, run_id: str, user: Any) -> dict[str,
                 "attempt": job.attempt,
                 "max_attempts": job.max_attempts,
                 "error": (job.safe_error or {}).get("message") if isinstance(job.safe_error, dict) else None,
+                "error_code": (job.safe_error or {}).get("code") if isinstance(job.safe_error, dict) else None,
                 "tenure_id": eff_tid,
                 "subagent": sub_info,
                 "document_type": sess.document_type if sess else None,

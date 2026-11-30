@@ -16,8 +16,25 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.models.enums import RecordStatus
-from app.models.tables import Batch, DraftSourceLineDecision, ExtractionBenefitLine, ExtractionRecord, Job, QuotationDraft, Session, UploadedFile
+from app.models.enums import AccountStatus, NotificationEventType, RecordStatus, Role
+from app.models.tables import (
+    Base,
+    Batch,
+    CustomerAccount,
+    DraftSourceLineDecision,
+    ExtractionBenefitLine,
+    ExtractionRecord,
+    Job,
+    Notification,
+    QuotationDraft,
+    Session,
+    TrackedVehicle,
+    UploadedFile,
+    UploadRun,
+    User,
+    VehicleOwnership,
+    new_id,
+)
 from app.workers.extraction_worker import JobProcessingError, process_extraction_job, run_one_job
 from app.workers.render_worker import JobProcessingError as RenderJobProcessingError
 
@@ -275,3 +292,382 @@ def test_worker_preserves_safe_render_failure_code(monkeypatch):
     )
     run_one_job(db, SimpleNamespace(), worker_id="worker-1", storage=Storage())
     assert job.safe_error == {"code": "renderer_unavailable", "message": "Renderer unavailable."}
+
+
+def _sqlite_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    return engine, sessionmaker(bind=engine)()
+
+
+def test_sparse_pdf_auto_hydrates_customer_and_specs_from_chassis_match():
+    engine, db = _sqlite_session()
+    try:
+        staff_id = new_id()
+        cust = CustomerAccount(
+            id=new_id(),
+            canonical_name="MEGA HAULAGE SDN BHD",
+            id_number="201901012345",
+            entity_type="company",
+            id_type="brn",
+        )
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="TWC811",
+            is_provisional=False,
+            chassis_no="SVBW195508",
+            engine_no="ENG887766",
+            car_brand="YORK",
+            car_model="SEMI TRAILER",
+            engine_cc="0",
+            manufacture_year=2021,
+            vehicle_type="Commercial Trailer",
+            customer_id=cust.id,
+        )
+        own = VehicleOwnership(
+            id=new_id(),
+            vehicle_id=veh.id,
+            customer_name=cust.canonical_name,
+            customer_id=cust.id,
+            is_current=True,
+            sequence_order=1,
+        )
+        batch = Batch(id=new_id(), owner_id=staff_id, name="Upload", status=RecordStatus.PREPARING.value)
+        uploaded = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=staff_id,
+            original_filename="sparse_quote.pdf",
+            content_type="application/pdf",
+            storage_path="source/file-hyd.pdf",
+            storage_status="available",
+            storage_sha256=hashlib.sha256(PDF).hexdigest(),
+            security_scan={"result": "clean"},
+            size_bytes=len(PDF),
+            status=RecordStatus.PREPARING.value,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uploaded.id,
+            owner_id=staff_id,
+            revision=1,
+            fields={},
+            scalar_decisions={},
+            warnings=[],
+            status=RecordStatus.PREPARING.value,
+        )
+        session = Session(
+            id=new_id(),
+            owner_id=staff_id,
+            uploaded_file_id=uploaded.id,
+            draft_id=draft.id,
+            status="active",
+        )
+        job = Job(
+            id=new_id(),
+            owner_id=staff_id,
+            session_id=session.id,
+            uploaded_file_id=uploaded.id,
+            job_type="extract_pdf",
+            idempotency_key="upload-hyd",
+            state="processing",
+            payload={"enhanced_reading": True},
+            result={},
+            safe_error={},
+            progress=0,
+            attempt=1,
+            max_attempts=3,
+            available_at=NOW,
+            lease_owner="worker-1",
+            lease_expires_at=NOW + timedelta(minutes=5),
+        )
+        db.add_all([cust, veh, own, batch, uploaded, draft, session, job])
+        db.commit()
+
+        # Sparse PDF has ONLY chassis_no (missing customer_name, vehicle_no, car_brand, car_model, ic_or_brn)
+        sparse_result = {
+            "full_record": {
+                "method_summary": ["native"],
+                "raw_text": "QUOTATION Chassis: SVBW-1955-08 Excess: RM 1500",
+                "ocr_text": "",
+                "page_text": [{"page": 1, "text": "QUOTATION Chassis: SVBW-1955-08"}],
+                "words": [],
+                "blocks": [],
+                "tables": [],
+                "images": [],
+                "regions": [],
+                "candidates": {},
+                "benefit_lines": [],
+                "company_resolution": {"company_id": None, "status": "matched"},
+                "warnings": [],
+                "reading_quality": "ready",
+                "gemini_document_type": "quotation",
+            },
+            "draft": {
+                "status": RecordStatus.READY.value,
+                "fields": {
+                    "insurance_company": {"value": "QBE", "status": "ready"},
+                    "chassis_no": {"value": "SVBW-1955-08", "status": "ready"},
+                },
+                "warnings": [],
+            },
+        }
+
+        process_extraction_job(
+            db,
+            SimpleNamespace(),
+            job,
+            worker_id="worker-1",
+            storage=Storage(),
+            extractor=lambda *_a, **_kw: sparse_result,
+            context_loader=lambda _db: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": []},
+        )
+
+        db.refresh(session)
+        db.refresh(draft)
+        assert session.tracked_vehicle_id == veh.id
+        assert session.customer_id == cust.id
+        assert draft.fields["vehicle_no"]["value"] == "TWC811"
+        assert draft.fields["vehicle_no"]["source"] == "vehicle_profile_autofill"
+        assert draft.fields["customer_name"]["value"] == "MEGA HAULAGE SDN BHD"
+        assert draft.fields["customer_name"]["source"] == "vehicle_profile_autofill"
+        assert draft.fields["ic_or_brn"]["value"] == "201901012345"
+        assert draft.fields["car_brand"]["value"] == "YORK"
+        assert draft.fields["car_model"]["value"] == "SEMI TRAILER"
+        assert draft.fields["engine_no"]["value"] == "ENG887766"
+        assert job.state == "completed"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_covernote_seal_failure_uses_savepoint_and_preserves_extraction(monkeypatch):
+    engine, db = _sqlite_session()
+    try:
+        staff_id = new_id()
+        batch = Batch(id=new_id(), owner_id=staff_id, name="Upload", status=RecordStatus.PREPARING.value)
+        uploaded = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=staff_id,
+            original_filename="20260119_TWC811_CoverNote_QBE.pdf",
+            content_type="application/pdf",
+            storage_path="source/file-sp.pdf",
+            storage_status="available",
+            storage_sha256=hashlib.sha256(PDF).hexdigest(),
+            security_scan={"result": "clean"},
+            size_bytes=len(PDF),
+            status=RecordStatus.PREPARING.value,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uploaded.id,
+            owner_id=staff_id,
+            revision=1,
+            fields={},
+            scalar_decisions={},
+            warnings=[],
+            status=RecordStatus.PREPARING.value,
+        )
+        session = Session(
+            id=new_id(),
+            owner_id=staff_id,
+            uploaded_file_id=uploaded.id,
+            draft_id=draft.id,
+            status="active",
+        )
+        job = Job(
+            id=new_id(),
+            owner_id=staff_id,
+            session_id=session.id,
+            uploaded_file_id=uploaded.id,
+            job_type="extract_pdf",
+            idempotency_key="upload-sp",
+            state="processing",
+            payload={"enhanced_reading": True},
+            result={},
+            safe_error={},
+            progress=0,
+            attempt=1,
+            max_attempts=3,
+            available_at=NOW,
+            lease_owner="worker-1",
+            lease_expires_at=NOW + timedelta(minutes=5),
+        )
+        db.add_all([batch, uploaded, draft, session, job])
+        db.commit()
+
+        from sqlalchemy.exc import IntegrityError
+        import app.services.insurance_tenure_service as its
+
+        def _boom_seal(*_a, **_kw):
+            raise IntegrityError("UPDATE tracked_vehicles", {}, Exception("duplicate key"))
+
+        monkeypatch.setattr(its, "seal_tenure_with_covernote", _boom_seal)
+
+        cn_result = {
+            "full_record": {
+                "method_summary": ["native"],
+                "raw_text": "COVER NOTE POLICY SCHEDULE TWC811",
+                "ocr_text": "",
+                "page_text": [{"page": 1, "text": "COVER NOTE TWC811"}],
+                "words": [],
+                "blocks": [],
+                "tables": [],
+                "images": [],
+                "regions": [],
+                "candidates": {},
+                "benefit_lines": [],
+                "company_resolution": {"company_id": None, "status": "matched"},
+                "warnings": [],
+                "reading_quality": "ready",
+                "gemini_document_type": "covernote",
+            },
+            "draft": {
+                "status": RecordStatus.READY.value,
+                "fields": {
+                    "insurance_company": {"value": "QBE", "status": "ready"},
+                    "vehicle_no": {"value": "T/WC811", "status": "ready"},
+                    "customer_name": {"value": "LOGISTICS B SDN BHD", "status": "ready"},
+                },
+                "warnings": [],
+            },
+        }
+
+        process_extraction_job(
+            db,
+            SimpleNamespace(),
+            job,
+            worker_id="worker-1",
+            storage=Storage(),
+            extractor=lambda *_a, **_kw: cn_result,
+            context_loader=lambda _db: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": []},
+        )
+
+        db.refresh(draft)
+        db.refresh(job)
+        assert job.state == "completed"
+        assert draft.fields["vehicle_no"]["value"] == "T/WC811"
+        assert "covernote_seal_warning" in (draft.display_options or {})
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_deterministic_integrity_error_fails_fast_and_notifies_uploader_and_admins(monkeypatch):
+    engine, db = _sqlite_session()
+    try:
+        from sqlalchemy.exc import IntegrityError
+        from sqlalchemy import select
+
+        staff_user = User(
+            id=new_id(),
+            email="staff@risklocker.test",
+            name="Staff User",
+            password_hash="x",
+            role=Role.STAFF.value,
+            status=AccountStatus.ACTIVE.value,
+        )
+        admin_user = User(
+            id=new_id(),
+            email="admin@risklocker.test",
+            name="Admin User",
+            password_hash="x",
+            role=Role.SUPER_ADMIN.value,
+            status=AccountStatus.ACTIVE.value,
+        )
+        run = UploadRun(
+            id=new_id(),
+            owner_id=staff_user.id,
+            title="Comparison Upload",
+            mode="comparison",
+            status="active",
+            is_test=False,
+            total_files=1,
+        )
+        batch = Batch(id=new_id(), owner_id=staff_user.id, name="Upload", status=RecordStatus.PREPARING.value)
+        uploaded = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=staff_user.id,
+            original_filename="20260119_TWC811_CoverNote_QBE.pdf",
+            content_type="application/pdf",
+            storage_path="source/file-fail.pdf",
+            storage_status="available",
+            storage_sha256=hashlib.sha256(PDF).hexdigest(),
+            security_scan={"result": "clean"},
+            size_bytes=len(PDF),
+            status=RecordStatus.PREPARING.value,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uploaded.id,
+            owner_id=staff_user.id,
+            revision=1,
+            fields={},
+            scalar_decisions={},
+            warnings=[],
+            status=RecordStatus.PREPARING.value,
+        )
+        session = Session(
+            id=new_id(),
+            owner_id=staff_user.id,
+            uploaded_file_id=uploaded.id,
+            draft_id=draft.id,
+            upload_run_id=run.id,
+            status="active",
+        )
+        job = Job(
+            id=new_id(),
+            owner_id=staff_user.id,
+            session_id=session.id,
+            uploaded_file_id=uploaded.id,
+            upload_run_id=run.id,
+            job_type="extract_pdf",
+            idempotency_key="upload-fail-1",
+            state="processing",
+            payload={"enhanced_reading": True},
+            result={},
+            safe_error={},
+            progress=0,
+            attempt=1,
+            max_attempts=3,
+            available_at=NOW,
+            lease_owner="worker-1",
+            lease_expires_at=NOW + timedelta(minutes=5),
+        )
+        db.add_all([staff_user, admin_user, run, batch, uploaded, draft, session, job])
+        db.commit()
+
+        monkeypatch.setattr("app.workers.extraction_worker.claim_next_job", lambda *_a, **_kw: job)
+        monkeypatch.setattr(
+            "app.workers.extraction_worker.process_extraction_job",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                IntegrityError("UPDATE tracked_vehicles", {}, Exception("uq_tracked_vehicles_real_plate"))
+            ),
+        )
+
+        run_one_job(db, SimpleNamespace(), worker_id="worker-1", storage=Storage())
+
+        db.refresh(job)
+        db.refresh(run)
+        assert job.state == "failed"  # Must fail fast on attempt 1 without 3x retry loop
+        assert (job.safe_error or {}).get("code") == "database_integrity_error"
+        assert "will be retried" not in (job.safe_error or {}).get("message", "")
+        assert run.status == "failed"
+
+        notifs = list(
+            db.scalars(
+                select(Notification).where(
+                    Notification.event_type == NotificationEventType.EXTRACTION_JOB_FAILED.value
+                )
+            ).all()
+        )
+        assert {n.recipient_id for n in notifs} == {staff_user.id, admin_user.id}
+        assert all("20260119_TWC811_CoverNote_QBE.pdf" in n.title for n in notifs)
+    finally:
+        db.close()
+        engine.dispose()

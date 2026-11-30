@@ -6,7 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.models.tables import Notification, User
+from app.models.enums import AccountStatus, NotificationEventType, Role
+from app.models.tables import Notification, UploadedFile, UploadRun, User
 
 
 def create_notification(
@@ -102,3 +103,81 @@ def serialize_notification(notification: Notification) -> dict:
         "delivery_state": notification.delivery_state,
         "created_at": notification.created_at.isoformat(),
     }
+
+
+def notify_extraction_job_failed(
+    db: Session,
+    *,
+    job: object,
+    upload_run_id: str | None,
+    error_code: str,
+    error_message: str,
+) -> int:
+    """Create in-app notifications for the uploader and active admins/super-admins on permanent job failure."""
+    filename = "quotation.pdf"
+    ufile_id = getattr(job, "uploaded_file_id", None)
+    if ufile_id:
+        ufile = db.get(UploadedFile, ufile_id)
+        if ufile and getattr(ufile, "original_filename", None):
+            filename = str(ufile.original_filename)
+
+    run_title = None
+    run_owner_id = None
+    if upload_run_id:
+        run = db.get(UploadRun, upload_run_id)
+        if run:
+            run_title = getattr(run, "title", None)
+            run_owner_id = getattr(run, "owner_id", None)
+
+    recipient_ids: set[str] = set()
+    job_owner_id = getattr(job, "owner_id", None) or run_owner_id
+    if job_owner_id:
+        recipient_ids.add(str(job_owner_id))
+
+    admin_rows = list(
+        db.scalars(
+            select(User).where(
+                User.status == AccountStatus.ACTIVE.value,
+                User.role.in_([Role.SUPER_ADMIN.value, Role.ADMIN.value]),
+            )
+        ).all()
+    )
+    for admin_user in admin_rows:
+        if getattr(admin_user, "id", None):
+            recipient_ids.add(str(admin_user.id))
+
+    if not recipient_ids:
+        return 0
+
+    valid_recipients = list(
+        db.scalars(
+            select(User.id).where(
+                User.id.in_(list(recipient_ids)),
+                User.status == AccountStatus.ACTIVE.value,
+            )
+        ).all()
+    )
+    if not valid_recipients:
+        return 0
+
+    safe_title = f"Upload failed: {filename}"[:200]
+    batch_note = f"Batch: {run_title}\n" if run_title else ""
+    body = (
+        f"File: {filename}\n"
+        f"{batch_note}"
+        f"Code: {error_code}\n"
+        f"Reason: {error_message}"
+    )
+
+    created = 0
+    for rid in valid_recipients:
+        create_notification(
+            db,
+            recipient_id=str(rid),
+            event_type=NotificationEventType.EXTRACTION_JOB_FAILED.value,
+            title=safe_title,
+            body=body,
+        )
+        created += 1
+    db.commit()
+    return created

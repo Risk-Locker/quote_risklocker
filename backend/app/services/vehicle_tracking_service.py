@@ -2,21 +2,85 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.tables import Session as SessionModel, TrackedVehicle, VehicleOwnership, new_id
+from app.models.tables import (
+    InsuranceTenure,
+    Session as SessionModel,
+    TrackedVehicle,
+    VehicleOwnership,
+    VehiclePlateHistory,
+    new_id,
+)
+
+PROVISIONAL_PLATE_TOKENS = frozenset({
+    "UNPLATED", "UNKNOWN", "NEW", "NONE", "NA", "UNREGISTERED", "NOTSTATED", "PENDING",
+})
+
+_PLACEHOLDER_CUSTOMER_NAMES = frozenset({
+    "", "valued client", "unknown customer", "unknown", "client", "na", "n/a", "none", "nil",
+})
+
+
+def _savepoint(db: Session):
+    return db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
 
 
 def normalize_plate(plate: str | None) -> str:
-    """Normalize vehicle registration plate to standard uppercase compact format without spaces."""
+    """Normalize vehicle registration plate to strict uppercase alphanumeric format."""
     if not plate:
         return ""
     return re.sub(r"[^A-Za-z0-9]", "", plate.strip().upper())
+
+
+def normalize_chassis_strict(chassis: str | None) -> str | None:
+    """Canonicalize chassis number to strict uppercase alphanumeric (>= 8 chars) or None."""
+    if not chassis:
+        return None
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+
+    cleaned = chassis.strip()
+    if not cleaned or is_blocked_vehicle_field_value(cleaned):
+        return None
+    norm = re.sub(r"[^A-Z0-9]", "", cleaned.upper())
+    if len(norm) < 8 or norm in PROVISIONAL_PLATE_TOKENS:
+        return None
+    return norm
+
+
+def normalize_engine_strict(engine: str | None) -> str | None:
+    """Canonicalize engine number to strict uppercase alphanumeric (>= 5 chars) or None."""
+    if not engine:
+        return None
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+
+    cleaned = engine.strip()
+    if not cleaned or is_blocked_vehicle_field_value(cleaned):
+        return None
+    norm = re.sub(r"[^A-Z0-9]", "", cleaned.upper())
+    if len(norm) < 5 or norm in PROVISIONAL_PLATE_TOKENS:
+        return None
+    return norm
+
+
+def is_provisional_plate_value(plate: str | None) -> bool:
+    """Return True when vehicle_no is empty, synthetic UNPLATED*, or a non-plate placeholder."""
+    norm = normalize_plate(plate)
+    return not norm or norm.startswith("UNPLATED") or norm in PROVISIONAL_PLATE_TOKENS
+
+
+def _clean_real_customer_name(name: str | None) -> str:
+    cleaned = (name or "").strip()
+    if cleaned.lower() in _PLACEHOLDER_CUSTOMER_NAMES:
+        return ""
+    return cleaned
 
 
 def parse_date_safe(date_str: str | None) -> datetime | None:
@@ -79,7 +143,7 @@ def is_valid_malaysian_plate(plate: str | None) -> bool:
         return False
     if len(norm) < 3 or len(norm) > 10:
         return False
-    return bool(re.match(r"^[A-Z]{1,3}\d{1,4}[A-Z]?$", norm)) or bool(re.match(r"^[A-Z]+\d+$", norm))
+    return bool(re.match(r"^[A-Z]{1,3}\d{1,4}[A-Z]?$", norm)) or bool(re.match(r"^[A-Z]+\d{1,4}$", norm))
 
 
 def is_same_customer(name1: str | None, name2: str | None) -> bool:
@@ -119,6 +183,434 @@ def _names_match(name1: str | None, name2: str | None) -> bool:
     return is_same_customer(name1, name2)
 
 
+def _find_vehicle_by_chassis(db: Session, norm_chassis: str | None) -> TrackedVehicle | None:
+    if not norm_chassis:
+        return None
+    return db.scalar(
+        select(TrackedVehicle).where(
+            or_(
+                TrackedVehicle.chassis_no == norm_chassis,
+                func.upper(TrackedVehicle.chassis_no) == norm_chassis,
+                func.replace(func.upper(TrackedVehicle.chassis_no), "-", "") == norm_chassis,
+                func.replace(func.upper(TrackedVehicle.chassis_no), " ", "") == norm_chassis,
+                TrackedVehicle.vehicle_no == norm_chassis,
+            )
+        )
+    )
+
+
+def _find_vehicle_by_engine(db: Session, norm_engine: str | None) -> TrackedVehicle | None:
+    if not norm_engine:
+        return None
+    return db.scalar(
+        select(TrackedVehicle).where(
+            or_(
+                TrackedVehicle.engine_no == norm_engine,
+                func.upper(TrackedVehicle.engine_no) == norm_engine,
+                func.replace(func.upper(TrackedVehicle.engine_no), "-", "") == norm_engine,
+                func.replace(func.upper(TrackedVehicle.engine_no), " ", "") == norm_engine,
+                TrackedVehicle.vehicle_no == norm_engine,
+            )
+        )
+    )
+
+
+def _find_vehicles_by_plate(db: Session, norm_plate: str) -> list[TrackedVehicle]:
+    if not norm_plate:
+        return []
+    return list(
+        db.scalars(
+            select(TrackedVehicle).where(
+                or_(
+                    TrackedVehicle.vehicle_no == norm_plate,
+                    func.replace(
+                        func.replace(func.replace(func.upper(TrackedVehicle.vehicle_no), " ", ""), "/", ""),
+                        "-",
+                        "",
+                    )
+                    == norm_plate,
+                )
+            )
+        ).all()
+    )
+
+
+def _find_vehicle_by_plate(db: Session, norm_plate: str) -> TrackedVehicle | None:
+    matches = _find_vehicles_by_plate(db, norm_plate)
+    return matches[0] if matches else None
+
+
+def _close_open_plate_history(
+    db: Session,
+    vehicle_id: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    ts = now or datetime.now(timezone.utc)
+    open_rows = list(
+        db.scalars(
+            select(VehiclePlateHistory).where(
+                VehiclePlateHistory.tracked_vehicle_id == vehicle_id,
+                VehiclePlateHistory.effective_to.is_(None),
+            )
+        ).all()
+    )
+    for row in open_rows:
+        row.effective_to = ts
+
+
+def _ensure_open_plate_history(
+    db: Session,
+    *,
+    vehicle: TrackedVehicle,
+    plate: str,
+    source_tenure_id: str | None = None,
+) -> None:
+    if not is_valid_malaysian_plate(plate):
+        return
+    norm_new = normalize_plate(plate)
+    if not norm_new:
+        return
+    now = datetime.now(timezone.utc)
+    open_rows = list(
+        db.scalars(
+            select(VehiclePlateHistory)
+            .where(
+                VehiclePlateHistory.tracked_vehicle_id == vehicle.id,
+                VehiclePlateHistory.effective_to.is_(None),
+            )
+            .order_by(VehiclePlateHistory.effective_from.desc())
+        ).all()
+    )
+    if open_rows and normalize_plate(open_rows[0].plate_no) == norm_new:
+        if source_tenure_id and not open_rows[0].source_tenure_id:
+            open_rows[0].source_tenure_id = source_tenure_id
+        return
+    for row in open_rows:
+        row.effective_to = now
+    db.add(
+        VehiclePlateHistory(
+            id=new_id(),
+            tracked_vehicle_id=vehicle.id,
+            chassis_no=normalize_chassis_strict(vehicle.chassis_no),
+            plate_no=norm_new,
+            effective_from=now,
+            effective_to=None,
+            source_tenure_id=source_tenure_id,
+        )
+    )
+    db.flush()
+
+
+def merge_tracked_vehicles(
+    db: Session,
+    survivor: TrackedVehicle,
+    duplicate: TrackedVehicle,
+) -> TrackedVehicle:
+    """Safely merge `duplicate` TrackedVehicle into `survivor`, re-pointing all FKs before deleting duplicate."""
+    if survivor.id == duplicate.id:
+        return survivor
+
+    dup_id = duplicate.id
+    dup_vno = duplicate.vehicle_no
+    dup_is_prov = bool(getattr(duplicate, "is_provisional", False))
+    dup_chassis = normalize_chassis_strict(duplicate.chassis_no)
+    dup_engine = normalize_engine_strict(duplicate.engine_no)
+    dup_brand = duplicate.car_brand
+    dup_model = duplicate.car_model
+    dup_cc = duplicate.engine_cc
+    dup_yom = duplicate.manufacture_year
+    dup_vtype = duplicate.vehicle_type
+    dup_customer_id = duplicate.customer_id
+    dup_subagent_id = getattr(duplicate, "subagent_id", None)
+    dup_subagent_mode = getattr(duplicate, "subagent_mode", None)
+
+    if hasattr(db, "execute"):
+        db.execute(
+            update(SessionModel)
+            .where(SessionModel.tracked_vehicle_id == dup_id)
+            .values(tracked_vehicle_id=survivor.id)
+            .execution_options(synchronize_session=False)
+        )
+        db.execute(
+            update(InsuranceTenure)
+            .where(InsuranceTenure.tracked_vehicle_id == dup_id)
+            .values(tracked_vehicle_id=survivor.id)
+            .execution_options(synchronize_session=False)
+        )
+        db.execute(
+            update(VehiclePlateHistory)
+            .where(VehiclePlateHistory.tracked_vehicle_id == dup_id)
+            .values(tracked_vehicle_id=survivor.id)
+            .execution_options(synchronize_session=False)
+        )
+        db.execute(
+            update(VehicleOwnership)
+            .where(VehicleOwnership.vehicle_id == dup_id)
+            .values(vehicle_id=survivor.id)
+            .execution_options(synchronize_session=False)
+        )
+        db.flush()
+        db.execute(delete(TrackedVehicle).where(TrackedVehicle.id == dup_id))
+        try:
+            db.expunge(duplicate)
+        except Exception:
+            pass
+        db.flush()
+        try:
+            db.expire(survivor)
+        except Exception:
+            pass
+    else:
+        db.flush()
+
+    if dup_chassis and not normalize_chassis_strict(survivor.chassis_no):
+        survivor.chassis_no = dup_chassis
+    if dup_engine and not normalize_engine_strict(survivor.engine_no):
+        survivor.engine_no = dup_engine
+    if dup_brand and not survivor.car_brand:
+        survivor.car_brand = dup_brand
+    if dup_model and not survivor.car_model:
+        survivor.car_model = dup_model
+    if dup_cc and not survivor.engine_cc:
+        survivor.engine_cc = dup_cc
+    if dup_yom and not survivor.manufacture_year:
+        survivor.manufacture_year = dup_yom
+    if dup_vtype and not survivor.vehicle_type:
+        survivor.vehicle_type = dup_vtype
+    if dup_customer_id and not survivor.customer_id:
+        survivor.customer_id = dup_customer_id
+    if dup_subagent_id and not getattr(survivor, "subagent_id", None):
+        survivor.subagent_id = dup_subagent_id
+        if dup_subagent_mode:
+            survivor.subagent_mode = dup_subagent_mode
+
+    if (
+        dup_vno
+        and not dup_is_prov
+        and is_valid_malaysian_plate(dup_vno)
+        and (getattr(survivor, "is_provisional", False) or not is_valid_malaysian_plate(survivor.vehicle_no))
+    ):
+        survivor.vehicle_no = normalize_plate(dup_vno)
+        survivor.is_provisional = False
+
+    # Keep at most one active VehicleOwnership row on survivor
+    active_owners = list(
+        db.scalars(
+            select(VehicleOwnership)
+            .where(VehicleOwnership.vehicle_id == survivor.id, VehicleOwnership.is_current.is_(True))
+            .order_by(VehicleOwnership.sequence_order.desc(), VehicleOwnership.created_at.desc())
+        ).all()
+    )
+    for extra in active_owners[1:]:
+        extra.is_current = False
+
+    db.flush()
+    return survivor
+
+
+def resolve_or_create_vehicle_record(
+    db: Session,
+    *,
+    vehicle_no: str | None = None,
+    chassis_no: str | None = None,
+    engine_no: str | None = None,
+    brand: str | None = None,
+    model: str | None = None,
+    engine_cc: str | None = None,
+    customer_id: str | None = None,
+    record_plate_history: bool = True,
+    source_tenure_id: str | None = None,
+) -> TrackedVehicle:
+    """Resolve or create a TrackedVehicle using the 3 unique fingerprints (chassis, engine, plate).
+
+    - Any single matching fingerprint finds the existing vehicle without duplicating it.
+    - Compatible split fragments (e.g. T/WC811 + TWC811) are safely merged before updating keys.
+    - Genuine Malaysian plate interchanges (different physical chassis sharing a plate) detach the
+      plate from the old chassis cleanly instead of merging two different cars.
+    - Zero-fingerprint inputs create an alphanumeric provisional record (UNPLATED<HEX>).
+    """
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+
+    if brand and is_blocked_vehicle_field_value(brand):
+        brand = None
+    if model and is_blocked_vehicle_field_value(model):
+        model = None
+
+    raw_plate_valid = bool(
+        vehicle_no
+        and not is_blocked_vehicle_field_value(vehicle_no)
+        and is_valid_malaysian_plate(vehicle_no)
+    )
+    norm_plate = normalize_plate(vehicle_no) if raw_plate_valid else ""
+    norm_chassis = normalize_chassis_strict(chassis_no)
+    norm_engine = normalize_engine_strict(engine_no)
+    if norm_plate and (norm_plate == norm_chassis or norm_plate == norm_engine):
+        norm_plate = ""
+
+    # Query all 3 fingerprints independently
+    veh_by_chassis = _find_vehicle_by_chassis(db, norm_chassis)
+    veh_by_engine = _find_vehicle_by_engine(db, norm_engine)
+    plate_matches = _find_vehicles_by_plate(db, norm_plate) if norm_plate else []
+    veh_by_plate = plate_matches[0] if plate_matches else None
+
+    # Fallback: if caller passed bare chassis/engine inside vehicle_no without separate chassis_no/engine_no
+    if not veh_by_chassis and not veh_by_engine and not plate_matches and vehicle_no and not is_provisional_plate_value(vehicle_no):
+        compact_v = normalize_plate(vehicle_no)
+        if len(compact_v) >= 8:
+            veh_by_chassis = _find_vehicle_by_chassis(db, compact_v)
+        if not veh_by_chassis and len(compact_v) >= 5:
+            veh_by_engine = _find_vehicle_by_engine(db, compact_v)
+
+    # Case A: Zero fingerprints provided -> new provisional vehicle
+    if not norm_plate and not norm_chassis and not norm_engine and not veh_by_chassis and not veh_by_engine:
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no=f"UNPLATED{new_id()[:6].upper()}",
+            is_provisional=True,
+            car_brand=brand,
+            car_model=model,
+            engine_cc=engine_cc,
+            chassis_no=None,
+            engine_no=None,
+            customer_id=customer_id,
+        )
+        db.add(veh)
+        db.flush()
+        return veh
+
+    # Handle plate interchange conflicts (different physical chassis sharing a plate)
+    target_chassis = norm_chassis or (normalize_chassis_strict(veh_by_chassis.chassis_no) if veh_by_chassis else None)
+    compatible_plate_matches: list[TrackedVehicle] = []
+    for p_cand in plate_matches:
+        plate_row_chassis = normalize_chassis_strict(p_cand.chassis_no)
+        if plate_row_chassis and target_chassis and plate_row_chassis != target_chassis:
+            # Genuine plate transfer: detach the plate from the old physical chassis
+            if record_plate_history and is_valid_malaysian_plate(p_cand.vehicle_no):
+                _close_open_plate_history(db, p_cand.id)
+            p_cand.vehicle_no = plate_row_chassis
+            p_cand.is_provisional = False
+            db.flush()
+        else:
+            compatible_plate_matches.append(p_cand)
+
+    # Handle engine swap conflict (two different chassis rows sharing one engine_no)
+    if (
+        veh_by_chassis is not None
+        and veh_by_engine is not None
+        and veh_by_chassis.id != veh_by_engine.id
+    ):
+        c1 = normalize_chassis_strict(veh_by_chassis.chassis_no)
+        c2 = normalize_chassis_strict(veh_by_engine.chassis_no)
+        if c1 and c2 and c1 != c2:
+            veh_by_engine.engine_no = None
+            db.flush()
+            veh_by_engine = None
+
+    # Collect unique compatible matches in strict identity priority order
+    candidates: list[TrackedVehicle] = []
+    seen_ids: set[str] = set()
+    for cand in (veh_by_chassis, veh_by_engine, *compatible_plate_matches):
+        if cand is not None and cand.id not in seen_ids:
+            candidates.append(cand)
+            seen_ids.add(cand.id)
+
+    veh: TrackedVehicle | None = None
+    is_newly_created = False
+    if not candidates:
+        primary_vno = norm_plate or norm_chassis or norm_engine or f"UNPLATED{new_id()[:6].upper()}"
+        is_prov = is_provisional_plate_value(primary_vno)
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no=primary_vno,
+            is_provisional=is_prov,
+            car_brand=brand,
+            car_model=model,
+            engine_cc=engine_cc,
+            chassis_no=norm_chassis,
+            engine_no=norm_engine,
+            customer_id=customer_id,
+        )
+        try:
+            with _savepoint(db):
+                db.add(veh)
+                db.flush()
+            is_newly_created = True
+        except IntegrityError:
+            veh = (
+                _find_vehicle_by_chassis(db, norm_chassis)
+                or _find_vehicle_by_engine(db, norm_engine)
+                or (_find_vehicle_by_plate(db, norm_plate) if norm_plate else None)
+            )
+            if veh is None:
+                raise
+    else:
+        veh = candidates[0]
+        for extra in candidates[1:]:
+            veh = merge_tracked_vehicles(db, veh, extra)
+
+    # Enrich surviving vehicle safely after any duplicate rows are deleted
+    prev_plate_norm = (
+        ""
+        if is_newly_created
+        else (normalize_plate(veh.vehicle_no) if is_valid_malaysian_plate(veh.vehicle_no) else "")
+    )
+    if norm_plate:
+        if veh.vehicle_no != norm_plate or getattr(veh, "is_provisional", False):
+            # Guard against another unmerged row holding norm_plate due to missing chassis
+            conflicting = _find_vehicle_by_plate(db, norm_plate)
+            if conflicting is not None and conflicting.id != veh.id:
+                conf_chassis = normalize_chassis_strict(conflicting.chassis_no)
+                veh_chassis = normalize_chassis_strict(veh.chassis_no) or norm_chassis
+                if not conf_chassis or not veh_chassis or conf_chassis == veh_chassis:
+                    veh = merge_tracked_vehicles(db, veh, conflicting)
+                else:
+                    _close_open_plate_history(db, conflicting.id)
+                    conflicting.vehicle_no = conf_chassis
+                    conflicting.is_provisional = False
+                    db.flush()
+            veh.vehicle_no = norm_plate
+            veh.is_provisional = False
+    elif not is_valid_malaysian_plate(veh.vehicle_no) and norm_chassis and veh.vehicle_no != norm_chassis:
+        veh.vehicle_no = norm_chassis
+        veh.is_provisional = False
+
+    if norm_chassis and not normalize_chassis_strict(veh.chassis_no):
+        veh.chassis_no = norm_chassis
+    elif veh.chassis_no:
+        cleaned_c = normalize_chassis_strict(veh.chassis_no)
+        if cleaned_c and veh.chassis_no != cleaned_c:
+            veh.chassis_no = cleaned_c
+
+    if norm_engine and not normalize_engine_strict(veh.engine_no):
+        veh.engine_no = norm_engine
+    elif veh.engine_no:
+        cleaned_e = normalize_engine_strict(veh.engine_no)
+        if cleaned_e and veh.engine_no != cleaned_e:
+            veh.engine_no = cleaned_e
+
+    if brand and not veh.car_brand:
+        veh.car_brand = brand
+    if model and not veh.car_model:
+        veh.car_model = model
+    if engine_cc and not veh.engine_cc:
+        veh.engine_cc = engine_cc
+    if customer_id and not veh.customer_id:
+        veh.customer_id = customer_id
+
+    db.flush()
+
+    if record_plate_history and norm_plate and (not prev_plate_norm or prev_plate_norm != norm_plate):
+        _ensure_open_plate_history(
+            db,
+            vehicle=veh,
+            plate=norm_plate,
+            source_tenure_id=source_tenure_id,
+        )
+
+    return veh
+
+
 def get_or_create_vehicle_tracking(
     db: Session,
     vehicle_no: str | None,
@@ -133,138 +625,26 @@ def get_or_create_vehicle_tracking(
     customer_id: str | None = None,
 ) -> tuple[TrackedVehicle | None, dict[str, Any] | None]:
     """Retrieve or register a tracked vehicle, sequencing owner transfers based on validity date."""
-    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
-
-    raw_chassis_clean = chassis_no.strip() if (chassis_no and not is_blocked_vehicle_field_value(chassis_no)) else ""
-    raw_engine_clean = engine_no.strip() if (engine_no and not is_blocked_vehicle_field_value(engine_no)) else ""
-    norm_chassis = re.sub(r"[^A-Z0-9]", "", raw_chassis_clean.upper()) if raw_chassis_clean else None
-    norm_engine = re.sub(r"[^A-Z0-9]", "", raw_engine_clean.upper()) if raw_engine_clean else None
-    if norm_chassis and len(norm_chassis) < 5:
-        norm_chassis = None
-    if norm_engine and len(norm_engine) < 3:
-        norm_engine = None
-    if brand and is_blocked_vehicle_field_value(brand):
-        brand = None
-    if model and is_blocked_vehicle_field_value(model):
-        model = None
-
-    veh: TrackedVehicle | None = None
-    clean_customer = (customer_name or "").strip()
-
     if session_id:
         sess = db.get(SessionModel, session_id)
         if sess and getattr(sess, "is_test", False):
             return None, None
 
-    # Chassis-first resolution so physical vehicles stay linked across plate assignments/transfers
-    if norm_chassis and len(norm_chassis) >= 8:
-        veh = db.scalar(
-            select(TrackedVehicle).where(
-                or_(
-                    TrackedVehicle.chassis_no == norm_chassis,
-                    func.upper(TrackedVehicle.chassis_no) == norm_chassis,
-                    func.replace(func.upper(TrackedVehicle.chassis_no), "-", "") == norm_chassis,
-                    TrackedVehicle.vehicle_no == norm_chassis,
-                )
-            )
-        )
+    clean_customer = _clean_real_customer_name(customer_name)
 
-    if is_valid_malaysian_plate(vehicle_no):
-        norm_plate = normalize_plate(vehicle_no)
-        if norm_plate:
-            if veh is not None:
-                if veh.vehicle_no != norm_plate:
-                    veh.vehicle_no = norm_plate
-            else:
-                clean_input = norm_plate.replace(" ", "")
-                cand_veh = db.scalar(
-                    select(TrackedVehicle).where(
-                        or_(
-                            TrackedVehicle.vehicle_no == norm_plate,
-                            func.replace(TrackedVehicle.vehicle_no, " ", "") == clean_input,
-                        )
-                    )
-                )
-                if cand_veh is not None:
-                    cand_chassis = re.sub(r"[^A-Z0-9]", "", (cand_veh.chassis_no or "").upper())
-                    if not norm_chassis or not cand_chassis or cand_chassis == norm_chassis:
-                        veh = cand_veh
-                        if veh.vehicle_no != norm_plate:
-                            veh.vehicle_no = norm_plate
-            if not veh:
-                veh = TrackedVehicle(
-                    id=new_id(),
-                    vehicle_no=norm_plate,
-                    car_brand=brand,
-                    car_model=model,
-                    engine_cc=engine_cc,
-                    chassis_no=norm_chassis,
-                    engine_no=norm_engine,
-                    customer_id=customer_id,
-                )
-                db.add(veh)
-                db.flush()
-    elif norm_chassis and len(norm_chassis) >= 8:
-        # Unregistered vehicle fallback: bare uppercase chassis_no
-        if not veh:
-            veh = TrackedVehicle(
-                id=new_id(),
-                vehicle_no=norm_chassis,
-                car_brand=brand,
-                car_model=model,
-                engine_cc=engine_cc,
-                chassis_no=norm_chassis,
-                engine_no=norm_engine,
-                customer_id=customer_id,
-            )
-            db.add(veh)
-            db.flush()
-    elif norm_engine and len(norm_engine) >= 5:
-        # Fallback tracking by engine number for new/unregistered/unplated vehicles
-        veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.engine_no == norm_engine))
-        if not veh:
-            veh = TrackedVehicle(
-                id=new_id(),
-                vehicle_no=norm_engine,
-                car_brand=brand,
-                car_model=model,
-                engine_cc=engine_cc,
-                chassis_no=norm_chassis,
-                engine_no=norm_engine,
-                customer_id=customer_id,
-            )
-            db.add(veh)
-            db.flush()
-    else:
-        veh = TrackedVehicle(
-            id=new_id(),
-            vehicle_no=f"UNPLATED-{new_id()[:6].upper()}",
-            car_brand=brand,
-            car_model=model,
-            engine_cc=engine_cc,
-            chassis_no=None,
-            engine_no=None,
-            customer_id=customer_id,
-        )
-        db.add(veh)
-        db.flush()
-
+    veh = resolve_or_create_vehicle_record(
+        db,
+        vehicle_no=vehicle_no,
+        chassis_no=chassis_no,
+        engine_no=engine_no,
+        brand=brand,
+        model=model,
+        engine_cc=engine_cc,
+        customer_id=customer_id,
+        record_plate_history=True,
+    )
     if not veh:
         return None, None
-
-    # Update metadata if missing
-    if brand and not veh.car_brand:
-        veh.car_brand = brand
-    if model and not veh.car_model:
-        veh.car_model = model
-    if engine_cc and not veh.engine_cc:
-        veh.engine_cc = engine_cc
-    if norm_chassis and not veh.chassis_no:
-        veh.chassis_no = norm_chassis
-    if norm_engine and not veh.engine_no:
-        veh.engine_no = norm_engine
-    if customer_id and not veh.customer_id:
-        veh.customer_id = customer_id
 
     if session_id:
         sess_obj = db.get(SessionModel, session_id)
@@ -279,10 +659,12 @@ def get_or_create_vehicle_tracking(
     )
 
     if not current_owner:
+        if not clean_customer:
+            return veh, None
         new_ownership = VehicleOwnership(
             id=new_id(),
             vehicle_id=veh.id,
-            customer_name=clean_customer or "Unknown Customer",
+            customer_name=clean_customer,
             valid_until=validity_date,
             is_current=True,
             sequence_order=1,
@@ -293,12 +675,14 @@ def get_or_create_vehicle_tracking(
         db.flush()
         return veh, None
 
-    # Check if owner name is unchanged
+    # If the incoming document lacked a real customer name, preserve the existing owner silently
     if not clean_customer or _names_match(current_owner.customer_name, clean_customer):
         new_dt = parse_date_safe(validity_date)
         curr_dt = parse_date_safe(current_owner.valid_until)
         if validity_date and (not current_owner.valid_until or (new_dt and curr_dt and new_dt > curr_dt)):
             current_owner.valid_until = validity_date
+        if customer_id and not current_owner.customer_id:
+            current_owner.customer_id = customer_id
         return veh, None
 
     # Owner name has changed: compare validity dates
