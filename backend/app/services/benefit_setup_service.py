@@ -42,7 +42,8 @@ from app.rendering.render_context import canonical_context_hash
 from app.services.business_setup_service import _revision_content_payload
 
 
-BUSINESS_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
 STATUSES = frozenset({"active", "inactive", "retired"})
 ALIAS_SCOPES = frozenset({"global", "company", "product", "package"})
 PACKAGE_KINDS = frozenset({"comprehensive", "addon_bundle", "tpft", "tpo"})
@@ -51,6 +52,11 @@ PACKAGE_KINDS = frozenset({"comprehensive", "addon_bundle", "tpft", "tpo"})
 def _require_business(user) -> None:
     if user.role not in BUSINESS_ROLES:
         raise AppError("You do not have permission to manage Business Setup.", 403)
+
+
+def _require_business_read(user) -> None:
+    if user.role not in BUSINESS_READ_ROLES:
+        raise AppError("You do not have permission to view Business Setup.", 403)
 
 
 def _slug(value: str) -> str:
@@ -115,7 +121,7 @@ def _paged(db, model, search_fields: tuple[str, ...], *, extra_predicates: list 
 
 
 def list_segments(db, user, *, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     return _paged(db, Segment, ("name", "segment_key"), extra_predicates=None, search=search, page=page, page_size=page_size, order_field="segment_key")
 
 
@@ -167,7 +173,7 @@ def retire_segment(db, user, segment_id: str) -> None:
 
 
 def list_vehicle_categories(db, user, *, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     return _paged(db, VehicleCategory, ("name", "category_key"), extra_predicates=None, search=search, page=page, page_size=page_size, order_field="category_key")
 
 
@@ -216,7 +222,7 @@ def retire_vehicle_category(db, user, category_id: str) -> None:
 
 
 def list_vehicle_subcategories(db, user, *, category_id: str | None, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     predicates = [VehicleSubcategory.category_id == category_id] if category_id else None
     return _paged(db, VehicleSubcategory, ("name", "subcategory_key"), extra_predicates=predicates, search=search, page=page, page_size=page_size, order_field="subcategory_key")
 
@@ -274,7 +280,7 @@ def retire_vehicle_subcategory(db, user, subcategory_id: str) -> None:
 
 
 def list_coverage_types(db, user, *, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     return _paged(db, CoverageType, ("name", "coverage_key"), extra_predicates=None, search=search, page=page, page_size=page_size, order_field="coverage_key")
 
 
@@ -375,7 +381,7 @@ def serialize_benefit_alias(db, item: BenefitAlias) -> dict:
 
 
 def list_benefit_aliases(db, user, *, benefit_id: str | None, scope: str | None, product_id: str | None, package_id: str | None, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     query = select(BenefitAlias)
     count_query = select(func.count()).select_from(BenefitAlias)
     if benefit_id:

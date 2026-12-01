@@ -57,7 +57,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _resolve_company_id, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _resolve_company_id, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 from app.services.company_setup_service import _catalog
@@ -127,7 +127,7 @@ def get_active_company_profile(db, company_id: str | None = None) -> BenefitProf
 
 
 def list_benefit_profiles(db, user) -> list[dict]:
-    _require_business(user)
+    _require_business_read(user)
     cached = _memory_cache.get("business:benefit_profiles")
     if cached is not None:
         return cached
@@ -557,7 +557,7 @@ def delete_company_profile(db, user, company_id: str, profile_id: str) -> None:
 
 
 def get_company_benefit_configs(db, user, company_id: str, profile_id: str | None = None) -> list[dict]:
-    _require_business(user)
+    _require_business_read(user)
     if profile_id:
         target_profile = db.get(BenefitProfile, profile_id)
         if target_profile is None:

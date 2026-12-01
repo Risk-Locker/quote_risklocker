@@ -6,12 +6,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
+from app.core.audit import record_audit_event
 from app.models.enums import Role
 from app.api.schemas import (
     BackfillConfirmRequest,
@@ -120,24 +121,28 @@ def client_record_detail(record_id: str, db: Session = Depends(get_db), user: Us
 
 
 @router.patch("/client-records/{record_id}")
-def client_record_update(record_id: str, payload: ClientRecordUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def client_record_update(record_id: str, payload: ClientRecordUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     record = update_record(db, record_id, payload.model_dump(exclude_none=True))
+    record_audit_event(db, user.id, "client_record.update", "client_record", record_id, payload.model_dump(exclude_none=True), request=request)
+    db.commit()
     publish_realtime_update(scope="clients", resource_id=record_id, actor=user, summary="Client record updated", extra_scopes=("ledger",))
     return {"record": serialize_record(record)}
 
 
 @router.delete("/client-records/{record_id}")
-def client_record_delete(record_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
+def client_record_delete(record_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import delete_client_record
     delete_client_record(db, settings, user, record_id)
+    record_audit_event(db, user.id, "client_record.delete", "client_record", record_id, {}, request=request)
+    db.commit()
     publish_realtime_update(scope="clients", resource_id=record_id, actor=user, summary="Client record deleted", extra_scopes=("ledger",))
     return {"deleted": True}
 
 
 @router.post("/client-records/bulk-delete")
-def client_records_bulk_delete(payload: BulkClientRecordDeleteRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
+def client_records_bulk_delete(payload: BulkClientRecordDeleteRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import delete_client_record
     deleted: list[str] = []
@@ -149,6 +154,8 @@ def client_records_bulk_delete(payload: BulkClientRecordDeleteRequest, db: Sessi
         except AppError as exc:
             failed.append({"id": record_id, "message": str(exc)})
     if deleted:
+        record_audit_event(db, user.id, "client_record.bulk_delete", "client_record", None, {"deleted_ids": deleted, "count": len(deleted)}, request=request)
+        db.commit()
         publish_realtime_update(scope="clients", resource_id="all", actor=user, summary="Client records deleted", extra_scopes=("ledger",))
     return {"deleted": deleted, "failed": failed}
 
@@ -469,6 +476,7 @@ def update_customer_endpoint(
     payload: CustomerUpdateRequest,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     """Update master customer account and propagate name/IC to all tenures and quotation drafts."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -530,6 +538,15 @@ def update_customer_endpoint(
                             f[ic_k] = cust.id_number
             s.draft.fields = f
 
+    record_audit_event(
+        db,
+        user.id,
+        "customer.update",
+        "customer_account",
+        cust.id,
+        {"canonical_name": cust.canonical_name, "phone": cust.phone, "email": cust.email},
+        request=request,
+    )
     db.commit()
     db.refresh(cust)
     publish_realtime_update(scope="clients", resource_id=cust.id, actor=user, summary="Customer updated", extra_scopes=("ledger", "sessions"))

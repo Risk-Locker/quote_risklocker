@@ -1093,7 +1093,7 @@ def update_tpo_surcharge(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
     from app.models.tables import CoverageType, AppSetting
     tpo_cov = db.scalar(select(CoverageType).where(CoverageType.coverage_key == "third_party"))
     if tpo_cov:
@@ -1464,6 +1464,7 @@ def business_dictionary_contains(
 
 @router.post("/business/dictionaries/learn")
 def business_dictionary_learn(payload: DictionaryLearnRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
     result = learn_dictionary_value(db, user, payload.field, payload.value)
     return {"result": result}
 

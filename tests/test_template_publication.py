@@ -134,7 +134,7 @@ def test_publish_creates_exact_immutable_revision_and_canonical_page_profile():
     template = editable_template()
     db = FakeDb([template])
 
-    published = publish_template_revision(db, user(), template.id, base_revision=3)
+    published = publish_template_revision(db, user("admin"), template.id, base_revision=3)
 
     assert published.state == "published"
     assert published.revision_number == 1
@@ -153,15 +153,15 @@ def test_publish_creates_exact_immutable_revision_and_canonical_page_profile():
 def test_same_content_publish_is_idempotent_and_stale_base_fails_closed():
     template = editable_template()
     db = FakeDb([template])
-    first = publish_template_revision(db, user(), template.id, base_revision=3)
-    second = publish_template_revision(db, user(), template.id, base_revision=4)
+    first = publish_template_revision(db, user("admin"), template.id, base_revision=3)
+    second = publish_template_revision(db, user("admin"), template.id, base_revision=4)
 
     assert second.id == first.id
     assert template.revision == 4
     assert db.commits == 1
 
     with pytest.raises(AppError) as error:
-        publish_template_revision(db, user(), template.id, base_revision=3)
+        publish_template_revision(db, user("admin"), template.id, base_revision=3)
     assert error.value.status_code == 409
 
 
@@ -170,7 +170,7 @@ def test_new_publication_rejects_legacy_manual_benefit_content():
     db = FakeDb([template])
 
     with pytest.raises(AppError, match="legacy manual") as error:
-        publish_template_revision(db, user(), template.id, base_revision=3)
+        publish_template_revision(db, user("admin"), template.id, base_revision=3)
 
     assert error.value.status_code == 422
     assert not any(isinstance(item, TemplateRevision) for item in db.added)
@@ -228,6 +228,9 @@ def test_published_options_return_only_latest_revision_without_company_filtering
 
 def test_non_business_role_cannot_publish_or_list_templates():
     db = FakeDb([editable_template()])
+    with pytest.raises(AppError) as error:
+        publish_template_revision(db, user("staff"), "template-1", base_revision=3)
+    assert error.value.status_code == 403
     with pytest.raises(AppError) as error:
         publish_template_revision(db, user("dev"), "template-1", base_revision=3)
     assert error.value.status_code == 403

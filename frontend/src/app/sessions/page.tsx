@@ -37,6 +37,7 @@ import { OpenInNewTabToggle, useOpenInNewTabPreference } from "@/hooks/useOpenIn
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { StagingBatchesTab } from "@/components/sessions/StagingBatchesTab";
+import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
 import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import {
   SubagentAssignDialog,
@@ -68,6 +69,10 @@ interface SessionItem {
   status: string;
   draft_status?: string | null;
   document_type?: string | null;
+  is_referred_case?: boolean;
+  needs_ledger_assignment?: boolean;
+  unassigned_reason?: string | null;
+  converted_from_image?: boolean;
   policy_number?: string | null;
   insured_name?: string | null;
   vehicle_plate?: string | null;
@@ -93,11 +98,12 @@ interface TabCounts {
   live: number;
   quotations: number;
   covernotes: number;
+  unassigned?: number;
   test: number;
   staging_batches?: number;
 }
 
-type ActiveTab = "all" | "live" | "quotation" | "covernote" | "test" | "batches";
+type ActiveTab = "all" | "live" | "quotation" | "covernote" | "unassigned" | "test" | "batches";
 type SortOption = "date_desc" | "edited_desc" | "vehicle" | "ref_desc";
 
 const PAGE_SIZE = 50;
@@ -161,9 +167,11 @@ function SessionsPageContent() {
     live: 0,
     quotations: 0,
     covernotes: 0,
+    unassigned: 0,
     test: 0,
     staging_batches: 0,
   });
+  const [assignModalSession, setAssignModalSession] = useState<SessionItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -412,6 +420,7 @@ function SessionsPageContent() {
                 { key: "live", label: "Live Production", count: tabCounts.live },
                 { key: "quotation", label: "Quotations", count: tabCounts.quotations },
                 { key: "covernote", label: "Cover Notes", count: tabCounts.covernotes },
+                { key: "unassigned", label: "Needs Ledger", count: tabCounts.unassigned ?? 0 },
                 { key: "test", label: "Test Sandbox", count: tabCounts.test },
                 { key: "batches", label: "Staging Batches", count: tabCounts.staging_batches ?? 0 },
               ] as Array<{ key: ActiveTab; label: string; count: number }>
@@ -612,6 +621,22 @@ function SessionsPageContent() {
                               ) : (
                                 <Badge variant="default">Quotation</Badge>
                               )}
+                              {s.is_referred_case && (
+                                <span
+                                  className="rounded bg-amber-100 text-amber-950 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                                  title="Referred Case (Ref): pricing-only, never alters ledger identity"
+                                >
+                                  REF
+                                </span>
+                              )}
+                              {s.needs_ledger_assignment && !s.tenure_id && (
+                                <span
+                                  className="rounded bg-rose-100 text-rose-900 border border-rose-300 px-1.5 py-0.5 text-[10px] font-bold"
+                                  title={s.unassigned_reason || "This upload needs to be assigned to an existing or new ledger."}
+                                >
+                                  Needs Ledger
+                                </span>
+                              )}
                               {s.detected_company && (
                                 <span className="text-[11px] font-bold text-[var(--rl-text-strong)] px-2 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-100 border border-[var(--rl-border)]">
                                   {s.detected_company}
@@ -795,6 +820,19 @@ function SessionsPageContent() {
                               )}
                             </div>
 
+                            {!s.is_test && !s.tenure_id && s.needs_ledger_assignment && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                onClick={() => setAssignModalSession(s)}
+                                className="h-8 px-2.5 text-xs bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold"
+                                title={s.unassigned_reason || "Assign this upload to an existing or new vehicle ledger"}
+                              >
+                                Assign to Ledger
+                              </Button>
+                            )}
+
                             {s.tenure_id && !s.is_test && (
                               <div className="inline-flex items-center">
                                 <Link
@@ -926,6 +964,22 @@ function SessionsPageContent() {
           }
         }}
       />
+
+      {assignModalSession && (
+        <AssignLedgerModal
+          open={Boolean(assignModalSession)}
+          onClose={() => setAssignModalSession(null)}
+          sessionId={assignModalSession.id}
+          filename={assignModalSession.filename}
+          initialVehicleNo={assignModalSession.vehicle_plate}
+          initialChassisNo={assignModalSession.chassis_no}
+          initialCustomerName={assignModalSession.insured_name}
+          initialIsRef={Boolean(assignModalSession.is_referred_case)}
+          onAssigned={async () => {
+            await fetchSessions();
+          }}
+        />
+      )}
     </AppShell>
   );
 }

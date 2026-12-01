@@ -767,12 +767,350 @@ def test_referred_case_upload_window_and_ledger_isolation(client: TestClient, db
     comp = get_marketing_comparison(db_session, jan_2027_tenure.id, allow_commit=True)
     assert comp["tenure"]["customer_name"] == "ZARIQ ZAKARIYA ENTERPRISE"
     assert comp["tenure"]["engine_no"] in ("", None)
-    assert any(float(e["motor_premium"]) == 6376.33 and float(e["sum_insured"]) == 135000.0 for e in comp["entries"])
+    assert not any(e.get("session_id") == ref_sess.id for e in comp["entries"])
+    assert any(
+        re_entry.get("session_id") == ref_sess.id
+        and float(re_entry["motor_premium"]) == 6376.33
+        and float(re_entry["sum_insured"]) == 135000.0
+        for re_entry in comp["ref_entries"]
+    )
+
+    # 3b. Opening the Ref quotation workspace hydrates customer & vehicle specs read-only from ledger
+    ws_res = client.get(f"/api/sessions/{ref_sess.id}/workspace")
+    assert ws_res.status_code == 200
+    ws = ws_res.json()["workspace"]
+    assert ws.get("is_referred_case") is True
+    assert ws["fields"]["customer_name"]["value"] == "ZARIQ ZAKARIYA ENTERPRISE"
+    assert ws["fields"]["vehicle_no"]["value"] == "TJA7706"
+    assert ws["fields"]["chassis_no"]["value"] == "PL9CANSLL4C025204"
 
     db_session.expire_all()
     reloaded_tv = db_session.get(TrackedVehicle, vehicle.id)
     assert reloaded_tv is not None
     assert reloaded_tv.engine_no is None
+
+
+def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    import io
+    from PIL import Image
+    from app.api.routers import comparison
+    from app.models.tables import Batch, ExtractionRecord, UploadedFile
+
+    tv = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VAA8899",
+        chassis_no="CHSVAA88990001",
+        engine_no="ENGVAA8899",
+        car_brand="Toyota",
+        car_model="Hilux 2.8",
+    )
+    db_session.add(tv)
+    other_tv = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VBB1122",
+        chassis_no="CHSVBB11229999",
+    )
+    db_session.add(other_tv)
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        vehicle_no="VAA8899",
+        customer_name="ACME LOGISTICS SDN BHD",
+        coverage_start_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 4, 30, tzinfo=timezone.utc),
+        expiry_month="2027-04",
+        stage="Quotations",
+    )
+    db_session.add(tenure)
+    db_session.commit()
+
+    captured_calls: list[dict] = []
+
+    async def fake_create(db, settings, **kwargs):
+        captured_calls.append(kwargs)
+        sess = SessionModel(
+            id=new_id(),
+            owner_id=kwargs.get("owner_id", "user-1"),
+            uploaded_file_id=new_id(),
+            draft_id=new_id(),
+            status="active",
+            is_test=kwargs.get("is_test", False),
+        )
+        db.add(sess)
+        db.commit()
+        return SimpleNamespace(
+            created=True,
+            session=sess,
+            job=SimpleNamespace(id=new_id()),
+            uploaded_file=SimpleNamespace(id=new_id()),
+            draft=SimpleNamespace(id=new_id()),
+        )
+
+    monkeypatch.setattr(comparison, "create_queued_upload", fake_create)
+
+    # 1. Far-off year + document_mode="ref" + PNG file upload inside ledger succeeds
+    img_buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(200, 100, 50)).save(img_buf, format="PNG")
+    up_res = client.post(
+        f"/api/comparison/{tenure.id}/upload-quote",
+        data={"document_mode": "ref"},
+        files={"file": ("20291231_VAA8899_Quote.png", img_buf.getvalue(), "image/png")},
+    )
+    assert up_res.status_code == 200
+    assert up_res.json()["status"] == "success"
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["document_mode"] == "ref"
+    assert captured_calls[0]["upload"].content_type == "image/png"
+    assert captured_calls[0]["upload"].filename == "20291231_VAA8899_Quote.png"
+
+    # 2. convert-ref toggles Ref <-> Normal Comparison quote
+    admin_user = db_session.query(User).first()
+    assert admin_user is not None
+    batch = Batch(id=new_id(), owner_id=admin_user.id, name="Convert Batch")
+    db_session.add(batch)
+    db_session.flush()
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin_user.id,
+        original_filename="VAA8899_Ref.pdf",
+        content_type="application/pdf",
+        size_bytes=50,
+        storage_sha256="e" * 64,
+        storage_path="uploads/convert_ref.pdf",
+    )
+    db_session.add(uf)
+    db_session.flush()
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin_user.id,
+        fields={
+            "insurance_company": {"value": "Etiqa", "status": "ready"},
+            "coverage_amount": {"value": "95000.00", "status": "ready"},
+            "motor_premium": {"value": "3120.00", "status": "ready"},
+            "premium": {"value": "3120.00", "status": "ready"},
+        },
+        display_options={"is_referred_case": True},
+    )
+    db_session.add(draft)
+    db_session.flush()
+    db_session.add(
+        ExtractionRecord(
+            id=new_id(),
+            uploaded_file_id=uf.id,
+            method_summary=[],
+            raw_text="Etiqa 95000.00 3120.00",
+            ocr_text="",
+            page_text=[],
+            words=[],
+            blocks=[],
+            tables=[],
+            images=[],
+            regions=[],
+            candidates={},
+            warnings=[],
+            reading_quality="ready",
+        )
+    )
+    ref_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin_user.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft.id,
+        tenure_id=tenure.id,
+        tracked_vehicle_id=tv.id,
+        detected_company="Etiqa",
+        status="ready",
+    )
+    db_session.add(ref_sess)
+    db_session.commit()
+
+    conv_res = client.post(
+        f"/api/comparison/{tenure.id}/sessions/{ref_sess.id}/convert-ref",
+        json={"is_referred_case": False},
+    )
+    assert conv_res.status_code == 200
+    comp_after = conv_res.json()
+    assert any(e.get("session_id") == ref_sess.id for e in comp_after["entries"])
+    assert not any(e.get("session_id") == ref_sess.id for e in comp_after["ref_entries"])
+
+    conv_back = client.post(
+        f"/api/comparison/{tenure.id}/sessions/{ref_sess.id}/convert-ref",
+        json={"is_referred_case": True},
+    )
+    assert conv_back.status_code == 200
+    comp_back = conv_back.json()
+    assert not any(e.get("session_id") == ref_sess.id for e in comp_back["entries"])
+    assert any(e.get("session_id") == ref_sess.id for e in comp_back["ref_entries"])
+
+    # 3. assign-ledger attaches unassigned session via existing and create modes
+    unassigned_uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin_user.id,
+        original_filename="unassigned_slip.pdf",
+        content_type="application/pdf",
+        size_bytes=50,
+        storage_sha256="f" * 64,
+        storage_path="uploads/unassigned.pdf",
+    )
+    db_session.add(unassigned_uf)
+    db_session.flush()
+    unassigned_draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=unassigned_uf.id,
+        owner_id=admin_user.id,
+        fields={"insurance_company": {"value": "Allianz", "status": "ready"}},
+        display_options={"is_referred_case": True, "needs_ledger_assignment": True},
+    )
+    db_session.add(unassigned_draft)
+    db_session.flush()
+    unassigned_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin_user.id,
+        uploaded_file_id=unassigned_uf.id,
+        draft_id=unassigned_draft.id,
+        status="ready",
+    )
+    db_session.add(unassigned_sess)
+    db_session.commit()
+
+    # 3a. Quarantined session appears in /api/sessions and type_filter=unassigned before assignment
+    list_all = client.get("/api/sessions")
+    assert list_all.status_code == 200
+    all_body = list_all.json()
+    assert all_body["tab_counts"]["unassigned"] >= 1
+    before_unassigned_cnt = all_body["tab_counts"]["unassigned"]
+    q_row = next((r for r in all_body["sessions"] if r["id"] == unassigned_sess.id), None)
+    assert q_row is not None
+    assert q_row["is_referred_case"] is True
+    assert q_row["needs_ledger_assignment"] is True
+
+    list_unassigned = client.get("/api/sessions?type_filter=unassigned")
+    assert list_unassigned.status_code == 200
+    assert any(r["id"] == unassigned_sess.id for r in list_unassigned.json()["sessions"])
+
+    assign_existing = client.post(
+        f"/api/sessions/{unassigned_sess.id}/assign-ledger",
+        json={"mode": "existing", "tenure_id": tenure.id, "as_ref": True},
+    )
+    assert assign_existing.status_code == 200
+    assert assign_existing.json()["tenure_id"] == tenure.id
+
+    list_unassigned_after = client.get("/api/sessions?type_filter=unassigned")
+    assert list_unassigned_after.status_code == 200
+    after_body = list_unassigned_after.json()
+    assert after_body["tab_counts"]["unassigned"] == before_unassigned_cnt - 1
+    assert not any(r["id"] == unassigned_sess.id for r in after_body["sessions"])
+
+    assign_create = client.post(
+        f"/api/sessions/{unassigned_sess.id}/assign-ledger",
+        json={
+            "mode": "create",
+            "vehicle_no": "VCC 7744",
+            "chassis_no": "CHS-VCC-7744",
+            "customer_name": "NEW FLEET SDN BHD",
+            "as_ref": False,
+        },
+    )
+    assert assign_create.status_code == 200
+    created_tid = assign_create.json()["tenure_id"]
+    created_t = db_session.get(InsuranceTenure, created_tid)
+    assert created_t is not None
+    assert created_t.vehicle_no == "VCC7744"
+    created_tv = db_session.get(TrackedVehicle, created_t.tracked_vehicle_id)
+    assert created_tv is not None
+    assert created_tv.chassis_no == "CHSVCC7744"
+
+    # 4. POST /api/tenures & PATCH /api/tenures/{id}/ledger-fields canonicalize + reject 409 on collision
+    create_t_res = client.post(
+        "/api/tenures",
+        json={
+            "vehicle_no": "VDD-5500",
+            "chassis_no": "CHS-VDD-5500",
+            "engine_no": "ENG-VDD-5500",
+            "customer_name": "CANON TEST",
+        },
+    )
+    assert create_t_res.status_code == 200
+    vdd_tid = create_t_res.json()["tenure"]["id"]
+    vdd_t = db_session.get(InsuranceTenure, vdd_tid)
+    assert vdd_t is not None
+    vdd_tv = db_session.get(TrackedVehicle, vdd_t.tracked_vehicle_id)
+    assert vdd_tv is not None
+    assert vdd_tv.chassis_no == "CHSVDD5500"
+    assert vdd_tv.engine_no == "ENGVDD5500"
+
+    patch_ok = client.patch(
+        f"/api/tenures/{vdd_tid}/ledger-fields",
+        json={"chassis_no": "CHS-VDD-NEW-1", "engine_no": "ENG-VDD-NEW-1"},
+    )
+    assert patch_ok.status_code == 200
+    db_session.expire_all()
+    vdd_tv = db_session.get(TrackedVehicle, vdd_t.tracked_vehicle_id)
+    assert vdd_tv is not None
+    assert vdd_tv.chassis_no == "CHSVDDNEW1"
+    assert vdd_tv.engine_no == "ENGVDDNEW1"
+
+    patch_conflict = client.patch(
+        f"/api/tenures/{vdd_tid}/ledger-fields",
+        json={"chassis_no": "CHS-VBB1122-9999"},
+    )
+    assert patch_conflict.status_code == 409
+
+    # 5. Re-assigning a materialized comparison session with as_ref=True clears stale entry column
+    conv_normal = client.post(
+        f"/api/sessions/{unassigned_sess.id}/assign-ledger",
+        json={"mode": "existing", "tenure_id": tenure.id, "as_ref": False},
+    )
+    assert conv_normal.status_code == 200
+    re_ref_assign = client.post(
+        f"/api/sessions/{unassigned_sess.id}/assign-ledger",
+        json={"mode": "existing", "tenure_id": tenure.id, "as_ref": True},
+    )
+    assert re_ref_assign.status_code == 200
+    comp_final = client.get(f"/api/comparison/{tenure.id}").json()
+    assert not any(e.get("session_id") == unassigned_sess.id for e in comp_final["entries"])
+    assert any(r.get("session_id") == unassigned_sess.id for r in comp_final["ref_entries"])
+
+    # 6. Registered routes check & DELETE /api/sessions/{session_id} RBAC guard
+    registered_paths = {getattr(r, "path", "") for r in client.app.routes}
+    for required_path in (
+        "/api/uploads",
+        "/api/sessions/{session_id}/assign-ledger",
+        "/api/comparison/{tenure_id}/upload-quote",
+        "/api/comparison/{tenure_id}/sessions/{session_id}/convert-ref",
+        "/api/comparison/{tenure_id}/upload-timeline-policy",
+        "/api/comparison/{tenure_id}/upload-previous-policy",
+    ):
+        assert required_path in registered_paths
+
+    viewer_user = User(
+        id=new_id(),
+        name="Viewer Only",
+        email="viewer@risklocker.local",
+        password_hash="mock",
+        role="viewer",
+    )
+    db_session.add(viewer_user)
+    db_session.commit()
+    from app.core.errors import AppError
+
+    orig_override = client.app.dependency_overrides[current_user]
+    try:
+        client.app.dependency_overrides[current_user] = lambda: viewer_user
+        with pytest.raises(AppError) as deny_exc:
+            client.delete(f"/api/sessions/{unassigned_sess.id}")
+        assert deny_exc.value.status_code == 403
+    finally:
+        client.app.dependency_overrides[current_user] = orig_override
+
+    ok_del = client.delete(f"/api/sessions/{unassigned_sess.id}")
+    assert ok_del.status_code == 200
+    assert ok_del.json()["deleted"] is True
 
 
 

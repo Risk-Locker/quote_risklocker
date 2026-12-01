@@ -164,6 +164,10 @@ def _staff():
     return SimpleNamespace(id="staff-1", role="staff")
 
 
+def _admin():
+    return SimpleNamespace(id="admin-1", role="admin")
+
+
 def _viewer():
     return SimpleNamespace(id="viewer-1", role="viewer")
 
@@ -324,13 +328,13 @@ def test_save_segment_creates_duplicate_guarded_and_status_validated():
     existing = _segment_row()
     db = FakeDb(rows={Segment: [existing]})
 
-    created = save_segment(db, _staff(), {"name": "Fleet"})
+    created = save_segment(db, _admin(), {"name": "Fleet"})
     assert created["key"] == "fleet"
     assert created["status"] == "active"
 
     duplicate = FakeDb(rows={Segment: [existing]})
     try:
-        save_segment(duplicate, _staff(), {"name": "Private"})
+        save_segment(duplicate, _admin(), {"name": "Private"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -338,7 +342,7 @@ def test_save_segment_creates_duplicate_guarded_and_status_validated():
 
     bad = FakeDb(rows={Segment: []})
     try:
-        save_segment(bad, _staff(), {"name": "X", "status": "gone"})
+        save_segment(bad, _admin(), {"name": "X", "status": "gone"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
@@ -362,7 +366,7 @@ def test_vehicle_subcategory_requires_existing_category():
 
     db = FakeDb(rows={VehicleCategory: []})
     try:
-        save_vehicle_subcategory(db, _staff(), {"category_id": "missing", "name": "Van"})
+        save_vehicle_subcategory(db, _admin(), {"category_id": "missing", "name": "Van"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 404
     else:
@@ -377,12 +381,12 @@ def test_benefit_alias_scopes_and_duplicates():
     product = SimpleNamespace(id="p1", name="Private Car")
 
     db = FakeDb(rows={BenefitConcept: [concept], InsuranceCompany: [company], InsuranceProduct: [product]})
-    created = save_benefit_alias(db, _staff(), {"benefit_id": concept.id, "phrase": "24/7 Towing Assistance"})
+    created = save_benefit_alias(db, _admin(), {"benefit_id": concept.id, "phrase": "24/7 Towing Assistance"})
     assert created["scope"] == "global"
     assert created["normalized_phrase"] == "24 7 towing assistance"
 
     scoped = save_benefit_alias(
-        db, _staff(), {"benefit_id": concept.id, "phrase": "24/7 Towing", "scope": "company", "company_id": "c1"}
+        db, _admin(), {"benefit_id": concept.id, "phrase": "24/7 Towing", "scope": "company", "company_id": "c1"}
     )
     assert scoped["scope"] == "company"
     assert scoped["company_id"] == "c1"
@@ -393,7 +397,7 @@ def test_benefit_alias_scopes_and_duplicates():
     )
     again = FakeDb(rows={BenefitConcept: [concept], BenefitAlias: [existing_global]})
     try:
-        save_benefit_alias(again, _staff(), {"benefit_id": concept.id, "phrase": "24/7 Towing", "scope": "global"})
+        save_benefit_alias(again, _admin(), {"benefit_id": concept.id, "phrase": "24/7 Towing", "scope": "global"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -408,21 +412,21 @@ def test_benefit_alias_scope_requirements():
     db = FakeDb(rows={BenefitConcept: [concept], InsuranceCompany: [company]})
 
     try:
-        save_benefit_alias(db, _staff(), {"benefit_id": concept.id, "phrase": "X", "scope": "company"})
+        save_benefit_alias(db, _admin(), {"benefit_id": concept.id, "phrase": "X", "scope": "company"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
         raise AssertionError("Company scope without a company must be rejected")
 
     try:
-        save_benefit_alias(db, _staff(), {"benefit_id": concept.id, "phrase": "X", "scope": "product", "product_id": "p1"})
+        save_benefit_alias(db, _admin(), {"benefit_id": concept.id, "phrase": "X", "scope": "product", "product_id": "p1"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
         raise AssertionError("Product scope with an unknown product must be rejected")
 
     try:
-        save_benefit_alias(db, _staff(), {"benefit_id": concept.id, "phrase": "X", "scope": "bogus"})
+        save_benefit_alias(db, _admin(), {"benefit_id": concept.id, "phrase": "X", "scope": "bogus"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
@@ -434,7 +438,7 @@ def test_benefit_alias_requires_existing_global_benefit():
 
     db = FakeDb(rows={BenefitConcept: []})
     try:
-        save_benefit_alias(db, _staff(), {"benefit_id": "missing", "phrase": "X"})
+        save_benefit_alias(db, _admin(), {"benefit_id": "missing", "phrase": "X"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 404
     else:
@@ -452,7 +456,7 @@ def test_save_package_creates_and_links_unpackaged_catalog():
     catalog = _catalog_row()
     revision = _revision_row()
     db = FakeDb(rows={BenefitCatalog: [catalog], BenefitCatalogRevision: [revision]})
-    created = save_package(db, _staff(), "catalog-1", {"base_revision": 5, "name": "Plus"})
+    created = save_package(db, _admin(), "catalog-1", {"base_revision": 5, "name": "Plus"})
     assert created["package_kind"] == "comprehensive"
     assert created["package_key"] == "plus"
     assert str(catalog.package_id) == created["id"]
@@ -468,7 +472,7 @@ def test_save_package_rejects_second_comprehensive_and_orphan_bundle():
     db = FakeDb(rows={BenefitCatalog: [catalog], BenefitCatalogRevision: [revision], BenefitPackage: [first]})
 
     try:
-        save_package(db, _staff(), "catalog-1", {"base_revision": 5, "name": "Premier", "package_key": "premier"})
+        save_package(db, _admin(), "catalog-1", {"base_revision": 5, "name": "Premier", "package_key": "premier"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -476,7 +480,7 @@ def test_save_package_rejects_second_comprehensive_and_orphan_bundle():
 
     unpackaged = FakeDb(rows={BenefitCatalog: [_catalog_row()], BenefitCatalogRevision: [revision]})
     try:
-        save_package(unpackaged, _staff(), "catalog-1", {"base_revision": 5, "name": "OTO 360", "package_kind": "addon_bundle"})
+        save_package(unpackaged, _admin(), "catalog-1", {"base_revision": 5, "name": "OTO 360", "package_kind": "addon_bundle"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
@@ -491,12 +495,12 @@ def test_save_package_duplicate_key_and_bundle_on_packaged_catalog():
     revision = _revision_row()
     db = FakeDb(rows={BenefitCatalog: [catalog], BenefitCatalogRevision: [revision], BenefitPackage: [first]})
 
-    bundle = save_package(db, _staff(), "catalog-1", {"base_revision": 5, "name": "OTO 360", "package_key": "oto-360", "package_kind": "addon_bundle"})
+    bundle = save_package(db, _admin(), "catalog-1", {"base_revision": 5, "name": "OTO 360", "package_key": "oto-360", "package_kind": "addon_bundle"})
     assert bundle["package_kind"] == "addon_bundle"
     assert str(catalog.package_id) == "package-1"  # bundle never becomes the catalog target
 
     try:
-        save_package(db, _staff(), "catalog-1", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
+        save_package(db, _admin(), "catalog-1", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -518,7 +522,7 @@ def test_clone_package_copies_assignments_as_explicit_rows():
         BenefitCatalog: [catalog], BenefitCatalogRevision: [revision], BenefitPackage: [source],
         CatalogOffering: offering_rows,
     })
-    result = clone_package(db, _staff(), "catalog-1", "package-1", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
+    result = clone_package(db, _admin(), "catalog-1", "package-1", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
     assert result["copied_assignments"] == 2
     copied = [item for item in db.rows.get(CatalogOffering, []) if item.id not in {"o1", "o2", "o3"}]
     assert len(copied) == 2
@@ -537,7 +541,7 @@ def test_assignment_context_validation():
 
     product_catalog = _catalog_row()
     product_db = FakeDb(rows={BenefitCatalog: [product_catalog], BenefitCatalogRevision: [revision], BenefitConcept: [concept]})
-    saved = save_catalog_offering(product_db, _staff(), "catalog-1", {
+    saved = save_catalog_offering(product_db, _admin(), "catalog-1", {
         "base_revision": 5, "offering_key": "towing", "concept_id": "b1", "offering_kind": "base",
         "role": "included", "typed_value": {"type": "distance", "value": "50", "unit": "km"},
     })
@@ -546,7 +550,7 @@ def test_assignment_context_validation():
     packaged = _catalog_row(package_id="package-1")
     packaged_db = FakeDb(rows={BenefitCatalog: [packaged], BenefitCatalogRevision: [revision], BenefitConcept: [concept]})
     try:
-        save_catalog_offering(packaged_db, _staff(), "catalog-1", {
+        save_catalog_offering(packaged_db, _admin(), "catalog-1", {
             "base_revision": 5, "offering_key": "towing", "concept_id": "b1", "offering_kind": "base",
             "applies_to_type": "product", "role": "included",
         })
@@ -556,7 +560,7 @@ def test_assignment_context_validation():
         raise AssertionError("Product-level assignment on a packaged catalog must be rejected")
 
     try:
-        save_catalog_offering(packaged_db, _staff(), "catalog-1", {
+        save_catalog_offering(packaged_db, _admin(), "catalog-1", {
             "base_revision": 5, "offering_key": "towing", "concept_id": "b1", "offering_kind": "base",
             "applies_to_type": "bundle", "applies_to_id": "missing-bundle", "role": "bundle_component",
         })
@@ -574,7 +578,7 @@ def test_retire_package_blocks_catalog_target():
     revision = _revision_row()
     db = FakeDb(rows={BenefitCatalog: [catalog], BenefitCatalogRevision: [revision], BenefitPackage: [source]})
     try:
-        retire_package(db, _staff(), "catalog-1", "package-1")
+        retire_package(db, _admin(), "catalog-1", "package-1")
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -678,7 +682,7 @@ def test_new_draft_revision_copies_forward_and_relinks_packages():
         BenefitCatalog: [catalog], BenefitCatalogRevision: [published], BenefitPackage: [package],
         CatalogOffering: [offering], BenefitAlias: [alias],
     })
-    result = create_new_draft_revision(db, _staff(), "catalog-1", base_revision=5)
+    result = create_new_draft_revision(db, _admin(), "catalog-1", base_revision=5)
     drafts = [item for item in db.rows.get(BenefitCatalogRevision, []) if item.state == "draft"]
     assert len(drafts) == 1 and drafts[0].revision_number == 4
     copied_packages = [item for item in db.rows.get(BenefitPackage, []) if item.id != "package-1"]
@@ -691,7 +695,7 @@ def test_new_draft_revision_copies_forward_and_relinks_packages():
 
     already_draft = FakeDb(rows={BenefitCatalog: [catalog], BenefitCatalogRevision: [published, drafts[0]]})
     try:
-        create_new_draft_revision(already_draft, _staff(), "catalog-1", base_revision=6)
+        create_new_draft_revision(already_draft, _admin(), "catalog-1", base_revision=6)
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 409
     else:
@@ -721,7 +725,7 @@ def test_catalog_create_and_context_update_with_hierarchy_path():
     db = FakeDb(rows={
         InsuranceCompany: [company], Segment: [segment], VehicleCategory: [vehicle], CoverageType: [coverage],
     })
-    created = create_benefit_catalog(db, _staff(), {
+    created = create_benefit_catalog(db, _admin(), {
         "company_id": "company-1", "name": "Q Drive", "segment_id": "seg-1",
         "vehicle_category_id": "veh-1", "coverage_type_id": "cov-1",
     })
@@ -730,13 +734,13 @@ def test_catalog_create_and_context_update_with_hierarchy_path():
 
     catalog = db.get(BenefitCatalog, created["id"])
     assert catalog is not None
-    updated = update_catalog_context(db, _staff(), created["id"], {"base_revision": 1, "vehicle_category_id": "veh-1"})
+    updated = update_catalog_context(db, _admin(), created["id"], {"base_revision": 1, "vehicle_category_id": "veh-1"})
     assert updated["vehicle_category_id"] == "veh-1"
     assert catalog.revision == 2
 
     bad = FakeDb(rows={InsuranceCompany: [company]})
     try:
-        create_benefit_catalog(bad, _staff(), {"company_id": "company-1", "name": "X", "segment_id": "missing"})
+        create_benefit_catalog(bad, _admin(), {"company_id": "company-1", "name": "X", "segment_id": "missing"})
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 422
     else:
@@ -759,7 +763,7 @@ def test_clone_package_across_catalogs_copies_from_source_revision():
         BenefitCatalog: [catalog], BenefitCatalogRevision: [revision, other_revision],
         BenefitPackage: [source], CatalogOffering: [source_offering],
     })
-    result = clone_package(db, _staff(), "catalog-1", "package-lite", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
+    result = clone_package(db, _admin(), "catalog-1", "package-lite", {"base_revision": 5, "name": "Plus", "package_key": "plus"})
     assert result["copied_assignments"] == 1
     copied = [item for item in db.rows.get(CatalogOffering, []) if item.id != "o-lite"]
     assert len(copied) == 1
@@ -806,7 +810,7 @@ def test_description_variants_are_validated_and_serialized():
 
     db = FakeDb(rows={BenefitConcept: [fresh()]})
 
-    saved = save_benefit_concept(db, _staff(), {
+    saved = save_benefit_concept(db, _admin(), {
         "id": "b1", "base_revision": 1, "concept_key": "towing", "label": "Towing",
         "description_variants": [
             {"key": "distance", "template": "Coverage up to {value} km", "value_type": "distance", "demo_value": {"value": "50", "unit": "km"}},
@@ -818,7 +822,7 @@ def test_description_variants_are_validated_and_serialized():
 
     too_many = FakeDb(rows={BenefitConcept: [fresh()]})
     try:
-        save_benefit_concept(too_many, _staff(), {
+        save_benefit_concept(too_many, _admin(), {
             "id": "b1", "base_revision": 1, "concept_key": "towing", "label": "Towing",
             "description_variants": [
                 {"key": "a", "template": "X {value}", "value_type": "money"},
@@ -833,7 +837,7 @@ def test_description_variants_are_validated_and_serialized():
 
     no_placeholder = FakeDb(rows={BenefitConcept: [fresh()]})
     try:
-        save_benefit_concept(no_placeholder, _staff(), {
+        save_benefit_concept(no_placeholder, _admin(), {
             "id": "b1", "base_revision": 1, "concept_key": "towing", "label": "Towing",
             "description_variants": [{"key": "a", "template": "Coverage up to RM 300", "value_type": "money"}],
         })
@@ -844,7 +848,7 @@ def test_description_variants_are_validated_and_serialized():
 
     bad_type = FakeDb(rows={BenefitConcept: [fresh()]})
     try:
-        save_benefit_concept(bad_type, _staff(), {
+        save_benefit_concept(bad_type, _admin(), {
             "id": "b1", "base_revision": 1, "concept_key": "towing", "label": "Towing",
             "description_variants": [{"key": "a", "template": "X {value}", "value_type": "per_day"}],
         })
@@ -900,7 +904,7 @@ def test_concept_service_persists_display_overrides():
         return BenefitConcept(id="b1", concept_key="towing", label="Towing", revision=1)
 
     db = FakeDb(rows={BenefitConcept: [fresh()]})
-    saved = save_benefit_concept(db, _staff(), {
+    saved = save_benefit_concept(db, _admin(), {
         "id": "b1",
         "base_revision": 1,
         "concept_key": "towing",
@@ -947,7 +951,7 @@ def test_save_package_update_renames_existing_tier():
 
     updated = save_package(
         db,
-        _staff(),
+        _admin(),
         "catalog-1",
         {"base_revision": 5, "id": "pkg1", "name": "auto365 Comprehensive Lite", "package_key": "auto365-comprehensive-lite", "package_kind": "comprehensive", "sort_order": 1},
     )
@@ -1038,7 +1042,7 @@ def test_save_and_remove_catalog_offering_scalar_id_hash():
     })
 
     # Save a second offering -> triggers lightweight hash recomputation with select(CatalogOffering.id)
-    saved = save_catalog_offering(db, _staff(), "catalog-1", {
+    saved = save_catalog_offering(db, _admin(), "catalog-1", {
         "base_revision": 5,
         "offering_key": "towing-new",
         "concept_id": "b1",
@@ -1049,7 +1053,7 @@ def test_save_and_remove_catalog_offering_scalar_id_hash():
     assert len(revision.content_hash) == 64
 
     # Remove the first offering -> triggers lightweight hash recomputation with select(CatalogOffering.id)
-    remove_catalog_offering(db, _staff(), "catalog-1", "off-1", base_revision=catalog.revision)
+    remove_catalog_offering(db, _admin(), "catalog-1", "off-1", base_revision=catalog.revision)
     assert len(revision.content_hash) == 64
 
 
@@ -1074,7 +1078,7 @@ def test_save_catalog_offering_reconciles_stale_package_id():
         BenefitPackage: [old_pkg],
     })
 
-    saved = save_catalog_offering(db, _staff(), "catalog-1", {
+    saved = save_catalog_offering(db, _admin(), "catalog-1", {
         "base_revision": 5,
         "offering_key": "towing",
         "concept_id": "b1",
@@ -1106,7 +1110,7 @@ def test_save_catalog_offering_in_place_no_micro_revisions():
     })
 
     # 1. Add new offering -> added directly to revision-1, zero new revisions created
-    added = save_catalog_offering(db, _staff(), "catalog-1", {
+    added = save_catalog_offering(db, _admin(), "catalog-1", {
         "base_revision": 5,
         "offering_key": "windscreen-opt",
         "concept_id": "b1",
@@ -1121,7 +1125,7 @@ def test_save_catalog_offering_in_place_no_micro_revisions():
     assert len(db.rows.get(CatalogOffering, [])) == 1
 
     # 2. Update existing offering in-place -> modified in place, zero new revisions created
-    updated = save_catalog_offering(db, _staff(), "catalog-1", {
+    updated = save_catalog_offering(db, _admin(), "catalog-1", {
         "id": added["id"],
         "base_revision": catalog.revision,
         "offering_key": "windscreen-opt",
@@ -1136,7 +1140,7 @@ def test_save_catalog_offering_in_place_no_micro_revisions():
     assert len(db.rows.get(CatalogOffering, [])) == 1
 
     # 3. Delete offering in-place -> removed from revision-1, zero new revisions created
-    remove_catalog_offering(db, _staff(), "catalog-1", added["id"], base_revision=catalog.revision)
+    remove_catalog_offering(db, _admin(), "catalog-1", added["id"], base_revision=catalog.revision)
     assert len(db.rows.get(BenefitCatalogRevision, [])) == 1
     assert len(db.rows.get(CatalogOffering, [])) == 0
 
@@ -1248,7 +1252,7 @@ def test_delete_benefit_catalog_with_tier_delegates():
         cat = _catalog_row(tier_id="tier-123")
         cat.id = "cat-with-tier"
         db = FakeDb(rows={BenefitCatalog: [cat]})
-        delete_benefit_catalog(db, _staff(), "cat-with-tier")
+        delete_benefit_catalog(db, _admin(), "cat-with-tier")
         assert deleted_tier_ids == ["tier-123"]
     finally:
         if orig_delete_tier:
@@ -1271,6 +1275,23 @@ def test_delete_benefit_catalog_without_tier_deletes_records():
         BenefitPackage: [pkg],
     })
 
-    delete_benefit_catalog(db, _staff(), "cat-no-tier")
+    delete_benefit_catalog(db, _admin(), "cat-no-tier")
     assert cat not in db.rows[BenefitCatalog]
+
+
+
+def test_staff_cannot_mutate_business_setup_but_can_read():
+    from app.core.errors import AppError
+    from app.services.benefit_setup_service import save_segment
+    from app.services.company_setup_service import list_business_companies
+
+    db = FakeDb(rows={})
+    res = list_business_companies(db, _staff(), search="", page=1, page_size=20)
+    assert res["total"] == 0
+
+    try:
+        save_segment(db, _staff(), {"name": "Private"})
+        assert False, "Expected 403 for staff write"
+    except AppError as exc:
+        assert exc.status_code == 403
 

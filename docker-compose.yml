@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile.backend
     command: uvicorn app.main:app --host 0.0.0.0 --port 8100
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - .env
     environment:
@@ -31,6 +33,8 @@ services:
       dockerfile: Dockerfile.backend
     command: python commands/run-worker.py
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - .env
     environment:
@@ -48,10 +52,12 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
     restart: unless-stopped
-    env_file:
-      - .env
+    security_opt:
+      - no-new-privileges:true
     environment:
+      - NODE_ENV=production
       - BACKEND_API_ORIGIN=http://quote-api:8100
+      - SESSION_COOKIE_NAME=${SESSION_COOKIE_NAME:-risklocker_session}
     depends_on:
       - quote-api
     ports:
@@ -61,4 +67,3 @@ services:
         limits:
           cpus: '0.50'
           memory: 384M
-

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -324,3 +325,100 @@ def test_frontend_does_not_store_authentication_tokens_in_browser_storage():
     assert "localStorage" not in combined
     assert "sessionStorage" not in combined
     assert "credentials: \"include\"" in api_source
+
+
+def test_change_password_and_role_change_revoke_other_sessions():
+    from app.services.auth_service import update_user
+
+    user = User(
+        id="user-1",
+        email="person@example.com",
+        password_hash=hash_password("old-secret"),
+        role="staff",
+        status="active",
+    )
+    s_current = AuthSession(
+        id="sess-current",
+        user_id=user.id,
+        token_hash=hash_session_token("t1"),
+        last_activity_at=datetime.now(timezone.utc),
+        idle_expires_at=datetime.now(timezone.utc) + timedelta(hours=8),
+        absolute_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        revoked_at=None,
+    )
+    s_other = AuthSession(
+        id="sess-other",
+        user_id=user.id,
+        token_hash=hash_session_token("t2"),
+        last_activity_at=datetime.now(timezone.utc),
+        idle_expires_at=datetime.now(timezone.utc) + timedelta(hours=8),
+        absolute_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        revoked_at=None,
+    )
+    db = FakeSession(rows=[s_current, s_other])
+    change_password(db, user, "old-secret", "new-secret-123", current_session_id="sess-current", ip_address="203.0.113.10")
+    assert s_current.revoked_at is None
+    assert s_other.revoked_at is not None
+
+    # Deactivating a user via update_user also revokes remaining active sessions
+    admin = User(id="admin-1", email="admin@example.com", password_hash="x", role="admin", status="active")
+    s_active = AuthSession(
+        id="sess-3",
+        user_id=user.id,
+        token_hash=hash_session_token("t3"),
+        last_activity_at=datetime.now(timezone.utc),
+        idle_expires_at=datetime.now(timezone.utc) + timedelta(hours=8),
+        absolute_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        revoked_at=None,
+    )
+    db2 = FakeSession(rows=[s_active])
+    update_user(db2, admin, user, status="inactive")
+    assert s_active.revoked_at is not None
+
+
+def test_telemetry_ua_fingerprint_private_geo_and_health_sanitization():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.routers import system as system_router
+    from app.services.security_notification_service import send_login_alert
+    from app.services.security_telemetry_service import compute_device_fingerprint, parse_user_agent, resolve_ip_geo
+    from unittest.mock import MagicMock, patch
+
+    parsed = parse_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+    assert parsed["device_type"] == "desktop"
+    assert "Windows" in parsed["os"]
+    assert parsed["browser"] == "Chrome 131"
+
+    fp1 = compute_device_fingerprint("Chrome/131", client_tz="Asia/Kuala_Lumpur", client_screen="1920x1080")
+    fp2 = compute_device_fingerprint("Chrome/131", client_tz="Asia/Kuala_Lumpur", client_screen="1920x1080")
+    assert len(fp1) == 16 and fp1 == fp2
+
+    geo = resolve_ip_geo(None, "127.0.0.1", allow_network=False)
+    assert geo["is_private"] is True
+    assert geo["network_prefix"] == "private/local"
+
+    # Send login alert escapes XSS in user_agent
+    with patch.dict(os.environ, {"RESEND_API_KEY": "re_test_key", "SECURITY_ALERT_EMAIL": "sec@risklocker.com"}):
+        with patch("httpx.Client.post", return_value=MagicMock(status_code=200)) as mock_post:
+            ok = send_login_alert(
+                user_email="user@risklocker.com",
+                ip_address="203.0.113.10",
+                user_agent="<script>alert(1)</script>",
+                location="Kuala Lumpur, MY",
+                anomalies=["New IP address"],
+            )
+            assert ok is True
+            html_payload = mock_post.call_args[1]["json"]["html"]
+            assert "<script>" not in html_payload
+            assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_payload
+
+    # Public /api/health must not leak internal database_host or supabase_url
+    app = FastAPI()
+    app.include_router(system_router.router, prefix="/api")
+    resp = TestClient(app).get("/api/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body.keys()) <= {"status", "database"}
+    assert "supabase_url" not in body
+    assert "database_host" not in body
+

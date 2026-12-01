@@ -443,7 +443,8 @@ def _canonical_page(profile: TemplatePageProfile) -> dict:
 
 def publish_template_revision(db, user, template_id: str, *, base_revision: int | None = None) -> TemplateRevision:
     """Publish one validated immutable snapshot under an optimistic row lock."""
-    _require_business_user(user)
+    if user.role not in {Role.ADMIN.value, Role.SUPER_ADMIN.value}:
+        raise AppError("You do not have permission to publish templates.", 403)
     template = db.scalar(
         select(OutputTemplateConfig)
         .where(OutputTemplateConfig.id == template_id, OutputTemplateConfig.deleted_at.is_(None))

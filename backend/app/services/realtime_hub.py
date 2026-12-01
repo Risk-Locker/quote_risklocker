@@ -53,6 +53,10 @@ class _Subscriber:
     user_id: str
     loop: asyncio.AbstractEventLoop
     queue: asyncio.Queue[dict[str, Any]]
+    session_id: str | None = None
+    user_email: str | None = None
+    ip_address: str | None = None
+    connected_at: str = ""
 
 
 class RealtimeHub:
@@ -71,17 +75,73 @@ class RealtimeHub:
         self._resource_versions: dict[tuple[str, str], int] = {}
         self._resource_meta: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def subscribe(self, user_id: str, loop: asyncio.AbstractEventLoop) -> tuple[int, asyncio.Queue[dict[str, Any]]]:
+    def subscribe(
+        self,
+        user_id: str,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        session_id: str | None = None,
+        user_email: str | None = None,
+        ip_address: str | None = None,
+    ) -> tuple[int, asyncio.Queue[dict[str, Any]]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
         with self._lock:
             sub_id = self._next_sub_id
             self._next_sub_id += 1
-            self._subscribers[sub_id] = _Subscriber(sub_id=sub_id, user_id=user_id, loop=loop, queue=queue)
+            self._subscribers[sub_id] = _Subscriber(
+                sub_id=sub_id,
+                user_id=user_id,
+                loop=loop,
+                queue=queue,
+                session_id=session_id,
+                user_email=user_email,
+                ip_address=ip_address,
+                connected_at=_utc_iso(),
+            )
         return sub_id, queue
 
     def unsubscribe(self, sub_id: int) -> None:
         with self._lock:
             self._subscribers.pop(sub_id, None)
+
+    def disconnect_session(self, session_id: str) -> int:
+        """Immediately signal any live SSE streams bound to a revoked session to close."""
+        if not session_id:
+            return 0
+        with self._lock:
+            targets = [sub for sub in self._subscribers.values() if sub.session_id == session_id]
+        for sub in targets:
+            self._enqueue_on_subscriber(sub, {"event": "__disconnect__", "data": {"reason": "session_revoked"}})
+        return len(targets)
+
+    def disconnect_user(self, user_id: str, *, except_session_id: str | None = None) -> int:
+        """Immediately signal all live SSE streams for a user (optionally keeping one session) to close."""
+        if not user_id:
+            return 0
+        with self._lock:
+            targets = [
+                sub
+                for sub in self._subscribers.values()
+                if sub.user_id == user_id and (except_session_id is None or sub.session_id != except_session_id)
+            ]
+        for sub in targets:
+            self._enqueue_on_subscriber(sub, {"event": "__disconnect__", "data": {"reason": "session_revoked"}})
+        return len(targets)
+
+    def get_active_subscribers_snapshot(self) -> list[dict[str, Any]]:
+        """Read-only snapshot of active SSE stream subscribers."""
+        with self._lock:
+            return [
+                {
+                    "sub_id": sub.sub_id,
+                    "user_id": sub.user_id,
+                    "user_email": sub.user_email,
+                    "session_id": sub.session_id,
+                    "ip_address": sub.ip_address,
+                    "connected_at": sub.connected_at,
+                }
+                for sub in self._subscribers.values()
+            ]
 
     def _enqueue_on_subscriber(self, sub: _Subscriber, event: dict[str, Any]) -> None:
         if sub.loop.is_closed():

@@ -20,6 +20,9 @@ export interface PollableBulkItem {
   premium?: string | number;
   ref?: string;
   error?: string;
+  needsLedgerAssignment?: boolean;
+  isReferredCase?: boolean;
+  hydrated?: boolean;
   estimatedTokens?: number;
   pageCount?: number;
   isEligible?: boolean;
@@ -73,7 +76,12 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
       Boolean(item.jobId)
   );
   const hasUnhydratedCompleted = bulkFiles.some(
-    (item) => item.status === "completed" && Boolean(item.sessionId) && !item.tenureId
+    (item) =>
+      item.status === "completed" &&
+      Boolean(item.sessionId) &&
+      !item.tenureId &&
+      !item.needsLedgerAssignment &&
+      !item.hydrated
   );
 
   useEffect(() => {
@@ -93,6 +101,8 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
             quotation_ref?: string;
             tenure_id?: string;
             document_type?: string;
+            is_referred_case?: boolean;
+            needs_ledger_assignment?: boolean;
           };
         }>(`/sessions/${item.sessionId}`);
 
@@ -143,6 +153,9 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
                 insurer: sRes?.session?.detected_company || curr.insurer,
                 premium: sRes?.session?.total_premium || curr.premium,
                 ref: sRes?.session?.quotation_ref || curr.ref,
+                needsLedgerAssignment: Boolean(sRes?.session?.needs_ledger_assignment) && !resolvedTenureId,
+                isReferredCase: Boolean(sRes?.session?.is_referred_case),
+                hydrated: true,
                 phase: undefined,
                 error: undefined,
               }
@@ -154,7 +167,7 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
         setBulkFiles((prev) =>
           prev.map((curr) =>
             curr.id === item.id
-              ? { ...curr, status: "completed", progress: 100, phase: undefined }
+              ? { ...curr, status: "completed", progress: 100, hydrated: true, phase: undefined }
               : curr
           )
         );
@@ -166,7 +179,12 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
     async function pollBatch() {
       if (cancelled || inFlight) return;
       const unhydratedDone = filesRef.current.filter(
-        (item) => item.status === "completed" && Boolean(item.sessionId) && !item.tenureId
+        (item) =>
+          item.status === "completed" &&
+          Boolean(item.sessionId) &&
+          !item.tenureId &&
+          !item.needsLedgerAssignment &&
+          !item.hydrated
       );
       if (unhydratedDone.length > 0) {
         void Promise.all(unhydratedDone.slice(0, MAX_CONCURRENT_HYDRATES).map((it) => hydrateCompletedSession(it)));
@@ -219,8 +237,14 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
             if (!jobInfo) return item;
 
             if (jobInfo.state === "completed") {
-              // Keep 'processing' until hydrateCompletedSession resolves tenureId so Compare links are never blank
-              if (item.sessionId && !item.tenureId && !existingTenureId) {
+              // Keep 'processing' until hydrateCompletedSession resolves tenureId/unassigned state so Compare links are never blank
+              if (
+                item.sessionId &&
+                !item.tenureId &&
+                !item.needsLedgerAssignment &&
+                !item.hydrated &&
+                !existingTenureId
+              ) {
                 return {
                   ...item,
                   status: "processing",

@@ -9,13 +9,14 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
+from app.core.audit import build_field_diff, record_audit_event
 from app.core.config import Settings
 from app.db.session import get_db
 from app.domain.motor.money import ZERO, q2, to_decimal
@@ -266,6 +267,8 @@ def create_tenure(
         tenure.notes = payload.notes
 
     if tenure.tracked_vehicle:
+        from app.services.vehicle_tracking_service import sanitize_manual_vehicle_identifier
+
         if payload.car_brand:
             tenure.tracked_vehicle.car_brand = payload.car_brand.strip()
         if payload.car_model:
@@ -275,9 +278,37 @@ def create_tenure(
         if payload.engine_cc:
             tenure.tracked_vehicle.engine_cc = payload.engine_cc.strip()
         if payload.chassis_no:
-            tenure.tracked_vehicle.chassis_no = payload.chassis_no.strip()
+            try:
+                norm_c = sanitize_manual_vehicle_identifier(payload.chassis_no, field_label="chassis number")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if norm_c:
+                if len(norm_c) >= 8:
+                    c_clash = db.scalar(
+                        select(TrackedVehicle).where(
+                            TrackedVehicle.chassis_no == norm_c,
+                            TrackedVehicle.id != tenure.tracked_vehicle.id,
+                        )
+                    )
+                    if c_clash:
+                        raise HTTPException(status_code=409, detail="Chassis number is already assigned to another vehicle.")
+                tenure.tracked_vehicle.chassis_no = norm_c
         if payload.engine_no:
-            tenure.tracked_vehicle.engine_no = payload.engine_no.strip()
+            try:
+                norm_e = sanitize_manual_vehicle_identifier(payload.engine_no, field_label="engine number")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if norm_e:
+                if len(norm_e) >= 5:
+                    e_clash = db.scalar(
+                        select(TrackedVehicle).where(
+                            TrackedVehicle.engine_no == norm_e,
+                            TrackedVehicle.id != tenure.tracked_vehicle.id,
+                        )
+                    )
+                    if e_clash:
+                        raise HTTPException(status_code=409, detail="Engine number is already assigned to another vehicle.")
+                tenure.tracked_vehicle.engine_no = norm_e
 
     from app.services.subagent_service import serialize_subagent_assignment
 
@@ -514,6 +545,7 @@ def amend_vehicle_plate_route(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Amend a vehicle's car plate number anchored strictly on its chassis number."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -552,6 +584,15 @@ def amend_vehicle_plate_route(
         status_code = 404 if "not found" in msg.lower() else 422
         raise HTTPException(status_code=status_code, detail=msg)
 
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.amend_plate",
+        "insurance_tenure",
+        payload.tenure_id,
+        {"new_plate": res.get("new_plate"), "old_plate": res.get("old_plate"), "mode": mode_val, "chassis_no": payload.chassis_no},
+        request=request,
+    )
     db.commit()
     origin_tab = x_client_tab_id if isinstance(x_client_tab_id, str) else None
     targets = [("comparison", tid) for tid in (res.get("updated_tenure_ids") or [])]
@@ -1104,6 +1145,7 @@ def update_tenure_ledger_fields(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Inline update operational fields on a tenure directly from the Motor Renewal Ledger."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1114,6 +1156,27 @@ def update_tenure_ledger_fields(
     now = datetime.now(timezone.utc)
     old_stage = tenure.stage
     old_status = tenure.status
+    before_snapshot = {
+        "vehicle_no": tenure.vehicle_no,
+        "customer_name": tenure.customer_name,
+        "stage": tenure.stage,
+        "status": tenure.status,
+        "business_type": tenure.business_type,
+        "won_premium": str(tenure.won_premium) if tenure.won_premium is not None else None,
+        "road_tax": str(tenure.road_tax) if tenure.road_tax is not None else None,
+        "runner_fee": str(tenure.runner_fee) if tenure.runner_fee is not None else None,
+        "winning_company_id": tenure.winning_company_id,
+        "winning_quotation_ref": tenure.winning_quotation_ref,
+        "sub_agent_name": tenure.sub_agent_name,
+        "client_payment_received": tenure.client_payment_received,
+        "agency_payment_done": tenure.agency_payment_done,
+        "key_in_ucd": tenure.key_in_ucd,
+        "print_roadtax": tenure.print_roadtax,
+        "comment": tenure.comment,
+        "notes": tenure.notes,
+        "is_discarded": tenure.is_discarded,
+        "is_main": tenure.is_main,
+    }
 
     if payload.stage is not None and payload.stage != tenure.stage:
         # Pipeline Lock Invariant:
@@ -1230,10 +1293,38 @@ def update_tenure_ledger_fields(
     if payload.runner_fee is not None:
         tenure.runner_fee = payload.runner_fee
     if tenure.tracked_vehicle:
+        from app.services.vehicle_tracking_service import sanitize_manual_vehicle_identifier
+
         if payload.chassis_no is not None:
-            tenure.tracked_vehicle.chassis_no = payload.chassis_no.strip() or None
+            try:
+                norm_c = sanitize_manual_vehicle_identifier(payload.chassis_no, field_label="chassis number")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if norm_c and len(norm_c) >= 8:
+                c_clash = db.scalar(
+                    select(TrackedVehicle).where(
+                        TrackedVehicle.chassis_no == norm_c,
+                        TrackedVehicle.id != tenure.tracked_vehicle.id,
+                    )
+                )
+                if c_clash:
+                    raise HTTPException(status_code=409, detail="Chassis number is already assigned to another vehicle.")
+            tenure.tracked_vehicle.chassis_no = norm_c
         if payload.engine_no is not None:
-            tenure.tracked_vehicle.engine_no = payload.engine_no.strip() or None
+            try:
+                norm_e = sanitize_manual_vehicle_identifier(payload.engine_no, field_label="engine number")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if norm_e and len(norm_e) >= 5:
+                e_clash = db.scalar(
+                    select(TrackedVehicle).where(
+                        TrackedVehicle.engine_no == norm_e,
+                        TrackedVehicle.id != tenure.tracked_vehicle.id,
+                    )
+                )
+                if e_clash:
+                    raise HTTPException(status_code=409, detail="Engine number is already assigned to another vehicle.")
+            tenure.tracked_vehicle.engine_no = norm_e
         if payload.car_brand is not None:
             tenure.tracked_vehicle.car_brand = payload.car_brand.strip() or None
         if payload.car_model is not None:
@@ -1426,6 +1517,38 @@ def update_tenure_ledger_fields(
         sync_unsealed_child_renewal_dates(db, tenure)
 
     tenure.last_activity_at = now
+    after_snapshot = {
+        "vehicle_no": tenure.vehicle_no,
+        "customer_name": tenure.customer_name,
+        "stage": tenure.stage,
+        "status": tenure.status,
+        "business_type": tenure.business_type,
+        "won_premium": str(tenure.won_premium) if tenure.won_premium is not None else None,
+        "road_tax": str(tenure.road_tax) if tenure.road_tax is not None else None,
+        "runner_fee": str(tenure.runner_fee) if tenure.runner_fee is not None else None,
+        "winning_company_id": tenure.winning_company_id,
+        "winning_quotation_ref": tenure.winning_quotation_ref,
+        "sub_agent_name": tenure.sub_agent_name,
+        "client_payment_received": tenure.client_payment_received,
+        "agency_payment_done": tenure.agency_payment_done,
+        "key_in_ucd": tenure.key_in_ucd,
+        "print_roadtax": tenure.print_roadtax,
+        "comment": tenure.comment,
+        "notes": tenure.notes,
+        "is_discarded": tenure.is_discarded,
+        "is_main": tenure.is_main,
+    }
+    diff = build_field_diff(before_snapshot, after_snapshot)
+    if diff or dates_changed:
+        record_audit_event(
+            db,
+            user.id,
+            "tenure.ledger_update",
+            "insurance_tenure",
+            tenure.id,
+            {"vehicle_no": tenure.vehicle_no, "changes": diff, "dates_changed": dates_changed},
+            request=request,
+        )
     db.commit()
     publish_realtime_update(
         scope="ledger",
@@ -1444,6 +1567,7 @@ def bulk_confirm_hit(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Bulk confirm multiple tenures as won (Hit / Issued Policy) and roll forward next year renewals."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1463,6 +1587,15 @@ def bulk_confirm_hit(
             create_next_year_renewal_tenure(db, t, user_id=user.id)
             updated_ids.append(t.id)
 
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.bulk_confirm_hit",
+        "insurance_tenure",
+        None,
+        {"updated_ids": updated_ids, "count": len(updated_ids)},
+        request=request,
+    )
     db.commit()
     publish_realtime_update(
         scope="ledger",
@@ -1573,6 +1706,7 @@ def bulk_delete_tenures(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Soft-delete multiple vehicle renewal policy tenures into 30-day Trash in bulk."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1584,6 +1718,15 @@ def bulk_delete_tenures(
         soft_delete_tenure(db, settings, user, tenure, commit=False)
         deleted_ids.append(tid)
 
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.bulk_delete",
+        "insurance_tenure",
+        None,
+        {"deleted_ids": deleted_ids, "count": len(deleted_ids)},
+        request=request,
+    )
     db.commit()
     publish_realtime_update(
         scope="ledger",
@@ -1603,6 +1746,7 @@ def delete_tenure_endpoint(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Soft-delete a vehicle renewal policy tenure into 30-day Trash."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1610,6 +1754,15 @@ def delete_tenure_endpoint(
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
 
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.delete",
+        "insurance_tenure",
+        tenure.id,
+        {"vehicle_no": tenure.vehicle_no, "customer_name": tenure.customer_name},
+        request=request,
+    )
     soft_delete_tenure(db, settings, user, tenure, commit=True)
     publish_realtime_update(
         scope="ledger",
@@ -1762,6 +1915,7 @@ def update_tenure_outcome(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Update status, winning quote, won premium, or hit/miss notes for this tenure."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1780,6 +1934,15 @@ def update_tenure_outcome(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.status_update",
+        "insurance_tenure",
+        tenure_id,
+        {"status": payload.status, "won_premium": str(payload.won_premium) if payload.won_premium is not None else None, "winning_company_id": payload.winning_company_id, "miss_reason": payload.miss_reason},
+        request=request,
+    )
     db.commit()
     publish_realtime_update(
         scope="ledger",
@@ -1817,6 +1980,7 @@ def shift_tenure_coverage_dates(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Shift tenure coverage dates (+1yr -1d sync) for late renewals or customer adjustments."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1828,6 +1992,15 @@ def shift_tenure_coverage_dates(
             new_end_date=payload.end_date,
             force_past=payload.force_past,
             user_id=user.id,
+        )
+        record_audit_event(
+            db,
+            user.id,
+            "tenure.shift_dates",
+            "insurance_tenure",
+            updated.id,
+            {"start_date": str(payload.start_date), "end_date": str(payload.end_date)},
+            request=request,
         )
         db.commit()
     except ValueError as e:
@@ -1854,6 +2027,7 @@ def lapse_tenure(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Mark tenure as lapsed (unrenewed/customer discontinued) while preserving historical record."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -1863,6 +2037,15 @@ def lapse_tenure(
             tenure_id,
             reason=payload.reason,
             user_id=user.id,
+        )
+        record_audit_event(
+            db,
+            user.id,
+            "tenure.lapse",
+            "insurance_tenure",
+            lapsed.id,
+            {"reason": payload.reason},
+            request=request,
         )
         db.commit()
     except ValueError as e:

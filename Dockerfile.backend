@@ -3,7 +3,8 @@ FROM python:3.12-slim
 # Prevent Python from writing .pyc files and enable unbuffered streaming logs
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app/backend
+    PYTHONPATH=/app/backend \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # Install required system libraries for Playwright Chromium, PDF rendering, and curl for healthchecks
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,15 +31,20 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install Playwright Chromium with system dependencies
+# Install Playwright Chromium into shared /ms-playwright path for non-root execution
 RUN python -m playwright install --with-deps chromium
 
-# Copy project code
+# Copy project code and run as dedicated non-root user
 COPY . .
+
+RUN addgroup --system --gid 1001 appgroup && \
+    adduser --system --uid 1001 --ingroup appgroup appuser && \
+    chown -R appuser:appgroup /app /ms-playwright
+
+USER appuser
 
 # Expose backend API port
 EXPOSE 8100
 
 # Default CMD (can be overridden by worker)
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100"]
-

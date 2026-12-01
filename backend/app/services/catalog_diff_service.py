@@ -29,7 +29,7 @@ from app.models.tables import (
 
 logger = logging.getLogger(__name__)
 
-BUSINESS_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.SUPER_ADMIN.value})
 
 
 def _require_business(user: User) -> None:

@@ -81,6 +81,19 @@ class AuthSession(Base, TimestampMixin):
     revoked_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    network_prefix: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    geo_city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geo_region: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geo_country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    geo_country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    geo_isp: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    geo_asn: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    device_os: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_browser: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ip_drift_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
     user: Mapped[User] = relationship(back_populates="auth_sessions", foreign_keys=[user_id])
 
@@ -877,6 +890,11 @@ class AuditEvent(Base, TimestampMixin):
     entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
     entity_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
     details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("auth_sessions.id", ondelete="SET NULL"), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    geo_city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geo_country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class Notification(Base, TimestampMixin):
@@ -1817,5 +1835,21 @@ class AIFleetEvent(Base):
     filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     detail: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class IpGeoCache(Base):
+    __tablename__ = "ip_geo_cache"
+
+    ip_address: Mapped[str] = mapped_column(String(64), primary_key=True)
+    network_prefix: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    region: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    isp: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    asn: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    source: Mapped[str] = mapped_column(String(40), nullable=False, default="lookup", server_default=text("'lookup'"))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

@@ -26,6 +26,7 @@ import {
   Robot,
   UserCheck,
   Buildings,
+  ShieldCheck,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useAuth, clearAuthCache } from "@/lib/auth";
@@ -74,6 +75,7 @@ const navSections: NavSection[] = [
     title: "SYSTEM",
     staffRestricted: true,
     items: [
+      { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
       { href: "/inbox", label: "Inbox", icon: Bell, staffRestricted: true },
       { href: "/trash", label: "Trash", icon: Trash, staffRestricted: true },
     ],

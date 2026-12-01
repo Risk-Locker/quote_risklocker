@@ -282,7 +282,7 @@ export function StagingBatchArena({ runId }: { runId: string }) {
       <input
         ref={replaceInputRef}
         type="file"
-        accept=".pdf,application/pdf"
+        accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
         className="hidden"
         onChange={(e) => void handleReplaceFileChange(e)}
       />

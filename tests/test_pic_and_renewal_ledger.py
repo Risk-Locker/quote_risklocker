@@ -225,7 +225,7 @@ def test_create_tenure_with_chassis_number_and_batch_loading(client: TestClient,
     )
     assert res_create.status_code == 200
     deal = res_create.json()
-    assert deal["chassis_no"] == "VIN-BMW-2026-XYZ"
+    assert deal["chassis_no"] == "VINBMW2026XYZ"
     assert "VIN" in deal["vehicle_no"]
     assert deal["customer_name"] == "Datuk Seri Bernard"
 

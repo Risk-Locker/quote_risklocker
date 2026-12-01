@@ -381,7 +381,7 @@ def test_update_vehicle_specs_and_delete_tenure():
     assert update_res["success"] is True
 
     db.refresh(veh)
-    assert veh.chassis_no == "UPDATED_CHASSIS_99"
+    assert veh.chassis_no == "UPDATEDCHASSIS99"
     assert veh.car_model == "CIVIC TYPE R"
     assert veh.engine_cc == "2000 CC"
 

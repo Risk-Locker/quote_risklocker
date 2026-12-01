@@ -55,7 +55,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 
@@ -129,7 +129,7 @@ def update_company_betterment_rule(db, user, company_id: str, payload: dict) -> 
 
 
 def list_business_companies(db, user, *, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     term = search.strip()
     cache_key = f"business:companies:{page}:{page_size}" if not term else None
     if cache_key:
@@ -190,7 +190,7 @@ def _company_alias(db, item: CompanyAlias) -> dict:
 
 
 def list_company_aliases(db, user, *, search: str, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     query = select(CompanyAlias)
     count_query = select(func.count()).select_from(CompanyAlias)
     term = search.strip()
@@ -411,7 +411,7 @@ def _catalogs_batch(db, catalogs: list[BenefitCatalog]) -> list[dict]:
 
 
 def get_business_company_workspace(db, user, company_id: str, include_archived: bool = False) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     company = db.get(InsuranceCompany, company_id)
     if company is None:
         raise AppError("Company not found.", 404)

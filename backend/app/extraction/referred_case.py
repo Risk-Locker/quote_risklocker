@@ -15,6 +15,12 @@ _REF_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Valid Malaysian plate starting with REF (e.g. REF1234, REF 88, REF12A) must not trigger Ref mode.
+_REF_PLATE_RE = re.compile(
+    r"(?:^|[\s_\-.,()\[\]/\\])REF\s*(?:\d{2,4}[A-Z]?|\d{1,4}[A-Z])(?=$|[\s_\-.,()\[\]/\\])",
+    re.IGNORECASE,
+)
+
 REFERRED_CASE_ALLOWED_FIELDS: frozenset[str] = frozenset({
     "insurance_company",
     "coverage_type",
@@ -131,7 +137,50 @@ def is_referred_case_filename(filename: str | None) -> bool:
         return False
     stem = str(filename).strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
     stem = re.sub(r"\.pdf$", "", stem, flags=re.IGNORECASE)
-    return bool(_REF_TOKEN_RE.search(stem))
+    scrubbed = _REF_PLATE_RE.sub(" ", stem)
+    return bool(_REF_TOKEN_RE.search(scrubbed))
+
+
+def detect_referred_case_full_quote_hint(
+    raw_text: str = "",
+    native_fields: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when a Ref-named document contains full quotation schedule details."""
+    text_low = (raw_text or "").lower()
+    cue_hits = sum(
+        1
+        for cue in (
+            "chassis",
+            "engine no",
+            "engine/motor",
+            "period of insurance",
+            "period of cover",
+            "insured name",
+            "the insured",
+            "quotation no",
+            "sebutharga",
+            "registration no",
+        )
+        if cue in text_low
+    )
+    if cue_hits >= 3 and len(text_low.strip()) >= 300:
+        return True
+    if isinstance(native_fields, dict):
+        from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+
+        cust_v = str((native_fields.get("customer_name") or {}).get("value") or "").strip()
+        plate_v = str((native_fields.get("vehicle_no") or {}).get("value") or "").strip()
+        model_v = str((native_fields.get("car_model") or {}).get("value") or "").strip()
+        if (
+            cust_v
+            and not is_placeholder_customer_name(cust_v)
+            and plate_v
+            and not is_blocked_vehicle_field_value(plate_v)
+            and model_v
+            and not is_blocked_vehicle_field_value(model_v)
+        ):
+            return True
+    return False
 
 
 def is_referred_case_session(
@@ -143,8 +192,8 @@ def is_referred_case_session(
     """Return True when a session/draft represents a Referred Case ('Ref') PDF."""
     target_draft = draft if draft is not None else getattr(session, "draft", None)
     opts = getattr(target_draft, "display_options", None) if target_draft is not None else None
-    if isinstance(opts, dict) and opts.get("is_referred_case") is True:
-        return True
+    if isinstance(opts, dict) and isinstance(opts.get("is_referred_case"), bool):
+        return bool(opts["is_referred_case"])
     target_uploaded = uploaded if uploaded is not None else getattr(session, "uploaded_file", None)
     fname = getattr(target_uploaded, "original_filename", None) if target_uploaded is not None else None
     return is_referred_case_filename(fname)

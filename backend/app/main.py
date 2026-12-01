@@ -150,7 +150,7 @@ def create_app() -> FastAPI:
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Idempotency-Key", "Range", "X-CSRF-Token", "X-Client-Tab-Id"],
+        allow_headers=["Content-Type", "Idempotency-Key", "Range", "X-CSRF-Token", "X-Client-Tab-Id", "X-Client-Tz", "X-Client-Screen"],
     )
     app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(

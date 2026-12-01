@@ -23,6 +23,10 @@ from app.models.tables import (
 
 
 def _require_business(user: Any) -> None:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+
+
+def _require_business_read(user: Any) -> None:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
 
 
@@ -64,7 +68,7 @@ def get_active_visual_profile_asset_map(db: Session) -> dict[str, str]:
 
 
 def list_global_benefit_profiles(db: Session, user: Any) -> list[dict]:
-    _require_business(user)
+    _require_business_read(user)
     profiles = list(
         db.scalars(
             select(GlobalBenefitProfile).order_by(
@@ -122,7 +126,7 @@ def list_global_benefit_profiles(db: Session, user: Any) -> list[dict]:
 
 
 def get_global_benefit_profile_detail(db: Session, user: Any, profile_id: str) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     profile = db.get(GlobalBenefitProfile, profile_id)
     if not profile:
         raise AppError("Visual profile not found.", 404)

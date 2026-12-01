@@ -23,6 +23,7 @@ from app.services.business_setup_common import (
     _audit,
     _normalize_string_list,
     _require_business,
+    _require_business_read,
     _slug,
 )
 
@@ -151,7 +152,7 @@ def load_active_company_bundles(
 
 
 def list_company_bundles(db: Any, user: Any, company_id: str, profile_id: str | None = None) -> list[dict[str, Any]]:
-    _require_business(user)
+    _require_business_read(user)
     if profile_id:
         target_profile = db.get(BenefitProfile, profile_id)
         if target_profile is None:

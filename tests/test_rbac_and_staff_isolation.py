@@ -86,3 +86,100 @@ def test_delete_user_service_flow():
     with pytest.raises(AppError) as exc:
         delete_user(db, dev, admin)
     assert exc.value.status_code == 403
+
+
+def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import routes
+    from app.api.deps import AuthContext, current_auth
+    from app.core.errors import register_error_handlers
+    from app.db.session import get_db
+    from app.models.tables import AuthSession, Base, User
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = SessionLocal()
+
+    now = datetime.now(timezone.utc)
+    sa = User(id="11111111-1111-1111-1111-111111111111", email="sa@risklocker.com", password_hash="x", role="super_admin", status="active")
+    adm = User(id="22222222-2222-2222-2222-222222222222", email="admin@risklocker.com", password_hash="x", role="admin", status="active")
+    stf = User(id="33333333-3333-3333-3333-333333333333", email="staff@risklocker.com", password_hash="x", role="staff", status="active")
+    dev = User(id="44444444-4444-4444-4444-444444444444", email="dev@risklocker.com", password_hash="x", role="dev", status="active")
+    db.add_all([sa, adm, stf, dev])
+    db.flush()
+
+    sa_sess = AuthSession(
+        id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        user_id=sa.id,
+        token_hash="h_sa",
+        last_activity_at=now,
+        idle_expires_at=now + timedelta(hours=8),
+        absolute_expires_at=now + timedelta(days=30),
+        ip_address="203.0.113.1",
+    )
+    adm_sess = AuthSession(
+        id="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        user_id=adm.id,
+        token_hash="h_adm",
+        last_activity_at=now,
+        idle_expires_at=now + timedelta(hours=8),
+        absolute_expires_at=now + timedelta(days=30),
+        ip_address="203.0.113.2",
+    )
+    stf_sess = AuthSession(
+        id="cccccccc-cccc-cccc-cccc-cccccccccccc",
+        user_id=stf.id,
+        token_hash="h_stf",
+        last_activity_at=now,
+        idle_expires_at=now + timedelta(hours=8),
+        absolute_expires_at=now + timedelta(days=30),
+        ip_address="203.0.113.3",
+    )
+    db.add_all([sa_sess, adm_sess, stf_sess])
+    db.commit()
+
+    active_ctx = {"ctx": AuthContext(user=stf, session=stf_sess, raw_token="tok")}
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_auth] = lambda: active_ctx["ctx"]
+    client = TestClient(app)
+
+    # Staff & Dev blocked on all /api/security/* endpoints
+    for denied_user in (stf, dev):
+        active_ctx["ctx"] = AuthContext(user=denied_user, session=stf_sess, raw_token="tok")
+        assert client.get("/api/security/overview").status_code == 403
+        assert client.get("/api/security/sessions").status_code == 403
+        assert client.get("/api/security/audit-events").status_code == 403
+        assert client.get("/api/security/runtime").status_code == 403
+
+    # Admin allowed, cannot see or revoke super_admin session
+    active_ctx["ctx"] = AuthContext(user=adm, session=adm_sess, raw_token="tok")
+    ov = client.get("/api/security/overview")
+    assert ov.status_code == 200
+    assert ov.json()["kpis"]["active_sessions"] == 2  # admin + staff only
+    sess_list = client.get("/api/security/sessions").json()["sessions"]
+    assert all(s["user_role"] != "super_admin" for s in sess_list)
+    assert client.post(f"/api/security/sessions/{sa_sess.id}/revoke").status_code == 403
+
+    # Super Admin sees all sessions and can revoke staff session
+    active_ctx["ctx"] = AuthContext(user=sa, session=sa_sess, raw_token="tok")
+    assert client.get("/api/security/overview").json()["kpis"]["active_sessions"] == 3
+    rev = client.post(f"/api/security/sessions/{stf_sess.id}/revoke")
+    assert rev.status_code == 200
+    assert rev.json()["revoked"] is True
+    db.close()
+

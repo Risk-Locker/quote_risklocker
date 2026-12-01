@@ -12,7 +12,7 @@ from sqlalchemy import select
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import cookie_parser
 
-from app.core.client_address import resolve_client_ip
+from app.core.client_address import resolve_client_ip_from_headers
 from app.core.security import keyed_hash
 from app.models.tables import RateLimitBucket
 
@@ -111,8 +111,9 @@ class RateLimitMiddleware:
         headers = Headers(scope=scope)
         cookies = cookie_parser(headers.get("cookie", ""))
         peer = scope["client"][0] if scope.get("client") else None
-        client_ip = resolve_client_ip(peer, headers.get("x-forwarded-for"), self.settings.trusted_proxy_ips)
-        subject = cookies.get(self.settings.session_cookie_name) or client_ip
+        client_ip = resolve_client_ip_from_headers(peer, headers, self.settings.trusted_proxy_ips)
+        # Login rate limiting must always key by resolved client IP (never let a dummy session cookie bypass it).
+        subject = client_ip if policy.scope == "login" else (cookies.get(self.settings.session_cookie_name) or client_ip)
         key_hash = keyed_hash(f"rate:{policy.scope}:{subject}", self.settings.auth_hash_secret)
         try:
             with self.session_factory() as db:

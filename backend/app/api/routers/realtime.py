@@ -10,9 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.api.deps import current_user
+from app.api.deps import AuthContext, current_auth, current_user, settings_dep
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
+from app.core.client_address import resolve_request_client_ip
+from app.core.config import Settings
 from app.models.enums import Role
 from app.models.tables import User
 from app.services.realtime_hub import format_sse_message, realtime_hub
@@ -50,11 +52,20 @@ class LockActionRequest(BaseModel):
 @router.get("/events")
 async def stream_realtime_events(
     request: Request,
-    user: User = Depends(current_user),
+    auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
 ) -> StreamingResponse:
     """Read-only SSE stream delivering live updates, active editors, and heartbeats."""
+    user = auth.user
     loop = asyncio.get_running_loop()
-    sub_id, queue = realtime_hub.subscribe(user.id, loop)
+    client_ip = resolve_request_client_ip(request, settings.trusted_proxy_ips)
+    sub_id, queue = realtime_hub.subscribe(
+        user.id,
+        loop,
+        session_id=auth.session.id,
+        user_email=user.email,
+        ip_address=client_ip,
+    )
 
     async def _event_generator():
         try:
@@ -71,6 +82,8 @@ async def stream_realtime_events(
                     break
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if item.get("event") == "__disconnect__":
+                        break
                     yield format_sse_message(item["event"], item["data"])
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"

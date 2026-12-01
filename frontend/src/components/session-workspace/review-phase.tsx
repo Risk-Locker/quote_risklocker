@@ -15,6 +15,7 @@ import {
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
 import { useToast } from "@/components/ui/toast";
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
+import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
@@ -65,6 +66,7 @@ export function ReviewPhase({
 
   const [subagentOverride, setSubagentOverride] = useState<SubagentAssignmentState | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
+  const [assignLedgerOpen, setAssignLedgerOpen] = useState(false);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
   const autoPromptedSessionRef = useRef<string | null>(null);
 
@@ -319,6 +321,14 @@ export function ReviewPhase({
                 <span className="text-[11px] text-[var(--rl-text-muted)]">Insurer: <strong className="rounded bg-gray-100 px-1.5 py-0.5 font-bold text-gray-900 border">{companyName || "Standard"}</strong></span>
                 <span className="text-[11px] text-[var(--rl-text-muted)]">Vehicle: <strong className="rounded bg-blue-50 px-1.5 py-0.5 font-bold text-blue-700 border">{formValues.vehicle_type || "Car"}</strong></span>
                 <span className="text-[11px] text-[var(--rl-text-muted)]">Model: <strong className="truncate font-bold text-gray-900 max-w-[140px]">{formValues.car_model || "—"}</strong></span>
+                {workspace?.is_referred_case && (
+                  <span
+                    className="rounded bg-amber-100 text-amber-950 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                    title="Referred Case: customer & vehicle specs are auto-filled from the ledger. Client PDF exports look like a normal standalone quotation."
+                  >
+                    REF · Ledger Hydrated
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -330,6 +340,22 @@ export function ReviewPhase({
                 <X size={14} weight="bold" />
               </button>
             </div>
+
+            {!workspace?.is_test && !workspace?.tenure_id && Boolean(workspace?.display_options?.needs_ledger_assignment) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                <span>
+                  This upload is unassigned — assign it to an existing or new ledger to hydrate specs.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setAssignLedgerOpen(true)}
+                  className="h-7 px-2.5 text-[11px] bg-[#1b1717] hover:bg-black text-white font-bold"
+                >
+                  Assign to Ledger
+                </Button>
+              </div>
+            )}
 
             <TemplateConfigCard
               workspace={workspace}
@@ -841,6 +867,19 @@ export function ReviewPhase({
             }}
           />
         )}
+
+        <AssignLedgerModal
+          open={assignLedgerOpen}
+          onClose={() => setAssignLedgerOpen(false)}
+          sessionId={workspace.session_id}
+          initialVehicleNo={formValues.vehicle_no || null}
+          initialChassisNo={formValues.chassis_no || null}
+          initialCustomerName={formValues.customer_name || null}
+          initialIsRef={Boolean(workspace.is_referred_case)}
+          onAssigned={async () => {
+            await reload();
+          }}
+        />
       </section>
     </div>
   );

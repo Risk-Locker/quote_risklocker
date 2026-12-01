@@ -53,7 +53,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 
@@ -66,7 +66,7 @@ def list_business_assets(
     is_transparent: bool | None = None,
     page: int, page_size: int
 ) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     from app.models.tables import BenefitConcept
     query = select(BusinessAsset)
     count_query = select(func.count()).select_from(BusinessAsset)
@@ -114,7 +114,7 @@ def list_business_assets(
 
 
 def list_business_asset_categories(db, user) -> list[dict]:
-    _require_business(user)
+    _require_business_read(user)
     rows = db.execute(
         select(BusinessAsset.category, func.count(BusinessAsset.id))
         .where(BusinessAsset.status.in_(["active", "unassigned"]))

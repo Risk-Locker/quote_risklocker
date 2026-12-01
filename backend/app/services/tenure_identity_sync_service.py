@@ -32,7 +32,7 @@ from app.models.tables import (
 )
 from app.services.identity_normalization_service import normalize_government_id
 from app.services.vehicle_simplifier_service import CANONICAL_BRANDS
-from app.services.vehicle_tracking_service import normalize_plate
+from app.services.vehicle_tracking_service import normalize_plate, sanitize_manual_vehicle_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,7 @@ def _sync_tenure_vehicle(
         if chassis_tv:
             tv = chassis_tv
 
-    target_plate = norm_plate or tenure.vehicle_no
+    target_plate = normalize_plate(norm_plate or tenure.vehicle_no)
     if target_plate and not tv:
         existing_tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == target_plate))
         if existing_tv:
@@ -283,9 +283,10 @@ def _sync_tenure_vehicle(
             if not clean_chassis or not ex_chassis or ex_chassis == clean_chassis:
                 tv = existing_tv
         if not tv:
+            norm_init_chassis = sanitize_manual_vehicle_identifier(chassis_no, field_label="chassis number")
             tv = TrackedVehicle(
                 vehicle_no=target_plate,
-                chassis_no=chassis_no.strip() if (chassis_no and chassis_no.strip()) else None,
+                chassis_no=norm_init_chassis,
             )
             db.add(tv)
             db.flush()
@@ -322,9 +323,25 @@ def _sync_tenure_vehicle(
         if not (car_brand and car_brand.strip()):
             tv.car_brand = _infer_brand_from_model(car_model) or tv.car_brand
     if engine_no and engine_no.strip():
-        tv.engine_no = engine_no.strip()
+        norm_e = sanitize_manual_vehicle_identifier(engine_no, field_label="engine number")
+        if norm_e:
+            if len(norm_e) >= 5:
+                e_clash = db.scalar(
+                    select(TrackedVehicle).where(TrackedVehicle.engine_no == norm_e, TrackedVehicle.id != tv.id)
+                )
+                if e_clash:
+                    raise ValueError("Engine number is already assigned to another vehicle.")
+            tv.engine_no = norm_e
     if chassis_no and chassis_no.strip():
-        tv.chassis_no = chassis_no.strip()
+        norm_c = sanitize_manual_vehicle_identifier(chassis_no, field_label="chassis number")
+        if norm_c:
+            if len(norm_c) >= 8:
+                c_clash = db.scalar(
+                    select(TrackedVehicle).where(TrackedVehicle.chassis_no == norm_c, TrackedVehicle.id != tv.id)
+                )
+                if c_clash:
+                    raise ValueError("Chassis number is already assigned to another vehicle.")
+            tv.chassis_no = norm_c
     if vehicle_type and vehicle_type.strip():
         tv.vehicle_type = vehicle_type.strip()
     if hasattr(tv, "powertrain") and powertrain and powertrain.strip():

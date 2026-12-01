@@ -51,14 +51,15 @@ from app.storage.supabase import SupabaseStorage
 
 
 
-BUSINESS_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
 OFFERING_KINDS = frozenset({"base", "upgrade", "optional", "package_component"})
 STATUSES = frozenset({"active", "inactive", "retired"})
 ALIAS_KINDS = frozenset({"detection", "legal_name", "brand", "product", "compatibility"})
 VARIANT_TYPES = frozenset({"money", "distance", "duration"})
 
 
-__all__ = ['_require_business', '_slug', '_resolve_company_id', '_require_revision', '_audit', '_asset_summary', '_normalize_string_list', 'BUSINESS_ROLES', 'OFFERING_KINDS', 'STATUSES', 'ALIAS_KINDS', 'VARIANT_TYPES']
+__all__ = ['_require_business', '_require_business_read', '_slug', '_resolve_company_id', '_require_revision', '_audit', '_asset_summary', '_normalize_string_list', 'BUSINESS_ROLES', 'BUSINESS_READ_ROLES', 'OFFERING_KINDS', 'STATUSES', 'ALIAS_KINDS', 'VARIANT_TYPES']
 
 
 def _resolve_company_id(db, identifier: str) -> str:
@@ -87,6 +88,11 @@ def _resolve_company_id(db, identifier: str) -> str:
 def _require_business(user) -> None:
     if user.role not in BUSINESS_ROLES:
         raise AppError("You do not have permission to manage Business Setup.", 403)
+
+
+def _require_business_read(user) -> None:
+    if user.role not in BUSINESS_READ_ROLES:
+        raise AppError("You do not have permission to view Business Setup.", 403)
 
 
 

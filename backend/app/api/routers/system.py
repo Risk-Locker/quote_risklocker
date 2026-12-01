@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, settings_dep
+from app.core.audit import record_audit_event
 from app.api.schemas import (
     BenefitAliasSaveRequest,
     BenefitCatalogSaveRequest,
@@ -420,33 +421,21 @@ router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 @router.get("/health")
 def health(settings: Settings = Depends(settings_dep)) -> JSONResponse:
-    db_host = "Unknown"
-    db_url = getattr(settings, "database_url", None)
-    if db_url:
-        parts = db_url.split('@') if isinstance(db_url, str) else str(db_url).split('@')
-        if len(parts) > 1:
-            db_host = parts[-1].split('/')[0]
-
+    _ = settings
     db_ok = True
-    db_error = None
     try:
         from app.db.session import SessionLocal
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
     except Exception as exc:
         db_ok = False
-        db_error = str(exc)
+        logger.error("Health check DB probe failed: %s", exc)
 
     return JSONResponse(
         status_code=200,
         content={
             "status": "Ready" if db_ok else "Degraded",
-            "database": "connected" if db_ok else f"disconnected: {db_error}",
-            "app": getattr(settings, "app_name", "Risklocker Quotation Converter"),
-            "env": getattr(settings, "app_env", "local"),
-            "supabase_url": getattr(settings, "supabase_url", ""),
-            "database_host": db_host,
-            "storage_bucket": getattr(settings, "supabase_storage_bucket", ""),
+            "database": "connected" if db_ok else "disconnected",
         },
     )
 
@@ -815,17 +804,21 @@ def road_tax_rules_list(vehicle_type: str | None = None, db: Session = Depends(g
 
 
 @router.post("/admin/road-tax-rules")
-def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     rule = upsert_road_tax_rule(db, payload.model_dump(exclude_none=True))
+    record_audit_event(db, user.id, "admin.road_tax_rule.save", "road_tax_rule", rule.id, payload.model_dump(exclude_none=True), request=request)
+    db.commit()
     return {"rule": serialize_rule(rule)}
 
 
 
 @router.delete("/admin/road-tax-rules/{rule_id}")
-def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     delete_road_tax_rule(db, rule_id)
+    record_audit_event(db, user.id, "admin.road_tax_rule.delete", "road_tax_rule", rule_id, {}, request=request)
+    db.commit()
     return {"deleted": True}
 
 
@@ -896,9 +889,11 @@ def runner_fee_get(db: Session = Depends(get_db), user: User = Depends(current_u
 
 
 @router.post("/admin/settings/runner-fee")
-def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     amount = set_runner_fee_default(db, user, payload.amount)
+    record_audit_event(db, user.id, "admin.runner_fee.update", "app_settings", None, {"amount": str(amount)}, request=request)
+    db.commit()
     return {"amount": amount}
 
 
@@ -914,7 +909,7 @@ def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(curren
 
 
 @router.post("/admin/settings/upload-limits")
-def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.admin_service import (
         get_comparison_upload_limit,
@@ -942,6 +937,17 @@ def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(
             except (ValueError, TypeError):
                 raise AppError("comparison_upload_limit must be an integer or null.", 400)
             comp_saved = set_comparison_upload_limit(db, user, comp_int)
+
+    record_audit_event(
+        db,
+        user.id,
+        "admin.upload_limits.update",
+        "app_settings",
+        None,
+        {"max_bulk_upload_files": saved, "comparison_upload_limit": comp_saved},
+        request=request,
+    )
+    db.commit()
 
     return {
         "max_bulk_upload_files": saved,
@@ -1044,6 +1050,7 @@ def settings_gemini_add_key(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     import uuid
@@ -1121,6 +1128,16 @@ def settings_gemini_add_key(
     scope_setting.value = scopes_val
     flag_modified(scope_setting, "value")
 
+    record_audit_event(
+        db,
+        user.id,
+        "settings.gemini.add_key",
+        "app_settings",
+        None,
+        {"key_id": new_id, "label": new_account["label"], "masked_key": raw_key[:6] + "..." + raw_key[-4:], "workload_scope": workload_scope},
+        request=request,
+    )
+
     db.commit()
     db.refresh(setting)
 
@@ -1149,6 +1166,7 @@ def settings_gemini_delete_key(
     key_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from sqlalchemy.orm.attributes import flag_modified
@@ -1187,6 +1205,16 @@ def settings_gemini_delete_key(
         p_val["paused_ids"] = p_ids
         paused_setting.value = p_val
         flag_modified(paused_setting, "value")
+
+    record_audit_event(
+        db,
+        user.id,
+        "settings.gemini.delete_key",
+        "app_settings",
+        None,
+        {"key_id": key_id},
+        request=request,
+    )
 
     db.commit()
     db.refresh(setting)
@@ -1252,6 +1280,7 @@ def settings_gemini_toggle_pause(
     payload: GeminiTogglePauseRequest | None = Body(None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     """Safely toggle paused/resting state for an account without mutating or deleting credentials."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
@@ -1295,6 +1324,16 @@ def settings_gemini_toggle_pause(
                 break
         current_val["keys"] = keys_list
         setting.value = current_val
+
+    record_audit_event(
+        db,
+        user.id,
+        "settings.gemini.toggle_pause",
+        "app_settings",
+        None,
+        {"key_id": key_id, "is_paused": is_paused_now},
+        request=request,
+    )
 
     db.commit()
 

@@ -391,25 +391,53 @@ def auth_login(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
 ) -> dict:
+    from app.core.audit import record_audit_event
+    from app.core.client_address import resolve_request_client_ip
+    from app.services.security_telemetry_service import detect_login_anomalies, format_location_label, parse_user_agent, resolve_ip_geo
+
     ensure_trusted_origin(request, settings)
+    client_ip = resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ())
+    user_agent = request.headers.get("user-agent")
+    req_headers = dict(request.headers)
+    geo_info = resolve_ip_geo(db, client_ip, headers=req_headers)
+
     user, session, raw_token = login_with_password(
         db,
         settings,
         payload.email,
         payload.password,
-        user_agent=request.headers.get("user-agent"),
-        ip_address=request.client.host if request.client else None,
+        user_agent=user_agent,
+        ip_address=client_ip,
+        headers=req_headers,
+        geo_info=geo_info,
     )
     max_age = int((session.absolute_expires_at - session.last_activity_at).total_seconds())
     set_auth_cookies(response, settings, raw_token, max_age)
+
+    parsed_ua = parse_user_agent(user_agent)
+    location_label = format_location_label(geo_info)
+    anomalies = detect_login_anomalies(
+        db,
+        user.id,
+        client_ip,
+        geo_info.get("network_prefix"),
+        geo_info.get("city"),
+        session.device_fingerprint,
+        exclude_session_id=session.id,
+    )
 
     # Asynchronously dispatch security alert email via Resend
     background_tasks.add_task(
         send_login_alert,
         user_email=user.email,
-        ip_address=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
+        ip_address=client_ip,
+        user_agent=user_agent,
+        location=location_label,
+        isp=geo_info.get("isp"),
+        device_summary=parsed_ua.get("summary"),
+        anomalies=anomalies,
     )
+    _ = record_audit_event
 
     return {"user": serialize_user(user)}
 
@@ -417,12 +445,27 @@ def auth_login(
 
 @router.post("/auth/logout")
 def auth_logout(
+    request: Request,
     response: FastAPIResponse,
     auth: AuthContext | None = Depends(current_auth_optional),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
 ) -> dict:
+    from app.core.audit import record_audit_event
+
     if auth is not None:
+        record_audit_event(
+            db,
+            auth.user.id,
+            "auth.logout",
+            "auth_session",
+            auth.session.id,
+            {"email": auth.user.email},
+            request=request,
+            session_id=auth.session.id,
+            geo_city=auth.session.geo_city,
+            geo_country=auth.session.geo_country,
+        )
         revoke_session(db, auth.session, auth.user.id)
     clear_auth_cookies(response, settings)
     return {"signed_out": True}
@@ -500,7 +543,15 @@ def user_delete(user_id: str, db: Session = Depends(get_db), user: User = Depend
 
 
 @router.post("/users/{user_id}/sessions/revoke")
-def user_sessions_revoke(user_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def user_sessions_revoke(
+    user_id: str,
+    request: Request,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.core.audit import record_audit_event
+
+    user = auth.user
     if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
         raise AppError("Only administrators and developers can manage user accounts and staff roles.", 403)
     target = db.get(User, user_id)
@@ -510,12 +561,42 @@ def user_sessions_revoke(user_id: str, db: Session = Depends(get_db), user: User
         raise AppError("You do not have permission to revoke the super administrator's sessions.", 403)
     if user.role == Role.DEV.value and target.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
         raise AppError("Developers cannot revoke sessions for administrators or developers.", 403)
-    return {"revoked_sessions": revoke_user_sessions(db, target.id, user.id)}
+    revoked_count = revoke_user_sessions(db, target.id, user.id)
+    record_audit_event(
+        db,
+        user.id,
+        "security.revoke_user_sessions",
+        "user",
+        target.id,
+        {"target_email": target.email, "revoked_count": revoked_count},
+        request=request,
+        session_id=auth.session.id,
+        geo_city=auth.session.geo_city,
+        geo_country=auth.session.geo_country,
+    )
+    db.commit()
+    return {"revoked_sessions": revoked_count}
 
 
 
 @router.post("/auth/change-password")
-def auth_change_password(payload: UserPasswordChangeRequest, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
-    updated = change_password(db, auth.user, payload.current_password, payload.new_password)
+def auth_change_password(
+    payload: UserPasswordChangeRequest,
+    request: Request,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    from app.core.client_address import resolve_request_client_ip
+
+    updated = change_password(
+        db,
+        auth.user,
+        payload.current_password,
+        payload.new_password,
+        current_session_id=auth.session.id,
+        ip_address=resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ()),
+        user_agent=request.headers.get("user-agent"),
+    )
     return {"user": serialize_user(updated)}
 

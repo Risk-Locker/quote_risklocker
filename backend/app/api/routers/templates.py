@@ -822,7 +822,7 @@ def business_unpublish_template(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
     template = db.get(OutputTemplateConfig, template_id)
     if not template or template.deleted_at:
         raise AppError("Template not found.", 404)

@@ -29,7 +29,7 @@ os.environ.update(
     }
 )
 
-from app.core.client_address import resolve_client_ip
+from app.core.client_address import compute_network_prefix, resolve_client_ip, resolve_client_ip_from_headers
 from app.core.rate_limit import RateLimitMiddleware, RateLimitResult, policy_for_request
 
 
@@ -105,3 +105,55 @@ def test_rate_limit_response_has_retry_after_and_does_not_call_endpoint():
     assert response.headers["retry-after"] == "37"
     assert response.json()["error"]["code"] == "rate_limited"
     assert calls == {"endpoint": 0, "consumer": 1}
+
+
+def test_rightmost_untrusted_xff_defeats_spoofing_and_supports_cf_headers():
+    # Attacker prepends 8.8.8.8, Nginx appends real IP 203.0.113.55 -> must return 203.0.113.55
+    assert resolve_client_ip("10.0.0.2", "8.8.8.8, 203.0.113.55", ("10.0.0.0/24",)) == "203.0.113.55"
+    # Multi-proxy trusted chain -> skips 10.0.0.5 and 10.0.0.1, picks 198.51.100.7
+    assert resolve_client_ip("10.0.0.2", "8.8.8.8, 198.51.100.7, 10.0.0.5", ("10.0.0.0/24",)) == "198.51.100.7"
+    # CF-Connecting-IP wins when peer is trusted
+    assert (
+        resolve_client_ip_from_headers(
+            "10.0.0.2",
+            {"cf-connecting-ip": "198.51.100.99", "x-forwarded-for": "8.8.8.8, 203.0.113.55"},
+            ("10.0.0.0/24",),
+        )
+        == "198.51.100.99"
+    )
+    assert compute_network_prefix("203.0.113.55") == "203.0.113.0/24"
+    assert compute_network_prefix("127.0.0.1") == "private/local"
+
+
+def test_login_rate_limit_cannot_be_bypassed_with_dummy_session_cookie():
+    seen_hashes: list[str] = []
+
+    def consumer(_db, _scope, key_hash, _policy):
+        seen_hashes.append(key_hash)
+        return RateLimitResult(allowed=True, remaining=4, retry_after=0, blocked_until=None)
+
+    class DbContext:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    app = FastAPI()
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings=settings(),
+        session_factory=DbContext,
+        consumer=consumer,
+    )
+
+    @app.post("/api/auth/login")
+    def login():
+        return {"ok": True}
+
+    client = TestClient(app)
+    client.post("/api/auth/login", cookies={"risklocker_session": "attacker-cookie-1"})
+    client.post("/api/auth/login", cookies={"risklocker_session": "attacker-cookie-2"})
+    assert len(seen_hashes) == 2
+    assert seen_hashes[0] == seen_hashes[1]
+

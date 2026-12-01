@@ -28,7 +28,16 @@ function LoginForm() {
     setLoading(true);
     setError("");
     try {
-      await api("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+      const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "";
+      const screenSize = typeof window !== "undefined" && window.screen ? `${window.screen.width}x${window.screen.height}` : "";
+      await api("/auth/login", {
+        method: "POST",
+        headers: {
+          ...(tz ? { "X-Client-Tz": tz } : {}),
+          ...(screenSize ? { "X-Client-Screen": screenSize } : {}),
+        },
+        body: JSON.stringify({ email, password }),
+      });
       clearAuthCache();
       router.replace(redirectTarget as any);
     } catch (err) {
