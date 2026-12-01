@@ -36,6 +36,12 @@ from app.extraction.draft_mapper import build_draft
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
+from app.extraction.referred_case import (
+    REFERRED_CASE_AUDIT_FIELDS,
+    REFERRED_CASE_PROMPT_GUIDANCE,
+    is_referred_case_filename,
+    sanitize_referred_case_gemini_result,
+)
 from app.extraction.visual_zone_crops import render_header_footer_crops, render_schedule_and_pricing_crops
 
 logger = logging.getLogger(__name__)
@@ -252,10 +258,12 @@ def _audit_conflicts_and_math(
     native_text: str,
     *,
     is_covernote: bool = False,
+    is_ref_case: bool = False,
 ) -> tuple[list[str], AccountingProofVerdict]:
     conflicts: list[str] = []
 
-    for key in _CRITICAL_CONSENSUS_FIELDS:
+    audit_fields = REFERRED_CASE_AUDIT_FIELDS if is_ref_case else _CRITICAL_CONSENSUS_FIELDS
+    for key in audit_fields:
         g_val = str(primary_res.get(key) or "").strip()
         cur_val = (current_fields.get(key) or "").strip()
         nat_val = str((native_fields.get(key) or {}).get("value") or "").strip()
@@ -265,7 +273,8 @@ def _audit_conflicts_and_math(
             conflicts.append(f"{key}: native='{nat_val}' vs vision_ai='{g_val}' (previous='{cur_val}')")
 
     if secondary_res:
-        for key in _COMPARE_KEYS:
+        compare_keys = tuple(k for k in _COMPARE_KEYS if not is_ref_case or k in REFERRED_CASE_AUDIT_FIELDS)
+        for key in compare_keys:
             v1 = str(primary_res.get(key) or "").strip()
             v2 = str(secondary_res.get(key) or "").strip()
             if (v1 or v2) and _norm_cmp(v1) != _norm_cmp(v2):
@@ -277,7 +286,8 @@ def _audit_conflicts_and_math(
         if _norm_cmp(b_name) != _norm_cmp(g_name):
             conflicts.append(f"insurance_company: logo_vision='{b_name}' vs vision_ai='{g_name}'")
 
-    conflicts.extend(_verify_alphanumeric_glyphs(primary_res, native_text))
+    if not is_ref_case:
+        conflicts.extend(_verify_alphanumeric_glyphs(primary_res, native_text))
     verdict = verify_quotation_accounting(primary_res, is_covernote=is_covernote)
     return conflicts, verdict
 
@@ -409,23 +419,26 @@ def run_multi_zoom_vision_pipeline(
     vision_imgs = [*header_crops, *schedule_crops]
 
     brand_hint = ""
+    is_ref_case = is_referred_case_filename(source_filename)
     if brand_verdict and brand_verdict.get("canonical_company") and float(brand_verdict.get("confidence") or 0.0) >= 0.85:
         brand_hint = (
             f"VERIFIED VISUAL BRAND HINT: Page 1 logo scan identified insurer as "
             f"'{brand_verdict['canonical_company']}' ({brand_verdict.get('reasoning', '')})."
         )
-
-    # Concise sanitized digital-PDF vehicle-spec anchor hints (never noisy raw OCR dumps)
-    native_f = pass1.get("native_fields") or {}
-    if len(str(pass1.get("raw_text") or "").strip()) >= 80 and isinstance(native_f, dict):
-        hint_parts: list[str] = []
-        for hk, hlabel in (("vehicle_no", "Plate"), ("engine_cc", "Capacity"), ("chassis_no", "Chassis")):
-            hv = str((native_f.get(hk) or {}).get("value") or "").strip()
-            if hv:
-                hint_parts.append(f"{hlabel}={hv}")
-        if hint_parts:
-            spec_hint = "NATIVE PDF SPEC ANCHORS (verify visually): " + ", ".join(hint_parts[:3])[:200]
-            brand_hint = f"{brand_hint}\n{spec_hint}".strip()
+    if is_ref_case:
+        brand_hint = f"{REFERRED_CASE_PROMPT_GUIDANCE}\n{brand_hint}".strip()
+    else:
+        # Concise sanitized digital-PDF vehicle-spec anchor hints (never noisy raw OCR dumps)
+        native_f = pass1.get("native_fields") or {}
+        if len(str(pass1.get("raw_text") or "").strip()) >= 80 and isinstance(native_f, dict):
+            hint_parts: list[str] = []
+            for hk, hlabel in (("vehicle_no", "Plate"), ("engine_cc", "Capacity"), ("chassis_no", "Chassis")):
+                hv = str((native_f.get(hk) or {}).get("value") or "").strip()
+                if hv:
+                    hint_parts.append(f"{hlabel}={hv}")
+            if hint_parts:
+                spec_hint = "NATIVE PDF SPEC ANCHORS (verify visually): " + ", ".join(hint_parts[:3])[:200]
+                brand_hint = f"{brand_hint}\n{spec_hint}".strip()
 
     telemetry_log: list[dict[str, Any]] = []
     use_dual = bool(enable_dual_model_consensus and _has_multi_slot_consensus_fleet(pool))
@@ -491,6 +504,9 @@ def run_multi_zoom_vision_pipeline(
     if not primary_res:
         err = pool.get_last_error_message() or "AI extraction failed or returned an empty result."
         raise AppError(f"Gemini AI extraction failed: {err}", 502)
+    if is_ref_case:
+        primary_res = sanitize_referred_case_gemini_result(primary_res)
+        secondary_res = sanitize_referred_case_gemini_result(secondary_res) if secondary_res else None
     _check_cancel(cancel_event)
 
     _emit(
@@ -509,6 +525,7 @@ def run_multi_zoom_vision_pipeline(
         brand_verdict,
         pass1["raw_text"],
         is_covernote=is_covernote,
+        is_ref_case=is_ref_case,
     )
 
     if not use_dual and not conflicts and verdict.passed:
@@ -575,6 +592,8 @@ def run_multi_zoom_vision_pipeline(
         alt_model = "gemini-3.5-flash-lite" if (not use_dual and telemetry_log and telemetry_log[-1].get("model") == "gemini-3.1-flash-lite") else None
         verified_res = _call_vision(alt_model, 2, zoom_crops or vision_imgs, referee_guidance)
         primary_res = _merge_reconciled_result(primary_res, verified_res)
+        if is_ref_case:
+            primary_res = sanitize_referred_case_gemini_result(primary_res)
         verdict = verify_quotation_accounting(primary_res, is_covernote=is_covernote)
         passes_used += 1
 

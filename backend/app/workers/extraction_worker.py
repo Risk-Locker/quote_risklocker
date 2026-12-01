@@ -25,9 +25,15 @@ from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 
 from app.core.errors import AIExtractionUnavailableException
 from app.core.workspace import QC_TEMP_ROOT, REPOSITORY_ROOT, qc_temp_directory, resolve_qc_path
+from app.domain.motor.quotation_validity import extract_issue_date_from_filename
 from app.extraction.company_resolution import build_companies_payload, resolve_company
 from app.extraction.db_lookups import get_db_packs, get_correction_memory
 from app.extraction.pacer_sentinel import PacerSentinel, get_pacer_sentinel
+from app.extraction.referred_case import (
+    hydrate_referred_case_draft_from_ledger,
+    is_referred_case_filename,
+    match_referred_case_tenure,
+)
 from app.extraction.sandbox import extract_with_limits
 from app.models.enums import AccountStatus, RecordStatus
 from app.services.token_preflight_service import estimate_pdf_tokens
@@ -420,32 +426,34 @@ def process_extraction_job(
         if isinstance(field, dict) and field.get("value") not in (None, "") and field.get("status") != "check_needed":
             field["status"] = "ready"
 
+    is_ref_case = is_referred_case_filename(uploaded.original_filename)
     from app.extraction.entity_classifier import is_commercial_heavy_vehicle
     _vtype_w = str((fields.get("vehicle_type") or {}).get("value") or "")
     _model_w = str((fields.get("car_model") or {}).get("value") or "")
     _vclass_w = str((fields.get("vehicle_class") or {}).get("value") or "")
     _cap_w = str((fields.get("engine_cc") or {}).get("value") or "")
     _raw_w = f"{values.get('raw_text', '')} {values.get('ocr_text', '')}"
-    _is_comm_w = is_commercial_heavy_vehicle(
-        vehicle_type=_vtype_w,
-        car_model=_model_w,
-        vehicle_class=_vclass_w,
-        capacity_str=_cap_w,
-        raw_text=_raw_w,
-    )
-    if _is_comm_w:
-        fields["include_road_tax"] = {"value": "false", "status": "ready", "message": ""}
-        fields["include_runner_fee"] = {"value": "false", "status": "ready", "message": ""}
-        fields["roadtax"] = {"value": "0.00", "status": "ready", "message": ""}
-        fields["service_fee"] = {"value": "0.00", "status": "ready", "message": ""}
-    else:
-        from app.services.admin_service import get_runner_fee_default
+    if not is_ref_case:
+        _is_comm_w = is_commercial_heavy_vehicle(
+            vehicle_type=_vtype_w,
+            car_model=_model_w,
+            vehicle_class=_vclass_w,
+            capacity_str=_cap_w,
+            raw_text=_raw_w,
+        )
+        if _is_comm_w:
+            fields["include_road_tax"] = {"value": "false", "status": "ready", "message": ""}
+            fields["include_runner_fee"] = {"value": "false", "status": "ready", "message": ""}
+            fields["roadtax"] = {"value": "0.00", "status": "ready", "message": ""}
+            fields["service_fee"] = {"value": "0.00", "status": "ready", "message": ""}
+        else:
+            from app.services.admin_service import get_runner_fee_default
 
-        fields["service_fee"] = {
-            "value": f"{get_runner_fee_default(db):.2f}",
-            "status": "ready",
-            "message": "",
-        }
+            fields["service_fee"] = {
+                "value": f"{get_runner_fee_default(db):.2f}",
+                "status": "ready",
+                "message": "",
+            }
 
     # Configurable Third Party Only (TPO) Extra Premium Surcharge & MMIP Priority Lock
     cov_val = str((fields.get("coverage_type") or {}).get("value") or "").strip().lower()
@@ -513,11 +521,15 @@ def process_extraction_job(
         run_level2_grounding_gate,
     )
     raw_evidence = f"{values.get('raw_text', '')} {values.get('ocr_text', '')}"
-    fields, level2_grounding, referee_notices = run_level2_grounding_gate(
-        db=db,
-        fields=fields,
-        raw_text=raw_evidence,
-    )
+    if is_ref_case:
+        level2_grounding = {"source": "referred_case_ledger_lock"}
+        referee_notices = []
+    else:
+        fields, level2_grounding, referee_notices = run_level2_grounding_gate(
+            db=db,
+            fields=fields,
+            raw_text=raw_evidence,
+        )
 
     draft.fields = fields
     draft.warnings = list(draft_data.get("warnings") or []) + referee_notices
@@ -572,6 +584,10 @@ def process_extraction_job(
     if company_id:
         draft.company_id = company_id
         uploaded.insurance_company_id = company_id
+    if is_ref_case and session.detected_company and isinstance(draft.fields, dict):
+        cur_ic = str((draft.fields.get("insurance_company") or {}).get("value") or "").strip() if isinstance(draft.fields.get("insurance_company"), dict) else ""
+        if not cur_ic:
+            draft.fields["insurance_company"] = {"value": session.detected_company, "status": "ready", "message": ""}
 
     from sqlalchemy.orm.attributes import flag_modified
     from app.extraction.candidate_finder import (
@@ -608,7 +624,12 @@ def process_extraction_job(
             "manufacture_year",
         ):
             cur_val = _fval(blocked_key)
-            if cur_val and is_blocked_vehicle_field_value(cur_val) and blocked_key in draft.fields:
+            is_invalid = bool(cur_val) and (
+                is_blocked_vehicle_field_value(cur_val)
+                or (blocked_key == "engine_no" and normalize_engine_strict(cur_val) is None)
+                or (blocked_key == "chassis_no" and normalize_chassis_strict(cur_val) is None)
+            )
+            if is_invalid and blocked_key in draft.fields:
                 if isinstance(draft.fields[blocked_key], dict):
                     draft.fields[blocked_key] = {**draft.fields[blocked_key], "value": ""}
                 else:
@@ -903,7 +924,9 @@ def process_extraction_job(
         curr_opts["document_type_uncertain"] = True
     else:
         curr_opts.pop("document_type_uncertain", None)
-    if str((fields.get("include_road_tax") or {}).get("value") or "").lower() == "false" or is_commercial_heavy_vehicle(
+    if is_ref_case:
+        curr_opts["is_referred_case"] = True
+    elif str((fields.get("include_road_tax") or {}).get("value") or "").lower() == "false" or is_commercial_heavy_vehicle(
         vehicle_type=str((fields.get("vehicle_type") or {}).get("value") or ""),
         car_model=effective_model,
         capacity_str=str((fields.get("engine_cc") or {}).get("value") or ""),
@@ -963,6 +986,8 @@ def process_extraction_job(
         veh: TrackedVehicle | None = None
         owner_alert: dict[str, Any] | None = None
         has_ledger_mismatch = False
+        ref_matched_tenure: InsuranceTenure | None = None
+        fn_date = extract_issue_date_from_filename(uploaded.original_filename) if is_ref_case else None
 
         if anchored_tenure is not None and anchored_veh is not None:
             veh = anchored_veh
@@ -972,40 +997,83 @@ def process_extraction_job(
             if cust_account is None and veh.customer_id:
                 cust_account = db.get(CustomerAccount, veh.customer_id)
 
-            # Option 1 Mismatch Guard: check if the uploaded PDF printed a DIFFERENT real plate or chassis
-            veh_real_plate = normalize_plate(veh.vehicle_no) if is_valid_malaysian_plate(veh.vehicle_no) else ""
-            veh_real_chassis = normalize_chassis_strict(veh.chassis_no)
-            pdf_real_plate = normalize_plate(_pdf_raw_plate) if is_valid_malaysian_plate(_pdf_raw_plate) else ""
-            pdf_real_chassis = normalize_chassis_strict(_pdf_raw_chassis)
-            plate_differs = bool(veh_real_plate and pdf_real_plate and pdf_real_plate != veh_real_plate)
-            chassis_differs = bool(veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis)
-
-            if plate_differs or chassis_differs:
-                has_ledger_mismatch = True
-                curr_opts["ledger_plate_mismatch"] = {
-                    "extracted_plate": pdf_real_plate or None,
-                    "extracted_chassis": pdf_real_chassis or None,
-                    "ledger_plate": veh_real_plate or anchored_tenure.vehicle_no,
-                    "ledger_chassis": veh_real_chassis,
-                    "filename": uploaded.original_filename,
-                    "detected_company": session.detected_company,
-                }
+            if is_ref_case:
+                ref_matched_tenure = anchored_tenure
+                curr_opts.pop("ledger_plate_mismatch", None)
                 if cust_account:
                     session.customer_id = cust_account.id
             else:
-                curr_opts.pop("ledger_plate_mismatch", None)
-                if cust_account is None and (customer or raw_id):
-                    cust_account, _ = resolve_or_create_customer(
-                        db=db,
-                        raw_name=customer or None,
-                        raw_id=raw_id or None,
-                    )
+                # Option 1 Mismatch Guard: check if the uploaded PDF printed a DIFFERENT real plate or chassis
+                veh_real_plate = normalize_plate(veh.vehicle_no) if is_valid_malaysian_plate(veh.vehicle_no) else ""
+                veh_real_chassis = normalize_chassis_strict(veh.chassis_no)
+                pdf_real_plate = normalize_plate(_pdf_raw_plate) if is_valid_malaysian_plate(_pdf_raw_plate) else ""
+                pdf_real_chassis = normalize_chassis_strict(_pdf_raw_chassis)
+                plate_differs = bool(veh_real_plate and pdf_real_plate and pdf_real_plate != veh_real_plate)
+                chassis_differs = bool(veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis)
+
+                if plate_differs or chassis_differs:
+                    has_ledger_mismatch = True
+                    curr_opts["ledger_plate_mismatch"] = {
+                        "extracted_plate": pdf_real_plate or None,
+                        "extracted_chassis": pdf_real_chassis or None,
+                        "ledger_plate": veh_real_plate or anchored_tenure.vehicle_no,
+                        "ledger_chassis": veh_real_chassis,
+                        "filename": uploaded.original_filename,
+                        "detected_company": session.detected_company,
+                    }
                     if cust_account:
-                        anchored_tenure.customer_id = cust_account.id
-                        if not veh.customer_id:
-                            veh.customer_id = cust_account.id
-                if cust_account:
-                    session.customer_id = cust_account.id
+                        session.customer_id = cust_account.id
+                else:
+                    curr_opts.pop("ledger_plate_mismatch", None)
+                    if cust_account is None and (customer or raw_id):
+                        cust_account, _ = resolve_or_create_customer(
+                            db=db,
+                            raw_name=customer or None,
+                            raw_id=raw_id or None,
+                        )
+                        if cust_account:
+                            anchored_tenure.customer_id = cust_account.id
+                            if not veh.customer_id:
+                                veh.customer_id = cust_account.id
+                    if cust_account:
+                        session.customer_id = cust_account.id
+        elif is_ref_case:
+            # Standalone Ref upload: find matching vehicle & ledger read-only without overwriting any ledger specs
+            norm_ref_plate = normalize_plate(clean_plate) if is_valid_malaysian_plate(clean_plate) else ""
+            if norm_ref_plate:
+                veh = db.scalar(
+                    select(TrackedVehicle).where(
+                        func.upper(func.replace(TrackedVehicle.vehicle_no, " ", "")) == norm_ref_plate
+                    )
+                )
+            ref_matched_tenure = match_referred_case_tenure(
+                db,
+                tracked_vehicle_id=veh.id if veh else None,
+                vehicle_no=norm_ref_plate or None,
+                filename_date=fn_date,
+            )
+            if veh is None and ref_matched_tenure is not None and ref_matched_tenure.tracked_vehicle_id:
+                veh = db.get(TrackedVehicle, ref_matched_tenure.tracked_vehicle_id)
+            if veh is None and norm_ref_plate:
+                veh, owner_alert = get_or_create_vehicle_tracking(
+                    db=db,
+                    vehicle_no=norm_ref_plate,
+                    customer_name=None,
+                    validity_date=None,
+                    session_id=session.id,
+                    brand=None,
+                    model=None,
+                    engine_cc=None,
+                    chassis_no=None,
+                    engine_no=None,
+                    customer_id=None,
+                )
+            if ref_matched_tenure is not None and ref_matched_tenure.customer_id:
+                cust_account = db.get(CustomerAccount, ref_matched_tenure.customer_id)
+            if cust_account is None and veh is not None and veh.customer_id:
+                cust_account = db.get(CustomerAccount, veh.customer_id)
+            if cust_account:
+                session.customer_id = cust_account.id
         else:
             # Standalone upload or unanchored tenure: resolve customer & vehicle normally
             if customer or raw_id:
@@ -1122,18 +1190,28 @@ def process_extraction_job(
             if autofill_mutated:
                 flag_modified(draft, "fields")
 
-            # Reverse-enrich TrackedVehicle ONLY when no plate/chassis mismatch was detected
-            if not has_ledger_mismatch:
+            # Reverse-enrich TrackedVehicle ONLY when no plate/chassis mismatch was detected and not a Ref case
+            if not has_ledger_mismatch and not is_ref_case:
                 if veh_yom_val and not veh.manufacture_year:
                     veh.manufacture_year = veh_yom_val
                 if raw_cc and not veh.engine_cc:
                     veh.engine_cc = raw_cc
                 strict_chassis = normalize_chassis_strict(clean_chassis)
                 if strict_chassis and not normalize_chassis_strict(veh.chassis_no):
-                    veh.chassis_no = strict_chassis
+                    c_clash = db.scalar(
+                        select(TrackedVehicle).where(TrackedVehicle.chassis_no == strict_chassis, TrackedVehicle.id != veh.id)
+                    )
+                    if not c_clash:
+                        veh.chassis_no = strict_chassis
                 strict_engine = normalize_engine_strict(clean_engine)
                 if strict_engine and not normalize_engine_strict(veh.engine_no):
-                    veh.engine_no = strict_engine
+                    e_clash = db.scalar(
+                        select(TrackedVehicle).where(TrackedVehicle.engine_no == strict_engine, TrackedVehicle.id != veh.id)
+                    )
+                    if not e_clash:
+                        veh.engine_no = strict_engine
+                elif veh.engine_no and (is_blocked_vehicle_field_value(veh.engine_no) or normalize_engine_strict(veh.engine_no) is None):
+                    veh.engine_no = None
                 if effective_brand and not is_blocked_vehicle_field_value(effective_brand) and not veh.car_brand:
                     veh.car_brand = effective_brand
                 if effective_model and not is_blocked_vehicle_field_value(effective_model) and not veh.car_model:
@@ -1147,10 +1225,10 @@ def process_extraction_job(
                 draft.display_options = curr_opts
 
         # Insurance Tenure (100% Guaranteed Anchor with Any Date or Today)
-        tenure: InsuranceTenure | None = None
-        if session.tenure_id:
+        tenure: InsuranceTenure | None = ref_matched_tenure
+        if not tenure and session.tenure_id:
             tenure = db.get(InsuranceTenure, session.tenure_id)
-            if tenure:
+            if tenure and not is_ref_case:
                 if veh and not tenure.tracked_vehicle_id:
                     tenure.tracked_vehicle_id = veh.id
                 if cust_account and not tenure.customer_id:
@@ -1161,17 +1239,29 @@ def process_extraction_job(
                 db=db,
                 vehicle_no=effective_veh_no,
                 customer_name=customer or "Valued Client",
-                start_date=cover_start or None,
-                end_date=cover_end or None,
+                start_date=(fn_date.isoformat() if (is_ref_case and fn_date) else (cover_start or None)),
+                end_date=(None if is_ref_case else (cover_end or None)),
                 tracked_vehicle_id=veh.id if veh else None,
                 customer_id=cust_account.id if cust_account else None,
-                chassis_no=clean_chassis or None,
-                engine_no=clean_engine or None,
+                chassis_no=None if is_ref_case else (clean_chassis or None),
+                engine_no=None if is_ref_case else (clean_engine or None),
                 created_by_id=getattr(session, "created_by_id", None) or getattr(session, "owner_id", None),
             )
 
         session.tenure_id = tenure.id
-        if parsed_s_start:
+        if is_ref_case:
+            session.coverage_start_date = tenure.coverage_start_date
+            session.coverage_end_date = tenure.coverage_end_date
+            hydrate_referred_case_draft_from_ledger(
+                draft,
+                tenure=tenure,
+                veh=veh or tenure.tracked_vehicle,
+                cust_account=cust_account or tenure.customer,
+            )
+            curr_opts = {**(draft.display_options or {}), **curr_opts, "is_referred_case": True}
+            draft.display_options = curr_opts
+            flag_modified(draft, "display_options")
+        elif parsed_s_start:
             session.coverage_start_date = parsed_s_start
             session.coverage_end_date = parsed_s_end
             is_same_year = (parsed_s_start.year == tenure.coverage_start_date.year)
@@ -1192,7 +1282,7 @@ def process_extraction_job(
             session.coverage_end_date = tenure.coverage_end_date
         tenure.last_activity_at = datetime.now(timezone.utc)
 
-        if tenure and tenure.ncd_percentage is None and isinstance(draft.fields, dict):
+        if not is_ref_case and tenure and tenure.ncd_percentage is None and isinstance(draft.fields, dict):
             from app.services.marketing_comparison_service import _extract_ncd_from_draft
             ext_ncd = _extract_ncd_from_draft(draft.fields)
             if ext_ncd is not None:

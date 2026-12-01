@@ -154,6 +154,15 @@ def verify_quotation_accounting(
         authoritative = raw_prem_dec
 
     if expected_payable is not None and expected_payable > _ZERO:
+        # Portal summary screenshots often omit the statutory RM 10.00 Malaysian motor stamp duty row.
+        if stamp_dec == _ZERO:
+            with_implicit_stamp = (expected_payable + Decimal("10.00")).quantize(_CENT, rounding=ROUND_HALF_UP)
+            if (
+                (raw_total_dec is not None and abs(with_implicit_stamp - raw_total_dec) <= _PAYABLE_TOL)
+                or (raw_prem_dec is not None and abs(with_implicit_stamp - raw_prem_dec) <= _PAYABLE_TOL)
+            ):
+                expected_payable = with_implicit_stamp
+
         matches_total = raw_total_dec is not None and abs(expected_payable - raw_total_dec) <= _PAYABLE_TOL
         matches_prem = raw_prem_dec is not None and abs(expected_payable - raw_prem_dec) <= _PAYABLE_TOL
         if matches_prem and not matches_total:

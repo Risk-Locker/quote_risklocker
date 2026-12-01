@@ -21,7 +21,13 @@ from app.extraction.layout import detect_layout
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
+from app.extraction.referred_case import (
+    REFERRED_CASE_PROTECTED_FIELDS,
+    is_referred_case_filename,
+    sanitize_referred_case_gemini_result,
+)
 from app.extraction.types import CandidateValue
+from app.services.vehicle_tracking_service import normalize_chassis_strict, normalize_engine_strict
 
 
 def _augment_liberty_company_candidates(
@@ -166,6 +172,15 @@ class ExtractionOrchestrator:
             db_models=db_models,
             db_companies=db_companies,
         )
+        is_ref_case = is_referred_case_filename(source_filename or file_path.name)
+        if is_ref_case:
+            for pkey in REFERRED_CASE_PROTECTED_FIELDS:
+                if pkey == "vehicle_no":
+                    candidates[pkey] = [c for c in candidates.get(pkey, []) if c.source_method == "filename_vehicle_no"]
+                else:
+                    candidates.pop(pkey, None)
+            if "issue_date" in candidates:
+                candidates["issue_date"] = [c for c in candidates.get("issue_date", []) if c.source_method == "filename_issue_date"]
         benefit_lines: list[dict] = []
         # Check Gemini Multimodal Vision Extraction + Closed-Loop Accounting Proof Gate
         gemini_res = None
@@ -200,6 +215,9 @@ class ExtractionOrchestrator:
             )
             if gemini_res:
                 from app.services.vehicle_tracking_service import is_valid_malaysian_plate
+
+                if is_ref_case:
+                    gemini_res = sanitize_referred_case_gemini_result(gemini_res)
 
                 winning_call = next((t for t in reversed(gemini_telemetry) if t.get("is_success")), None)
                 used_model = winning_call.get("model") if winning_call else "gemini"
@@ -259,6 +277,16 @@ class ExtractionOrchestrator:
                             continue
                     if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "ic_or_brn", "vehicle_year"} and is_blocked_vehicle_field_value(clean_val):
                         continue
+                    if key == "engine_no":
+                        strict_eng = normalize_engine_strict(clean_val)
+                        if not strict_eng:
+                            continue
+                        clean_val = strict_eng
+                    if key == "chassis_no":
+                        strict_cha = normalize_chassis_strict(clean_val)
+                        if not strict_cha:
+                            continue
+                        clean_val = strict_cha
                     if key == "engine_cc":
                         from app.domain.motor.vehicle_capacity import VehicleCapacityParser
 
@@ -537,6 +565,39 @@ class ExtractionOrchestrator:
                     detail=f"AI Extraction Unavailable: {exc}",
                 ) from exc
             warnings.append(f"Gemini multimodal extraction note: {exc}")
+
+        if "engine_no" in candidates:
+            candidates["engine_no"] = [
+                CandidateValue(
+                    field=c.field,
+                    value=strict_e,
+                    source_method=c.source_method,
+                    score=c.score,
+                    page=c.page,
+                    evidence=c.evidence,
+                )
+                for c in candidates["engine_no"]
+                if (strict_e := normalize_engine_strict(c.value))
+            ]
+        if "chassis_no" in candidates:
+            candidates["chassis_no"] = [
+                CandidateValue(
+                    field=c.field,
+                    value=strict_c,
+                    source_method=c.source_method,
+                    score=c.score,
+                    page=c.page,
+                    evidence=c.evidence,
+                )
+                for c in candidates["chassis_no"]
+                if (strict_c := normalize_chassis_strict(c.value))
+            ]
+        if is_ref_case:
+            for pkey in REFERRED_CASE_PROTECTED_FIELDS:
+                if pkey == "vehicle_no":
+                    candidates[pkey] = [c for c in candidates.get(pkey, []) if c.source_method == "filename_vehicle_no"]
+                else:
+                    candidates.pop(pkey, None)
 
         fields, draft_warnings, draft_status = build_draft(
             candidates,

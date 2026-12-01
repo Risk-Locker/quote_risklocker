@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -707,15 +707,34 @@ async def upload_comparison_quote(
             detail=f"Duplicate quotation: '{fname}' has already been uploaded for this comparison.",
         )
 
-    # Check if filename specifies a year and verify against tenure coverage year (never block for day/month)
-    year_match = re.search(r"(?:^|[_\-\s])(20\d{2})(?:[_\-\s]|\.pdf|\d{4})", fname, re.IGNORECASE)
-    if year_match and tenure.coverage_start_date:
-        file_year = int(year_match.group(1))
-        if file_year != tenure.coverage_start_date.year:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cannot upload: quotation year ({file_year}) does not match comparison year ({tenure.coverage_start_date.year}).",
-            )
+    # Check if filename specifies a date/year and verify against the tenure renewal window
+    from app.domain.motor.quotation_validity import extract_issue_date_from_filename
+    from app.extraction.referred_case import is_referred_case_filename
+
+    if tenure.coverage_start_date:
+        t_start = tenure.coverage_start_date.date() if isinstance(tenure.coverage_start_date, datetime) else tenure.coverage_start_date
+        t_end = (
+            tenure.coverage_end_date.date()
+            if isinstance(tenure.coverage_end_date, datetime)
+            else (tenure.coverage_end_date or t_start)
+        )
+        fn_date = extract_issue_date_from_filename(fname)
+        if fn_date is not None:
+            if not (t_start - timedelta(days=300) <= fn_date <= t_end + timedelta(days=90)):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot upload: quotation date ({fn_date.isoformat()}) does not match comparison period ({t_start.isoformat()} to {t_end.isoformat()}).",
+                )
+        else:
+            year_match = re.search(r"(?:^|[_\-\s])(20\d{2})(?:[_\-\s]|\.pdf|\d{4})", fname, re.IGNORECASE)
+            if year_match:
+                file_year = int(year_match.group(1))
+                in_cross_year_renewal = (file_year == t_start.year - 1 and t_start.month <= 3)
+                if file_year != t_start.year and not in_cross_year_renewal and not is_referred_case_filename(fname):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Cannot upload: quotation year ({file_year}) does not match comparison year ({t_start.year}).",
+                    )
 
     idempotency_key = f"comp_{tenure_id}_{new_id()[:12]}"
     try:

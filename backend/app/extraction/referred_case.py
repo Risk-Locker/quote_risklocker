@@ -1,0 +1,398 @@
+"""Referred Case ('Ref' / 'ref') PDF detection, ledger isolation, and read-only hydration."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+import re
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session as DbSession
+from sqlalchemy.orm.attributes import flag_modified
+
+_REF_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-.,()\[\]/\\]|\d)(?:ref(?:erred)?(?:\s*case)?\d*)(?:$|[\s_\-.,()\[\]/\\])",
+    re.IGNORECASE,
+)
+
+REFERRED_CASE_ALLOWED_FIELDS: frozenset[str] = frozenset({
+    "insurance_company",
+    "coverage_type",
+    "valuation_type",
+    "coverage_amount",
+    "sum_insured",
+    "market_value",
+    "agreed_value",
+    "basic_premium",
+    "basic_premium_vehicle",
+    "basic_premium_trailer",
+    "loading_amount",
+    "ncd_amount",
+    "ncd_percent",
+    "optional_cover_amount",
+    "total_optional_cover_amount",
+    "gross_premium",
+    "service_tax",
+    "stamp_duty",
+    "insurer_rebate",
+    "premium",
+    "motor_premium",
+    "total_payable",
+    "premium_due",
+    "total_amount",
+    "excess_amount",
+    "compulsory_excess",
+    "detected_benefits",
+    "detected_package_name",
+    "detected_packs",
+    "issue_date",
+    "_accounting_verdict",
+})
+
+REFERRED_CASE_PROTECTED_FIELDS: frozenset[str] = frozenset({
+    "customer_name",
+    "insured_name",
+    "client_name",
+    "client_type",
+    "ic_or_brn",
+    "customer_ic_no",
+    "ic_no",
+    "nric",
+    "passport_no",
+    "phone_number",
+    "contact_no",
+    "mobile",
+    "email",
+    "address",
+    "location",
+    "representative_name",
+    "vehicle_no",
+    "vehicle_number",
+    "reg_no",
+    "car_brand",
+    "make",
+    "car_model",
+    "vehicle_model",
+    "clean_vehicle_name",
+    "vehicle_type",
+    "vehicle_class",
+    "powertrain",
+    "vehicle_year",
+    "manufacture_year",
+    "year_of_manufacture",
+    "yom",
+    "engine_cc",
+    "capacity",
+    "capacity_unit",
+    "engine_no",
+    "engine_number",
+    "chassis_no",
+    "chassis_number",
+    "vin",
+    "seating_capacity",
+    "authorized_driver",
+    "cover_start_date",
+    "cover_end_date",
+    "cover_period",
+    "policy_number",
+    "quotation_no",
+    "registration_date",
+    "reg_date",
+})
+
+REFERRED_CASE_AUDIT_FIELDS: tuple[str, ...] = (
+    "insurance_company",
+    "valuation_type",
+    "coverage_amount",
+    "ncd_percent",
+    "excess_amount",
+    "premium",
+    "total_amount",
+    "detected_package_name",
+)
+
+REFERRED_CASE_PROMPT_GUIDANCE = (
+    "REFERRED CASE ('Ref') PORTAL SUMMARY MODE:\n"
+    "This PDF is a Referred Case portal summary screenshot containing ONLY pricing & coverage summary figures.\n"
+    "- Output empty string \"\" for ALL customer, vehicle identity/spec, and cover-period fields "
+    "(customer_name, ic_or_brn, vehicle_no, car_brand, car_model, vehicle_year, engine_cc, engine_no, "
+    "chassis_no, cover_start_date, cover_end_date).\n"
+    "- NEVER copy pricing row labels such as 'Gross Premium', 'Total Basic', 'Sum Insured', 'Loading', "
+    "'Service Tax', 'Compulsory Excess', or 'SUMMARY' into engine_no, chassis_no, car_model, or customer_name.\n"
+    "- Extract ONLY the pricing summary numbers (Sum Insured / coverage_amount, Basic Premium, Loading, "
+    "NCD Amount / ncd_percent, Optional Cover Amt, Gross Premium, Service Tax, Stamp Duty, Total Payable / "
+    "total_amount, Compulsory Excess, Excess Amount, coverage_type, and insurance_company if visible)."
+)
+
+
+def is_referred_case_filename(filename: str | None) -> bool:
+    """Return True when the PDF filename contains a standalone 'Ref' / 'ref' / 'referred' token."""
+    if not filename or not str(filename).strip():
+        return False
+    stem = str(filename).strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    stem = re.sub(r"\.pdf$", "", stem, flags=re.IGNORECASE)
+    return bool(_REF_TOKEN_RE.search(stem))
+
+
+def is_referred_case_session(
+    session: Any,
+    *,
+    uploaded: Any = None,
+    draft: Any = None,
+) -> bool:
+    """Return True when a session/draft represents a Referred Case ('Ref') PDF."""
+    target_draft = draft if draft is not None else getattr(session, "draft", None)
+    opts = getattr(target_draft, "display_options", None) if target_draft is not None else None
+    if isinstance(opts, dict) and opts.get("is_referred_case") is True:
+        return True
+    target_uploaded = uploaded if uploaded is not None else getattr(session, "uploaded_file", None)
+    fname = getattr(target_uploaded, "original_filename", None) if target_uploaded is not None else None
+    return is_referred_case_filename(fname)
+
+
+def sanitize_referred_case_gemini_result(gemini_res: dict[str, Any] | None) -> dict[str, Any]:
+    """Strip all protected customer/vehicle/period fields from a Ref-case AI extraction payload."""
+    if not gemini_res or not isinstance(gemini_res, dict):
+        return {}
+    return {
+        k: v
+        for k, v in gemini_res.items()
+        if k not in REFERRED_CASE_PROTECTED_FIELDS
+    }
+
+
+def _to_utc_date(dt_val: datetime | date | None) -> date | None:
+    if dt_val is None:
+        return None
+    if isinstance(dt_val, datetime):
+        return dt_val.date()
+    return dt_val
+
+
+def _is_open_tenure(tenure: Any) -> bool:
+    return (
+        getattr(tenure, "covernote_session_id", None) is None
+        and getattr(tenure, "stage", None) != "Close - Win"
+        and getattr(tenure, "status", None) not in {"hit", "bound", "miss", "lapsed"}
+    )
+
+
+def match_referred_case_tenure(
+    db: DbSession,
+    *,
+    tracked_vehicle_id: str | None = None,
+    vehicle_no: str | None = None,
+    filename_date: date | None = None,
+) -> Any | None:
+    """Find the best matching existing InsuranceTenure for a Ref PDF without mutating any ledger."""
+    from app.models.tables import InsuranceTenure
+    from app.services.vehicle_tracking_service import is_valid_malaysian_plate, normalize_plate
+
+    clauses = []
+    if tracked_vehicle_id:
+        clauses.append(InsuranceTenure.tracked_vehicle_id == tracked_vehicle_id)
+    norm_plate = normalize_plate(vehicle_no) if vehicle_no else ""
+    if norm_plate and is_valid_malaysian_plate(norm_plate):
+        clauses.append(func.upper(func.replace(InsuranceTenure.vehicle_no, " ", "")) == norm_plate)
+    if not clauses:
+        return None
+
+    candidates = list(
+        db.scalars(
+            select(InsuranceTenure)
+            .where(
+                or_(*clauses),
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded == False,  # noqa: E712
+            )
+            .order_by(InsuranceTenure.coverage_start_date.desc(), InsuranceTenure.created_at.desc())
+        ).all()
+    )
+    if not candidates:
+        return None
+
+    open_tenures = [t for t in candidates if _is_open_tenure(t)]
+
+    if filename_date is None:
+        return open_tenures[0] if open_tenures else candidates[0]
+
+    def _window_score(t: Any) -> tuple[int, int, float]:
+        s_dt = _to_utc_date(t.coverage_start_date) or filename_date
+        e_dt = _to_utc_date(t.coverage_end_date) or s_dt
+        inside = 0 if (s_dt <= filename_date <= e_dt) else 1
+        dist = min(abs((filename_date - s_dt).days), abs((filename_date - e_dt).days))
+        ts = t.created_at.timestamp() if getattr(t, "created_at", None) else 0.0
+        return (inside, dist, -ts)
+
+    windowed_open = [
+        t for t in open_tenures
+        if (
+            (_to_utc_date(t.coverage_start_date) or filename_date) - timedelta(days=300)
+            <= filename_date
+            <= (_to_utc_date(t.coverage_end_date) or filename_date) + timedelta(days=90)
+        )
+    ]
+    if windowed_open:
+        windowed_open.sort(key=_window_score)
+        return windowed_open[0]
+
+    windowed_all = []
+    for t in candidates:
+        s_dt = _to_utc_date(t.coverage_start_date)
+        e_dt = _to_utc_date(t.coverage_end_date) or s_dt
+        if s_dt is None or e_dt is None:
+            continue
+        if not (s_dt - timedelta(days=30) <= filename_date <= e_dt + timedelta(days=30)):
+            continue
+        if not _is_open_tenure(t) and not (s_dt - timedelta(days=30) <= filename_date <= e_dt):
+            continue
+        windowed_all.append(t)
+
+    if windowed_all:
+        windowed_all.sort(key=_window_score)
+        return windowed_all[0]
+
+    return open_tenures[0] if open_tenures else None
+
+
+def _set_draft_field(fields: dict[str, Any], key: str, value: str, source: str = "ledger_sync") -> bool:
+    cur = fields.get(key)
+    cur_val = str(cur.get("value") or "").strip() if isinstance(cur, dict) else str(cur or "").strip()
+    if cur_val == value and isinstance(cur, dict) and cur.get("status") == "ready":
+        return False
+    fields[key] = {"value": value, "status": "ready", "message": "", "source": source}
+    return True
+
+
+def _scrub_invalid_protected_fields(fields: dict[str, Any]) -> bool:
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+    from app.services.vehicle_tracking_service import normalize_chassis_strict, normalize_engine_strict
+
+    mutated = False
+    for key in ("customer_name", "insured_name", "client_name"):
+        cur = fields.get(key)
+        val = str(cur.get("value") or "").strip() if isinstance(cur, dict) else str(cur or "").strip()
+        if val and is_placeholder_customer_name(val):
+            fields[key] = {"value": "", "status": "ready", "message": ""}
+            mutated = True
+
+    for key in ("vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "vehicle_year", "manufacture_year", "ic_or_brn"):
+        cur = fields.get(key)
+        val = str(cur.get("value") or "").strip() if isinstance(cur, dict) else str(cur or "").strip()
+        if not val:
+            continue
+        bad = is_blocked_vehicle_field_value(val)
+        if key == "engine_no" and normalize_engine_strict(val) is None:
+            bad = True
+        if key == "chassis_no" and normalize_chassis_strict(val) is None:
+            bad = True
+        if bad:
+            fields[key] = {"value": "", "status": "ready", "message": ""}
+            mutated = True
+    return mutated
+
+
+def _collect_ledger_identity_values(
+    tenure: Any | None,
+    veh: Any | None,
+    cust_account: Any | None,
+) -> dict[str, str]:
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+    from app.services.vehicle_tracking_service import (
+        is_provisional_plate_value,
+        normalize_chassis_strict,
+        normalize_engine_strict,
+    )
+
+    out: dict[str, str] = {}
+    cust_name = (
+        (getattr(cust_account, "canonical_name", None) if cust_account else None)
+        or (getattr(tenure, "customer_name", None) if tenure else None)
+        or ""
+    ).strip()
+    if cust_name and not is_placeholder_customer_name(cust_name):
+        out["customer_name"] = cust_name
+
+    cust_ic = str(getattr(cust_account, "id_number", None) or "").strip() if cust_account else ""
+    if cust_ic and not cust_ic.upper().startswith(("AUTO-", "TEMP-", "PENDING-")) and not is_blocked_vehicle_field_value(cust_ic):
+        out["ic_or_brn"] = cust_ic
+
+    plate = str((getattr(veh, "vehicle_no", None) if veh else None) or (getattr(tenure, "vehicle_no", None) if tenure else None) or "").strip()
+    if plate and not is_blocked_vehicle_field_value(plate) and not is_provisional_plate_value(plate):
+        out["vehicle_no"] = plate
+
+    if veh:
+        for attr, fkey in (("car_brand", "car_brand"), ("car_model", "car_model"), ("vehicle_type", "vehicle_type"), ("engine_cc", "engine_cc")):
+            v = str(getattr(veh, attr, None) or "").strip()
+            if v and not is_blocked_vehicle_field_value(v):
+                out[fkey] = v
+        yom = getattr(veh, "manufacture_year", None)
+        if yom:
+            out["vehicle_year"] = str(yom)
+        strict_c = normalize_chassis_strict(getattr(veh, "chassis_no", None))
+        if strict_c:
+            out["chassis_no"] = strict_c
+        strict_e = normalize_engine_strict(getattr(veh, "engine_no", None))
+        if strict_e:
+            out["engine_no"] = strict_e
+
+    if tenure:
+        s_dt = _to_utc_date(getattr(tenure, "coverage_start_date", None))
+        e_dt = _to_utc_date(getattr(tenure, "coverage_end_date", None))
+        if s_dt:
+            out["cover_start_date"] = s_dt.strftime("%d/%m/%Y")
+        if e_dt:
+            out["cover_end_date"] = e_dt.strftime("%d/%m/%Y")
+        if s_dt and e_dt:
+            out["cover_period"] = f"{s_dt.strftime('%d/%m/%Y')} to {e_dt.strftime('%d/%m/%Y')}"
+
+    return out
+
+
+def hydrate_referred_case_draft_from_ledger(
+    draft: Any,
+    *,
+    tenure: Any | None = None,
+    veh: Any | None = None,
+    cust_account: Any | None = None,
+) -> bool:
+    """Hydrate read-only ledger metadata into a Ref draft without mutating any ledger record."""
+    if draft is None or not isinstance(getattr(draft, "fields", None), dict):
+        return False
+
+    fields = dict(draft.fields)
+    mutated = _scrub_invalid_protected_fields(fields)
+
+    ledger_vals = _collect_ledger_identity_values(tenure, veh, cust_account)
+    for key, val in ledger_vals.items():
+        if _set_draft_field(fields, key, val):
+            mutated = True
+    if "vehicle_year" in ledger_vals and "manufacture_year" in fields:
+        if _set_draft_field(fields, "manufacture_year", ledger_vals["vehicle_year"]):
+            mutated = True
+
+    opts = dict(getattr(draft, "display_options", None) or {})
+    opts_mutated = opts.get("is_referred_case") is not True
+    opts["is_referred_case"] = True
+
+    if tenure is not None:
+        inc_rt = getattr(tenure, "include_road_tax", True) is not False
+        inc_rf = getattr(tenure, "include_runner_fee", True) is not False
+        rt_val = f"{float(getattr(tenure, 'road_tax', 0.0) or 0.0):.2f}" if inc_rt else "0.00"
+        rf_val = f"{float(getattr(tenure, 'runner_fee', 0.0) or 0.0):.2f}" if inc_rf else "0.00"
+        mutated |= _set_draft_field(fields, "include_road_tax", "true" if inc_rt else "false")
+        mutated |= _set_draft_field(fields, "include_runner_fee", "true" if inc_rf else "false")
+        mutated |= _set_draft_field(fields, "roadtax", rt_val)
+        mutated |= _set_draft_field(fields, "service_fee", rf_val)
+        if opts.get("include_road_tax") != inc_rt or opts.get("include_runner_fee") != inc_rf:
+            opts["include_road_tax"] = inc_rt
+            opts["include_runner_fee"] = inc_rf
+            opts_mutated = True
+
+    if mutated:
+        draft.fields = fields
+        flag_modified(draft, "fields")
+    if opts_mutated:
+        draft.display_options = opts
+        flag_modified(draft, "display_options")
+    return mutated or opts_mutated
