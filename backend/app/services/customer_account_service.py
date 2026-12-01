@@ -35,6 +35,11 @@ def resolve_or_create_customer(
     Returns:
         (CustomerAccount, list[DiscrepancyDict])
     """
+    from app.extraction.candidate_finder import is_placeholder_customer_name
+
+    if is_placeholder_customer_name(raw_name):
+        raw_name = None
+
     id_number, id_type = normalize_government_id(raw_id)
     canonical_name = normalize_canonical_name(raw_name)
     discrepancies: list[dict[str, Any]] = []

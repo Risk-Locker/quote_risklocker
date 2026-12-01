@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import os
 import sys
 import threading
@@ -106,9 +107,11 @@ def _seed_session(db, tmp_path: Path, owner_id: str | None = None):
         status=AccountStatus.ACTIVE.value,
     )
     pdf_path = tmp_path / "liberty_qbg1431.pdf"
-    pdf_path.write_bytes(
+    raw_pdf_bytes = (
         b"%PDF-1.4\n% Liberty Insurance www.libertyinsurance.com.my QBG1431 auto365 Comprehensive Premier\n%%EOF"
     )
+    pdf_path.write_bytes(raw_pdf_bytes)
+    pdf_sha = hashlib.sha256(raw_pdf_bytes).hexdigest()
     batch = Batch(id=new_id(), owner_id=user.id, name="Test", status=RecordStatus.READY.value)
     uploaded = UploadedFile(
         id=new_id(),
@@ -116,9 +119,11 @@ def _seed_session(db, tmp_path: Path, owner_id: str | None = None):
         owner_id=user.id,
         original_filename="Liberty_QBG1431.pdf",
         content_type="application/pdf",
-        storage_path=str(pdf_path),
-        storage_provider="local_ephemeral",
-        size_bytes=pdf_path.stat().st_size,
+        storage_path=f"test/{pdf_path.name}",
+        storage_provider="supabase",
+        storage_status="available",
+        storage_sha256=pdf_sha,
+        size_bytes=len(raw_pdf_bytes),
         status=RecordStatus.READY.value,
     )
     tv = TrackedVehicle(id=new_id(), vehicle_no="QBG1431", car_brand="HONDA", car_model="WR-V E", engine_cc="1498 CC")
@@ -344,7 +349,7 @@ def test_apply_gemini_result_preserves_active_motor_discount(db_setup, tmp_path)
 
 def test_redetect_jobs_sync_and_http_rbac_ownership(db_setup, tmp_path):
     db, SessionFactory = db_setup
-    user, session, draft, _, _, tenure, _ = _seed_session(db, tmp_path)
+    user, session, draft, _, _, tenure, pdf_path = _seed_session(db, tmp_path)
     other_staff = User(
         id=new_id(),
         email="other@risklocker.test",
@@ -376,7 +381,8 @@ def test_redetect_jobs_sync_and_http_rbac_ownership(db_setup, tmp_path):
         "detected_benefits": [],
     }
 
-    with patch("app.extraction.deep_redetect_engine.gemini_extractor.get_key_pool", return_value=_DummyPool()), \
+    with patch("app.services.pdf_content.SupabaseStorage.download_bytes", return_value=pdf_path.read_bytes()), \
+         patch("app.extraction.deep_redetect_engine.gemini_extractor.get_key_pool", return_value=_DummyPool()), \
          patch("app.extraction.deep_redetect_engine.verify_brand_logo_with_vision", return_value={"canonical_company": "Liberty", "confidence": 0.98}), \
          patch("app.extraction.deep_redetect_engine.gemini_extractor.extract_with_gemini_sync", return_value=fake_res):
         started = start_session_redetect_job(

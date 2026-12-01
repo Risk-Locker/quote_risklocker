@@ -239,6 +239,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // All nav sections are kept so staff can faintly see them in a disabled state ("unclickable and slightly hidden")
   const filteredSections = navSections;
   const isSessionWorkspace = /^\/sessions\/[^/]+/.test(pathname || "");
+  const isComparisonWorkspace = Boolean(pathname?.startsWith("/comparison"));
 
   return (
     <CopilotProvider>
@@ -278,9 +279,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-2 sm:gap-3">
             {isStaff ? (
-              <div className="opacity-25 pointer-events-none select-none grayscale cursor-not-allowed hidden sm:block" title="Admin only">
-                <GeminiHeaderMeter />
-              </div>
+              <span
+                className="hidden sm:inline-flex items-center rounded-md border border-[var(--rl-border)] bg-black/[0.03] px-2.5 py-1 text-[11px] font-medium text-[var(--rl-text-muted)] opacity-60 select-none"
+                title="AI Fleet metrics are restricted to administrators"
+              >
+                AI Engine: Managed
+              </span>
             ) : (
               <GeminiHeaderMeter />
             )}
@@ -474,7 +478,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Grid Container */}
       <div
         className={`mx-auto grid w-full transition-[grid-template-columns] duration-200 ${
-          isSessionWorkspace ? "gap-0 px-0 py-0" : "gap-4 sm:gap-6 px-3 sm:px-5 py-4 sm:py-6"
+          isSessionWorkspace
+            ? "gap-0 px-0 py-0"
+            : isComparisonWorkspace
+              ? "gap-2 sm:gap-3 px-2 sm:px-3 py-3 sm:py-4"
+              : "gap-4 sm:gap-6 px-3 sm:px-5 py-4 sm:py-6"
         } ${
           isCollapsed
             ? "grid-cols-1 md:grid-cols-[64px_minmax(0,1fr)]"

@@ -59,15 +59,6 @@ def claim_query(
     ]
     if job_types:
         clauses.append(Job.job_type.in_(list(job_types)))
-    if worker_host is not None:
-        clauses.append(
-            or_(
-                Job.payload["storage_provider"].as_string() != "local_ephemeral",
-                Job.payload["node_host"].as_string() == worker_host,
-                Job.payload["node_host"].as_string().is_(None),
-                Job.payload["storage_provider"].as_string().is_(None),
-            )
-        )
     ranked_sq = (
         select(
             Job.id.label("jid"),
@@ -173,12 +164,6 @@ def claim_next_job(
     job = db.scalar(claim_query(now, worker_host=host, job_types=job_types))
     if job is None:
         return None
-    # Defensive host check for local ephemeral files
-    if job.payload and isinstance(job.payload, dict):
-        if job.payload.get("storage_provider") == "local_ephemeral":
-            target_host = job.payload.get("node_host")
-            if target_host and target_host != host:
-                return None
     job.state = "processing"
     job.attempt += 1
     job.lease_owner = worker_id

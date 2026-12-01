@@ -48,7 +48,7 @@ export async function refreshWorkflowPolicy(force = false): Promise<WorkflowPoli
   if (!force && inflightFetch) {
     return inflightFetch;
   }
-  const run = api<WorkflowPolicyResponse>("/settings/workflow-policy")
+  const run = api<WorkflowPolicyResponse>("/workflow-policy")
     .then((res) => {
       const next: WorkflowPolicySnapshot = {
         requireSubagentBeforeWorkspace: Boolean(res?.require_subagent_before_workspace),

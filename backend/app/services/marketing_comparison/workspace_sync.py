@@ -441,6 +441,11 @@ def sync_session_draft_from_comparison(
             )
 
         if "waiver_betterment" in edited_set:
+            from app.domain.betterment_engine import resolve_draft_betterment_policy_context
+
+            bet_ctx = resolve_draft_betterment_policy_context(db, draft)
+            bet_placement = str((bet_ctx or {}).get("placement") or "")
+            bet_disp_val = str((bet_ctx or {}).get("display_value") or "Up to 10 Years").strip()
             if bool(field_values.get("waiver_betterment")):
                 _activate_domain_selection(
                     db,
@@ -450,11 +455,26 @@ def sync_session_draft_from_comparison(
                     "betterment",
                     ("betterment", "waiver-of-betterment", "betterment-protection"),
                     "Waiver of Betterment",
-                    None,
+                    {"type": "text", "display_text": bet_disp_val} if bet_disp_val else None,
                     user_id,
                 )
+                for sel in selections:
+                    if sel.state == "current" and _selection_matches_domain(sel, concepts_by_id, "betterment"):
+                        if bet_placement == "box2_optional":
+                            sel.cost_status = "paid"
+                        elif bet_placement == "box1_free":
+                            sel.cost_status = "included"
             else:
-                removed_applied_total += _deactivate_domain_selections(selections, concepts_by_id, "betterment", user_id)
+                if bet_placement == "box2_optional":
+                    for sel in selections:
+                        if sel.state == "current" and _selection_matches_domain(sel, concepts_by_id, "betterment"):
+                            removed_applied_total += selection_applied_to_premium(sel)
+                            sel.state = "available_addon"
+                            sel.superseded_by_id = None
+                            sel.cost_status = "paid"
+                            stamp_applied_to_premium(sel, Decimal("0.00"))
+                else:
+                    removed_applied_total += _deactivate_domain_selections(selections, concepts_by_id, "betterment", user_id)
 
         if "extra_addons" in edited_set and isinstance(field_values.get("extra_addons"), dict):
             from app.services.marketing_comparison.dynamic_addons import (

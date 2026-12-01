@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -473,14 +474,14 @@ def test_extract_vehicle_motor_premium_does_not_double_count_road_tax(monkeypatc
         "include_runner_fee": {"value": "true", "status": "ready"},
         "total_amount": {"value": "2606.85", "status": "ready"},
     }
-    assert _extract_vehicle_motor_premium(rescan_rolled_fields) == 1883.65
+    assert _extract_vehicle_motor_premium(rescan_rolled_fields) == Decimal("1883.65")
 
     # Case 2: fresh rescan stores raw underwriter total_payable alongside customer grand total_amount
     explicit_payable_fields = {
         **rescan_rolled_fields,
         "total_payable": {"value": "1883.65", "status": "ready"},
     }
-    assert _extract_vehicle_motor_premium(explicit_payable_fields) == 1883.65
+    assert _extract_vehicle_motor_premium(explicit_payable_fields) == Decimal("1883.65")
 
     # Case 3: direct underwriter PDF extraction where roadtax is not rolled into total_amount
     direct_uw_fields = {
@@ -490,7 +491,7 @@ def test_extract_vehicle_motor_premium_does_not_double_count_road_tax(monkeypatc
         "include_road_tax": {"value": "true", "status": "ready"},
         "total_amount": {"value": "1883.65", "status": "ready"},
     }
-    assert _extract_vehicle_motor_premium(direct_uw_fields) == 1883.65
+    assert _extract_vehicle_motor_premium(direct_uw_fields) == Decimal("1883.65")
 
 
 def test_call_gemini_grounded_search_rotates_slots_after_429(monkeypatch):

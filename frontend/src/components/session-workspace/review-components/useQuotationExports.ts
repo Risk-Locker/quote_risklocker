@@ -137,9 +137,21 @@ export function useQuotationExports({
     const previewTab = window.open("", "_blank");
     if (previewTab) {
       previewTab.opener = null;
-      previewTab.document.write(
-        "<!doctype html><html><head><title>Generating Quotation PDF...</title></head><body style='margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;background:#f5f5f7;color:#1b1717;'><div style='text-align:center'><div style='font-weight:700;font-size:15px'>Rendering RiskLocker Quotation PDF...</div><div style='font-size:12px;color:#64748b;margin-top:6px'>Opening in built-in PDF viewer momentarily.</div></div></body></html>"
-      );
+      const doc = previewTab.document;
+      doc.title = "Generating Quotation PDF...";
+      doc.body.style.cssText =
+        "margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;background:#f5f5f7;color:#1b1717;";
+      const wrapper = doc.createElement("div");
+      wrapper.style.textAlign = "center";
+      const heading = doc.createElement("div");
+      heading.style.cssText = "font-weight:700;font-size:15px";
+      heading.textContent = "Rendering RiskLocker Quotation PDF...";
+      const subtitle = doc.createElement("div");
+      subtitle.style.cssText = "font-size:12px;color:#64748b;margin-top:6px";
+      subtitle.textContent = "Opening in built-in PDF viewer momentarily.";
+      wrapper.appendChild(heading);
+      wrapper.appendChild(subtitle);
+      doc.body.replaceChildren(wrapper);
     }
     try {
       const activeWorkspace = await ensureWorkspaceSavedBeforeExport();

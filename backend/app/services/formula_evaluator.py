@@ -1,8 +1,9 @@
 import ast
+from decimal import Decimal
 import operator
-from typing import Dict, Any, Union
+from typing import Any, Dict, Union
 
-from app.extraction.windscreen_scraper import WindscreenScraper
+from app.domain.motor.money import ZERO, q2, to_decimal
 
 SYMBOLIC_TOKENS = {
     "statutory_unlimited": "Statutory Unlimited",
@@ -11,12 +12,14 @@ SYMBOLIC_TOKENS = {
     "100_percent_waiver": "100% Waiver",
     "unlimited": "Unlimited",
     "rebate_percentage": "Up to 30% Rebate",
-    "tariff_betterment_scale": "Scale (0% - 40%)"
+    "tariff_betterment_scale": "Scale (0% - 40%)",
 }
 
-def evaluate_cart_tariff(rate: float, days: float) -> float:
+
+def evaluate_cart_tariff(rate: Decimal | float | int, days: Decimal | float | int) -> Decimal:
     # Example logic for CART tariff matrix
-    return rate * days
+    return to_decimal(rate, ZERO) * to_decimal(days, ZERO)
+
 
 def _safe_eval(node, context):
     bin_ops = {
@@ -25,13 +28,14 @@ def _safe_eval(node, context):
         ast.Mult: operator.mul,
         ast.Div: operator.truediv,
         ast.FloorDiv: operator.floordiv,
-        ast.Pow: operator.pow,
     }
     un_ops = {
         ast.USub: operator.neg,
     }
-    
-    if isinstance(node, ast.Constant): # python 3.8+
+
+    if isinstance(node, ast.Constant):  # python 3.8+
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return Decimal(str(node.value))
         return node.value
     elif isinstance(node, ast.Name):
         if node.id in context:
@@ -59,143 +63,121 @@ def _safe_eval(node, context):
             elif func_name == "max":
                 return max(*args)
             elif func_name == "round":
+                if len(args) >= 2:
+                    return round(args[0], int(args[1]))
                 return round(*args)
             elif func_name == "evaluate_cart_tariff":
                 if len(args) == 2:
                     return evaluate_cart_tariff(args[0], args[1])
                 raise ValueError("evaluate_cart_tariff takes 2 arguments: rate, days")
-        raise ValueError(f"Unsupported function call in expression")
+        raise ValueError("Unsupported function call in expression")
     else:
         raise ValueError(f"Unsupported AST node type: {type(node)}")
+
 
 def _field_val(val: Any) -> Any:
     if isinstance(val, dict):
         return val.get("value")
     return val
 
-def extract_evaluation_context(draft: Dict[str, Any], extras_list: list | None = None) -> Dict[str, float]:
+
+def extract_evaluation_context(draft: Dict[str, Any], extras_list: list | None = None) -> Dict[str, Decimal]:
     """
     Extract relevant variables for mathematical evaluation from a draft/quotation dictionary.
     """
     if extras_list is None:
         extras_list = []
-    
-    context = {}
-    
+
+    context: Dict[str, Decimal] = {}
+
     # 1. vehicle_sum_insured
     sum_insured_keys = ["vehicle_sum_insured", "sum_insured", "market_value", "agreed_value", "coverage_amount"]
-    vsi = 0.0
+    vsi = ZERO
     for key in sum_insured_keys:
         if key in draft and draft[key] is not None:
             raw_val = _field_val(draft[key])
             if raw_val is not None:
-                try:
-                    value_str = str(raw_val).replace(",", "").replace("RM", "").strip()
-                    parsed_vsi = float(value_str)
-                    if parsed_vsi > 0:
-                        vsi = parsed_vsi
-                        break
-                except ValueError:
-                    continue
+                value_str = str(raw_val).replace(",", "").replace("RM", "").strip()
+                parsed_vsi = to_decimal(value_str, ZERO)
+                if parsed_vsi > ZERO:
+                    vsi = parsed_vsi
+                    break
     context["vehicle_sum_insured"] = vsi
     context["sum_insured"] = vsi
-    
+
     # 2. total_seats
     raw_seats = _field_val(draft.get("total_seats") or draft.get("seating_capacity"))
-    if raw_seats is not None:
-        try:
-            context["total_seats"] = float(raw_seats)
-        except ValueError:
-            context["total_seats"] = 5.0
-    else:
-        context["total_seats"] = 5.0 # default for private car
-        
+    context["total_seats"] = to_decimal(raw_seats, Decimal("5")) if raw_seats is not None else Decimal("5")
+
     # 3. base_tp_premium
     raw_base_tp = _field_val(draft.get("base_tp_premium") or draft.get("basic_premium"))
     if raw_base_tp is not None:
-        try:
-            context["base_tp_premium"] = float(str(raw_base_tp).replace(",", "").replace("RM", "").strip())
-        except ValueError:
-            context["base_tp_premium"] = 150.0
+        cleaned_tp = str(raw_base_tp).replace(",", "").replace("RM", "").strip()
+        context["base_tp_premium"] = to_decimal(cleaned_tp, Decimal("150.00"))
     else:
-        context["base_tp_premium"] = 150.0
-        
+        context["base_tp_premium"] = Decimal("150.00")
+
     # 4. windscreen_sum_insured
     raw_wsi = _field_val(draft.get("windscreen_sum_insured"))
-    wsi = None
+    wsi: Decimal | None = None
     if raw_wsi is not None:
-        try:
-            wsi = float(str(raw_wsi).replace(",", "").replace("RM", "").strip())
-        except ValueError:
-            wsi = None
-    
+        cleaned_wsi = str(raw_wsi).replace(",", "").replace("RM", "").strip()
+        if cleaned_wsi and any(c.isdigit() for c in cleaned_wsi):
+            wsi = to_decimal(cleaned_wsi, ZERO)
+
     if wsi is None and extras_list:
         for ex in extras_list:
             if ex.get("concept_key") == "windscreen" and ex.get("coverage_limit"):
-                try:
-                    wsi = float(str(ex.get("coverage_limit")).replace(",", "").replace("RM", "").strip())
-                except ValueError:
-                    pass
+                cleaned_cov = str(ex.get("coverage_limit")).replace(",", "").replace("RM", "").strip()
+                if cleaned_cov and any(c.isdigit() for c in cleaned_cov):
+                    wsi = to_decimal(cleaned_cov, ZERO)
                 break
-                
+
     if wsi is not None:
         context["windscreen_sum_insured"] = wsi
         context["windscreen_sum_covered"] = wsi
     else:
-        # Fallback to scraping if vehicle model is present
-        car_model = _field_val(draft.get("vehicle_model") or draft.get("make_model") or draft.get("vehicle_make_model") or draft.get("car_model"))
-        if car_model and isinstance(car_model, str):
-            scraper = WindscreenScraper()
-            result = scraper.get_windscreen_pricing(car_model)
-            if result and 'sum_insured' in result:
-                context["windscreen_sum_insured"] = result['sum_insured']
-                context["windscreen_sum_covered"] = result['sum_insured']
-            else:
-                context["windscreen_sum_insured"] = 1000.0
-                context["windscreen_sum_covered"] = 1000.0
-        else:
-            context["windscreen_sum_insured"] = 1000.0
-            context["windscreen_sum_covered"] = 1000.0
-        
+        # Use deterministic tariff default; never trigger live external HTTP scraping from formula evaluation.
+        context["windscreen_sum_insured"] = Decimal("1000.00")
+        context["windscreen_sum_covered"] = Decimal("1000.00")
+
     # 5. accessories_sum_insured, boom_sum_insured, vehicle_age, period_months
     for key in ["accessories_sum_insured", "boom_sum_insured", "vehicle_age"]:
         val = _field_val(draft.get(key))
         if val is not None:
-            try:
-                context[key] = float(str(val).replace(",", "").replace("RM", "").strip())
-            except ValueError:
-                context[key] = 0.0
+            cleaned_k = str(val).replace(",", "").replace("RM", "").strip()
+            context[key] = to_decimal(cleaned_k, ZERO)
         else:
-            context[key] = 0.0
-            
+            context[key] = ZERO
+
     pm = _field_val(draft.get("period_months"))
-    if pm is not None:
-        try:
-            context["period_months"] = float(pm)
-        except ValueError:
-            context["period_months"] = 12.0
-    else:
-        context["period_months"] = 12.0
+    context["period_months"] = to_decimal(pm, Decimal("12")) if pm is not None else Decimal("12")
 
     return context
 
-def evaluate_formula(formula: str, context: Dict[str, float]) -> Union[float, str]:
+
+def evaluate_formula(formula: str, context: Dict[str, Any]) -> Union[Decimal, str]:
     """
     Evaluate a coverage or cost formula against a given context.
     Returns a string if the formula represents a symbolic token.
-    Returns a float if the formula is a math expression.
+    Returns a Decimal if the formula is a math expression.
     """
     if not formula:
         return ""
-        
+
     formula = formula.strip()
-    
+
     if formula in SYMBOLIC_TOKENS:
         return SYMBOLIC_TOKENS[formula]
-        
+
+    dec_context = {
+        k: (v if isinstance(v, Decimal) else to_decimal(v, ZERO))
+        for k, v in context.items()
+    }
     try:
-        node = ast.parse(formula, mode='eval').body
-        return float(_safe_eval(node, context))
-    except Exception as e:
+        node = ast.parse(formula, mode="eval").body
+        res = _safe_eval(node, dec_context)
+        return res if isinstance(res, Decimal) else q2(res)
+    except Exception:
         # If it fails to evaluate as math, assume it's a literal string
         return formula

@@ -32,8 +32,11 @@ import { AppShell } from "@/components/app-shell";
 import { BuilderNav } from "@/components/builder-nav";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
+import { useHtmlPreviewBlobUrl } from "@/hooks/useHtmlPreviewBlobUrl";
 import { api, fileUrl } from "@/lib/api";
 import {
   BenefitCardStyle,
@@ -79,6 +82,9 @@ export default function BenefitCardTemplatesPage() {
     };
   });
   const [pendingDeletePreset, setPendingDeletePreset] = useState<BenefitCardStyle | null>(null);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState("");
+  const [saveAsSubmitting, setSaveAsSubmitting] = useState(false);
 
   // Active section tab in the 3-section 5-component control panel
   const [activeSectionTab, setActiveSectionTab] = useState<BenefitSectionKey>("default");
@@ -96,6 +102,7 @@ export default function BenefitCardTemplatesPage() {
   const [docSessions, setDocSessions] = useState<Array<{ id: string; vehicle_plate?: string; insured_name?: string; vehicle_model?: string }>>([]);
   const [docZoom, setDocZoom] = useState<number>(0.65);
   const [docHtml, setDocHtml] = useState<string>("");
+  const docBlobUrl = useHtmlPreviewBlobUrl(docHtml);
   const [docLoading, setDocLoading] = useState<boolean>(false);
   const [docError, setDocError] = useState<string | null>(null);
 
@@ -412,15 +419,21 @@ export default function BenefitCardTemplatesPage() {
   }
 
   // Save as new custom preset in DB
-  async function saveAsNewBenefitPreset() {
-    const name = window.prompt("Enter a name for this custom benefit card preset:", `${customStyle.name} (Copy)`);
-    if (!name?.trim()) return;
+  function saveAsNewBenefitPreset() {
+    setSaveAsName(`${customStyle.name} (Copy)`);
+    setSaveAsOpen(true);
+  }
+
+  async function handleConfirmSaveAsNewPreset() {
+    const trimmed = saveAsName.trim();
+    if (!trimmed) return;
+    setSaveAsSubmitting(true);
     const newId = `custom-${Date.now()}`;
     const newPreset: BenefitCardStyle = {
       ...customStyle,
       id: newId,
-      name: name.trim(),
-      shortName: name.trim().slice(0, 16),
+      name: trimmed,
+      shortName: trimmed.slice(0, 16),
       is_default: false,
       is_custom: true,
       is_system_modified: false,
@@ -433,6 +446,7 @@ export default function BenefitCardTemplatesPage() {
         body: JSON.stringify(newPreset),
       });
       await refreshPresets(newId);
+      setSaveAsOpen(false);
       toast(`Preset "${newPreset.name}" created in database.`, "success");
     } catch {
       const saved = localStorage.getItem("risklocker_benefit_card_presets");
@@ -442,7 +456,10 @@ export default function BenefitCardTemplatesPage() {
         localStorage.setItem("risklocker_benefit_card_presets", JSON.stringify(list));
       } catch {}
       await refreshPresets(newId);
+      setSaveAsOpen(false);
       toast(`Preset "${newPreset.name}" created locally.`, "success");
+    } finally {
+      setSaveAsSubmitting(false);
     }
   }
 
@@ -2312,9 +2329,10 @@ export default function BenefitCardTemplatesPage() {
                         </div>
                       )}
 
-                      {docHtml && (
+                      {docBlobUrl && (
                         <iframe
-                          srcDoc={docHtml}
+                          src={docBlobUrl}
+                          sandbox=""
                           title="Authentic Customer PDF Quotation Preview"
                           style={{ width: "794px", height: `${docTotalHeight}px` }}
                           className="border-0 select-auto pointer-events-auto bg-white block"
@@ -2492,6 +2510,25 @@ export default function BenefitCardTemplatesPage() {
           onConfirm={() => deleteCustomPreset(pendingDeletePreset)}
         />
       ) : null}
+
+      <Dialog
+        open={saveAsOpen}
+        onOpenChange={setSaveAsOpen}
+        title="Save As Custom Benefit Preset"
+        description="Enter a name for the new custom benefit card preset."
+        confirmLabel="Save Preset"
+        loading={saveAsSubmitting}
+        onConfirm={() => {
+          void handleConfirmSaveAsNewPreset();
+        }}
+      >
+        <Input
+          value={saveAsName}
+          onChange={(e) => setSaveAsName(e.target.value)}
+          placeholder="Preset name"
+          autoFocus
+        />
+      </Dialog>
     </>
   );
 

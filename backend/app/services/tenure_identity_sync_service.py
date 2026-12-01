@@ -22,6 +22,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.tables import (
     CustomerAccount,
     InsuranceTenure,
@@ -112,23 +113,23 @@ def _apply_tenure_fees_and_ncd(
         tenure.include_runner_fee = False
 
     if road_tax is not None:
-        tenure.road_tax = float(max(Decimal("0.00"), _to_decimal(road_tax)))
+        tenure.road_tax = max(ZERO, _to_decimal(road_tax))
 
-    if runner_fee is not None and _to_decimal(runner_fee) > Decimal("0.00"):
-        tenure.runner_fee = float(_to_decimal(runner_fee))
-    elif tenure.runner_fee is None or _to_decimal(tenure.runner_fee) == Decimal("0.00"):
-        tenure.runner_fee = float(UNIVERSAL_RUNNER_FEE)
+    if runner_fee is not None and _to_decimal(runner_fee) > ZERO:
+        tenure.runner_fee = _to_decimal(runner_fee)
+    elif tenure.runner_fee is None or _to_decimal(tenure.runner_fee) == ZERO:
+        tenure.runner_fee = _to_decimal(UNIVERSAL_RUNNER_FEE)
 
     if quotation_discount is not None:
-        tenure.quotation_discount = float(max(Decimal("0.00"), _to_decimal(quotation_discount)))
+        tenure.quotation_discount = max(ZERO, _to_decimal(quotation_discount))
     if motor_discount_pct is not None:
         from app.domain.motor.discount_calculator import clamp_discount_pct
 
-        tenure.motor_discount_pct = float(clamp_discount_pct(motor_discount_pct))
+        tenure.motor_discount_pct = clamp_discount_pct(motor_discount_pct)
     if windscreen_target is not None:
-        tenure.windscreen_target = float(max(Decimal("0.00"), _to_decimal(windscreen_target)))
+        tenure.windscreen_target = max(ZERO, _to_decimal(windscreen_target))
     if ncd_percentage is not None:
-        tenure.ncd_percentage = float(_to_decimal(ncd_percentage))
+        tenure.ncd_percentage = _to_decimal(ncd_percentage)
 
     if current_ncd is not None:
         c_ncd_val = _to_decimal(current_ncd)
@@ -154,10 +155,11 @@ def _apply_tenure_fees_and_ncd(
             if prev_t is not None and not tenure.previous_tenure_id:
                 tenure.previous_tenure_id = prev_t.id
         if prev_t is not None:
-            prev_t.ncd_percentage = float(c_ncd_val)
+            prev_t.ncd_percentage = c_ncd_val
         cur_json = dict(tenure.recommended_sum_insured_json or {})
-        cur_json["current_ncd"] = float(c_ncd_val)
+        cur_json["current_ncd"] = str(c_ncd_val)
         tenure.recommended_sum_insured_json = cur_json
+        flag_modified(tenure, "recommended_sum_insured_json")
 
 
 def _sync_tenure_customer(
@@ -429,7 +431,9 @@ def _update_single_draft_fields(
     if dt_start and dt_end:
         _set_draft_field(f, "cover_period", f"{dt_start.strftime('%d/%m/%Y')} - {dt_end.strftime('%d/%m/%Y')}")
     if tenure.ncd_percentage is not None:
-        _set_draft_field(f, "ncd_percent", str(float(tenure.ncd_percentage)))
+        ncd_dec = q2(tenure.ncd_percentage)
+        ncd_str = f"{ncd_dec.normalize():f}" if ncd_dec != ZERO else "0"
+        _set_draft_field(f, "ncd_percent", ncd_str)
 
     _set_draft_field(f, "roadtax", f"{eff_rt:.2f}")
     _set_draft_field(f, "service_fee", f"{eff_rf:.2f}")
@@ -638,11 +642,11 @@ def _propagate_to_comparison_entries(
     )
     for ce in all_entries:
         prem_dec = _to_decimal(ce.motor_premium)
-        ce.road_tax = float(eff_rt)
-        ce.runner_fee = float(eff_rf)
+        ce.road_tax = eff_rt
+        ce.runner_fee = eff_rf
         ce.include_road_tax = tenure.include_road_tax is not False
         ce.include_runner_fee = tenure.include_runner_fee is not False
-        ce.total_payable = float(prem_dec + eff_rt + eff_rf)
+        ce.total_payable = q2(prem_dec + eff_rt + eff_rf)
         ce.version = (ce.version or 1) + 1
 
     from app.domain.motor.discount_calculator import calculate_motor_discount
@@ -659,13 +663,13 @@ def _propagate_to_comparison_entries(
                 cn_prem_dec = _to_decimal(val_prem)
                 if cn_prem_dec > Decimal("0.00"):
                     cn_bd = calculate_motor_discount(cn_prem_dec, pct_val, flat_val)
-                    tenure.won_premium = float(cn_bd.net_total_payable(eff_rt, eff_rf))
+                    tenure.won_premium = cn_bd.net_total_payable(eff_rt, eff_rf)
     elif getattr(tenure, "winning_company_id", None) or any(getattr(ce, "is_recommended", False) for ce in all_entries):
         rec_ce = next((ce for ce in all_entries if getattr(ce, "is_recommended", False)), None)
         if rec_ce is not None:
             ce_flat = rec_ce.discount if rec_ce.discount is not None else flat_val
             ce_bd = calculate_motor_discount(rec_ce.motor_premium, pct_val, ce_flat)
-            tenure.won_premium = float(ce_bd.net_total_payable(eff_rt, eff_rf))
+            tenure.won_premium = ce_bd.net_total_payable(eff_rt, eff_rf)
 
 
 def sync_tenure_identity_transaction(

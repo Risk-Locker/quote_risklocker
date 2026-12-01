@@ -61,7 +61,20 @@ def test_security_audit_catch_proof_on_pre_phase_c_defects():
     call_graph, parsed_files, all_reexports = audit._build_backend_call_graph()
     router_mounts = audit._build_backend_router_mounts(parsed_files, call_graph, all_reexports)
 
-    # F-01 Catch Proof (render_worker.py STORAGE_BYPASS)
+    # F-01 Verification (render_worker.py has zero STORAGE_BYPASS, and scanner catches synthetic fallback)
+    storage_bypass_snippet = """
+def _fallback_write():
+    ephemeral_dir = QC_TEMP_ROOT / "stateless_generated"
+    storage_provider = "local_ephemeral"
+"""
+    synth_findings = audit.scan_python_source(
+        "backend/app/workers/render_worker.py",
+        storage_bypass_snippet,
+        call_graph,
+        router_mounts,
+        all_reexports,
+    )
+    assert any(f.rule_id == "STORAGE_BYPASS" for f in synth_findings), "Expected synthetic F-01 STORAGE_BYPASS to be flagged"
     render_worker_path = ROOT / "backend" / "app" / "workers" / "render_worker.py"
     if render_worker_path.is_file():
         findings = audit.scan_python_source(
@@ -71,7 +84,7 @@ def test_security_audit_catch_proof_on_pre_phase_c_defects():
             router_mounts,
             all_reexports,
         )
-        assert any(f.rule_id == "STORAGE_BYPASS" for f in findings), "Expected F-01 STORAGE_BYPASS to be flagged"
+        assert not any(f.rule_id == "STORAGE_BYPASS" for f in findings), "Expected real render_worker.py to have 0 STORAGE_BYPASS findings"
 
     # F-03 Catch Proof (road_tax_engine.py NO_EVAL on legacy eval formula)
     eval_snippet = """

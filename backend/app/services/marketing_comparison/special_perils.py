@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Sequence
 
+from app.domain.motor.money import ZERO, to_decimal
+
 # Strict word-boundary regex for Special Perils / Flood / Endorsement 57
 SPECIAL_PERILS_WORD_RE = re.compile(
     r"\b(?:"
@@ -80,12 +82,10 @@ def has_special_perils_evidence(
         sp_prem = fields.get("special_perils_premium")
         sp_prem_val = sp_prem.get("value") if isinstance(sp_prem, dict) else sp_prem
         if sp_prem_val is not None:
-            try:
-                num = float(re.sub(r"[^0-9.]", "", str(sp_prem_val)) or "0")
-                if num > 0:
-                    return True
-            except (ValueError, TypeError):
-                pass
+            cleaned_sp = re.sub(r"[^0-9.]", "", str(sp_prem_val)) or "0"
+            num = to_decimal(cleaned_sp, ZERO)
+            if num > ZERO:
+                return True
 
     # 2. Explicit endorsement code tokens (57 / 57a / 57b)
     norm_tokens = {re.sub(r"[^0-9a-z]", "", str(t or "")).lower() for t in (endorsements or ())}

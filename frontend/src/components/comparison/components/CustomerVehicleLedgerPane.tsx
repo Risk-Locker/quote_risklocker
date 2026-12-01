@@ -205,6 +205,58 @@ export function CustomerVehicleLedgerPane({
         </div>
 
         <div className="p-4 space-y-4 text-xs divide-y divide-[#e5e5ea]">
+          {/* Ledger Source Provenance & Option 1 Mismatch Notice */}
+          {(tenure.ledger_source?.label || (tenure.plate_mismatch_warnings && tenure.plate_mismatch_warnings.length > 0)) && (
+            <div className="space-y-1.5 pb-1">
+              {tenure.ledger_source?.label && (
+                <div className="flex items-center justify-between gap-2 text-[11px] bg-[#f5f5f7] px-2.5 py-1.5 rounded-lg border border-[#e5e5ea]">
+                  <span className="text-[#6e6e73] truncate" title={tenure.ledger_source.filename || tenure.ledger_source.label}>
+                    Following:{" "}
+                    <strong className="text-[#1b1717] font-semibold">
+                      {tenure.ledger_source.label}
+                    </strong>
+                    {tenure.ledger_source.filename ? (
+                      <span className="text-[#6e6e73] ml-1 font-mono text-[10px]">
+                        ({tenure.ledger_source.filename})
+                      </span>
+                    ) : null}
+                  </span>
+                  {tenure.ledger_source.uploaded_file_id ? (
+                    <a
+                      href={fileUrl(`/uploaded-files/${tenure.ledger_source.uploaded_file_id}/content`)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#1b1717] hover:underline inline-flex items-center gap-0.5 font-semibold shrink-0"
+                      title="Open authoritative source PDF"
+                    >
+                      <FilePdf size={12} weight="bold" />
+                      <span>PDF</span>
+                    </a>
+                  ) : null}
+                </div>
+              )}
+              {tenure.plate_mismatch_warnings && tenure.plate_mismatch_warnings.length > 0 && (
+                <div className="text-[11px] bg-amber-50 text-amber-950 px-2.5 py-1.5 rounded-lg border border-amber-200 space-y-0.5">
+                  <div className="font-bold">Plate / Chassis Mismatch Detected (Ledger Preserved)</div>
+                  {tenure.plate_mismatch_warnings.map((mw) => (
+                    <div key={mw.session_id} className="text-[10px] leading-snug">
+                      {mw.company_name || "Upload"}
+                      {mw.filename ? ` (${mw.filename})` : ""} detected{" "}
+                      <span className="font-mono font-bold">
+                        {mw.extracted_plate || mw.extracted_chassis || "different vehicle"}
+                      </span>{" "}
+                      — kept ledger{" "}
+                      <span className="font-mono font-bold">
+                        {mw.ledger_plate || tenure.vehicle_no}
+                      </span>
+                      .
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Customer Information Block */}
           <div className="space-y-1.5">
             <span className="text-xs font-bold text-[#6e6e73] uppercase tracking-wider block mb-1">

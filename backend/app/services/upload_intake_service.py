@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import socket
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, ContextManager
 
@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session as DbSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.core.workspace import QC_TEMP_ROOT
 from app.models.enums import AccountStatus, RecordStatus, StorageStatus
 from app.models.tables import (
     Batch,
@@ -31,7 +30,7 @@ from app.models.tables import (
 from app.services.document_security import quarantined_pdf
 from app.services.file_validation import display_filename, validate_upload_bytes
 from app.services.quotation_reference_service import generate_quotation_reference
-from app.storage.supabase import SupabaseStorage
+from app.storage.supabase import StorageError, SupabaseStorage
 
 
 logger = logging.getLogger(__name__)
@@ -140,11 +139,7 @@ async def create_queued_upload(
 
     # RL-DISABLED filename hard-deduplication — disabled 2026-09-09; preserve multi-quote sessions for agency comparison and bulk upload.
 
-    # NOTE: Always save to local ephemeral first so the 202 response returns
-    # immediately (<500ms). The background extraction worker uploads to Supabase
-    # before running extraction, then deletes the local copy.
-    # Do NOT move this back into the Supabase upload path — it was ~20s blocking.
-    _storage_client = storage  # retained only for backward-compat in tests
+    storage_client = storage or SupabaseStorage(settings)
     stored_key: str | None = None
     now = datetime.now(timezone.utc)
     batch_id = new_id()
@@ -155,15 +150,16 @@ async def create_queued_upload(
 
     try:
         with quarantine(data, settings) as (_quarantine_path, scan):
-            ephemeral_dir = QC_TEMP_ROOT / "stateless_uploads"
-            ephemeral_dir.mkdir(parents=True, exist_ok=True)
-            target_path = ephemeral_dir / f"{uploaded_file_id}.pdf"
-            target_path.write_bytes(data)
-            stored_key = f".qc-tmp/stateless_uploads/{uploaded_file_id}.pdf"
-            storage_provider = "local_ephemeral"
-            storage_bucket = None
-            storage_etag = None
-            storage_sha = hashlib.sha256(data).hexdigest()
+            object_key = _source_key(now, session_id, uploaded_file_id)
+            try:
+                stored = await asyncio.to_thread(storage_client.upload_pdf, object_key, data)
+            except StorageError as exc:
+                raise AppError("PDF storage is temporarily unavailable.", 503) from exc
+            stored_key = stored.object_key
+            storage_provider = "supabase"
+            storage_bucket = getattr(stored, "bucket", None)
+            storage_etag = getattr(stored, "etag", None)
+            storage_sha = getattr(stored, "sha256", None) or hashlib.sha256(data).hexdigest()
 
         if is_test:
             from datetime import timedelta
@@ -291,10 +287,16 @@ async def create_queued_upload(
     except ValueError as exc:
         db.rollback()
         if stored_key:
-            Path(stored_key).unlink(missing_ok=True)
+            try:
+                await asyncio.to_thread(storage_client.delete_pdf, stored_key)
+            except Exception as cleanup_exc:
+                logger.warning("Failed to reconcile orphaned PDF %s after ValueError: %s", stored_key, cleanup_exc)
         raise AppError(str(exc)) from exc
     except Exception:
         db.rollback()
         if stored_key:
-            Path(stored_key).unlink(missing_ok=True)
+            try:
+                await asyncio.to_thread(storage_client.delete_pdf, stored_key)
+            except Exception as cleanup_exc:
+                logger.warning("Failed to reconcile orphaned PDF %s after intake failure: %s", stored_key, cleanup_exc)
         raise

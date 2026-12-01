@@ -363,7 +363,25 @@ def test_previous_policy_upload_creates_ledger_and_extracts_quotation(hermetic_d
         job.state = "completed"
         db.commit()
 
+    import hashlib
     import app.workers.extraction_worker as ew
+    from app.storage.supabase import StoredPdf, SupabaseStorage
+
+    _mem_store: dict[str, bytes] = {}
+
+    def _fake_upload_pdf(self, object_key: str, data: bytes, **_kwargs):
+        _mem_store[object_key] = data
+        return StoredPdf(
+            object_key=object_key,
+            bucket="test-bucket",
+            size_bytes=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+            etag=None,
+        )
+
+    monkeypatch.setattr(SupabaseStorage, "upload_pdf", _fake_upload_pdf)
+    monkeypatch.setattr(SupabaseStorage, "download_bytes", lambda self, key: _mem_store[key])
+    monkeypatch.setattr(SupabaseStorage, "delete_pdf", lambda self, key: _mem_store.pop(key, None))
     monkeypatch.setattr(ew, "process_extraction_job", _fake_process_job)
 
     app = FastAPI()

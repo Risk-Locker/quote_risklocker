@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import os
 import sys
 from pathlib import Path
@@ -61,7 +62,7 @@ def test_calculate_road_tax_private_car():
     assert calculate_road_tax(1329, vehicle_type="Car", owner_type="Individual") == 70.00
     assert calculate_road_tax(1496, vehicle_type="Car", owner_type="Individual") == 90.00
     # 1601-1800: 200 + 0.40 * (1798 - 1600) = 200 + 79.2 = 279.20
-    assert calculate_road_tax(1798, vehicle_type="Car", owner_type="Individual") == 279.20
+    assert calculate_road_tax(1798, vehicle_type="Car", owner_type="Individual") == Decimal("279.20")
     # 1801-2000: 280 + 0.50 * (1998 - 1800) = 280 + 99 = 379.00
     assert calculate_road_tax(1998, vehicle_type="Car", owner_type="Individual") == 379.00
     # 2001-2500: 380 + 1.00 * (2494 - 2000) = 380 + 494 = 874.00
@@ -94,7 +95,7 @@ def test_calculate_road_tax_company_car():
     assert calculate_road_tax(1495, vehicle_type="CompanyCar") == 180.00
     assert calculate_road_tax(1495, vehicle_type="CompanyCar", owner_type="Individual") == 180.00
     # 1601-1800: 400 + 0.80 * (1798 - 1600) = 400 + 158.4 = 558.40
-    assert calculate_road_tax(1798, vehicle_type="Car", owner_type="Company") == 558.40
+    assert calculate_road_tax(1798, vehicle_type="Car", owner_type="Company") == Decimal("558.40")
     # 1801-2000: 560 + 1.00 * (1998 - 1800) = 560 + 198 = 758.00
     assert calculate_road_tax(1998, vehicle_type="Car", owner_type="Company") == 758.00
     # 2001-2500: 760 + 3.00 * (2494 - 2000) = 760 + 1482 = 2242.00
@@ -168,15 +169,15 @@ def test_calculate_road_tax_non_saloon_car():
     assert calculate_road_tax(1329, vehicle_type="NonSaloonCar") == 100.00
     assert calculate_road_tax(1598, vehicle_type="NonSaloonCar") == 120.00
     # 1601-1800: 300 + 0.30 * (1798 - 1600) = 300 + 59.40 = 359.40
-    assert calculate_road_tax(1798, vehicle_type="NonSaloonCar") == 359.40
+    assert calculate_road_tax(1798, vehicle_type="NonSaloonCar") == Decimal("359.40")
     # 1801-2000: 360 + 0.40 * (1998 - 1800) = 360 + 79.20 = 439.20
-    assert calculate_road_tax(1998, vehicle_type="NonSaloonCar") == 439.20
+    assert calculate_road_tax(1998, vehicle_type="NonSaloonCar") == Decimal("439.20")
     # 2001-2500: 440 + 0.80 * (2494 - 2000) = 440 + 395.20 = 835.20
-    assert calculate_road_tax(2494, vehicle_type="NonSaloonCar") == 835.20
+    assert calculate_road_tax(2494, vehicle_type="NonSaloonCar") == Decimal("835.20")
     # 2501-3000: 840 + 1.60 * (2997 - 2500) = 840 + 795.20 = 1635.20
-    assert calculate_road_tax(2997, vehicle_type="NonSaloonCar") == 1635.20
+    assert calculate_road_tax(2997, vehicle_type="NonSaloonCar") == Decimal("1635.20")
     # >3000: 1640 + 1.60 * (3456 - 3000) = 1640 + 729.60 = 2369.60
-    assert calculate_road_tax(3456, vehicle_type="NonSaloonCar") == 2369.60
+    assert calculate_road_tax(3456, vehicle_type="NonSaloonCar") == Decimal("2369.60")
 
     # East Malaysia Non-Saloon rates
     assert calculate_road_tax(1495, vehicle_type="NonSaloonCar", jurisdiction="Sabah") == 96.00

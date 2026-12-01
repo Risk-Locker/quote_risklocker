@@ -45,6 +45,7 @@ export interface TenureSpec {
   fixed_costs_total: number;
   quotation_discount?: number;
   motor_discount_pct?: number;
+  comparison_remarks?: string | null;
   windscreen_target: number | null;
   ncd_percentage: number | null;
   engine_cc: string;
@@ -57,6 +58,24 @@ export interface TenureSpec {
   policy_number?: string | null;
   covernote_session_id?: string | null;
   review_flags?: Record<string, string>;
+  ledger_source?: {
+    kind: string;
+    label: string;
+    company_name?: string | null;
+    session_id?: string | null;
+    uploaded_file_id?: string | null;
+    filename?: string | null;
+    completeness_score?: number | null;
+  } | null;
+  plate_mismatch_warnings?: Array<{
+    session_id: string;
+    company_name?: string | null;
+    filename?: string | null;
+    extracted_plate?: string | null;
+    extracted_chassis?: string | null;
+    ledger_plate?: string | null;
+    ledger_chassis?: string | null;
+  }>;
   subagent?: SubagentAssignmentState;
 }
 
@@ -236,6 +255,7 @@ export interface PolicyTimelineCardData {
   session_id: string | null;
   uploaded_file_id: string | null;
   uploaded_file_name?: string | null;
+  extraction_warnings?: string[];
 }
 
 export interface PolicyDeltaData {

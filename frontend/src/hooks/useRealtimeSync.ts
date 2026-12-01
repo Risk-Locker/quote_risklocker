@@ -232,6 +232,7 @@ export function useRealtimeSync({
   registerPresenceOnMount,
 }: UseRealtimeSyncOptions) {
   const { user } = useAuth();
+  const isActive = Boolean(enabled && user?.id);
   const [connected, setConnected] = useState(false);
   const [sseDegraded, setSseDegraded] = useState(false);
   const [presenceHealthy, setPresenceHealthy] = useState(false);
@@ -263,15 +264,21 @@ export function useRealtimeSync({
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPresenceSentAtRef = useRef<number>(0);
   const lastPresenceFieldRef = useRef<string | null>(null);
+  const pollingDisabledRef = useRef<boolean>(false);
+  const backoffUntilRef = useRef<number>(0);
+  const consecutiveFailuresRef = useRef<number>(0);
 
   useEffect(() => {
     lastVersionRef.current = 0;
     versionInitializedRef.current = false;
+    pollingDisabledRef.current = false;
+    backoffUntilRef.current = 0;
+    consecutiveFailuresRef.current = 0;
     setLockOwnerId(null);
     setLockOwnerName(null);
     setPendingLockRequests([]);
     setPendingUpdate(null);
-  }, [scope, resourceId]);
+  }, [scope, resourceId, user?.id]);
 
   const matchesTarget = useCallback(
     (eventScope: string, eventResourceId: string) => {
@@ -311,7 +318,7 @@ export function useRealtimeSync({
 
   // Fetch initial presence snapshot & fallback poll when SSE is disconnected.
   const fetchPresenceSnapshot = useCallback(async () => {
-    if (!enabled) return;
+    if (!isActive || pollingDisabledRef.current || Date.now() < backoffUntilRef.current) return;
     try {
       const res = await api<{
         version: number;
@@ -324,6 +331,8 @@ export function useRealtimeSync({
         lock_owner_name?: string | null;
         pending_requests?: LockRequestItem[];
       }>(`/realtime/presence?scope=${encodeURIComponent(scope)}&resource_id=${encodeURIComponent(resourceId)}`);
+      consecutiveFailuresRef.current = 0;
+      backoffUntilRef.current = 0;
       if (Array.isArray(res?.active_editors)) {
         setActiveEditors(res.active_editors);
       }
@@ -357,23 +366,40 @@ export function useRealtimeSync({
           }
         }
       }
-    } catch {
-      // Non-blocking background sync
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : String(err || "");
+      if (status === 401 || status === 403 || status === 422 || /\b(401|403|422)\b/.test(msg)) {
+        pollingDisabledRef.current = true;
+        return;
+      }
+      consecutiveFailuresRef.current += 1;
+      const waitMs = Math.min(60_000, 10_000 * 2 ** Math.min(consecutiveFailuresRef.current - 1, 3));
+      backoffUntilRef.current = Date.now() + waitMs;
     }
-  }, [enabled, scope, resourceId, handleIncomingUpdate]);
+  }, [isActive, scope, resourceId, handleIncomingUpdate]);
 
   useEffect(() => {
-    if (!enabled) return;
-    void fetchPresenceSnapshot();
+    if (!isActive) return;
+    if (shouldRegisterPresence) {
+      void fetchPresenceSnapshot();
+    }
 
     const unsubscribe = singleton.subscribe({
       onConnectionChange: (isConn) => setConnected(isConn),
-      onErrorCountChange: (count) => setSseDegraded(count >= 2),
+      onErrorCountChange: (count) => {
+        setSseDegraded(count >= 2);
+        if (count >= 2 && !shouldRegisterPresence) {
+          void fetchPresenceSnapshot();
+        }
+      },
       onConnected: (payload) => {
         if (payload?.user_id && !currentUserIdRef.current) {
           currentUserIdRef.current = payload.user_id;
         }
-        void fetchPresenceSnapshot();
+        if (shouldRegisterPresence) {
+          void fetchPresenceSnapshot();
+        }
       },
       onPresence: (payload) => {
         if (!matchesTarget(payload.scope, payload.resource_id)) return;
@@ -397,7 +423,11 @@ export function useRealtimeSync({
     });
 
     const fallbackInterval = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        (!connectedRef.current || shouldRegisterPresence)
+      ) {
         void fetchPresenceSnapshot();
       }
     }, 10000);
@@ -410,11 +440,11 @@ export function useRealtimeSync({
         refreshTimerRef.current = null;
       }
     };
-  }, [enabled, matchesTarget, fetchPresenceSnapshot, handleIncomingUpdate]);
+  }, [isActive, shouldRegisterPresence, matchesTarget, fetchPresenceSnapshot, handleIncomingUpdate]);
 
   const reportEditing = useCallback(
     async (field?: string | null) => {
-      if (!enabled) return;
+      if (!isActive) return;
       const cleanField = field ? field.slice(0, 120) : null;
       const now = Date.now();
       // Throttle heartbeats unless the focused field changed.
@@ -459,7 +489,7 @@ export function useRealtimeSync({
   );
 
   const clearEditing = useCallback(async () => {
-    if (!enabled) return;
+    if (!isActive) return;
     lastPresenceFieldRef.current = null;
     lastPresenceSentAtRef.current = 0;
     try {
@@ -469,10 +499,10 @@ export function useRealtimeSync({
     } catch {
       // Non-blocking
     }
-  }, [enabled, scope, resourceId]);
+  }, [isActive, scope, resourceId]);
 
   useEffect(() => {
-    if (!enabled || !shouldRegisterPresence) return;
+    if (!isActive || !shouldRegisterPresence) return;
     const sendHeartbeat = () => {
       void api<{
         active_editors?: RealtimeEditor[];
@@ -529,14 +559,14 @@ export function useRealtimeSync({
       window.removeEventListener("beforeunload", releaseViaBeacon);
       void clearEditing();
     };
-  }, [enabled, shouldRegisterPresence, scope, resourceId, clearEditing]);
+  }, [isActive, shouldRegisterPresence, scope, resourceId, clearEditing]);
 
   useEffect(() => {
-    if (shouldRegisterPresence) return;
+    if (!isActive || shouldRegisterPresence) return;
     return () => {
       void clearEditing();
     };
-  }, [shouldRegisterPresence, clearEditing]);
+  }, [isActive, shouldRegisterPresence, clearEditing]);
 
   const sortedActiveEditors = useMemo(() => {
     return [...activeEditors].sort((a, b) => {

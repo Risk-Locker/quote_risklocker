@@ -440,3 +440,376 @@ def test_patch_comparison_entry_betterment_modes_persist():
         assert persisted.betterment_display == "No (30%)"
         assert float(persisted.betterment_rate) == 30.0
         assert persisted.waiver_betterment is False
+
+
+def test_strict_4_rule_betterment_box1_box2_hidden_and_company_car():
+    """Verify strict Box 1 / Box 2 checked / Box 2 unchecked / Hidden placement and CompanyCar inclusion."""
+    from app.domain.betterment_engine import resolve_draft_betterment_policy_context
+    from app.models.tables import (
+        BenefitConcept,
+        DraftBenefitSelection,
+        InsuranceCompany,
+        QuotationDraft,
+        Session as SessionModel,
+    )
+    from app.rendering.render_context import resolve_benefit_cards
+    from app.services.workspace_patch_service import _apply_select_catalog_offering
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    with SessionLocal() as db:
+        user = User(
+            id=new_id(),
+            email="bet@example.com",
+            name="Tester",
+            password_hash="x",
+            role=Role.STAFF.value,
+            status=AccountStatus.ACTIVE.value,
+        )
+        etiqa = InsuranceCompany(id=new_id(), name="Etiqa", slug="etiqa")
+        qbe = InsuranceCompany(id=new_id(), name="QBE", slug="qbe")
+        bet_concept = BenefitConcept(
+            id=new_id(),
+            concept_key="betterment-protection",
+            label="Waiver of Betterment",
+            description="Waives betterment deduction on new replacement parts.",
+            sort_order=40,
+            status="active",
+        )
+        db.add_all([user, etiqa, qbe, bet_concept])
+        db.commit()
+
+        def _make_draft(comp, yom: int, *, vtype: str = "Car", ctype: str = "Private") -> QuotationDraft:
+            uf_id = new_id()
+            d = QuotationDraft(
+                id=new_id(),
+                owner_id=user.id,
+                uploaded_file_id=uf_id,
+                company_id=comp.id,
+                fields={
+                    "insurance_company": {"value": comp.name},
+                    "vehicle_year": {"value": str(yom)},
+                    "cover_start_date": {"value": "2026-06-01"},
+                    "coverage_type": {"value": "Comprehensive"},
+                    "vehicle_type": {"value": vtype},
+                    "client_type": {"value": ctype},
+                },
+            )
+            s = SessionModel(
+                id=new_id(),
+                owner_id=user.id,
+                uploaded_file_id=uf_id,
+                draft_id=d.id,
+                quotation_ref=f"RL26{new_id()[:7]}",
+                detected_company=comp.name,
+            )
+            db.add_all([d, s])
+            db.flush()
+            return d
+
+        # Rule 1: < 5 years (2024 YOM in 2026 = 2yo) -> Box 1 for any insurer (even Etiqa & CompanyCar)
+        d_under5 = _make_draft(etiqa, 2024, vtype="CompanyCar", ctype="Company")
+        ctx_u5 = resolve_draft_betterment_policy_context(db, d_under5, company=etiqa)
+        assert ctx_u5 is not None and ctx_u5["placement"] == "box1_free"
+        cards_u5 = resolve_benefit_cards(
+            selections=[],
+            offerings=[],
+            concepts=[bet_concept],
+            relations=[],
+            facets=[],
+            plans=[],
+            betterment_policy_context=ctx_u5,
+        )
+        assert any(c["concept_key"] == "betterment-protection" and not c.get("is_extra") for c in cards_u5["current_benefits"])
+        assert not any(c["concept_key"] == "betterment-protection" for c in cards_u5["available_addons"])
+
+        # Rule 2a: 5-10 years (2019 YOM = 7yo), QBE -> Box 1
+        d_qbe_7 = _make_draft(qbe, 2019)
+        ctx_q7 = resolve_draft_betterment_policy_context(db, d_qbe_7, company=qbe)
+        assert ctx_q7 is not None and ctx_q7["placement"] == "box1_free"
+        cards_q7 = resolve_benefit_cards(
+            selections=[],
+            offerings=[],
+            concepts=[bet_concept],
+            relations=[],
+            facets=[],
+            plans=[],
+            betterment_policy_context=ctx_q7,
+        )
+        assert any(c["concept_key"] == "betterment-protection" for c in cards_q7["current_benefits"])
+        assert not any(c["concept_key"] == "betterment-protection" for c in cards_q7["available_addons"])
+
+        # Rule 2b: 5-10 years (2019 YOM = 7yo), non-QBE (Etiqa) unbought -> Box 2 unchecked (NOT Box 1!)
+        d_etiqa_7 = _make_draft(etiqa, 2019)
+        ctx_e7 = resolve_draft_betterment_policy_context(db, d_etiqa_7, company=etiqa)
+        assert ctx_e7 is not None and ctx_e7["placement"] == "box2_optional"
+        cards_e7 = resolve_benefit_cards(
+            selections=[],
+            offerings=[],
+            concepts=[bet_concept],
+            relations=[],
+            facets=[],
+            plans=[],
+            betterment_policy_context=ctx_e7,
+        )
+        assert not any(c["concept_key"] == "betterment-protection" for c in cards_e7["current_benefits"])
+        assert any(c["concept_key"] == "betterment-protection" and c.get("is_addon") for c in cards_e7["available_addons"])
+
+        # Rule 3: 5-10 years (2019 YOM), non-QBE, toggled/purchased via synthetic policy:<cid> -> Box 2 checked (is_extra/paid, NOT Box 1 FOC)
+        patch_res = _apply_select_catalog_offering(
+            db,
+            d_etiqa_7,
+            user,
+            {"op": "select_catalog_offering", "offering_id": f"policy:{bet_concept.id}", "state": "current", "cost_status": "paid"},
+        )
+        assert patch_res.startswith("benefits.")
+        sels_e7 = list(db.query(DraftBenefitSelection).filter_by(draft_id=d_etiqa_7.id).all())
+        cards_e7_bought = resolve_benefit_cards(
+            selections=sels_e7,
+            offerings=[],
+            concepts=[bet_concept],
+            relations=[],
+            facets=[],
+            plans=[],
+            betterment_policy_context=ctx_e7,
+        )
+        bet_bought = next(c for c in cards_e7_bought["current_benefits"] if c["concept_key"] == "betterment-protection")
+        assert bet_bought["cost_status"] == "paid"
+        assert bet_bought["is_extra"] is True
+        assert bet_bought["is_addon"] is True
+
+        # Rule 4: > 10 years (2014 YOM = 12yo), both QBE and Etiqa -> Hidden from BOTH Box 1 and Box 2 even if extracted/synced
+        d_old_qbe = _make_draft(qbe, 2014)
+        synced_sel = DraftBenefitSelection(
+            id=new_id(),
+            draft_id=d_old_qbe.id,
+            selection_key="comparison:betterment",
+            concept_id=bet_concept.id,
+            item_kind="custom",
+            state="current",
+            cost_status="included",
+            label_override="Waiver of Betterment",
+            evidence_snapshot={"source": "comparison_sync"},
+            selected_by=user.id,
+        )
+        db.add(synced_sel)
+        db.flush()
+        ctx_old = resolve_draft_betterment_policy_context(db, d_old_qbe, company=qbe)
+        assert ctx_old is not None and ctx_old["placement"] == "hidden"
+        cards_old = resolve_benefit_cards(
+            selections=[synced_sel],
+            offerings=[],
+            concepts=[bet_concept],
+            relations=[],
+            facets=[],
+            plans=[],
+            betterment_policy_context=ctx_old,
+        )
+        assert not any(c["concept_key"] == "betterment-protection" for c in cards_old["current_benefits"])
+        assert not any(c["concept_key"] == "betterment-protection" for c in cards_old["available_addons"])
+
+
+def test_check_has_betterment_peril_ignores_disclaimer_and_negations():
+    """Bare 'betterment' disclaimers or 'without waiver of betterment' must not trigger peril=True."""
+    assert check_has_betterment_peril(combined_text="Parts replaced are subject to betterment scale.") is False
+    assert check_has_betterment_peril(combined_text="Without waiver of betterment coverage.") is False
+    assert check_has_betterment_peril(combined_text="Waiver of betterment: Not Included") is False
+    assert check_has_betterment_peril(f={"waiver_of_betterment": {"value": "Not Included"}}, combined_text="Standard motor policy") is False
+    assert check_has_betterment_peril(combined_text="Endorsement 113 attached") is True
+    assert check_has_betterment_peril(combined_text="Endt 030 included") is True
+
+
+def test_bidirectional_betterment_sync_preserves_box1_and_toggles_box2_paid():
+    """Verify two-way sync between Comparison and QuotationDraft for Box 1 and Box 2 betterment."""
+    from datetime import datetime, timezone
+    from decimal import Decimal
+
+    from app.domain.quote_sync_engine import sync_comparison_from_workspace
+    from app.models.tables import (
+        BenefitConcept,
+        DraftBenefitSelection,
+        InsuranceCompany,
+        InsuranceTenure,
+        QuotationDraft,
+        Session as SessionModel,
+        TenureComparisonEntry,
+        TrackedVehicle,
+    )
+    from app.services.marketing_comparison.workspace_sync import sync_session_draft_from_comparison
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    with SessionLocal() as db:
+        user = User(
+            id=new_id(),
+            email="syncbet@example.com",
+            name="Sync Tester",
+            password_hash="x",
+            role=Role.STAFF.value,
+            status=AccountStatus.ACTIVE.value,
+        )
+        etiqa = InsuranceCompany(id=new_id(), name="Etiqa", slug="etiqa")
+        qbe = InsuranceCompany(id=new_id(), name="QBE", slug="qbe")
+        bet_concept = BenefitConcept(
+            id=new_id(),
+            concept_key="betterment-protection",
+            label="Waiver of Betterment",
+            description="Waives betterment deduction on new replacement parts.",
+            sort_order=40,
+            status="active",
+        )
+        db.add_all([user, etiqa, qbe, bet_concept])
+        db.flush()
+
+        # Case A: 5-10yo non-QBE (Etiqa, 2019 YOM in 2026 = 7yo) Comparison <-> Draft Box 2 sync
+        veh_7yo = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="BET7001",
+            car_brand="Toyota",
+            car_model="Camry",
+            manufacture_year=2019,
+            vehicle_type="Car",
+        )
+        db.add(veh_7yo)
+        db.flush()
+
+        tenure_7yo = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh_7yo.id,
+            vehicle_no="BET7001",
+            customer_name="Sync Owner",
+            coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+            expiry_month="2027-05",
+        )
+        db.add(tenure_7yo)
+        db.flush()
+
+        uf_etiqa = new_id()
+        draft_etiqa = QuotationDraft(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf_etiqa,
+            company_id=etiqa.id,
+            fields={
+                "insurance_company": {"value": "Etiqa"},
+                "vehicle_year": {"value": "2019"},
+                "cover_start_date": {"value": "2026-06-01"},
+                "coverage_type": {"value": "Comprehensive"},
+                "vehicle_type": {"value": "Car"},
+                "premium": {"value": "2200.00"},
+            },
+        )
+        db.add(draft_etiqa)
+        db.flush()
+
+        sess_etiqa = SessionModel(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf_etiqa,
+            draft_id=draft_etiqa.id,
+            tenure_id=tenure_7yo.id,
+            tracked_vehicle_id=veh_7yo.id,
+            quotation_ref="RL26SYNC01",
+            detected_company="Etiqa",
+        )
+        db.add(sess_etiqa)
+        db.flush()
+
+        # Toggle ON from Comparison -> Draft selection becomes state='current', cost_status='paid'
+        sync_session_draft_from_comparison(
+            db,
+            tenure_7yo,
+            sess_etiqa.id,
+            edited_fields=["waiver_betterment"],
+            field_values={"waiver_betterment": True},
+            user_id=user.id,
+        )
+        db.flush()
+        sels_on = list(db.query(DraftBenefitSelection).filter_by(draft_id=draft_etiqa.id).all())
+        bet_sel_on = next(s for s in sels_on if s.concept_id == bet_concept.id)
+        assert bet_sel_on.state == "current"
+        assert bet_sel_on.cost_status == "paid"
+
+        # Toggle OFF from Comparison -> Draft selection transitions to state='available_addon'
+        sync_session_draft_from_comparison(
+            db,
+            tenure_7yo,
+            sess_etiqa.id,
+            edited_fields=["waiver_betterment"],
+            field_values={"waiver_betterment": False},
+            user_id=user.id,
+        )
+        db.flush()
+        db.refresh(bet_sel_on)
+        assert bet_sel_on.state == "available_addon"
+
+        # Case B: QBE 5-10yo (2019 YOM = 7yo) with NO DB betterment selection row:
+        # Unrelated Workspace benefit edit must preserve ce.waiver_betterment=True & "Yes (0%)"
+        uf_qbe = new_id()
+        draft_qbe = QuotationDraft(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf_qbe,
+            company_id=qbe.id,
+            fields={
+                "insurance_company": {"value": "QBE"},
+                "vehicle_year": {"value": "2019"},
+                "cover_start_date": {"value": "2026-06-01"},
+                "coverage_type": {"value": "Comprehensive"},
+                "vehicle_type": {"value": "Car"},
+                "premium": {"value": "2400.00"},
+                "towing_km": {"value": "Unlimited"},
+            },
+        )
+        db.add(draft_qbe)
+        db.flush()
+
+        sess_qbe = SessionModel(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf_qbe,
+            draft_id=draft_qbe.id,
+            tenure_id=tenure_7yo.id,
+            tracked_vehicle_id=veh_7yo.id,
+            quotation_ref="RL26SYNC02",
+            detected_company="QBE",
+        )
+        db.add(sess_qbe)
+        db.flush()
+
+        ce_qbe = TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=tenure_7yo.id,
+            session_id=sess_qbe.id,
+            company_name="QBE",
+            company_id=qbe.id,
+            motor_premium=2400.00,
+            total_payable=2420.00,
+            waiver_betterment=True,
+            betterment_rate=0.0,
+            betterment_display="Yes (0%)",
+        )
+        db.add(ce_qbe)
+        db.flush()
+
+        sync_comparison_from_workspace(
+            db,
+            session=sess_qbe,
+            tenure=tenure_7yo,
+            draft=draft_qbe,
+            selections=[],
+            changed_paths=["fields.towing_km"],
+            operation_names=["benefit_update"],
+            benefit_mutation_ops={"benefit_update", "select_catalog_offering"},
+            eff_rt=Decimal("0.00"),
+            eff_rf=Decimal("20.00"),
+        )
+        db.flush()
+        db.refresh(ce_qbe)
+        assert ce_qbe.waiver_betterment is True
+        assert ce_qbe.betterment_display == "Yes (0%)"

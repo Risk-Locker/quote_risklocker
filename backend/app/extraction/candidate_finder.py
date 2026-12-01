@@ -173,6 +173,18 @@ BLOCKED_VEHICLE_FIELD_VALUES = {
     "SEATING CAPACITY",
     "NOT STATED",
     "NOTSTATED",
+    "NON STATED",
+    "NONSTATED",
+    "NOT AVAILABLE",
+    "NOT PROVIDED",
+    "NOT SPECIFIED",
+    "NONE STATED",
+    "NIL STATED",
+    "UNSPECIFIED",
+    "VALUED CLIENT",
+    "UNKNOWN CUSTOMER",
+    "EMPTY",
+    "BLANK",
     "NOT APPLICABLE",
     "TBA",
     "TBD",
@@ -205,6 +217,50 @@ def is_blocked_vehicle_field_value(value: str | None) -> bool:
         return True
     alnum = re.sub(r"[^A-Z0-9]", "", upper)
     return not alnum or alnum in _BLOCKED_VEHICLE_ALNUM
+
+
+_PLACEHOLDER_CUSTOMER_NAMES: frozenset[str] = frozenset({
+    "",
+    "valued client",
+    "unknown customer",
+    "unknown",
+    "client",
+    "customer",
+    "insured",
+    "na",
+    "n/a",
+    "none",
+    "nil",
+    "not stated",
+    "non stated",
+    "notstated",
+    "nonstated",
+    "not available",
+    "not provided",
+    "not specified",
+    "none stated",
+    "nil stated",
+    "tba",
+    "tbd",
+    "pending",
+    "unspecified",
+    "-",
+    "--",
+    "---",
+})
+
+
+def is_placeholder_customer_name(value: str | None) -> bool:
+    """Return True when a customer/insured name is empty or a placeholder such as Not Stated / Non Stated / N/A."""
+    if not value:
+        return True
+    cleaned = re.sub(r"\s+", " ", str(value)).strip(" :;.-_/\\")
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    if low in _PLACEHOLDER_CUSTOMER_NAMES or low.startswith("unspecified"):
+        return True
+    return is_blocked_vehicle_field_value(cleaned)
 
 
 def _is_field_label_line(text: str) -> bool:

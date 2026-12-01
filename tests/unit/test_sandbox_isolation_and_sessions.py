@@ -83,8 +83,9 @@ def test_sandbox_extraction_never_pollutes_live_ledger(db_session: Session, staf
         owner_id=staff_user.id,
         original_filename="2026_JUM2709_QBE_Test.pdf",
         content_type="application/pdf",
-        storage_path=str(ephemeral_file),
-        storage_provider="local_ephemeral",
+        storage_path=f"test/{ephemeral_file.name}",
+        storage_provider="supabase",
+        storage_status="available",
         storage_sha256=sha,
         size_bytes=len(pdf_bytes),
         status="preparing",
@@ -153,11 +154,16 @@ def test_sandbox_extraction_never_pollutes_live_ledger(db_session: Session, staf
         def acquire(self, estimated_tokens: int = 0, **_kwargs):
             return 0, 0.0
 
+    class _DummyStorage:
+        def download_bytes(self, _path: str) -> bytes:
+            return pdf_bytes
+
     process_extraction_job(
         db_session,
         DummySettings(),
         job,
         worker_id="worker-1",
+        storage=_DummyStorage(),
         extractor=fake_extractor,
         context_loader=lambda _db: {"db_companies": []},
         pacer=cast(PacerSentinel, DummyPacer()),

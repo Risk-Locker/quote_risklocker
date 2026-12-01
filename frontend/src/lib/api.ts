@@ -68,7 +68,9 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (process.env.NODE_ENV !== "production") {
       console.error(`[api] ${response.status} ${path}: ${message}`);
     }
-    throw new Error(message);
+    const err = new Error(message) as Error & { status?: number };
+    err.status = response.status;
+    throw err;
   }
   return payload as T;
 }

@@ -375,9 +375,11 @@ from app.services.benefit_template_preset_service import (
 
 
 
+from app.api.routers.common import DecimalNumberAPIRoute
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
 @router.post("/auth/login")

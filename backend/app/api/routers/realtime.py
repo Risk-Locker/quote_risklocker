@@ -11,12 +11,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import current_user
+from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
 from app.models.enums import Role
 from app.models.tables import User
 from app.services.realtime_hub import format_sse_message, realtime_hub
 
-router = APIRouter(prefix="/realtime", tags=["realtime"])
+router = APIRouter(prefix="/realtime", tags=["realtime"], route_class=DecimalNumberAPIRoute)
 
 RealtimeScope = Literal["ledger", "comparison", "workspace", "sessions", "clients", "upload_runs", "subagents"]
 

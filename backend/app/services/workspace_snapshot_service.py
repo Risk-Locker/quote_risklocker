@@ -293,10 +293,10 @@ def _workspace_benefit_cards(
         except Exception:
             catalog_name = None
     if getattr(draft, "company_id", None):
-        from app.services.business_setup_service import get_active_benefit_profile
+        from app.services.business_setup_service import find_active_benefit_profile
         from app.services.company_benefit_bundle_service import load_active_company_bundles
         try:
-            active_prof = get_active_benefit_profile(db)
+            active_prof = find_active_benefit_profile(db)
             if active_prof:
                 company_conditions = list(db.scalars(
                     select(CompanyBenefitCondition).where(
@@ -346,18 +346,6 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     current_selections = [s for s in selections if s.state == "current"]
     catalog_rev = db.get(BenefitCatalogRevision, draft.catalog_revision_id) if draft.catalog_revision_id else None
     catalog = db.get(BenefitCatalog, catalog_rev.catalog_id) if catalog_rev else None
-    if not draft.catalog_revision_id and not selections and (draft.company_id or session.detected_company):
-        try:
-            revision = pin_catalog_context(db, draft)
-            if revision:
-                seed_base_benefits(db, draft, revision)
-            auto_apply_extracted_benefits(db, draft)
-            db.commit()
-            selections = _rows_for_draft(db, DraftBenefitSelection, draft.id)
-            current_selections = [s for s in selections if s.state == "current"]
-        except Exception:
-            db.rollback()
-            selections = _rows_for_draft(db, DraftBenefitSelection, draft.id)
     decisions = _rows_for_draft(db, DraftSourceLineDecision, draft.id)
     template_revision = _template_for_draft(db, draft)
     blockers = generation_blockers(draft, decisions, selections, template_revision=template_revision)
@@ -527,12 +515,6 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     raw_car_model = (draft.fields or {}).get("car_model")
     car_model_str = raw_car_model.get("value") if isinstance(raw_car_model, dict) else (raw_car_model or "")
 
-    if not draft.template_revision_id:
-        tmpl_rev = _template_for_draft(db, draft)
-        if tmpl_rev:
-            draft.template_revision_id = tmpl_rev.id
-            db.flush()
-    
     line_ids = {item.source_line_id for item in decisions if item.source_line_id}
     lines_by_id = (
         {line.id: line for line in db.scalars(select(ExtractionBenefitLine).where(ExtractionBenefitLine.id.in_(line_ids))).all()}

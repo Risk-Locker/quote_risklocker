@@ -34,6 +34,16 @@ def client():
     return TestClient(app)
 
 
+def admin_client():
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace()
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id="admin-1", role="admin")
+    app.dependency_overrides[settings_dep] = lambda: SimpleNamespace()
+    return TestClient(app)
+
+
 def test_preview_request_requires_exact_saved_revision_and_returns_cached_url(monkeypatch):
     snapshot = SimpleNamespace(id="snapshot-1", context_hash="a" * 64)
     monkeypatch.setattr(routes, "request_preview_render", lambda _db, user, session_id, **kwargs: (
@@ -56,8 +66,19 @@ def test_preview_html_is_private_scriptless_and_rendered_from_frozen_snapshot(mo
     assert response.headers["content-security-policy"] == "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 
 
+def test_admin_template_preview_render_rejects_staff():
+    res = client().post(
+        "/api/admin/templates/preview-render",
+        json={
+            "template_config": {"canvas": {"width": 794, "height": 1123, "elements": []}},
+            "load_profile": "minimum",
+        },
+    )
+    assert res.status_code == 403
+
+
 def test_admin_template_preview_render_with_extras_cap():
-    c = client()
+    c = admin_client()
     response = c.post(
         "/api/admin/templates/preview-render",
         json={
@@ -83,7 +104,7 @@ def test_admin_template_preview_render_with_extras_cap():
 
 
 def test_admin_template_preview_render_with_purchased_perils():
-    c = client()
+    c = admin_client()
     response = c.post(
         "/api/admin/templates/preview-render",
         json={
@@ -115,7 +136,7 @@ def test_admin_template_preview_render_with_purchased_perils():
 
 
 def test_admin_template_preview_render_without_purchased_perils():
-    c = client()
+    c = admin_client()
     response = c.post(
         "/api/admin/templates/preview-render",
         json={
@@ -147,7 +168,7 @@ def test_admin_template_preview_render_without_purchased_perils():
 
 def test_template_no_extras_variant_preserves_purchased_addons():
     """Bilingual Agency Motor v4 (No Extras) must NOT hide the Purchased Add-ons benefit card section."""
-    c = client()
+    c = admin_client()
     response = c.post(
         "/api/admin/templates/preview-render",
         json={
@@ -183,7 +204,7 @@ def test_template_no_extras_variant_preserves_purchased_addons():
 
 def test_preview_render_with_custom_benefit_preset_sizing():
     """Custom iconSize, titleSize, and descSize from benefit_preset_config must be honored without clamping."""
-    c = client()
+    c = admin_client()
     response = c.post(
         "/api/admin/templates/preview-render",
         json={

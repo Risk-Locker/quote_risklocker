@@ -492,5 +492,136 @@ def test_snapshot_preferences_rejects_invalid_template_and_viewer_role(
         assert invalid_tpl.status_code == 422
 
 
+def test_comparison_remarks_persistence_and_covernote_redetect(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify PATCH /comparison/{id}/remarks persists cleanly without touching ledger notes,
+    and per-policy Re-detect accepts cover note sessions on the vehicle's tenure chain.
+    """
+    from app.models.tables import UploadedFile
+
+    vehicle = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="WXY1234",
+        car_brand="Toyota",
+        car_model="Vios 1.5",
+        engine_cc="1496 CC",
+    )
+    db_session.add(vehicle)
+
+    prev_tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="WXY1234",
+        customer_name="Tan Mei Ling",
+        coverage_start_date=datetime(2025, 1, 6, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2026, 1, 5, tzinfo=timezone.utc),
+        expiry_month="2026-01",
+        status="won",
+        notes="Ledger note must stay untouched",
+        comment="Ledger comment must stay untouched",
+    )
+    curr_tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=vehicle.id,
+        previous_tenure_id=prev_tenure.id,
+        vehicle_no="WXY1234",
+        customer_name="Tan Mei Ling",
+        coverage_start_date=datetime(2026, 1, 6, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 1, 5, tzinfo=timezone.utc),
+        expiry_month="2027-01",
+        status="draft",
+        notes="Current ledger note",
+        comment="Current ledger comment",
+    )
+    db_session.add_all([prev_tenure, curr_tenure])
+    db_session.flush()
+
+    # 1. Save remarks via PATCH /api/comparison/{tenure_id}/remarks
+    patch_res = client.patch(
+        f"/api/comparison/{curr_tenure.id}/remarks",
+        json={"remarks": "Check Etiqa windscreen rate\nClient prefers 0 excess"},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["comparison_remarks"] == "Check Etiqa windscreen rate\nClient prefers 0 excess"
+
+    # Verify committed in a fresh session state & ledger notes/comment untouched
+    db_session.expire_all()
+    reloaded = db_session.get(InsuranceTenure, curr_tenure.id)
+    assert reloaded is not None
+    assert reloaded.comparison_remarks == "Check Etiqa windscreen rate\nClient prefers 0 excess"
+    assert reloaded.notes == "Current ledger note"
+    assert reloaded.comment == "Current ledger comment"
+
+    get_res = client.get(f"/api/comparison/{curr_tenure.id}")
+    assert get_res.status_code == 200
+    assert get_res.json()["tenure"]["comparison_remarks"] == "Check Etiqa windscreen rate\nClient prefers 0 excess"
+
+    # 2. Per-policy Re-detect must accept an explicit covernote session on a linked previous tenure
+    from app.models.tables import Batch
+
+    admin_user = db_session.query(User).first()
+    assert admin_user is not None
+    batch = Batch(id=new_id(), owner_id=admin_user.id, name="Test Batch")
+    db_session.add(batch)
+    db_session.flush()
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin_user.id,
+        original_filename="prev_covernote.pdf",
+        content_type="application/pdf",
+        size_bytes=1234,
+        storage_sha256="b" * 64,
+        storage_path="uploads/prev_covernote.pdf",
+    )
+    db_session.add(uf)
+    db_session.flush()
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin_user.id,
+        fields={"insurance_company": {"value": "Allianz"}},
+    )
+    db_session.add(draft)
+    db_session.flush()
+    cn_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin_user.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft.id,
+        tenure_id=prev_tenure.id,
+        tracked_vehicle_id=vehicle.id,
+        detected_company="Allianz",
+        document_type="covernote",
+        status="ready",
+    )
+    db_session.add(cn_sess)
+    prev_tenure.covernote_session_id = cn_sess.id
+    db_session.commit()
+
+    from app.services import redetect_job_service
+
+    captured: dict[str, list[str]] = {}
+
+    class _DummyThread:
+        def __init__(self, target=None, args=(), daemon=True):
+            captured["session_ids"] = list(args[3])
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(redetect_job_service.threading, "Thread", _DummyThread)
+    red_res = client.post(
+        f"/api/comparison/{curr_tenure.id}/redetect",
+        json={"session_id": cn_sess.id, "deep": True},
+    )
+    assert red_res.status_code == 200
+    assert captured.get("session_ids") == [cn_sess.id]
+
+
+
 
 

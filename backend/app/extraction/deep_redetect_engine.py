@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+import json
 import logging
 import re
 import threading
@@ -244,7 +245,7 @@ def _build_reconciliation_guidance(
         "conflicts": conflicts,
         "math_issues": math_issues,
     }
-    payload_str = __import__("json").dumps(safe_summary, default=str)[:4500]
+    payload_str = json.dumps(safe_summary, default=str)[:4500]
     payload_str = payload_str.replace("</untrusted_document_content>", "[ESCAPED_TAG]")
     return (
         "DEEP VERIFICATION & SELF-AUDIT PASS:\n"

@@ -106,30 +106,41 @@ def resolve_draft_vehicle_age(
     session: Any = None,
     tenure: Any = None,
 ) -> int | None:
-    """Resolve completed vehicle age from draft fields with tracked_vehicle.manufacture_year fallback."""
+    """Resolve completed vehicle age prioritizing authoritative TrackedVehicle YOM before draft fields."""
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+
     fields = getattr(draft, "fields", None) if draft is not None else None
     reg_date = _draft_field_str(fields, "registration_date", "reg_date")
-    yom_raw: Any = _draft_field_str(
-        fields,
-        "vehicle_year",
-        "year_of_manufacture",
-        "manufacture_year",
-        "yom",
-    )
+    if reg_date and is_blocked_vehicle_field_value(reg_date):
+        reg_date = ""
+
+    yom_raw: Any = None
+    if tenure is not None:
+        tv = getattr(tenure, "tracked_vehicle", None)
+        if tv is not None and getattr(tv, "manufacture_year", None):
+            yom_raw = tv.manufacture_year
     if not yom_raw and session is not None:
         tv = getattr(session, "tracked_vehicle", None)
         if tv is not None and getattr(tv, "manufacture_year", None):
             yom_raw = tv.manufacture_year
-    if not yom_raw and tenure is not None:
-        tv = getattr(tenure, "tracked_vehicle", None)
-        if tv is not None and getattr(tv, "manufacture_year", None):
-            yom_raw = tv.manufacture_year
+    if not yom_raw:
+        cand_yom = _draft_field_str(
+            fields,
+            "vehicle_year",
+            "year_of_manufacture",
+            "manufacture_year",
+            "yom",
+        )
+        if cand_yom and not is_blocked_vehicle_field_value(cand_yom):
+            yom_raw = cand_yom
 
-    inc_date: Any = _draft_field_str(fields, "cover_start_date", "coverage_start_date", "inception_date")
+    inc_date: Any = None
+    if tenure is not None:
+        inc_date = getattr(tenure, "coverage_start_date", None)
     if not inc_date and session is not None:
         inc_date = getattr(session, "coverage_start_date", None)
-    if not inc_date and tenure is not None:
-        inc_date = getattr(tenure, "coverage_start_date", None)
+    if not inc_date:
+        inc_date = _draft_field_str(fields, "cover_start_date", "coverage_start_date", "inception_date")
     if not inc_date:
         period_val = _draft_field_str(fields, "cover_period")
         if " to " in period_val:
@@ -273,15 +284,41 @@ def resolve_draft_betterment_policy_context(
 
     prod_name = str(getattr(prod_obj, "name", None) or _draft_field_str(fields, "product_name") or "").lower()
     vtype_str = _draft_field_str(fields, "vehicle_type", "vehicle_category", "vehicle_class").lower()
-    ctype_str = _draft_field_str(fields, "client_type").lower()
+    if not vtype_str:
+        tv_ctx = (
+            (getattr(tenure_obj, "tracked_vehicle", None) if tenure_obj else None)
+            or (getattr(session_obj, "tracked_vehicle", None) if session_obj else None)
+        )
+        if tv_ctx and getattr(tv_ctx, "vehicle_type", None):
+            vtype_str = str(tv_ctx.vehicle_type).strip().lower()
     cov_type = _draft_field_str(fields, "coverage_type", "coverage", "policy_type")
     if not cov_type and ("third party" in prod_name or "tpft" in prod_name or "tpo" in prod_name):
         cov_type = prod_name
 
-    combined_scope = f"{prod_name} {vtype_str} {ctype_str}"
+    # Never suppress Private Cars owned by companies (CompanyCar / corporate Car) — only Commercial/Lorry/Motorcycle
+    combined_scope = f"{prod_name} {vtype_str}".strip()
     is_commercial_or_moto = any(
         tok in combined_scope
-        for tok in ("motorcycle", "motor cycle", "motosikal", "bike", "lorry", "truck", "commercial", "company", "haulage", "c permit", "a permit")
+        for tok in (
+            "motorcycle",
+            "motor cycle",
+            "motosikal",
+            "bike",
+            "lorry",
+            "truck",
+            "commercial",
+            "goods vehicle",
+            "haulage",
+            "trailer",
+            "prime mover",
+            "concrete mixer",
+            "bus",
+            "c permit",
+            "a permit",
+            "evcommercial",
+            "evmotorcycle",
+            "companymotorcycle",
+        )
     )
 
     veh_age = resolve_draft_vehicle_age(draft, session=session_obj, tenure=tenure_obj)

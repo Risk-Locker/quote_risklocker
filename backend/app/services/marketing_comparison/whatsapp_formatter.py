@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP
 from typing import Any, Callable
 from sqlalchemy.orm import Session
+
+from app.domain.motor.money import ZERO, q2, to_decimal
+
+
+def _round_ringgit_half_up(value: Any) -> Any:
+    return to_decimal(value, ZERO).to_integral_value(rounding=ROUND_HALF_UP)
 
 
 def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
@@ -25,7 +32,7 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
         f"👤 Customer: {customer}",
         f"🚘 Vehicle: {model}{cc_suffix}",
         f"📅 Period: {period} | NCD: {ncd_str}",
-        f"🛣️ Roadtax and Runner fee : RM {tenure['fixed_costs_total']:.2f}",
+        f"🛣️ Roadtax and Runner fee : RM {q2(tenure['fixed_costs_total']):.2f}",
         "",
         "📋 *UNDERWRITER COMPARISON:*",
         "━━━━━━━━━━━━━━━━━━━━━━",
@@ -35,18 +42,37 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
         rec_tag = " ★ (RECOMMENDED)" if e.get("is_recommended") else ""
         val_tag = "Agreed Value" if e.get("agreed_value") else "Market Value"
         betterment_tag = e.get("betterment_display") or ("Yes (0%)" if e.get("waiver_betterment") else "No")
-        motor_p = float(e.get("rounded_motor_premium") if e.get("rounded_motor_premium") is not None else round(e.get("motor_premium", 0.0)))
-        net_motor_p = float(e.get("rounded_net_motor_premium") if e.get("rounded_net_motor_premium") is not None else motor_p)
-        tot_p = float(e.get("rounded_total_payable") if e.get("rounded_total_payable") is not None else round(e.get("total_payable", 0.0)))
-        disc_pct = float(e.get("motor_discount_pct") or 0.0)
-        disc = float(e.get("effective_discount") or 0.0)
-        net_p = float(e.get("rounded_net_total_payable") if e.get("rounded_net_total_payable") is not None else max(0.0, tot_p - round(disc)))
+        motor_p = to_decimal(
+            e.get("rounded_motor_premium")
+            if e.get("rounded_motor_premium") is not None
+            else _round_ringgit_half_up(e.get("motor_premium", ZERO)),
+            ZERO,
+        )
+        net_motor_p = to_decimal(
+            e.get("rounded_net_motor_premium") if e.get("rounded_net_motor_premium") is not None else motor_p,
+            ZERO,
+        )
+        tot_p = to_decimal(
+            e.get("rounded_total_payable")
+            if e.get("rounded_total_payable") is not None
+            else _round_ringgit_half_up(e.get("total_payable", ZERO)),
+            ZERO,
+        )
+        disc_pct = to_decimal(e.get("motor_discount_pct"), ZERO)
+        disc = to_decimal(e.get("effective_discount"), ZERO)
+        net_p = to_decimal(
+            e.get("rounded_net_total_payable")
+            if e.get("rounded_net_total_payable") is not None
+            else max(ZERO, tot_p - _round_ringgit_half_up(disc)),
+            ZERO,
+        )
 
-        if disc > 0.0:
-            pct_lbl = f" ({disc_pct:g}%)" if disc_pct > 0.0 else ""
+        if disc > ZERO:
+            pct_str = f"{disc_pct.normalize():f}" if disc_pct != ZERO else "0"
+            pct_lbl = f" ({pct_str}%)" if disc_pct > ZERO else ""
             motor_line = (
-                f"   • Motor Insurance: RM {motor_p:,.2f} → *RM {net_motor_p:,.2f}* (-{disc_pct:g}%)"
-                if disc_pct > 0.0 and net_motor_p < motor_p
+                f"   • Motor Insurance: RM {motor_p:,.2f} → *RM {net_motor_p:,.2f}* (-{pct_str}%)"
+                if disc_pct > ZERO and net_motor_p < motor_p
                 else f"   • Motor Insurance: RM {motor_p:,.2f}"
             )
             payable_lines = [
@@ -62,11 +88,11 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
 
         lines.extend([
             f"*{idx}. {e['company_name']}{rec_tag}*",
-            f"   • Sum Insured: RM {e['sum_insured']:,.2f} ({val_tag})",
+            f"   • Sum Insured: RM {q2(e['sum_insured']):,.2f} ({val_tag})",
             motor_line,
             *payable_lines,
             f"   • Towing: {e['towing_limit']}",
-            f"   • Betterment Waiver: {betterment_tag} | Excess: RM {e['excess']:.2f}",
+            f"   • Betterment Waiver: {betterment_tag} | Excess: RM {q2(e['excess']):.2f}",
             "",
         ])
 
@@ -75,26 +101,46 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
     rec_winners = [e for e in entries if e.get("is_recommended")]
     if len(rec_winners) == 1:
         w = rec_winners[0]
-        w_disc = float(w.get("effective_discount") or 0.0)
-        if w_disc > 0.0:
-            win_net = float(w.get("rounded_net_total_payable") if w.get("rounded_net_total_payable") is not None else max(0.0, float(w.get("total_payable", 0.0)) - w_disc))
+        w_disc = to_decimal(w.get("effective_discount"), ZERO)
+        if w_disc > ZERO:
+            win_net = to_decimal(
+                w.get("rounded_net_total_payable")
+                if w.get("rounded_net_total_payable") is not None
+                else max(ZERO, to_decimal(w.get("total_payable"), ZERO) - w_disc),
+                ZERO,
+            )
             lines.append(
                 f"🏆 *Recommended Choice:* {w['company_name']} (Net: RM {win_net:,.2f})\n"
             )
         else:
-            win_tot = float(w.get("rounded_total_payable") if w.get("rounded_total_payable") is not None else round(w.get("total_payable", 0.0)))
+            win_tot = to_decimal(
+                w.get("rounded_total_payable")
+                if w.get("rounded_total_payable") is not None
+                else _round_ringgit_half_up(w.get("total_payable", ZERO)),
+                ZERO,
+            )
             lines.append(
                 f"🏆 *Recommended Choice:* {w['company_name']} (Total: RM {win_tot:,.2f})\n"
             )
     elif len(rec_winners) > 1:
         winner_items = []
         for w in rec_winners:
-            w_disc = float(w.get("effective_discount") or 0.0)
-            if w_disc > 0.0:
-                w_val = float(w.get("rounded_net_total_payable") if w.get("rounded_net_total_payable") is not None else max(0.0, float(w.get("total_payable", 0.0)) - w_disc))
+            w_disc = to_decimal(w.get("effective_discount"), ZERO)
+            if w_disc > ZERO:
+                w_val = to_decimal(
+                    w.get("rounded_net_total_payable")
+                    if w.get("rounded_net_total_payable") is not None
+                    else max(ZERO, to_decimal(w.get("total_payable"), ZERO) - w_disc),
+                    ZERO,
+                )
                 winner_items.append(f"{w['company_name']} (Net RM {w_val:,.2f})")
             else:
-                w_val = float(w.get("rounded_total_payable") if w.get("rounded_total_payable") is not None else round(w.get("total_payable", 0.0)))
+                w_val = to_decimal(
+                    w.get("rounded_total_payable")
+                    if w.get("rounded_total_payable") is not None
+                    else _round_ringgit_half_up(w.get("total_payable", ZERO)),
+                    ZERO,
+                )
                 winner_items.append(f"{w['company_name']} (RM {w_val:,.2f})")
         lines.append(f"🏆 *Shortlisted Options ({len(rec_winners)}):* {', '.join(winner_items)}\n")
 

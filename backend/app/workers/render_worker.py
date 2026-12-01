@@ -205,20 +205,7 @@ def process_render_job(
         except StorageError as exc:
             raise JobProcessingError("generated_storage_unavailable", "PDF storage is temporarily unavailable.") from exc
     else:
-        if getattr(settings, "app_env", "") == "production":
-            raise JobProcessingError("generated_storage_required", "Durable PDF storage is required in production.")
-        try:
-            ephemeral_dir = QC_TEMP_ROOT / "stateless_generated"
-            ephemeral_dir.mkdir(parents=True, exist_ok=True)
-            target_filename = f"v{next_number}-{uuid4()}.pdf"
-            (ephemeral_dir / target_filename).write_bytes(data)
-            stored_key = f".qc-tmp/stateless_generated/{target_filename}"
-            storage_provider = "local_ephemeral"
-            storage_bucket = None
-            storage_etag = None
-            storage_sha256 = hashlib.sha256(data).hexdigest()
-        except Exception as exc:
-            raise JobProcessingError("generated_storage_unavailable", "Local ephemeral storage is temporarily unavailable.") from exc
+        raise JobProcessingError("generated_storage_required", "Durable PDF storage is required.")
 
     version = GeneratedPdfVersion(
         draft_id=snapshot.draft_id,

@@ -32,6 +32,7 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { useHtmlPreviewBlobUrl } from "@/hooks/useHtmlPreviewBlobUrl";
 
 type Revision = {
   id: string;
@@ -282,6 +283,7 @@ function TemplateLivePreviewModal({
   const [sessions, setSessions] = useState<Array<{ id: string; vehicle_plate?: string; insured_name?: string; vehicle_model?: string; quotation_ref?: string }>>([]);
   const [zoom, setZoom] = useState(0.68);
   const [previewHtml, setPreviewHtml] = useState<string>("");
+  const previewBlobUrl = useHtmlPreviewBlobUrl(previewHtml);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -497,9 +499,10 @@ function TemplateLivePreviewModal({
               </div>
             )}
 
-            {previewHtml && (
+            {previewBlobUrl && (
               <iframe
-                srcDoc={previewHtml}
+                src={previewBlobUrl}
+                sandbox=""
                 title={`Authentic Preview of ${template.name}`}
                 className="w-[794px] h-[1123px] border-0 select-auto pointer-events-auto bg-white"
               />

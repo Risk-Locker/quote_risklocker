@@ -5,13 +5,16 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
+
+from dateutil.relativedelta import relativedelta
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.tables import RoadTaxRule
 
 
@@ -51,7 +54,7 @@ def upsert_rule(db: Session, payload: dict) -> RoadTaxRule:
     if effective_to_val:
         setattr(rule, "effective_to", date.fromisoformat(effective_to_val) if isinstance(effective_to_val, str) else effective_to_val)
     elif getattr(rule, "effective_to", None) is None:
-        setattr(rule, "effective_to", date.today() + timedelta(days=365))
+        setattr(rule, "effective_to", date.today() + relativedelta(years=1))
 
     db.commit()
     db.refresh(rule)
@@ -86,7 +89,7 @@ def serialize_rule(r: RoadTaxRule) -> dict:
         "jurisdiction": r.jurisdiction,
         "min_cc": r.min_cc,
         "max_cc": r.max_cc,
-        "base_rate": float(str(r.base_rate)),
+        "base_rate": q2(r.base_rate),
         "formula": r.formula,
         "source": r.source,
         "effective_from": r.effective_from.isoformat() if r.effective_from else None,
@@ -138,7 +141,7 @@ def import_rules(db: Session, rows: list[list[object]]) -> dict:
                 elif col == "base_rate":
                     if value in (None, ""):
                         raise ValueError("base_rate is required")
-                    payload[col] = float(str(value))
+                    payload[col] = q2(str(value))
                 elif col == "status":
                     if value not in (None, ""):
                         payload[col] = str(value)
@@ -456,7 +459,7 @@ def seed_standard_road_tax_rules(db: Session) -> dict[str, int]:
             )
         )
         base_rate_raw = item.get("base_rate")
-        base_rate = float(base_rate_raw) if base_rate_raw is not None else 0.0
+        base_rate = q2(base_rate_raw) if base_rate_raw is not None else ZERO
         min_cc_raw = item.get("min_cc")
         min_cc = int(min_cc_raw) if min_cc_raw is not None else 0
         max_cc_raw = item.get("max_cc")

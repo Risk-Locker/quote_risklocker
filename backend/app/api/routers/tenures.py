@@ -18,6 +18,7 @@ from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.config import Settings
 from app.db.session import get_db
+from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.enums import Role
 from app.services.realtime_hub import publish_realtime_update, realtime_hub
 from app.models.tables import (
@@ -53,12 +54,13 @@ from app.services.ledger_query_service import (
     normalize_policy_status,
     parse_year_month,
 )
+from app.api.routers.common import DecimalNumberAPIRoute
 from app.services.quotation_reference_service import generate_quotation_reference
 from app.services.trash_service import soft_delete_tenure
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/tenures", tags=["tenures"])
+router = APIRouter(prefix="/tenures", tags=["tenures"], route_class=DecimalNumberAPIRoute)
 
 
 class CreateTenureRequest(BaseModel):
@@ -114,19 +116,20 @@ class LapseTenureRequest(BaseModel):
 import re
 from pydantic import field_validator
 
-def _parse_flexible_float(v: Any) -> float | None:
+def _parse_flexible_decimal(v: Any) -> Decimal | None:
     if v is None or v == "":
         return None
-    if isinstance(v, (int, float)):
-        return float(v)
+    if isinstance(v, Decimal):
+        return q2(v)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return q2(v)
     s = str(v).lower()
     if any(k in s for k in ("included", "free", "yes", "na", "n/a", "nil", "none")):
-        return 0.0
+        return ZERO
     s = re.sub(r'[^\d\.\-]', '', str(v))
-    try:
-        return float(s) if s else 0.0
-    except Exception:
-        return 0.0
+    if not s or s in {"-", ".", "-."}:
+        return ZERO
+    return q2(s)
 
 class UpdateTenureLedgerRequest(BaseModel):
     stage: str | None = None
@@ -147,7 +150,7 @@ class UpdateTenureLedgerRequest(BaseModel):
     loss_reason_category: str | None = None
     winning_company_id: str | None = None
     winning_quotation_ref: str | None = None
-    won_premium: float | None = None
+    won_premium: Decimal | None = None
     customer_name: str | None = None
     customer_ic_no: str | None = None
     vehicle_no: str | None = None
@@ -156,14 +159,14 @@ class UpdateTenureLedgerRequest(BaseModel):
     car_brand: str | None = None
     car_model: str | None = None
     engine_cc: str | None = None
-    road_tax: float | None = None
-    runner_fee: float | None = None
+    road_tax: Decimal | None = None
+    runner_fee: Decimal | None = None
     is_main: bool | None = None
     is_discarded: bool | None = None
 
     @field_validator("won_premium", "road_tax", "runner_fee", mode="before")
     def parse_floats(cls, v):
-        return _parse_flexible_float(v)
+        return _parse_flexible_decimal(v)
     status: str | None = None
     external_policy_start_date: str | None = None
     external_policy_end_date: str | None = None
@@ -816,7 +819,7 @@ def list_tenures(
                 "session_id": target_cn_sess.id,
                 "company": target_cn_sess.detected_company or (target_t.winning_company.name if target_t.winning_company else "Underwriter"),
                 "policy_number": target_cn_sess.policy_number or target_t.policy_number,
-                "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (float(target_t.won_premium) if target_t.won_premium is not None else None),
+                "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (q2(target_t.won_premium) if target_t.won_premium is not None else None),
                 "sum_insured": _cn_val("sum_insured") or _cn_val("coverage_amount"),
                 "coverage_start_date": s_date.isoformat() if s_date else None,
                 "coverage_end_date": e_date.isoformat() if e_date else None,
@@ -837,7 +840,7 @@ def list_tenures(
                 "session_id": None,
                 "company": target_t.winning_company.name if target_t.winning_company else "Underwriter",
                 "policy_number": target_t.policy_number,
-                "total_payable": float(target_t.won_premium) if target_t.won_premium is not None else None,
+                "total_payable": q2(target_t.won_premium) if target_t.won_premium is not None else None,
                 "sum_insured": None,
                 "coverage_start_date": s_date.isoformat() if s_date else None,
                 "coverage_end_date": e_date.isoformat() if e_date else None,
@@ -983,7 +986,7 @@ def list_tenures(
         out_is_covernote_issued = bool(covernote_info)
         out_winning_file_id = winning_file_id
         out_winning_file_name = winning_file_name
-        out_won_premium = float(t.won_premium) if t.won_premium is not None else None
+        out_won_premium = q2(t.won_premium) if t.won_premium is not None else None
         out_cov_start = t.coverage_start_date.isoformat()
         out_cov_end = t.coverage_end_date.isoformat()
         out_exp_month = t.expiry_month
@@ -1056,8 +1059,8 @@ def list_tenures(
             "won_premium": out_won_premium,
             "miss_reason": t.miss_reason,
             "loss_reason_category": t.loss_reason_category,
-            "road_tax": float(t.road_tax or 0.0),
-            "runner_fee": float(t.runner_fee or 0.0),
+            "road_tax": q2(t.road_tax),
+            "runner_fee": q2(t.runner_fee),
             "include_road_tax": t.include_road_tax if t.include_road_tax is not None else True,
             "include_runner_fee": t.include_runner_fee if t.include_runner_fee is not None else True,
             "sourced_quotes": sourced,

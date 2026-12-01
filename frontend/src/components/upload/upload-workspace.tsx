@@ -33,6 +33,7 @@ import { LiveFleetInspector } from "@/components/upload/LiveFleetInspector";
 import { QueueProgressBanner } from "@/components/upload/queue-progress-banner";
 import { useUploadQueuePoller } from "@/components/upload/useUploadQueuePoller";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { apiErrorMessage } from "@/lib/errors";
 import { OpenInNewTabToggle, openTargetRoute, useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
 import {
@@ -199,6 +200,8 @@ export function extractDateFromFilename(filename: string): { raw: string; format
 export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, loading: authLoading } = useAuth();
+  const canManageAiSettings = Boolean(user && user.role !== "staff");
   const existingTenureId = searchParams.get("tenure_id");
 
   const [mode, setMode] = useState<UploadMode>(defaultMode);
@@ -371,12 +374,15 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   }, [bulkFiles]);
 
   useEffect(() => {
-    api<UploadLimits>("/settings/limits").then(setLimits).catch(() => setLimits(null));
+    mounted.current = true;
+    if (authLoading) return;
+    const limitsEndpoint = canManageAiSettings ? "/settings/limits" : "/upload/limits";
+    api<UploadLimits>(limitsEndpoint).then(setLimits).catch(() => setLimits(null));
     return () => {
       mounted.current = false;
       cancelRequested.current = true;
     };
-  }, []);
+  }, [authLoading, canManageAiSettings]);
 
   const [probingGemini, setProbingGemini] = useState(false);
 
@@ -1353,8 +1359,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         </div>
       </header>
 
-      {/* AI Engine Status Banner */}
-      {gemini?.status === "denied" || gemini?.last_error_code === 403 ? (
+      {/* AI Engine Status Banner (admin/dev only — staff see no admin Gemini controls) */}
+      {!canManageAiSettings ? null : gemini?.status === "denied" || gemini?.last_error_code === 403 ? (
         <div className="rounded-[var(--rl-radius)] border border-rose-200 bg-rose-50/80 p-4 shadow-xs">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from traceback import format_exc
 
@@ -10,6 +11,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 from starlette import status
+
+logger = logging.getLogger(__name__)
 
 
 class AppError(Exception):
@@ -87,8 +90,7 @@ _CHECK_RE = re.compile(r"check constraint [\"']?([a-z0-9_]+)[\"']?", re.IGNORECA
 
 
 def _integrity_message(exc: IntegrityError) -> tuple[str, int]:
-    import sys
-    print(f"INTEGRITY ERROR: {exc.orig!r}", file=sys.stderr)
+    logger.warning("Integrity error: %r", exc.orig)
     orig_text = str(getattr(exc, "orig", exc) or "").lower()
     if "foreign key" in orig_text or "violates foreign key" in orig_text:
         return "This record references a value that does not exist.", status.HTTP_422_UNPROCESSABLE_ENTITY
@@ -165,7 +167,7 @@ def register_error_handlers(app: FastAPI) -> None:
         if isinstance(exc, (SystemExit, KeyboardInterrupt)):
             raise
         msg = "Internal server error"
-        print(f"[ERROR] {exc.__class__.__name__}: {exc}\n{format_exc()}", flush=True)
+        logger.error("Unhandled %s: %s\n%s", exc.__class__.__name__, exc, format_exc())
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"error": {"message": msg}},

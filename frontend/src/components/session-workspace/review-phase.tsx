@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/page-loading";
@@ -21,7 +22,7 @@ import { api, fileUrl } from "@/lib/api";
 
 import { ReviewHeaderCard } from "./review-components/ReviewHeaderCard";
 import { useReviewWorkspaceState } from "./review-components/useReviewWorkspaceState";
-import { useWorkspaceResizer, type WorkspacePanelKey } from "./review-components/useWorkspaceResizer";
+import { PANEL_SIZE_LIMITS, useWorkspaceResizer, type WorkspacePanelKey } from "./review-components/useWorkspaceResizer";
 import { useQuotationExports } from "./review-components/useQuotationExports";
 import {
   useBenefitOperations,
@@ -257,13 +258,10 @@ export function ReviewPhase({
   const companyName = workspace.pinned_names?.company_name;
   const visibleCols = resizer.visiblePanels;
 
-  const renderPanel = (panelKey: WorkspacePanelKey) => {
+  const renderPanelContent = (panelKey: WorkspacePanelKey) => {
     if (panelKey === "pdf") {
       return (
-        <div
-          style={{ width: resizer.isDesktop ? resizer.panelWidths.pdf : "100%" }}
-          className="w-full lg:w-auto min-w-0 flex-shrink-0 lg:h-full lg:overflow-hidden"
-        >
+        <div className="w-full min-w-0 lg:h-full lg:overflow-hidden">
           <Card className="h-[520px] lg:h-full p-2 flex flex-col">
             <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[var(--rl-border)] mb-1 shrink-0">
               <span className="text-xs font-bold text-[var(--rl-text-strong)]">Source Quotation PDF</span>
@@ -313,10 +311,7 @@ export function ReviewPhase({
 
     if (panelKey === "form") {
       return (
-        <div
-          style={{ width: resizer.isDesktop ? resizer.panelWidths.form : "100%" }}
-          className="w-full lg:w-auto min-w-0 flex-shrink-0 lg:h-full lg:overflow-y-auto pr-0 lg:pr-0.5"
-        >
+        <div className="w-full min-w-0 lg:h-full lg:overflow-y-auto pr-0 lg:pr-0.5">
           <section aria-label="Template configuration and extracted values" className="grid grid-cols-1 gap-3 content-start pb-6">
             {/* Compact Context Overview Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-2.5 py-1.5 text-xs shadow-xs">
@@ -420,10 +415,7 @@ export function ReviewPhase({
 
     if (panelKey === "preview") {
       return (
-        <div
-          style={{ width: resizer.isDesktop ? resizer.panelWidths.preview : "100%" }}
-          className="w-full lg:w-auto min-w-0 flex-shrink-0 lg:h-full lg:overflow-hidden"
-        >
+        <div className="w-full min-w-0 lg:h-full lg:overflow-hidden">
           <LivePreviewCard
             previewCollapsed={previewCollapsed}
             setPreviewCollapsed={setPreviewCollapsed}
@@ -462,10 +454,7 @@ export function ReviewPhase({
     }
 
     return (
-      <div
-        style={{ width: resizer.isDesktop ? resizer.panelWidths.benefits : "100%" }}
-        className="w-full lg:w-auto min-w-0 flex-shrink-0 lg:h-full lg:overflow-y-auto pl-0 lg:pl-0.5"
-      >
+      <div className="w-full min-w-0 lg:h-full lg:overflow-y-auto pl-0 lg:pl-0.5">
         <div className="pb-6">
           <BenefitsManagerPanel
             companyName={companyName}
@@ -579,6 +568,8 @@ export function ReviewPhase({
         copiedSummary={exports.copiedInfo}
         redetecting={deepRedetect.isRunning}
         onStartRedetect={() => void deepRedetect.startSessionRedetect(workspace.session_id)}
+        onResetLayout={resizer.resetLayout}
+        hasCustomLayout={resizer.hasCustomLayout}
         subagentHighlighted={enforceSubagentGate}
         onOpenSubagentModal={() => {
           setSubagentGateMessage(null);
@@ -694,10 +685,7 @@ export function ReviewPhase({
         </div>
 
         {/* 4-Column Horizontal Workspace: Source PDF | Form | Preview | Benefit Edit */}
-        <div
-          ref={resizer.containerRef}
-          className={`flex flex-col lg:flex-row items-stretch flex-1 min-h-0 w-full gap-2 lg:gap-0 relative ${resizer.isDragging ? "select-none" : ""}`}
-        >
+        <div className="flex flex-col flex-1 min-h-0 w-full relative">
           {visibleCols.length === 0 ? (
             <Card className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
               <p className="text-sm font-semibold text-[var(--rl-text-strong)]">All workspace panels are closed.</p>
@@ -708,31 +696,57 @@ export function ReviewPhase({
                 <Button size="sm" variant="primary" onClick={() => resizer.setBenefitsColCollapsed(false)}>Show Benefit Edit</Button>
               </div>
             </Card>
-          ) : (
-            visibleCols.map((panelKey, idx) => {
-              const prevKey = idx > 0 ? visibleCols[idx - 1] : null;
-              const dragId = prevKey ? `${prevKey}-${panelKey}` : "";
-              return (
-                <React.Fragment key={panelKey}>
-                  {prevKey ? (
-                    <div
-                      onPointerDown={resizer.handlePointerDown(prevKey, panelKey)}
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={`Resize ${prevKey} and ${panelKey} panels`}
-                      className="group w-2.5 mx-0.5 flex items-center justify-center cursor-col-resize self-stretch z-10 shrink-0 hidden lg:flex"
+          ) : resizer.isDesktop ? (
+            <Group
+              key={resizer.layoutSignature}
+              groupRef={resizer.groupRef}
+              orientation="horizontal"
+              defaultLayout={resizer.activeDefaultLayout}
+              onLayoutChanged={resizer.handleLayoutChanged}
+              className={`flex-1 min-h-0 w-full items-stretch ${resizer.isDragging ? "select-none" : ""}`}
+            >
+              {visibleCols.map((panelKey, idx) => {
+                const prevKey = idx > 0 ? visibleCols[idx - 1] : null;
+                const limits = PANEL_SIZE_LIMITS[panelKey];
+                return (
+                  <React.Fragment key={panelKey}>
+                    {prevKey ? (
+                      <Separator
+                        onPointerDown={resizer.startSeparatorDrag}
+                        aria-label={`Resize ${prevKey} and ${panelKey} panels`}
+                        title="Drag to resize column (double-click to reset)"
+                        className="group w-2.5 mx-0.5 flex items-center justify-center cursor-col-resize self-stretch z-10 shrink-0 select-none"
+                      >
+                        <div
+                          className={`w-1 h-20 rounded-full transition-colors ${
+                            resizer.isDragging
+                              ? "bg-[var(--rl-red)]"
+                              : "bg-[var(--rl-border)] group-hover:bg-[var(--rl-red)]"
+                          }`}
+                        />
+                      </Separator>
+                    ) : null}
+                    <Panel
+                      id={panelKey}
+                      defaultSize={`${resizer.activeDefaultLayout[panelKey]}%`}
+                      minSize={limits.min}
+                      maxSize={limits.max}
+                      className="min-w-0 h-full"
                     >
-                      <div
-                        className={`w-1 h-full rounded-full transition-colors ${
-                          resizer.isDragging === dragId ? "bg-[var(--rl-red)]" : "bg-[var(--rl-border)] group-hover:bg-[var(--rl-red)]"
-                        }`}
-                      />
-                    </div>
-                  ) : null}
-                  {renderPanel(panelKey)}
+                      {renderPanelContent(panelKey)}
+                    </Panel>
+                  </React.Fragment>
+                );
+              })}
+            </Group>
+          ) : (
+            <div className="flex flex-col gap-2 w-full">
+              {visibleCols.map((panelKey) => (
+                <React.Fragment key={panelKey}>
+                  {renderPanelContent(panelKey)}
                 </React.Fragment>
-              );
-            })
+              ))}
+            </div>
           )}
         </div>
 

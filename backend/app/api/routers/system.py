@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Request, Response as FastAPIResponse, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
@@ -377,7 +378,44 @@ from app.services.benefit_template_preset_service import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+
+class RunnerFeeUpdateRequest(BaseModel):
+    amount: Decimal = Field(default=Decimal("20.00"), ge=Decimal("0"), le=Decimal("10000"))
+
+
+class UploadLimitsUpdateRequest(BaseModel):
+    max_bulk_upload_files: int | None = None
+    comparison_upload_limit: int | str | None = None
+
+
+class GeminiProbeRequest(BaseModel):
+    account_index: int | None = None
+    model: str | None = Field(default=None, max_length=120)
+
+
+class GeminiSwitchAccountRequest(BaseModel):
+    account_index: int | None = None
+
+
+class GeminiAddKeyRequest(BaseModel):
+    key: str = Field(default="", max_length=256)
+    label: str = Field(default="", max_length=120)
+    workload_scope: str = Field(default="all", max_length=40)
+
+
+from app.api.routers.common import DecimalNumberAPIRoute
+
+
+class GeminiTogglePauseRequest(BaseModel):
+    paused: bool | None = None
+
+
+class GeminiModelConfigRequest(BaseModel):
+    primary_model: str | None = Field(default=None, max_length=120)
+    parallel_models: list[str] | None = None
+
+
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
 @router.get("/health")
@@ -483,38 +521,39 @@ def trash_restore(uploaded_file_id: str, db: Session = Depends(get_db), user: Us
 
 @router.post("/trash/templates/{template_id}/restore")
 def trash_template_restore(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import restore_template
     restore_template(db, user, template_id)
     return {"status": "Ready"}
 
 
-
 @router.post("/trash/our-specials/{special_id}/restore")
 def trash_special_restore(special_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import restore_special
     restore_special(db, user, special_id)
     return {"status": "Ready"}
 
 
-
 @router.post("/trash/our-special-variants/{variant_id}/restore")
 def trash_variant_restore(variant_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import restore_special_variant
     restore_special_variant(db, user, variant_id)
     return {"status": "Ready"}
 
 
-
 @router.post("/trash/client-records/{record_id}/restore")
 def trash_record_restore(record_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import restore_client_record
     restore_client_record(db, user, record_id)
     return {"status": "Ready"}
 
 
-
 @router.post("/trash/template-assets/{asset_id}/restore")
 def trash_asset_restore(asset_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.trash_service import restore_template_asset
     restore_template_asset(db, user, asset_id)
     return {"status": "Ready"}
@@ -528,9 +567,9 @@ def trash_tenure_restore(tenure_id: str, db: Session = Depends(get_db), user: Us
     return {"status": "Ready"}
 
 
-
 @router.post("/trash/purge-expired")
 def trash_purge(user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     # RL-DISABLED timed trash purge — disabled 2026-08-14; compatibility route.
     raise AppError("Timed trash purge is disabled. Delete selected items or explicitly empty Trash.", 410)
 
@@ -828,6 +867,7 @@ def road_tax_calculate_preview(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     breakdown = calculate_breakdown(
         cc=payload.cc,
         vehicle_type=payload.vehicle_type,
@@ -856,11 +896,10 @@ def runner_fee_get(db: Session = Depends(get_db), user: User = Depends(current_u
 
 
 @router.post("/admin/settings/runner-fee")
-def runner_fee_set(payload: dict, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
-    amount = set_runner_fee_default(db, user, float(payload.get("amount", 20.0)))
+    amount = set_runner_fee_default(db, user, payload.amount)
     return {"amount": amount}
-
 
 
 @router.get("/admin/settings/upload-limits")
@@ -874,15 +913,14 @@ def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(curren
     }
 
 
-
 @router.post("/admin/settings/upload-limits")
-def upload_limits_set(payload: dict, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.admin_service import (
         get_comparison_upload_limit,
         set_comparison_upload_limit,
     )
-    raw_val = payload.get("max_bulk_upload_files")
+    raw_val = payload.max_bulk_upload_files
     saved = get_bulk_upload_limit(db)
     if raw_val is not None:
         try:
@@ -890,12 +928,12 @@ def upload_limits_set(payload: dict, db: Session = Depends(get_db), user: User =
         except (ValueError, TypeError):
             raise AppError("max_bulk_upload_files must be an integer.", 400)
         saved = set_bulk_upload_limit(db, user, limit)
-    elif "comparison_upload_limit" not in payload:
+    elif "comparison_upload_limit" not in payload.model_fields_set:
         raise AppError("max_bulk_upload_files is required.", 400)
 
     comp_saved = get_comparison_upload_limit(db)
-    if "comparison_upload_limit" in payload:
-        raw_comp = payload.get("comparison_upload_limit")
+    if "comparison_upload_limit" in payload.model_fields_set:
+        raw_comp = payload.comparison_upload_limit
         if raw_comp is None or raw_comp == "":
             comp_saved = set_comparison_upload_limit(db, user, None)
         else:
@@ -912,6 +950,23 @@ def upload_limits_set(payload: dict, db: Session = Depends(get_db), user: User =
     }
 
 
+@router.get("/upload/limits")
+def operational_upload_limits(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict:
+    """Staff-safe operational upload size and queue limits (excludes Gemini admin diagnostics)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.admin_service import get_comparison_upload_limit
+    return {
+        "max_upload_files": 1,
+        "max_bulk_upload_files": get_bulk_upload_limit(db),
+        "comparison_upload_limit": get_comparison_upload_limit(db),
+        "max_upload_bytes": settings.max_upload_bytes,
+        "max_source_pdf_bytes": settings.max_source_pdf_bytes,
+    }
+
 
 @router.get("/settings/limits")
 def settings_limits(
@@ -919,6 +974,7 @@ def settings_limits(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.gemini_extractor import get_key_pool
     from app.services.admin_service import get_comparison_upload_limit
     pool = get_key_pool()
@@ -938,17 +994,17 @@ def settings_limits(
 
 @router.post("/settings/gemini/probe")
 def settings_gemini_probe(
-    payload: dict | None = Body(None),
+    payload: GeminiProbeRequest | None = Body(None),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.gemini_extractor import get_key_pool
     pool = get_key_pool()
     pool.sync_accounts(db=db)
-    body = payload if payload and isinstance(payload, dict) else {}
-    account_idx = body.get("account_index")
-    requested_model = body.get("model")
+    account_idx = payload.account_index if payload else None
+    requested_model = payload.model if payload else None
     if requested_model:
         target_model = resolve_active_gemini_model(str(requested_model))
         probe_res = pool.probe_model(model=target_model, account_index=account_idx)
@@ -961,7 +1017,7 @@ def settings_gemini_probe(
 
 @router.post("/settings/gemini/switch-account")
 def settings_gemini_switch_account(
-    payload: dict,
+    payload: GeminiSwitchAccountRequest,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
@@ -969,7 +1025,7 @@ def settings_gemini_switch_account(
     from app.extraction.gemini_extractor import get_key_pool
     pool = get_key_pool()
     pool.sync_accounts(db=db)
-    raw_idx = payload.get("account_index")
+    raw_idx = payload.account_index
     if raw_idx is None:
         raise AppError("account_index is required.", 400)
     try:
@@ -984,7 +1040,7 @@ def settings_gemini_switch_account(
 
 @router.post("/settings/gemini/keys")
 def settings_gemini_add_key(
-    payload: dict,
+    payload: GeminiAddKeyRequest,
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
@@ -993,9 +1049,9 @@ def settings_gemini_add_key(
     import uuid
     from app.extraction.gemini_extractor import get_key_pool
 
-    raw_key = (payload.get("key") or "").strip()
-    label = (payload.get("label") or "").strip()
-    raw_scope = str(payload.get("workload_scope") or "all").strip().lower()
+    raw_key = payload.key.strip()
+    label = payload.label.strip()
+    raw_scope = payload.workload_scope.strip().lower() or "all"
     workload_scope = raw_scope if raw_scope in ("all", "extraction_only", "copilot_only") else "all"
 
     if not raw_key:
@@ -1164,7 +1220,7 @@ def settings_gemini_timeline(
     user: User = Depends(current_user),
 ) -> dict:
     """Return visual timeline, minute-level buckets, and Google PT cycle reset countdown."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.gemini_account_service import get_fleet_timeline_data
 
     return get_fleet_timeline_data(db=db)
@@ -1179,7 +1235,7 @@ def settings_gemini_fleet_telemetry(
     user: User = Depends(current_user),
 ) -> dict:
     """Strictly read-only live 2D fleet lane state, active PDF assignments, ETA, and event logs."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.ai_fleet_gateway import get_fleet_gateway
 
     return get_fleet_gateway().get_fleet_telemetry(
@@ -1193,7 +1249,7 @@ def settings_gemini_fleet_telemetry(
 @router.post("/settings/gemini/keys/{key_id}/toggle-pause")
 def settings_gemini_toggle_pause(
     key_id: str,
-    payload: dict | None = Body(None),
+    payload: GeminiTogglePauseRequest | None = Body(None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
@@ -1201,7 +1257,7 @@ def settings_gemini_toggle_pause(
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.gemini_extractor import get_key_pool
 
-    explicit_pause = payload.get("paused") if payload and isinstance(payload, dict) else None
+    explicit_pause = payload.paused if payload else None
 
     # Persistent storage of paused accounts across both .env and manual pools
     setting_paused = db.get(AppSetting, "gemini_paused_keys")
@@ -1380,13 +1436,28 @@ def _get_subagent_workflow_policy(db: Session) -> tuple[dict[str, bool], str | N
     return {"require_subagent_before_workspace": enabled}, updated_at
 
 
+@router.get("/workflow-policy")
+def operational_workflow_policy_get(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Staff-safe read-only workflow policy gate check."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    policy, updated_at = _get_subagent_workflow_policy(db)
+    return {
+        **policy,
+        "updated_at": updated_at,
+        "can_edit": user.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value},
+    }
+
+
 @router.get("/settings/workflow-policy")
 def settings_workflow_policy_get(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    """Return workflow policy toggles (read-only)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    """Return workflow policy toggles (admin read-only)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     policy, updated_at = _get_subagent_workflow_policy(db)
     return {
         **policy,
@@ -1449,7 +1520,7 @@ def get_gemini_model_config(
     user: User = Depends(current_user),
 ) -> dict:
     """Return currently active primary and parallel Gemini models."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.gemini_account_service import PARALLEL_MODELS
 
     setting = db.get(AppSetting, "gemini_model_config")
@@ -1469,7 +1540,7 @@ def get_gemini_eligible_models(
     user: User = Depends(current_user),
 ) -> dict:
     """Return live qualified, eligible, and banned Gemini models for AI fleet management."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.model_discovery_service import get_verified_eligible_models
     from app.services.gemini_account_service import get_key_pool
 
@@ -1504,7 +1575,7 @@ def get_gemini_eligible_models(
 
 @router.post("/settings/gemini/model-config")
 def update_gemini_model_config(
-    payload: dict,
+    payload: GeminiModelConfigRequest,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
@@ -1513,8 +1584,8 @@ def update_gemini_model_config(
     from app.extraction.model_discovery_service import get_verified_eligible_models
     from app.services.gemini_account_service import PARALLEL_MODELS, get_key_pool
 
-    primary = payload.get("primary_model")
-    parallel = payload.get("parallel_models")
+    primary = payload.primary_model
+    parallel = payload.parallel_models
 
     eligible_res = get_verified_eligible_models()
     allowed_ids = {m["id"] for m in eligible_res.get("eligible_models", [])}
@@ -1572,7 +1643,7 @@ def get_gemini_quota_radar(
     user: User = Depends(current_user),
 ) -> dict:
     """Return latest 20-minute autonomous quota radar status snapshot or run on-demand."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV, Role.STAFF)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     import json
     from pathlib import Path
     from app.services.gemini_account_service import get_ai_quota_radar_snapshot

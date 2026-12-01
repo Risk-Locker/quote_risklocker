@@ -6,6 +6,8 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
+from dateutil.relativedelta import relativedelta
+
 from app.extraction.candidate_finder import DRAFT_FIELDS, MONEY_FIELDS, is_blocked_vehicle_field_value
 from app.extraction.conflict_detector import select_all
 from app.extraction.types import CandidateValue
@@ -382,10 +384,7 @@ def build_draft(
                 if len(parts) == 3:
                     dt = datetime.date(parts[2], parts[1], parts[0]) if parts[2] > 1000 else datetime.date(parts[0], parts[1], parts[2])
             if dt:
-                try:
-                    end_dt = dt.replace(year=dt.year + 1)
-                except ValueError:
-                    end_dt = dt + datetime.timedelta(days=365)
+                end_dt = dt + relativedelta(years=1)
                 end_raw = f"{end_dt.day:02d}-{end_dt.month:02d}-{end_dt.year:04d}"
                 if "cover_end_date" in fields:
                     fields["cover_end_date"]["value"] = end_raw

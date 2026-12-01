@@ -327,18 +327,40 @@ def ensure_default_presets(db: Session) -> None:
     db.flush()
 
 
+def _transient_factory_preset(preset_id: str) -> BenefitCardPreset | None:
+    data = FACTORY_PRESETS.get(preset_id)
+    if not data:
+        return None
+    return BenefitCardPreset(
+        id=preset_id,
+        name=data["name"],
+        short_name=data["short_name"],
+        description=data["description"],
+        is_default=data["is_default"],
+        is_custom=data["is_custom"],
+        config=dict(data["config"]),
+    )
+
+
 def list_benefit_card_presets(db: Session) -> list[BenefitCardPreset]:
-    """Return all benefit card presets, sorted with default first, then system, then custom."""
-    ensure_default_presets(db)
+    """Strictly read-only listing of persisted presets merged in memory with missing factory defaults."""
     presets = list(db.scalars(select(BenefitCardPreset)).all())
+    existing_ids = {p.id for p in presets}
+    for pid in FACTORY_PRESETS:
+        if pid not in existing_ids:
+            transient = _transient_factory_preset(pid)
+            if transient is not None:
+                presets.append(transient)
     # Sort: is_default first (descending), then is_custom ascending, then name ascending
     presets.sort(key=lambda p: (not p.is_default, p.is_custom, p.name))
     return presets
 
 
 def get_benefit_card_preset(db: Session, preset_id: str) -> BenefitCardPreset:
-    """Retrieve a single preset by ID."""
+    """Retrieve a single preset by ID (strictly read-only)."""
     preset = db.get(BenefitCardPreset, preset_id)
+    if not preset:
+        preset = _transient_factory_preset(preset_id)
     if not preset:
         raise AppError(f"Benefit card preset '{preset_id}' not found.", status_code=404)
     return preset
@@ -350,7 +372,10 @@ def save_benefit_card_preset(
     payload: dict[str, Any],
 ) -> BenefitCardPreset:
     """Update styling and metadata for a benefit card preset."""
-    preset = get_benefit_card_preset(db, preset_id)
+    ensure_default_presets(db)
+    preset = db.get(BenefitCardPreset, preset_id)
+    if not preset:
+        raise AppError(f"Benefit card preset '{preset_id}' not found.", status_code=404)
 
     if "name" in payload and payload["name"]:
         preset.name = str(payload["name"]).strip()
@@ -421,6 +446,7 @@ def create_custom_benefit_card_preset(
     payload: dict[str, Any],
 ) -> BenefitCardPreset:
     """Create a new custom benefit card preset."""
+    ensure_default_presets(db)
     name = str(payload.get("name", "")).strip()
     if not name:
         raise AppError("Preset name is required.", status_code=422)
@@ -467,6 +493,7 @@ def create_custom_benefit_card_preset(
 
 def set_default_benefit_card_preset(db: Session, preset_id: str) -> BenefitCardPreset:
     """Atomically set target preset as the global default."""
+    ensure_default_presets(db)
     target = get_benefit_card_preset(db, preset_id)
 
     # Invalidate all existing defaults
@@ -485,6 +512,7 @@ def set_default_benefit_card_preset(db: Session, preset_id: str) -> BenefitCardP
 
 def reset_benefit_card_preset(db: Session, preset_id: str) -> BenefitCardPreset:
     """Reset a system preset to factory default configuration."""
+    ensure_default_presets(db)
     preset = get_benefit_card_preset(db, preset_id)
     if preset.is_custom:
         raise AppError("Custom presets cannot be reset to factory defaults.", status_code=400)
@@ -506,6 +534,7 @@ def reset_benefit_card_preset(db: Session, preset_id: str) -> BenefitCardPreset:
 
 def delete_custom_benefit_card_preset(db: Session, preset_id: str) -> None:
     """Delete a custom preset."""
+    ensure_default_presets(db)
     preset = get_benefit_card_preset(db, preset_id)
     if not preset.is_custom:
         raise AppError("System presets cannot be deleted.", status_code=400)

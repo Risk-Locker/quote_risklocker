@@ -1,3 +1,4 @@
+from decimal import Decimal
 import pytest
 from app.services.formula_evaluator import (
     extract_evaluation_context,
@@ -12,7 +13,7 @@ def test_safe_math_evaluation():
     assert evaluate_formula("5.00 * (total_seats - 1)", context) == 20.0
     assert evaluate_formula("min(0.05 * vehicle_sum_insured, 5000.00)", context) == 2500.0
     assert evaluate_formula("max(10.0, 5.0)", context) == 10.0
-    assert evaluate_formula("round(10.556, 2)", context) == 10.56
+    assert evaluate_formula("round(10.556, 2)", context) == Decimal("10.56")
 
 def test_symbolic_tokens():
     assert evaluate_formula("statutory_unlimited", {}) == "Statutory Unlimited"

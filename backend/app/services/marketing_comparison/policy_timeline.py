@@ -7,8 +7,9 @@ priority, and computes adjacent year-over-year financial and coverage deltas.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
 
 from sqlalchemy import or_, select
@@ -19,6 +20,7 @@ from app.domain.motor.currency_rounding import (
     apply_whole_ringgit_rounding,
 )
 from app.domain.motor.discount_calculator import calculate_motor_discount
+from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 from app.domain.quote_sync_engine import resolve_session_company_id
 from app.models.tables import (
     DraftBenefitSelection,
@@ -260,14 +262,15 @@ def _evaluate_session_betterment(
     cov_type = _extract_val(f.get("coverage_type")) or (getattr(sess, "coverage_type", None) if sess else None)
 
     waiver_bet = False
-    bet_rate: float | None = None
+    bet_rate: Decimal | None = None
     bet_disp = "No"
     if rate_manual:
-        try:
-            bet_rate = round(float(str(raw_rate).strip()), 2)
-            waiver_bet = bet_rate == 0.0
+        cleaned_rate = str(raw_rate).strip()
+        if re.match(r"^-?\d+(?:\.\d+)?$", cleaned_rate):
+            bet_rate = q2(cleaned_rate)
+            waiver_bet = bet_rate == ZERO
             bet_disp = format_betterment_waiver_display(waiver_bet, bet_rate)
-        except (TypeError, ValueError):
+        else:
             rate_manual = False
 
     if not rate_manual:
@@ -275,7 +278,7 @@ def _evaluate_session_betterment(
             raw_w_l = str(raw_w or "").strip().lower()
             if raw_w_l == "included":
                 waiver_bet = True
-                bet_rate = 0.0
+                bet_rate = ZERO
                 bet_disp = "Yes (0%)"
             elif raw_w_l == "no":
                 waiver_bet = False
@@ -398,60 +401,62 @@ def build_tenure_policy_card(
     if not company_name and source_kind == "covernote" and active_sess and active_sess.uploaded_file:
         company_name = active_sess.uploaded_file.original_filename or "Issued Policy"
 
-    raw_rt = float(raw_road_tax_override if raw_road_tax_override is not None else (best_entry.road_tax if (source_kind == "quotation" and best_entry and best_entry.road_tax is not None) else (target_tenure.road_tax or 0.0)))
-    raw_rf = float(raw_runner_fee_override if raw_runner_fee_override is not None else (best_entry.runner_fee if (source_kind == "quotation" and best_entry and best_entry.runner_fee is not None) else (target_tenure.runner_fee or 0.0)))
+    raw_rt = q2(raw_road_tax_override if raw_road_tax_override is not None else (best_entry.road_tax if (source_kind == "quotation" and best_entry and best_entry.road_tax is not None) else (target_tenure.road_tax or ZERO)))
+    raw_rf = q2(raw_runner_fee_override if raw_runner_fee_override is not None else (best_entry.runner_fee if (source_kind == "quotation" and best_entry and best_entry.runner_fee is not None) else (target_tenure.runner_fee or ZERO)))
     inc_rt = include_road_tax_override if include_road_tax_override is not None else (target_tenure.include_road_tax is not False)
     inc_rf = include_runner_fee_override if include_runner_fee_override is not None else (target_tenure.include_runner_fee is not False)
-    eff_rt = raw_rt if inc_rt else 0.0
-    eff_rf = raw_rf if inc_rf else 0.0
+    eff_rt = raw_rt if inc_rt else ZERO
+    eff_rf = raw_rf if inc_rf else ZERO
 
     # Resolve Sum Insured, Valuation Type, Motor Premium, Excess
     if source_kind == "covernote":
-        sum_insured = _extract_vehicle_sum_insured(f, s_obj=active_sess)
-        motor_prem = _extract_vehicle_motor_premium(f)
+        sum_insured = q2(_extract_vehicle_sum_insured(f, s_obj=active_sess))
+        motor_prem = q2(_extract_vehicle_motor_premium(f))
         val_type, agreed_val = _extract_valuation_type(f, s_obj=active_sess)
         excess = _extract_excess(f, s_obj=active_sess)
     elif source_kind == "quotation" and best_entry is not None:
-        sum_insured = float(best_entry.sum_insured or 0.0) or _extract_vehicle_sum_insured(f, s_obj=active_sess)
-        motor_prem = float(best_entry.motor_premium or 0.0) or _extract_vehicle_motor_premium(f)
+        be_si = q2(best_entry.sum_insured)
+        be_mp = q2(best_entry.motor_premium)
+        sum_insured = be_si if be_si > ZERO else q2(_extract_vehicle_sum_insured(f, s_obj=active_sess))
+        motor_prem = be_mp if be_mp > ZERO else q2(_extract_vehicle_motor_premium(f))
         val_type = best_entry.valuation_type or "market_value"
         agreed_val = bool(best_entry.agreed_value)
-        excess = float(best_entry.excess) if best_entry.excess is not None else _extract_excess(f, s_obj=active_sess)
+        excess = q2(best_entry.excess) if best_entry.excess is not None else _extract_excess(f, s_obj=active_sess)
     else:
-        sum_insured = _extract_vehicle_sum_insured(f, s_obj=active_sess) if f else 0.0
-        motor_prem = _extract_vehicle_motor_premium(f) if f else 0.0
+        sum_insured = q2(_extract_vehicle_sum_insured(f, s_obj=active_sess)) if f else ZERO
+        motor_prem = q2(_extract_vehicle_motor_premium(f)) if f else ZERO
         val_type, agreed_val = _extract_valuation_type(f, s_obj=active_sess) if f else ("market_value", False)
         excess = _extract_excess(f, s_obj=active_sess) if f else None
 
     manual_ledger_only = False
-    if motor_prem <= 0.0 and target_tenure.won_premium is not None and float(target_tenure.won_premium) > 0.0:
+    if motor_prem <= ZERO and target_tenure.won_premium is not None and to_decimal(target_tenure.won_premium, ZERO) > ZERO:
         if source_kind == "manual_ledger":
-            motor_prem = float(target_tenure.won_premium)
+            motor_prem = q2(target_tenure.won_premium)
             manual_ledger_only = True
         else:
-            motor_prem = max(0.0, round(float(target_tenure.won_premium) - eff_rt - eff_rf, 2))
+            motor_prem = max(ZERO, q2(to_decimal(target_tenure.won_premium, ZERO) - eff_rt - eff_rf))
 
     disc_bd = calculate_motor_discount(
         motor_prem,
-        getattr(target_tenure, "motor_discount_pct", 0.0) or 0.0,
-        getattr(target_tenure, "quotation_discount", 0.0) or 0.0,
+        getattr(target_tenure, "motor_discount_pct", ZERO) or ZERO,
+        getattr(target_tenure, "quotation_discount", ZERO) or ZERO,
     )
-    net_motor_prem = float(disc_bd.net_motor_premium)
+    net_motor_prem = q2(disc_bd.net_motor_premium)
     if manual_ledger_only and target_tenure.won_premium is not None:
-        gross_tot = float(target_tenure.won_premium)
+        gross_tot = q2(target_tenure.won_premium)
         net_tot = gross_tot
     else:
-        gross_tot = round(motor_prem + eff_rt + eff_rf, 2)
-        net_tot = float(disc_bd.net_total_payable(eff_rt, eff_rf))
+        gross_tot = q2(motor_prem + eff_rt + eff_rf)
+        net_tot = q2(disc_bd.net_total_payable(eff_rt, eff_rf))
 
-    bnm_motor = float(apply_bnm_cash_rounding(motor_prem))
-    whole_motor = float(apply_whole_ringgit_rounding(motor_prem))
-    bnm_net_motor = float(apply_bnm_cash_rounding(net_motor_prem))
-    whole_net_motor = float(apply_whole_ringgit_rounding(net_motor_prem))
-    bnm_tot = float(apply_bnm_cash_rounding(gross_tot))
-    whole_tot = float(apply_whole_ringgit_rounding(gross_tot))
-    bnm_net_tot = float(apply_bnm_cash_rounding(net_tot))
-    whole_net_tot = float(apply_whole_ringgit_rounding(net_tot))
+    bnm_motor = apply_bnm_cash_rounding(motor_prem)
+    whole_motor = apply_whole_ringgit_rounding(motor_prem)
+    bnm_net_motor = apply_bnm_cash_rounding(net_motor_prem)
+    whole_net_motor = apply_whole_ringgit_rounding(net_motor_prem)
+    bnm_tot = apply_bnm_cash_rounding(gross_tot)
+    whole_tot = apply_whole_ringgit_rounding(gross_tot)
+    bnm_net_tot = apply_bnm_cash_rounding(net_tot)
+    whole_net_tot = apply_whole_ringgit_rounding(net_tot)
 
     # Resolve Benefits, Perils, Add-ons & Betterment
     b_res: dict[str, Any] = {}
@@ -461,12 +466,12 @@ def build_tenure_policy_card(
             active_sess,
             company_id,
             f,
-            float(target_tenure.windscreen_target) if target_tenure.windscreen_target else None,
+            to_decimal(target_tenure.windscreen_target) if target_tenure.windscreen_target else None,
             prefetched=prefetched,
         )
 
     if source_kind == "quotation" and best_entry is not None:
-        windscreen = float(best_entry.windscreen_sum_insured) if best_entry.windscreen_sum_insured else b_res.get("windscreen_sum_insured")
+        windscreen = q2(best_entry.windscreen_sum_insured) if best_entry.windscreen_sum_insured else b_res.get("windscreen_sum_insured")
         towing = (best_entry.towing_km or best_entry.towing_limit) or b_res.get("towing_km")
         special_perils = best_entry.special_perils if best_entry.special_perils is not None else b_res.get("special_perils")
         llp = best_entry.llp if best_entry.llp is not None else b_res.get("llp")
@@ -474,10 +479,10 @@ def build_tenure_policy_card(
         llp_llop = best_entry.llp_llop if best_entry.llp_llop is not None else b_res.get("llp_llop")
         extra_addons = dict(best_entry.extra_addons or {}) or dict(b_res.get("extra_addons") or {})
         waiver_bet = bool(best_entry.waiver_betterment)
-        bet_rate = float(best_entry.betterment_rate) if best_entry.betterment_rate is not None else None
+        bet_rate = q2(best_entry.betterment_rate) if best_entry.betterment_rate is not None else None
         bet_disp = normalize_betterment_display(best_entry.betterment_display, waiver_bet, bet_rate)
         bet_is_auto = True
-        rate_pct = float(best_entry.rate_percentage) if best_entry.rate_percentage is not None else None
+        rate_pct = q_rate(best_entry.rate_percentage, 4) if best_entry.rate_percentage is not None else None
     else:
         windscreen = b_res.get("windscreen_sum_insured")
         towing = b_res.get("towing_km")
@@ -500,7 +505,7 @@ def build_tenure_policy_card(
             )
         else:
             waiver_bet, bet_rate, bet_disp, bet_is_auto = (False, None, "", True)
-        rate_pct = round((motor_prem / sum_insured) * 100, 4) if (sum_insured > 0 and motor_prem > 0) else None
+        rate_pct = q_rate((motor_prem / sum_insured) * Decimal("100"), 4) if (sum_insured > ZERO and motor_prem > ZERO) else None
 
     canonical_perils = list(b_res.get("canonical_perils") or [])
     raw_perils_fmt = b_res.get("canonical_perils_formatted") or ", ".join(canonical_perils)
@@ -516,7 +521,7 @@ def build_tenure_policy_card(
     else:
         canonical_perils_fmt = raw_perils_fmt
     ncd_pct = (
-        float(target_tenure.ncd_percentage)
+        to_decimal(target_tenure.ncd_percentage)
         if target_tenure.ncd_percentage is not None
         else (_extract_ncd_from_draft(f, s_obj=active_sess) if f else None)
     )
@@ -530,8 +535,60 @@ def build_tenure_policy_card(
     veh_yom = (getattr(tv, "manufacture_year", None) if tv else None) or _extract_vehicle_year_from_draft(f)
     policy_no = target_tenure.policy_number or (active_sess.policy_number if active_sess else None) or (active_sess.quotation_ref if active_sess else None)
     has_policy_data = source_kind != "empty_shell" and (
-        bool(company_name) or sum_insured > 0 or motor_prem > 0 or gross_tot > 0 or bool(policy_no) or cn_sess is not None
+        bool(company_name) or sum_insured > ZERO or motor_prem > ZERO or gross_tot > ZERO or bool(policy_no) or cn_sess is not None
     )
+
+    rounded_motor_dec = q2(motor_prem.to_integral_value(rounding=ROUND_HALF_UP))
+    rounded_net_motor_dec = q2(net_motor_prem.to_integral_value(rounding=ROUND_HALF_UP))
+
+    # Schedule Math & Provenance Cross-Check Warnings (never silent-guess on cover notes)
+    extraction_warnings: list[str] = []
+    if source_kind == "covernote" and active_sess is not None:
+        basic_p = to_decimal(_extract_val(f.get("basic_premium")), ZERO)
+        ncd_amt = to_decimal(_extract_val(f.get("ncd_amount")), ZERO)
+        after_ncd = to_decimal(_extract_val(f.get("net_premium")), ZERO)
+        if after_ncd <= ZERO and basic_p > ZERO and ncd_amt >= ZERO:
+            after_ncd = max(ZERO, basic_p - ncd_amt)
+        gross_p = to_decimal(_extract_val(f.get("gross_premium")), ZERO)
+        if gross_p <= ZERO:
+            gross_p = to_decimal(_extract_val(f.get("gross_contribution")), ZERO)
+        loading_amt = to_decimal(_extract_val(f.get("loading_amount")), ZERO)
+
+        priced_optional_sum = sum(
+            (
+                to_decimal(dp.get("premium_cost"), ZERO)
+                for dp in (b_res.get("detailed_perils") or [])
+                if isinstance(dp, dict)
+                and dp.get("has_cost")
+                and to_decimal(dp.get("premium_cost"), ZERO) > ZERO
+            ),
+            ZERO,
+        )
+        if after_ncd > ZERO and gross_p > ZERO:
+            expected_opt_delta = q2(gross_p - after_ncd - loading_amt)
+            if (
+                expected_opt_delta > Decimal("1.00")
+                and priced_optional_sum > ZERO
+                and abs(priced_optional_sum - expected_opt_delta) > Decimal("2.00")
+            ):
+                extraction_warnings.append(
+                    f"Optional cover prices (RM {priced_optional_sum:,.2f}) differ from schedule delta (RM {expected_opt_delta:,.2f}) — please verify add-ons."
+                )
+            elif expected_opt_delta <= Decimal("1.00"):
+                paid_tags = {"WINDSCREEN", "FLOOD", "CART", "SRCC", "KEY CARE", "COMPASSIONATE"}
+                flagged_paid = [t for t in canonical_perils if t in paid_tags]
+                if len(flagged_paid) >= 2 and not (
+                    isinstance(f.get("included_perils"), dict)
+                    and f["included_perils"].get("status") == "manual_override"
+                ):
+                    extraction_warnings.append(
+                        "Schedule shows RM 0 optional cover charges — verify detected add-ons against the PDF."
+                    )
+
+        if b_res.get("perils_used_raw_fallback"):
+            extraction_warnings.append(
+                "Add-ons inferred from raw text fallback (no structured schedule lines) — click Re-detect or verify manually."
+            )
 
     return {
         "id": target_tenure.id,
@@ -560,14 +617,14 @@ def build_tenure_policy_card(
         "insurance_premium": motor_prem,
         "motor_premium": motor_prem,
         "exact_motor_premium": motor_prem,
-        "rounded_motor_premium": float(round(motor_prem)),
+        "rounded_motor_premium": rounded_motor_dec,
         "bnm_5cent_motor_premium": bnm_motor,
         "whole_motor_premium": whole_motor,
-        "motor_discount_pct": float(disc_bd.motor_discount_pct),
-        "motor_discount_amount": float(disc_bd.pct_discount_amount),
-        "effective_discount": float(disc_bd.effective_discount),
+        "motor_discount_pct": q2(disc_bd.motor_discount_pct),
+        "motor_discount_amount": q2(disc_bd.pct_discount_amount),
+        "effective_discount": q2(disc_bd.effective_discount),
         "net_motor_premium": net_motor_prem,
-        "rounded_net_motor_premium": float(round(net_motor_prem)),
+        "rounded_net_motor_premium": rounded_net_motor_dec,
         "bnm_5cent_net_motor_premium": bnm_net_motor,
         "whole_net_motor_premium": whole_net_motor,
         "road_tax": raw_rt,
@@ -576,11 +633,11 @@ def build_tenure_policy_card(
         "include_runner_fee": inc_rf,
         "total_payable": gross_tot,
         "exact_total_payable": gross_tot,
-        "rounded_total_payable": float(round(motor_prem)) + eff_rt + eff_rf,
+        "rounded_total_payable": q2(rounded_motor_dec + eff_rt + eff_rf),
         "bnm_5cent_total_payable": bnm_tot,
         "whole_total_payable": whole_tot,
         "net_total_payable": net_tot,
-        "rounded_net_total_payable": float(round(net_motor_prem)) + eff_rt + eff_rf,
+        "rounded_net_total_payable": q2(rounded_net_motor_dec + eff_rt + eff_rf),
         "bnm_5cent_net_total_payable": bnm_net_tot,
         "whole_net_total_payable": whole_net_tot,
         "excess": excess,
@@ -602,6 +659,7 @@ def build_tenure_policy_card(
         "canonical_perils": canonical_perils,
         "canonical_perils_formatted": canonical_perils_fmt,
         "perils": canonical_perils_fmt or "Standard Policy Coverage",
+        "extraction_warnings": extraction_warnings,
         "model": veh_model or "Motor Vehicle",
         "vehicle_model": veh_model,
         "yom": veh_yom,
@@ -646,24 +704,24 @@ def compute_policy_deltas(chronological_cards: list[dict[str, Any]]) -> list[dic
     for idx in range(len(populated) - 1):
         older = populated[idx]
         newer = populated[idx + 1]
-        old_si = float(older.get("sum_insured") or 0.0)
-        new_si = float(newer.get("sum_insured") or 0.0)
-        si_diff = round(new_si - old_si, 2) if (old_si > 0 and new_si > 0) else None
-        si_pct = round((si_diff / old_si) * 100, 1) if (si_diff is not None and old_si > 0) else None
+        old_si = to_decimal(older.get("sum_insured"), ZERO)
+        new_si = to_decimal(newer.get("sum_insured"), ZERO)
+        si_diff = q2(new_si - old_si) if (old_si > ZERO and new_si > ZERO) else None
+        si_pct = q_rate((si_diff / old_si) * Decimal("100"), 1) if (si_diff is not None and old_si > ZERO) else None
 
-        old_mp = float(older.get("motor_premium") or 0.0)
-        new_mp = float(newer.get("motor_premium") or 0.0)
-        mp_diff = round(new_mp - old_mp, 2) if (old_mp > 0 and new_mp > 0) else None
-        mp_pct = round((mp_diff / old_mp) * 100, 1) if (mp_diff is not None and old_mp > 0) else None
+        old_mp = to_decimal(older.get("motor_premium"), ZERO)
+        new_mp = to_decimal(newer.get("motor_premium"), ZERO)
+        mp_diff = q2(new_mp - old_mp) if (old_mp > ZERO and new_mp > ZERO) else None
+        mp_pct = q_rate((mp_diff / old_mp) * Decimal("100"), 1) if (mp_diff is not None and old_mp > ZERO) else None
 
-        old_tot = float(older.get("total_payable") or 0.0)
-        new_tot = float(newer.get("total_payable") or 0.0)
-        tot_diff = round(new_tot - old_tot, 2) if (old_tot > 0 and new_tot > 0) else None
-        tot_pct = round((tot_diff / old_tot) * 100, 1) if (tot_diff is not None and old_tot > 0) else None
+        old_tot = to_decimal(older.get("total_payable"), ZERO)
+        new_tot = to_decimal(newer.get("total_payable"), ZERO)
+        tot_diff = q2(new_tot - old_tot) if (old_tot > ZERO and new_tot > ZERO) else None
+        tot_pct = q_rate((tot_diff / old_tot) * Decimal("100"), 1) if (tot_diff is not None and old_tot > ZERO) else None
 
         old_ncd = older.get("ncd_percentage")
         new_ncd = newer.get("ncd_percentage")
-        ncd_diff = round(float(new_ncd) - float(old_ncd), 2) if (old_ncd is not None and new_ncd is not None) else None
+        ncd_diff = q2(to_decimal(new_ncd) - to_decimal(old_ncd)) if (old_ncd is not None and new_ncd is not None) else None
 
         old_ins = (older.get("insurer") or "").strip()
         new_ins = (newer.get("insurer") or "").strip()
@@ -671,9 +729,9 @@ def compute_policy_deltas(chronological_cards: list[dict[str, Any]]) -> list[dic
 
         old_addons = _collect_addon_labels(older)
         new_addons = _collect_addon_labels(newer)
-        old_ws = float(older.get("windscreen_sum_insured") or 0.0)
-        new_ws = float(newer.get("windscreen_sum_insured") or 0.0)
-        ws_diff = round(new_ws - old_ws, 2) if (old_ws > 0 or new_ws > 0) and old_ws != new_ws else None
+        old_ws = to_decimal(older.get("windscreen_sum_insured"), ZERO)
+        new_ws = to_decimal(newer.get("windscreen_sum_insured"), ZERO)
+        ws_diff = q2(new_ws - old_ws) if (old_ws > ZERO or new_ws > ZERO) and old_ws != new_ws else None
 
         old_tow = (older.get("towing") or "").strip()
         new_tow = (newer.get("towing") or "").strip()

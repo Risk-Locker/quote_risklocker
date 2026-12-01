@@ -8,11 +8,12 @@ from raw session extractions and drafts.
 from __future__ import annotations
 
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
+from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 from app.models.tables import (
     BenefitConcept,
     CatalogOffering,
@@ -69,20 +70,16 @@ def _extract_val(val: Any) -> Any:
     return val
 
 
-def _to_float(val: Any) -> float:
+def _to_float(val: Any) -> Decimal:
     raw = _extract_val(val)
-    if raw is None:
-        return 0.0
+    if raw is None or isinstance(raw, bool):
+        return ZERO
     if isinstance(raw, (int, float, Decimal)):
-        f_val = float(raw)
-        return min(max(f_val, -9_999_999_999.99), 9_999_999_999.99)
-    try:
-        # Strip currency symbols, commas, and whitespace
-        s = str(raw).replace("RM", "").replace("rm", "").replace(",", "").strip()
-        f_val = float(s)
-        return min(max(f_val, -9_999_999_999.99), 9_999_999_999.99)
-    except (ValueError, TypeError):
-        return 0.0
+        d_val = to_decimal(raw, ZERO)
+        return min(max(d_val, Decimal("-9999999999.99")), Decimal("9999999999.99"))
+    s = str(raw).replace("RM", "").replace("rm", "").replace(",", "").strip()
+    d_val = to_decimal(s, ZERO)
+    return min(max(d_val, Decimal("-9999999999.99")), Decimal("9999999999.99"))
 
 
 def _safe_str(val: Any) -> str:
@@ -149,10 +146,8 @@ def extract_draft_review_flags(
             conf_raw = raw_obj.get("confidence")
             low_conf = False
             if conf_raw is not None:
-                try:
-                    low_conf = float(conf_raw) < 0.72
-                except (TypeError, ValueError):
-                    low_conf = False
+                conf_dec = to_decimal(conf_raw, Decimal("1.0"))
+                low_conf = conf_dec < Decimal("0.72")
             if status_val == "check_needed" or low_conf:
                 reason = str(raw_obj.get("message") or "").strip() or (
                     "Low extraction confidence — please verify" if low_conf else "Needs verification"
@@ -169,9 +164,9 @@ def extract_draft_review_flags(
 
     cov_low = str(coverage_type or "").lower()
     is_non_comp = "third party" in cov_low or "tpo" in cov_low or "tpft" in cov_low
-    if sum_insured is not None and not is_non_comp and float(sum_insured or 0.0) <= 0.0 and "sum_insured" not in skip:
+    if sum_insured is not None and not is_non_comp and to_decimal(sum_insured, ZERO) <= ZERO and "sum_insured" not in skip:
         flags.setdefault("sum_insured", "Sum insured missing or 0 — please verify quotation")
-    if motor_premium is not None and float(motor_premium or 0.0) <= 0.0 and "motor_premium" not in skip:
+    if motor_premium is not None and to_decimal(motor_premium, ZERO) <= ZERO and "motor_premium" not in skip:
         flags.setdefault("motor_premium", "Motor premium missing or 0 — please verify quotation")
 
     return flags
@@ -180,16 +175,43 @@ def extract_draft_review_flags(
 def extract_tenure_review_flags(
     tenure: Any,
     sessions: list[Any] | None = None,
+    resolved_fields: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Compute uncertain/missing vehicle & tenure ledger review flags."""
+    """Compute uncertain/missing vehicle & tenure ledger review flags using resolved ledger state first."""
+    from app.extraction.candidate_finder import (
+        is_blocked_vehicle_field_value,
+        is_placeholder_customer_name,
+    )
+
     flags: dict[str, str] = {}
-    veh_no = str(getattr(tenure, "vehicle_no", "") or "").strip()
-    if bool(getattr(tenure, "is_plate_undetected", False)) or not veh_no or veh_no.upper() == "N/A":
+    rf = resolved_fields or {}
+    tv = getattr(tenure, "tracked_vehicle", None)
+
+    veh_no = str(rf.get("vehicle_no") or getattr(tenure, "vehicle_no", "") or getattr(tv, "vehicle_no", "") or "").strip()
+    plate_undetected = bool(rf.get("is_plate_undetected")) if "is_plate_undetected" in rf else bool(getattr(tenure, "is_plate_undetected", False))
+    if plate_undetected or not veh_no or veh_no.upper() == "N/A" or is_blocked_vehicle_field_value(veh_no):
         flags["vehicle_no"] = "Vehicle plate undetected — verify registration no."
-    if not str(getattr(tenure, "car_brand", "") or "").strip() and not str(getattr(tenure, "vehicle_model", "") or "").strip():
+
+    resolved_brand = str(getattr(tenure, "car_brand", "") or getattr(tv, "car_brand", "") or "").strip()
+    resolved_model = str(rf.get("vehicle_model") or getattr(tenure, "vehicle_model", "") or getattr(tv, "car_model", "") or "").strip()
+    if (not resolved_brand or is_blocked_vehicle_field_value(resolved_brand)) and (not resolved_model or is_blocked_vehicle_field_value(resolved_model)):
         flags["vehicle_model"] = "Vehicle brand/model missing — please verify"
-    if not str(getattr(tenure, "engine_cc", "") or "").strip():
+
+    resolved_cc = str(rf.get("engine_cc") or getattr(tenure, "engine_cc", "") or getattr(tv, "engine_cc", "") or "").strip()
+    if not resolved_cc:
         flags["engine_cc"] = "Engine capacity (CC/kW) missing — verify for road tax"
+
+    resolved_cust = str(rf.get("customer_name") or getattr(tenure, "customer_name", "") or "").strip()
+    resolved_yom = rf.get("manufacture_year") or getattr(tv, "manufacture_year", None)
+
+    resolved_present = {
+        "vehicle_no": bool(veh_no and veh_no.upper() != "N/A" and not is_blocked_vehicle_field_value(veh_no) and not plate_undetected),
+        "vehicle_model": bool((resolved_model and not is_blocked_vehicle_field_value(resolved_model)) or (resolved_brand and not is_blocked_vehicle_field_value(resolved_brand))),
+        "engine_cc": bool(resolved_cc),
+        "customer_name": bool(resolved_cust and not is_placeholder_customer_name(resolved_cust)),
+        "manufacture_year": bool(resolved_yom),
+    }
+
     for s in sessions or []:
         f = getattr(getattr(s, "draft", None), "fields", None)
         if not isinstance(f, dict):
@@ -201,6 +223,8 @@ def extract_tenure_review_flags(
             ("customer_name", "customer_name"),
             ("vehicle_year", "manufacture_year"),
         ):
+            if resolved_present.get(target_key):
+                continue
             obj = f.get(draft_key)
             if isinstance(obj, dict) and obj.get("status") == "check_needed":
                 flags.setdefault(target_key, str(obj.get("message") or "Extracted value needs verification"))
@@ -228,19 +252,16 @@ def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | Non
         raw = f.get(k)
         if raw is not None and raw != "":
             val = _extract_val(raw)
-            if isinstance(val, (int, float)):
-                fval = float(val)
-                if 0.0 <= fval <= 55.0:
+            if isinstance(val, (int, float, Decimal)) and not isinstance(val, bool):
+                fval = to_decimal(val, ZERO)
+                if ZERO <= fval <= Decimal("55"):
                     return fval
             s = str(val).strip()
             m = re.search(r"(\d+(?:\.\d+)?)", s)
             if m:
-                try:
-                    fval = float(m.group(1))
-                    if 0.0 <= fval <= 55.0:
-                        return fval
-                except Exception:
-                    pass
+                fval = to_decimal(m.group(1), Decimal("-1"))
+                if ZERO <= fval <= Decimal("55"):
+                    return fval
 
     # Fallback to extraction record candidates & raw/ocr text on session object
     if s_obj:
@@ -256,12 +277,16 @@ def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | Non
                             for it in cv:
                                 it_v = it.get("value") if isinstance(it, dict) else it
                                 m = re.search(r"(\d+(?:\.\d+)?)", str(it_v))
-                                if m and 0.0 <= float(m.group(1)) <= 55.0:
-                                    return float(m.group(1))
+                                if m:
+                                    d_m = to_decimal(m.group(1), Decimal("-1"))
+                                    if ZERO <= d_m <= Decimal("55"):
+                                        return d_m
                         else:
                             m = re.search(r"(\d+(?:\.\d+)?)", str(cv))
-                            if m and 0.0 <= float(m.group(1)) <= 55.0:
-                                return float(m.group(1))
+                            if m:
+                                d_m = to_decimal(m.group(1), Decimal("-1"))
+                                if ZERO <= d_m <= Decimal("55"):
+                                    return d_m
 
             text_to_search = (getattr(ext_rec, "ocr_text", "") or "") + "\n" + (getattr(ext_rec, "raw_text", "") or "")
             if text_to_search:
@@ -275,18 +300,15 @@ def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | Non
                 for p in patterns:
                     m = re.search(p, text_to_search)
                     if m:
-                        try:
-                            fval = float(m.group(1))
-                            if 0.0 <= fval <= 55.0:
-                                return fval
-                        except Exception:
-                            pass
+                        fval = to_decimal(m.group(1), Decimal("-1"))
+                        if ZERO <= fval <= Decimal("55"):
+                            return fval
     return None
 
 
-def detect_runner_fee_from_id(ic_or_passport: str | None = None) -> float:
+def detect_runner_fee_from_id(ic_or_passport: str | None = None) -> Decimal:
     """Universal flat runner fee: strictly RM 20.00 across the entire platform."""
-    return 20.0
+    return Decimal("20.00")
 
 
 def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj: Any = None) -> tuple[float, str]:
@@ -301,14 +323,14 @@ def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj
     cov_amt = _extract_vehicle_sum_insured(f, s_obj=s_obj)
     ncd_pct = _to_float(f.get("ncd_percent"))
 
-    def is_valid_bp(amt: float) -> bool:
-        if amt <= 0.0:
+    def is_valid_bp(amt: Decimal) -> bool:
+        if amt <= ZERO:
             return False
         # If car sum insured is >= 10,000, basic premium cannot be < 50 RM or equal to NCD percent
-        if cov_amt >= 10000.0:
-            if amt < 50.0:
+        if cov_amt >= Decimal("10000"):
+            if amt < Decimal("50"):
                 return False
-            if ncd_pct > 0.0 and abs(amt - ncd_pct) < 0.01:
+            if ncd_pct > ZERO and abs(amt - ncd_pct) < Decimal("0.01"):
                 return False
         return True
 
@@ -375,12 +397,12 @@ def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj
                             continue
                         t = str(w.get("text", "")).lower().strip(" :*")
                         if t in ("basic", "premium asas", "caruman asas", "sumbangan asas"):
-                            w_top = float(w.get("top", 0))
+                            w_top = to_decimal(w.get("top"), ZERO)
                             row_words = [
                                 rw for rw in words
                                 if int(rw.get("page", 1)) == w_page
-                                and abs(float(rw.get("top", 0)) - w_top) <= 5.0
-                                and float(rw.get("x0", 0)) > float(w.get("x1", 0))
+                                and abs(to_decimal(rw.get("top"), ZERO) - w_top) <= Decimal("5")
+                                and to_decimal(rw.get("x0"), ZERO) > to_decimal(w.get("x1"), ZERO)
                             ]
                             row_str = " ".join(str(rw.get("text", "")) for rw in row_words)
                             row_str_no_date = re.sub(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b", "", row_str)
@@ -435,33 +457,34 @@ def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj
     # Basic Premium = (Gross Premium - Extras) / (1 - NCD%)
     try:
         gross_amt = _extract_vehicle_motor_premium(f)
-        if gross_amt > 50.0 and 0.0 < ncd_pct < 100.0:
+        if gross_amt > Decimal("50") and ZERO < ncd_pct < Decimal("100"):
             extras_amt = _to_float(f.get("total_optional_cover_amount") or f.get("optional_cover_amount"))
-            if extras_amt <= 0.0:
+            if extras_amt <= ZERO:
                 benefits_list = f.get("detected_benefits") or f.get("benefits") or []
                 if isinstance(benefits_list, list):
                     extras_amt = sum(
-                        _to_float(b.get("premium_cost") or b.get("cost"))
-                        for b in benefits_list
-                        if isinstance(b, dict) and bool(b.get("is_optional_cover", True))
+                        (_to_float(b.get("premium_cost") or b.get("cost"))
+                         for b in benefits_list
+                         if isinstance(b, dict) and bool(b.get("is_optional_cover", True))),
+                        ZERO,
                     )
-            derived_bp = (gross_amt - extras_amt) / (1.0 - (ncd_pct / 100.0))
+            derived_bp = (gross_amt - extras_amt) / (Decimal("1") - (ncd_pct / Decimal("100")))
             if is_valid_bp(derived_bp):
-                return round(derived_bp, 2), term_label
+                return q2(derived_bp), term_label
     except Exception:
         pass
 
-    return 0.0, term_label
+    return ZERO, term_label
 
 
-
-def calculate_exact_rate(basic_amt: float, sum_insured: float) -> tuple[str, float]:
+def calculate_exact_rate(basic_amt: Decimal | float, sum_insured: Decimal | float) -> tuple[str, Decimal]:
     """Calculate exact rate factor rounded to 6 decimal places using Decimal and ROUND_HALF_UP."""
-    if sum_insured <= 0.0 or basic_amt <= 0.0:
-        return "0.000000", 0.0
-    from decimal import Decimal, ROUND_HALF_UP
-    rate_dec = (Decimal(str(basic_amt)) / Decimal(str(sum_insured))).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-    return f"{rate_dec:.6f}", float(rate_dec)
+    basic_dec = to_decimal(basic_amt, ZERO)
+    sum_dec = to_decimal(sum_insured, ZERO)
+    if sum_dec <= ZERO or basic_dec <= ZERO:
+        return "0.000000", Decimal("0.000000")
+    rate_dec = (basic_dec / sum_dec).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    return f"{rate_dec:.6f}", rate_dec
 
 
 def format_canonical_perils(combined_text: str, tokens: list[str] | None = None) -> list[str]:
@@ -510,16 +533,30 @@ def format_canonical_perils(combined_text: str, tokens: list[str] | None = None)
     if any(k in text for k in ("ev home wall charger", "wall charger", "ev charger", "ev coverage")):
         add("EV CHARGE")
 
+    # Strip negated lines/clauses so "Not Covered: Key Care / Compassionate / All Drivers" never false-triggers
+    _neg_clause_re = re.compile(
+        r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada\s+perlindungan|excluded|excluding|without)\b",
+        re.IGNORECASE,
+    )
+    non_negated_text = "\n".join(
+        ln for ln in text.splitlines() if not _neg_clause_re.search(ln)
+    ) or text
+
     # 6. PA (Personal Accident to Driver / Endorsement N4)
-    if any(k in text for k in ("personal accident", "pa to driver", "driver & passenger pa", "driver passenger protection", "driver and passenger protection", "driver passenger protector", "driver pa", "oto 360", "motor pa plus", "dpa", "dpp", "sdpa", "autobuddy")) or (re.search(r"\bpa\b", text) and "driver" in text) or ("n4" in end_tokens):
+    if (
+        any(k in non_negated_text for k in ("personal accident", "pa to driver", "driver & passenger pa", "driver passenger protection", "driver and passenger protection", "driver passenger protector", "driver pa", "oto 360", "motor pa plus", "autobuddy"))
+        or re.search(r"\b(?:dpa|dppp?|sdpa)\b", non_negated_text)
+        or (re.search(r"\bpa\b", non_negated_text) and "driver" in non_negated_text)
+        or ("n4" in end_tokens)
+    ):
         add("PA")
 
     # 7. Compassionate Benefit
-    if any(k in text for k in ("compassionate benefit", "compassionate allowance", "compassionate")):
+    if any(k in non_negated_text for k in ("compassionate benefit", "compassionate allowance", "compassionate")):
         add("COMPASSIONATE")
 
     # 8. Loss & Theft (Special Relief Allowance)
-    if any(k in text for k in ("special relief allowance", "total loss and theft", "loss and theft", "theft allowance")):
+    if any(k in non_negated_text for k in ("special relief allowance", "total loss and theft", "loss and theft", "theft allowance")):
         add("LOSS & THEFT")
 
     # 9. Flood / Special Perils / Endorsement 57
@@ -528,31 +565,58 @@ def format_canonical_perils(combined_text: str, tokens: list[str] | None = None)
         add("FLOOD")
 
     # 10. Windscreen / Endorsement 97 / Endorsement 89
-    if any(k in text for k in ("windscreen", "cermin", "w/screen", "pecahan cermin")) or re.search(r"\b(?:endorsement|end|end\.)\s*(?:89|97)\b", text) or bool({"89", "97"}.intersection(end_tokens)):
+    if any(k in non_negated_text for k in ("windscreen", "cermin", "w/screen", "pecahan cermin")) or re.search(r"\b(?:endorsement|end|end\.)\s*(?:89|97)\b", non_negated_text) or bool({"89", "97"}.intersection(end_tokens)):
         add("WINDSCREEN")
 
     # 11. Key Care
-    if any(k in text for k in ("key care", "key replacement", "replacement of key")):
+    if any(k in non_negated_text for k in ("key care", "key replacement", "replacement of key")):
         add("KEY CARE")
 
     # 12. CART / Loss of Use / Endorsement 112
-    if any(k in text for k in ("assessed repair time", "cart", "loss of use")) or re.search(r"\b(?:endorsement|end|end\.)\s*112\b", text) or ("112" in end_tokens):
+    if any(k in non_negated_text for k in ("assessed repair time", "loss of use")) or re.search(r"\bcart\b", non_negated_text) or re.search(r"\b(?:endorsement|end|end\.)\s*112\b", non_negated_text) or ("112" in end_tokens):
         add("CART")
 
     # 13. Current Year NCD Relief / Endorsement 111
-    if any(k in text for k in ("ncd relief", "current year ncd", "relief of ncd")) or re.search(r"\b(?:endorsement|end|end\.)\s*111\b", text) or ("111" in end_tokens):
+    if any(k in non_negated_text for k in ("ncd relief", "current year ncd", "relief of ncd")) or re.search(r"\b(?:endorsement|end|end\.)\s*111\b", non_negated_text) or ("111" in end_tokens):
         add("NCD RELIEF")
 
-    # 14. Waiver of Betterment / Endorsement 113
-    if any(k in text for k in ("waiver of betterment", "betterment waiver", "betterment")) or re.search(r"\b(?:endorsement|end|end\.)\s*113\b", text) or ("113" in end_tokens):
+    # 14. Waiver of Betterment / Endorsement 113 / Endorsement 030 (ignore bare disclaimer mentions)
+    text_for_bet = re.sub(
+        r"\b(?:without|excluding|excluded|not\s+included|not\s+covered|no)\s+(?:waiver\s+of\s+betterment|betterment\s+waiver|betterment)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text_for_bet = re.sub(
+        r"\b(?:subject\s+to\s+betterment|scale\s+of\s+betterment|betterment\s+(?:applies|scale|deduction\s+applies))\b",
+        " ",
+        text_for_bet,
+        flags=re.IGNORECASE,
+    )
+    if (
+        any(
+            k in text_for_bet
+            for k in (
+                "waiver of betterment",
+                "betterment waiver",
+                "car spare parts waiver",
+                "spare parts waiver",
+                "waiver for betterment",
+                "waiver of betterment contribution",
+                "exemption of betterment",
+            )
+        )
+        or re.search(r"\b(?:endorsement|endt\.?|end\.?)\s*(?:113|0?30)\b", text_for_bet)
+        or bool({"113", "30", "030"}.intersection(end_tokens))
+    ):
         add("BETTERMENT")
 
     # 15. Strike, Riot & Civil Commotion / Endorsement 25 / Endorsement 101
-    if any(k in text for k in ("strike, riot", "strike riot", "srcc", "civil commotion")) or re.search(r"\b(?:endorsement|end|end\.)\s*(?:25|101)\b", text) or bool({"25", "101"}.intersection(end_tokens)):
+    if any(k in non_negated_text for k in ("strike, riot", "strike riot", "civil commotion")) or re.search(r"\bsrcc\b", non_negated_text) or re.search(r"\b(?:endorsement|end|end\.)\s*(?:25|101)\b", non_negated_text) or bool({"25", "101"}.intersection(end_tokens)):
         add("SRCC")
 
     # 16. All Drivers / Endorsement 108
-    if any(k in text for k in ("all drivers", "unnamed drivers", "semua pemandu")) or re.search(r"\b(?:endorsement|end|end\.)\s*108\b", text) or ("108" in end_tokens):
+    if any(k in non_negated_text for k in ("all drivers", "unnamed drivers", "semua pemandu")) or re.search(r"\b(?:endorsement|end|end\.)\s*108\b", non_negated_text) or ("108" in end_tokens):
         add("ALL DRIVERS")
 
     # 17. Conditional Dynamic Add-ons (E-Hailing, Child Safety, Full Respray, EV Battery)
@@ -571,10 +635,10 @@ def format_canonical_perils(combined_text: str, tokens: list[str] | None = None)
     return found
 
 
-def _extract_vehicle_basic_premium(f: dict[str, Any], company_name: str = "", s_obj: Any = None) -> float:
+def _extract_vehicle_basic_premium(f: dict[str, Any], company_name: str = "", s_obj: Any = None) -> Decimal:
     """Extract basic premium / basic contribution before NCD."""
     val, _ = _extract_exact_basic_figure(f, company_name, s_obj=s_obj)
-    if val > 0.0:
+    if val > ZERO:
         return val
     cov_amt = _extract_vehicle_sum_insured(f, s_obj=s_obj)
     ncd_pct = _to_float(f.get("ncd_percent"))
@@ -588,20 +652,20 @@ def _extract_vehicle_basic_premium(f: dict[str, Any], company_name: str = "", s_
         "sumbangan_asas",
     ):
         v = _to_float(f.get(k))
-        if v > 0.0:
-            if cov_amt >= 10000.0:
-                if v < 50.0 or (ncd_pct > 0.0 and abs(v - ncd_pct) < 0.01):
+        if v > ZERO:
+            if cov_amt >= Decimal("10000"):
+                if v < Decimal("50") or (ncd_pct > ZERO and abs(v - ncd_pct) < Decimal("0.01")):
                     continue
             return v
-    return 0.0
+    return ZERO
 
 
-def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> float:
+def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> Decimal:
     """Disambiguate vehicle sum insured from accessory endorsement limits (e.g. windscreen RM 4,000, PA RM 25,000)."""
     # 1. Malaysian Motor Tariff Invariant: Third Party / TPO policies have ZERO vehicle sum insured
     cov_val = str(_extract_val(f.get("coverage_type")) or "").strip().lower()
     if any(k in cov_val for k in ("third party", "third_party", "tpo")) and not any(k in cov_val for k in ("fire", "tpft")):
-        return 0.0
+        return ZERO
 
     c_cov = _to_float(f.get("coverage_amount"))
     c_sum = _to_float(f.get("sum_insured"))
@@ -611,7 +675,7 @@ def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> float:
     chassis_digits = re.sub(r"\D", "", str(_extract_val(f.get("chassis_no")) or ""))
     engine_digits = re.sub(r"\D", "", str(_extract_val(f.get("engine_no")) or ""))
 
-    def _is_suspicious_chassis_or_engine(num: float) -> bool:
+    def _is_suspicious_chassis_or_engine(num: Decimal) -> bool:
         n_str = str(int(num))
         if chassis_digits and len(chassis_digits) >= 5 and (n_str in chassis_digits or chassis_digits in n_str):
             return True
@@ -619,9 +683,9 @@ def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> float:
             return True
         return False
 
-    major_candidates = [c for c in [c_cov, c_mkt, c_agr, c_sum] if c >= 10000.0 and not _is_suspicious_chassis_or_engine(c)]
+    major_candidates = [c for c in [c_cov, c_mkt, c_agr, c_sum] if c >= Decimal("10000") and not _is_suspicious_chassis_or_engine(c)]
     if major_candidates:
-        if c_cov >= 10000.0 and not _is_suspicious_chassis_or_engine(c_cov):
+        if c_cov >= Decimal("10000") and not _is_suspicious_chassis_or_engine(c_cov):
             return c_cov
         return max(major_candidates)
 
@@ -640,19 +704,19 @@ def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> float:
                 if any(k in b_text.lower() for k in ("agreed value", "sum insured", "sum covered", "nilai yang dipersetujui")):
                     m_b = re.findall(r"(?:RM|MYR)?\s*([\d,]{5,}(?:\.\d{2})?)", b_text, re.IGNORECASE)
                     if m_b:
-                        nums = [_to_float(x) for x in m_b if _to_float(x) >= 10000.0 and not _is_suspicious_chassis_or_engine(_to_float(x))]
+                        nums = [_to_float(x) for x in m_b if _to_float(x) >= Decimal("10000") and not _is_suspicious_chassis_or_engine(_to_float(x))]
                         if nums:
                             return max(nums)
             combined_txt = operative_txt
             # Strict regex: must immediately follow the label with colon/dash, avoiding cross-label jumping into chassis number
             m_txt = re.findall(r"(?i)(?:vehicle\s*agreed\s*value|vehicle\s*sum\s*insured|sum\s*insured\s*\(agreed\s*value\)|sum\s*covered)\s*[:=\-]?\s*(?:RM|MYR)?\s*([\d,]{4,}(?:\.\d{2})?)", combined_txt)
             if m_txt:
-                nums = [_to_float(x) for x in m_txt if _to_float(x) >= 10000.0 and not _is_suspicious_chassis_or_engine(_to_float(x))]
+                nums = [_to_float(x) for x in m_txt if _to_float(x) >= Decimal("10000") and not _is_suspicious_chassis_or_engine(_to_float(x))]
                 if nums:
                     return max(nums)
 
-    all_candidates = [c for c in [c_sum, c_cov, c_mkt, c_agr] if c > 0.0 and not _is_suspicious_chassis_or_engine(c)]
-    return max(all_candidates) if all_candidates else 0.0
+    all_candidates = [c for c in [c_sum, c_cov, c_mkt, c_agr] if c > ZERO and not _is_suspicious_chassis_or_engine(c)]
+    return max(all_candidates) if all_candidates else ZERO
 
 
 def _is_truthy_field(raw: Any) -> bool:
@@ -660,46 +724,46 @@ def _is_truthy_field(raw: Any) -> bool:
     return str(_extract_val(raw) or "").strip().lower() in ("1", "true", "yes")
 
 
-def _extract_vehicle_motor_premium(f: dict[str, Any]) -> float:
+def _extract_vehicle_motor_premium(f: dict[str, Any]) -> Decimal:
     """Extract motor insurance premium payable to underwriter (including SST and stamp duty)."""
     from app.domain.quote_sync_engine import resolve_canonical_motor_premium_decimal
 
     prem_node = f.get("premium")
     if isinstance(prem_node, dict) and prem_node.get("status") == "manual_override":
         manual_prem = _to_float(prem_node)
-        if manual_prem > 0.0:
-            return round(manual_prem, 2)
+        if manual_prem > ZERO:
+            return q2(manual_prem)
 
     canonical = resolve_canonical_motor_premium_decimal(f)
-    if float(canonical) > 0.0 and any(f.get(k) not in (None, "", {}) for k in ("motor_premium", "premium", "premium_due")):
-        return round(float(canonical), 2)
+    if canonical > ZERO and any(f.get(k) not in (None, "", {}) for k in ("motor_premium", "premium", "premium_due")):
+        return q2(canonical)
 
     explicit = _to_float(f.get("motor_premium") or f.get("total_payable"))
-    if explicit > 0.0:
-        return round(explicit, 2)
+    if explicit > ZERO:
+        return q2(explicit)
 
     total_amt = _to_float(f.get("total_amount"))
-    if total_amt > 0.0:
-        rt_inc = _to_float(f.get("roadtax") or f.get("road_tax_amount")) if _is_truthy_field(f.get("include_road_tax")) else 0.0
-        rf_inc = _to_float(f.get("service_fee") or f.get("runner_fee")) if _is_truthy_field(f.get("include_runner_fee")) else 0.0
-        fee_added = Decimal(str(rt_inc)) + Decimal(str(rf_inc))
-        total_dec = Decimal(str(total_amt))
-        if fee_added > Decimal("0") and total_dec > fee_added:
+    if total_amt > ZERO:
+        rt_inc = _to_float(f.get("roadtax") or f.get("road_tax_amount")) if _is_truthy_field(f.get("include_road_tax")) else ZERO
+        rf_inc = _to_float(f.get("service_fee") or f.get("runner_fee")) if _is_truthy_field(f.get("include_runner_fee")) else ZERO
+        fee_added = rt_inc + rf_inc
+        total_dec = total_amt
+        if fee_added > ZERO and total_dec > fee_added:
             uw_candidate = total_dec - fee_added
             gross = _to_float(f.get("gross_premium"))
             prem = _to_float(f.get("premium"))
             expected_uw: Decimal | None = None
-            if gross > 0.0:
-                sst = Decimal(str(_to_float(f.get("service_tax"))))
+            if gross > ZERO:
+                sst = _to_float(f.get("service_tax"))
                 stamp_raw = _to_float(f.get("stamp_duty"))
-                stamp = Decimal(str(stamp_raw)) if stamp_raw > 0.0 else Decimal("10.00")
-                expected_uw = Decimal(str(gross)) + sst + stamp
-            elif prem > 0.0:
-                extras = Decimal(str(_to_float(f.get("total_optional_cover_amount"))))
-                expected_uw = Decimal(str(prem)) + extras
+                stamp = stamp_raw if stamp_raw > ZERO else Decimal("10.00")
+                expected_uw = gross + sst + stamp
+            elif prem > ZERO:
+                extras = _to_float(f.get("total_optional_cover_amount"))
+                expected_uw = prem + extras
             if expected_uw is not None and abs(uw_candidate - expected_uw) < abs(total_dec - expected_uw):
-                return float(round(uw_candidate, 2))
-        return round(total_amt, 2)
+                return q2(uw_candidate)
+        return q2(total_amt)
 
     gross = _to_float(f.get("gross_premium"))
     if gross > 0.0:
@@ -762,14 +826,12 @@ def extract_strict_schedule_excess(text: str) -> float | None:
                 if not valid_groups:
                     continue
                 val_str = valid_groups[0].strip().replace(",", "")
-                try:
-                    return float(val_str)
-                except (ValueError, TypeError):
-                    continue
+                if re.match(r"^\d+(?:\.\d+)?$", val_str):
+                    return to_decimal(val_str, ZERO)
     return None
 
 
-def _extract_excess(f: dict[str, Any], s_obj: Any = None) -> float:
+def _extract_excess(f: dict[str, Any], s_obj: Any = None) -> Decimal:
     """Extract voluntary / policy excess strictly from the policy schedule.
     
     Invariant: Compulsory excess (e.g. RM 400 statutory conditional excess for under 21 / provisional drivers)
@@ -793,20 +855,20 @@ def _extract_excess(f: dict[str, Any], s_obj: Any = None) -> float:
     ex_amt = _to_float(f.get("excess_amount"))
     # In Malaysia, RM 400 is almost universally the statutory compulsory excess for under-21 drivers.
     # If the quote reports 400 and there is a compulsory excess indicator, treat policy excess as 0.00.
-    if ex_amt == 400.0:
-        return 0.0
+    if ex_amt == Decimal("400"):
+        return ZERO
 
-    if ex_amt > 0.0:
+    if ex_amt > ZERO:
         return ex_amt
 
     raw_ex = f.get("excess")
     if raw_ex is not None and raw_ex != "":
         val = _to_float(raw_ex)
-        if val == 400.0:
-            return 0.0
+        if val == Decimal("400"):
+            return ZERO
         return val
 
-    return 0.0
+    return ZERO
 
 
 def _is_valid_windscreen_amt(val: float | None) -> bool:
@@ -1116,8 +1178,19 @@ def _resolve_comparison_benefits(
                 towing_sel_display = lbl_cand
                 
     # 2. Extraction Benefit Lines & Extraction Record text
+    from app.services.marketing_comparison.covernote_classifier import is_covernote_document
+
+    is_covernote_session = bool(
+        session and (
+            getattr(session, "document_type", "") == "covernote"
+            or is_covernote_document(session, db)
+        )
+    )
+    structured_tokens: list[str] = list(tokens)
+    has_structured_benefits = bool(selections)
     ext_rec = None
     ext_lines: list[ExtractionBenefitLine] = []
+    operative_txt = ""
     if session and session.uploaded_file_id:
         if prefetched is not None:
             ext_lines = list(prefetched["ext_lines_by_file"].get(session.uploaded_file_id, ()))
@@ -1153,8 +1226,12 @@ def _resolve_comparison_benefits(
         for el in ext_lines:
             if el.raw_label:
                 tokens.append(el.raw_label)
+                structured_tokens.append(el.raw_label)
+                has_structured_benefits = True
             if el.normalized_label:
                 tokens.append(el.normalized_label)
+                structured_tokens.append(el.normalized_label)
+                has_structured_benefits = True
 
         if ext_rec:
             if operative_txt:
@@ -1167,34 +1244,68 @@ def _resolve_comparison_benefits(
                             continue
                         for bk in ("raw_label", "normalized_label", "label", "benefit_name", "description"):
                             if bl.get(bk):
-                                tokens.append(str(bl[bk]))
+                                val_str = str(bl[bk])
+                                tokens.append(val_str)
+                                structured_tokens.append(val_str)
+                                has_structured_benefits = True
 
     # 3. Add clean scalar fields text (ignore raw JSON/evidence blocks)
+    scalar_tokens: list[str] = []
     for k in ("special_perils", "optional_covers", "benefits_selected", "extra_benefits", "llp", "llop", "llp_llop", "towing", "towing_limit", "windscreen_coverage", "windscreen_sum_insured"):
         val = f.get(k)
         if val:
             if isinstance(val, dict):
                 clean_v = val.get("value") or val.get("detected_value")
                 if clean_v:
-                    tokens.append(str(clean_v))
+                    scalar_tokens.append(str(clean_v))
             elif isinstance(val, list):
                 for item in val:
                     if isinstance(item, dict):
                         clean_item = item.get("value") or item.get("detected_value") or item.get("label")
                         if clean_item:
-                            tokens.append(str(clean_item))
+                            scalar_tokens.append(str(clean_item))
                     else:
-                        tokens.append(str(item))
+                        scalar_tokens.append(str(item))
             else:
-                tokens.append(str(val))
+                scalar_tokens.append(str(val))
+    tokens.extend(scalar_tokens)
+    structured_tokens.extend(scalar_tokens)
+
+    # For cover notes / issued policies, NEVER dump raw multi-page policy wording text into peril detection
+    # when structured schedule lines/selections exist. If zero structured lines exist, use Page 1 only.
+    perils_used_raw_fallback = False
+    if is_covernote_session:
+        if has_structured_benefits:
+            peril_tokens = list(structured_tokens)
+        else:
+            peril_tokens = list(structured_tokens)
+            p1_txt = ""
+            if ext_rec and isinstance(getattr(ext_rec, "page_text", None), list) and ext_rec.page_text:
+                first_pg = ext_rec.page_text[0]
+                if isinstance(first_pg, dict):
+                    p1_txt = str(first_pg.get("text") or "")
+            elif operative_txt:
+                p1_txt = operative_txt
+            if p1_txt:
+                p1_cut = re.split(
+                    r"(?im)^\s*(?:section\s+a\s*[:\-]|general\s+exceptions|important\s+notice|endorsement\s+wording)\b",
+                    p1_txt,
+                    maxsplit=1,
+                )[0].strip()
+                if p1_cut:
+                    peril_tokens.append(p1_cut)
+                    perils_used_raw_fallback = True
+    else:
+        peril_tokens = list(tokens)
 
     combined_text = " ".join(tokens).lower()
-    combined_text_lines = "\n".join(str(t) for t in tokens if t).lower()
+    peril_combined_text = " ".join(peril_tokens).lower()
+    peril_combined_text_lines = "\n".join(str(t) for t in peril_tokens if t).lower()
 
     # Parse compact endorsement lists (e.g. "Endorsements Attached: 02, 57, 72, 89, 97, 100, 112")
     end_matches = re.findall(
         r"(?:endorsements?|clauses?|perils?)\s*(?:attached|attaching|applied)?\s*[:\-]\s*([0-9a-zA-Z,\s\(\)\.\/]+)",
-        combined_text,
+        peril_combined_text,
         re.IGNORECASE,
     )
     end_tokens: set[str] = set()
@@ -1216,7 +1327,7 @@ def _resolve_comparison_benefits(
         has_special_perils = False
     else:
         has_special_perils = has_special_perils_evidence(
-            text=combined_text,
+            text=peril_combined_text_lines,
             endorsements=end_tokens,
             benefit_lines=ext_lines,
             fields=f,
@@ -1292,7 +1403,7 @@ def _resolve_comparison_benefits(
     # Priority 4: Explicit line-level currency tokens mentioning windscreen (never search entire document)
     if not ws_explicitly_removed and windscreen_amount is None:
         lines_to_check: list[str] = []
-        for tok in tokens:
+        for tok in peril_tokens:
             if "\n" in tok:
                 lines_to_check.extend(tok.splitlines())
             else:
@@ -1327,12 +1438,12 @@ def _resolve_comparison_benefits(
 
     # Priority 5: Fallback to tenure target windscreen if windscreen is covered in quote or endorsements
     if not ws_explicitly_removed and windscreen_amount is None and (
-        any(w in combined_text for w in ("windscreen", "w/screen", "cermin"))
-        or bool(re.search(r"\b(?:endorsement|end|end\.)\s*(?:89|97)\b", combined_text))
+        any(w in peril_combined_text for w in ("windscreen", "w/screen", "cermin"))
+        or bool(re.search(r"\b(?:endorsement|end|end\.)\s*(?:89|97)\b", peril_combined_text))
         or bool({"89", "97"}.intersection(end_tokens))
     ):
-        if windscreen_target and _is_valid_windscreen_amt(float(windscreen_target)):
-            windscreen_amount = float(windscreen_target)
+        if windscreen_target and _is_valid_windscreen_amt(to_decimal(windscreen_target, ZERO)):
+            windscreen_amount = to_decimal(windscreen_target, ZERO)
 
     # --- LLP & LLOP (Separated) ---
     _llp_exclude_re = re.compile(
@@ -1341,12 +1452,12 @@ def _resolve_comparison_benefits(
         re.IGNORECASE,
     )
     _llp_pos_re = re.compile(
-        r"\b(?:legal\s+liability\s+to\s+passenger|liability\s+to\s+passenger|lltp|llp)\b",
+        r"\b(?:legal\s+liability\s+to\s+passengers?|liability\s+to\s+passengers?|lltp|llp)\b",
         re.IGNORECASE,
     )
     _llop_pos_re = re.compile(
-        r"\b(?:legal\s+liability\s+of\s+passenger|liability\s+of\s+passenger|"
-        r"llp\s+for\s+negligent\s+acts?|negligent\s+act|llop|llna)\b",
+        r"\b(?:legal\s+liability\s+of\s+passengers?|liability\s+of\s+passengers?|"
+        r"llp\s+for\s+negligent\s+acts?|negligent\s+acts?|llop|llna)\b",
         re.IGNORECASE,
     )
 
@@ -1361,13 +1472,13 @@ def _resolve_comparison_benefits(
         has_llp = False
     elif llp_only_manual:
         has_llp = is_special_perils_value_included(llp_only_raw.get("value"))
-    elif "llp" in active_domains or "100" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*100\b", combined_text)):
+    elif "llp" in active_domains or "100" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*100\b", peril_combined_text)):
         has_llp = True
     else:
         has_llp = any(
             _llp_pos_re.search(re.sub(r"\bllp\s+for\s+negligent\s+acts?\b", " ", ln, flags=re.IGNORECASE))
             and not _llp_exclude_re.search(ln)
-            for tok in tokens
+            for tok in peril_tokens
             for ln in str(tok).splitlines()
             if ln.strip()
         )
@@ -1376,12 +1487,12 @@ def _resolve_comparison_benefits(
         has_llop = False
     elif llop_only_manual:
         has_llop = is_special_perils_value_included(llop_only_raw.get("value"))
-    elif "llop" in active_domains or "72" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*72\b", combined_text)):
+    elif "llop" in active_domains or "72" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*72\b", peril_combined_text)):
         has_llop = True
     else:
         has_llop = any(
             _llop_pos_re.search(ln) and not _llp_exclude_re.search(ln)
-            for tok in tokens
+            for tok in peril_tokens
             for ln in str(tok).splitlines()
             if ln.strip()
         )
@@ -1583,7 +1694,7 @@ def _resolve_comparison_benefits(
         and not disabled_bundle_ids
         and (
             (towing_sel_display and "unlimited" in towing_sel_display.lower())
-            or bool(re.search(r"\bunlimited\s+(?:towing|mileage|distance|auto\s+assistance)\b", combined_text))
+            or bool(re.search(r"\bunlimited\s+(?:towing|mileage|distance|auto\s+assistance)\b", peril_combined_text))
         )
     ):
         clean_towing = "Unlimited"
@@ -1598,7 +1709,7 @@ def _resolve_comparison_benefits(
         effective_ext_towing = towing_sel_display or raw_towing
         clean_towing = resolve_insurer_towing_limit(
             company_name=comp_name_str,
-            combined_text=combined_text,
+            combined_text=peril_combined_text if is_covernote_session else combined_text,
             extracted_towing=effective_ext_towing,
             catalog_display_value=towing_limit_val,
             company_obj=comp_obj,
@@ -1607,7 +1718,7 @@ def _resolve_comparison_benefits(
         if clean_towing == "-":
             clean_towing = None
 
-    canonical_perils_list = format_canonical_perils(combined_text, tokens)
+    canonical_perils_list = format_canonical_perils(peril_combined_text_lines, peril_tokens)
 
     # Build detailed perils breakdown with exact price detection
     detailed_perils: list[dict[str, Any]] = []
@@ -1676,7 +1787,7 @@ def _resolve_comparison_benefits(
         return any(any(kw in name for kw in keywords) for name in seen_peril_names)
 
     if windscreen_amount and not _is_peril_already_represented(("windscreen", "cermin", "w/screen")):
-        ws_cost = round(windscreen_amount * 0.15, 2)
+        ws_cost = q2(to_decimal(windscreen_amount, ZERO) * Decimal("0.15"))
         seen_peril_names.add("windscreen protection")
         detailed_perils.append({
             "name": "Windscreen Protection",
@@ -1936,7 +2047,7 @@ def _resolve_comparison_benefits(
         concepts_by_id=concepts,
         disabled_domains=disabled_domains,
         ext_lines=ext_lines,
-        combined_text=combined_text_lines,
+        combined_text=peril_combined_text_lines,
         end_tokens=end_tokens,
         draft_fields=f,
     )
@@ -1945,8 +2056,23 @@ def _resolve_comparison_benefits(
     has_sp_resolved = is_special_perils_value_included(special_perils_val)
     has_llp_resolved = is_special_perils_value_included(llp_val)
     has_llop_resolved = is_special_perils_value_included(llop_val)
+    has_covernote_towing_evidence = (
+        not is_covernote_session
+        or towing_manual_override
+        or "towing" in active_domains
+        or bool(towing_sel_display)
+        or bool(bundle_towing_km)
+        or "89" in end_tokens
+        or any(
+            k in peril_combined_text
+            for k in ("towing", "tunda", "unlimited towing", "towing assistance", "breakdown assistance")
+        )
+        or bool(re.search(r"\b(?:endorsement|end|end\.)\s*89\b", peril_combined_text))
+    )
     has_towing_resolved = bool(
-        clean_towing and str(clean_towing).strip().lower() not in {"no towing", "none", "-", "not included"}
+        has_covernote_towing_evidence
+        and clean_towing
+        and str(clean_towing).strip().lower() not in {"no towing", "none", "-", "not included"}
     ) and "towing" not in disabled_domains
     has_ws_resolved = bool(not ws_explicitly_removed and windscreen_amount is not None and windscreen_amount > 0)
     bet_wb_node = f.get("waiver_of_betterment")
@@ -2034,6 +2160,7 @@ def _resolve_comparison_benefits(
         "selection_review_flags": selection_review_flags,
         "extra_addons": extra_addons_map,
         "combined_text": combined_text,
+        "perils_used_raw_fallback": perils_used_raw_fallback,
         "canonical_perils": canonical_perils_list,
         "canonical_perils_formatted": ", ".join(canonical_perils_list),
         "detailed_perils": detailed_perils,

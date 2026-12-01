@@ -403,7 +403,7 @@ def test_m1_comparison_inline_patch_syncs_new_fields_and_benefit_selections(db: 
     assert entry.windscreen_sum_insured is None
     assert float(entry.motor_premium) == pytest.approx(1204.05)
     assert draft.fields["premium"]["value"] == "1204.05"
-    assert res_ws["motor_premium"] == pytest.approx(1204.05)
+    assert res_ws["motor_premium"] == Decimal("1204.05")
 
     # 2. Inline edit Sum Insured, Motor Premium, Agreed Value, Betterment=No (waiver_betterment=True), Special Perils=Included
     res = patch_comparison_entry(
@@ -686,8 +686,9 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
         owner_id=user.id,
         original_filename="sample_quote.pdf",
         content_type="application/pdf",
-        storage_provider="local_ephemeral",
-        storage_path=str(src_file),
+        storage_provider="supabase",
+        storage_status="available",
+        storage_path=f"test/{src_file.name}",
         storage_sha256=src_sha,
     )
     draft = QuotationDraft(
@@ -727,8 +728,9 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
         owner_id=user.id,
         original_filename="sample_fail.pdf",
         content_type="application/pdf",
-        storage_provider="local_ephemeral",
-        storage_path=str(src_file),
+        storage_provider="supabase",
+        storage_status="available",
+        storage_path=f"test/{src_file.name}",
         storage_sha256=src_sha,
     )
     draft_fail = QuotationDraft(
@@ -759,7 +761,6 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
         session_id=sess_fail.id,
         payload={
             "enhanced_reading": False,
-            "storage_provider": "local_ephemeral",
             "node_host": socket.gethostname(),
         },
     )
@@ -791,6 +792,11 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
             },
         }
 
+    class _DummyStorage:
+        def download_bytes(self, _path: str) -> bytes:
+            return src_file.read_bytes()
+
+    dummy_storage = _DummyStorage()
     worker_db = SessionLocal()
     settings = SimpleNamespace(app_env="test", max_source_pdf_bytes=20 * 1024 * 1024)
     try:
@@ -800,6 +806,7 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
             settings,
             loaded_job,
             worker_id="test-worker-1",
+            storage=dummy_storage,
             extractor=_fake_extractor,
             context_loader=lambda _db: {"db_companies": [], "field_aliases": [], "benefit_aliases": []},
             pacer=_DummyPacer(),
@@ -830,7 +837,13 @@ def test_m4_worker_releases_db_connection_during_slow_extractor_and_handles_fail
         orig_ref = ew.process_extraction_job
         ew.process_extraction_job = _failing_process
         try:
-            claimed_job = run_one_job(worker_db, settings, worker_id="test-worker-1", pacer=_DummyPacer())
+            claimed_job = run_one_job(
+                worker_db,
+                settings,
+                worker_id="test-worker-1",
+                storage=dummy_storage,
+                pacer=_DummyPacer(),
+            )
         finally:
             ew.process_extraction_job = orig_ref
         assert claimed_job is not None and claimed_job.id == job_fail_id

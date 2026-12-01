@@ -252,7 +252,12 @@ class ExtractionOrchestrator:
                         if parsed_issue is None:
                             continue
                         clean_val = parsed_issue.isoformat()
-                    if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no"} and is_blocked_vehicle_field_value(clean_val):
+                    if key in {"customer_name", "insured_name", "client_name"}:
+                        from app.extraction.candidate_finder import is_placeholder_customer_name
+
+                        if is_placeholder_customer_name(clean_val):
+                            continue
+                    if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "ic_or_brn", "vehicle_year"} and is_blocked_vehicle_field_value(clean_val):
                         continue
                     if key == "engine_cc":
                         from app.domain.motor.vehicle_capacity import VehicleCapacityParser

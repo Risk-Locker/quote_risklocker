@@ -18,6 +18,7 @@ from sqlalchemy import func, or_, select
 
 from app.core.errors import AppError
 from app.domain.benefits import BenefitValue
+from app.domain.motor.money import q2
 from app.models.enums import Role
 from app.models.tables import (
     AuditEvent,
@@ -82,7 +83,7 @@ def _serialize_hierarchy(item) -> dict:
         "status": item.status,
     }
     if isinstance(item, CoverageType):
-        res["extra_premium_amount"] = float(getattr(item, "extra_premium_amount", 0.0) or 0.0)
+        res["extra_premium_amount"] = q2(getattr(item, "extra_premium_amount", None))
     return res
 
 
@@ -303,14 +304,15 @@ def save_coverage_type(db, user, payload: dict) -> dict:
     item.name = payload["name"].strip()
     item.sort_order = max(0, int(payload.get("sort_order") or 0))
     if "extra_premium_amount" in payload and payload["extra_premium_amount"] is not None:
-        item.extra_premium_amount = float(payload["extra_premium_amount"])
+        item.extra_premium_amount = q2(payload["extra_premium_amount"])
         if item.coverage_key == "third_party":
             from app.models.tables import AppSetting
+            tpo_payload = {"amount": str(q2(item.extra_premium_amount)), "currency": "MYR", "enabled": True}
             setting = db.scalar(select(AppSetting).where(AppSetting.key == "tpo_extra_premium"))
             if setting:
-                setting.value = {"amount": float(item.extra_premium_amount), "currency": "MYR", "enabled": True}
+                setting.value = tpo_payload
             else:
-                db.add(AppSetting(key="tpo_extra_premium", value={"amount": float(item.extra_premium_amount), "currency": "MYR", "enabled": True}))
+                db.add(AppSetting(key="tpo_extra_premium", value=tpo_payload))
     item.status = payload.get("status", "active")
     if item.status not in STATUSES:
         raise AppError("Coverage type status is invalid.", 422)

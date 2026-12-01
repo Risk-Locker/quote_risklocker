@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import {
+  ArrowsClockwise,
   ArrowSquareOut,
   CaretDown,
   CaretLeft,
@@ -12,10 +13,11 @@ import {
   CheckCircle,
   PencilSimple,
   UploadSimple,
+  Warning,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { formatBenefitCoverage, formatShortInsurerName } from "@/lib/benefit-utils";
-import { PerilsChecklistEditor } from "./PerilsChecklistEditor";
+import { CANONICAL_PERIL_CATALOG, PerilsChecklistEditor } from "./PerilsChecklistEditor";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { PolicyBentoTiles } from "./PolicyBentoTiles";
 import { formatMoneyWithRounding } from "../types";
@@ -57,6 +59,8 @@ export interface PolicyBentoCardProps {
   ) => Promise<void>;
   onUnlinkCovernote?: () => void;
   onUnlinkTimelineCovernote?: (targetTenureId: string, periodLabel: string) => Promise<void>;
+  onRedetectPolicy?: (sessionId: string) => void;
+  redetectingSessionId?: string | null;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
   onFocusField?: (fieldKey: string | null) => void;
 }
@@ -99,6 +103,8 @@ export function PolicyBentoCard({
   onUploadPolicyPdf,
   onUnlinkCovernote,
   onUnlinkTimelineCovernote,
+  onRedetectPolicy,
+  redetectingSessionId = null,
   onOpenWorkspace,
   onFocusField,
 }: PolicyBentoCardProps) {
@@ -204,9 +210,15 @@ export function PolicyBentoCard({
 
   const canonicalPerils: string[] = Array.isArray(src.canonical_perils) ? src.canonical_perils : [];
   const extraAddonsMap: Record<string, string> = src.extra_addons || {};
-  const visibleAddons = isCurrent
+  const checklistLabels = new Set(CANONICAL_PERIL_CATALOG.map((c) => c.label.toLowerCase()));
+  const visibleAddons = (isCurrent
     ? activeDynamicAddons
-    : dynamicAddonCatalog.filter((def) => String(extraAddonsMap[def.key] || "").trim().toLowerCase() === "yes");
+    : dynamicAddonCatalog.filter((def) => String(extraAddonsMap[def.key] || "").trim().toLowerCase() === "yes")
+  ).filter((def) => !checklistLabels.has(def.label.toLowerCase()));
+
+  const extractionWarnings: string[] = Array.isArray(src.extraction_warnings)
+    ? src.extraction_warnings
+    : [];
 
   const uploadedFileId = src.uploaded_file_id as string | null | undefined;
   const uploadedFileName =
@@ -214,6 +226,7 @@ export function PolicyBentoCard({
     (src.file_name as string | undefined) ||
     `${companyName || "policy"}_${yearLabel}.pdf`;
   const sessionId = src.session_id as string | null | undefined;
+  const isRedetectingThis = Boolean(sessionId && redetectingSessionId === sessionId);
 
   const shellClass = isCurrent
     ? "border-2 border-emerald-600 bg-gradient-to-b from-emerald-50/25 to-white shadow-sm"
@@ -383,6 +396,22 @@ export function PolicyBentoCard({
               <PencilSimple size={11} weight="bold" />
             </button>
           )}
+          {sessionId && uploadedFileId && onRedetectPolicy && !isReadOnly && (
+            <button
+              type="button"
+              disabled={Boolean(redetectingSessionId)}
+              onClick={() => onRedetectPolicy(sessionId)}
+              className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white hover:border-[#1b1717] px-1.5 py-0.5 text-[10px] font-semibold text-[#1b1717] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Re-detect policy fields and optional covers from this uploaded PDF"
+            >
+              <ArrowsClockwise
+                size={10}
+                weight="bold"
+                className={isRedetectingThis ? "animate-spin text-[#ed1c24]" : "text-[#ed1c24]"}
+              />
+              <span>{isRedetectingThis ? "Re-detecting..." : "Re-detect"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
@@ -394,6 +423,23 @@ export function PolicyBentoCard({
           </button>
         </div>
       </div>
+
+      {/* Extraction Verification Warning Strip (never silent) */}
+      {extractionWarnings.length > 0 && (
+        <div
+          role="alert"
+          className="mb-2 rounded-[var(--rl-radius-sm)] border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10.5px] text-amber-950 flex items-start gap-1.5"
+        >
+          <Warning size={13} weight="fill" className="text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 min-w-0">
+            {extractionWarnings.map((w, idx) => (
+              <p key={idx} className="leading-snug font-medium">
+                {w}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Horizontal Bento Tile Rail */}
       <div className="relative min-w-0 group/rail">
