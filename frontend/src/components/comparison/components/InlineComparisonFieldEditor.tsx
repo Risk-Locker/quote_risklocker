@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowCounterClockwise, Check, PencilSimple, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { useFloatingPopover } from "../hooks/useFloatingPopover";
 import {
   BettermentEditorControls,
   type BettermentModeSelection,
@@ -111,10 +113,23 @@ export function InlineComparisonFieldEditor({
   const [incRfDraft, setIncRfDraft] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   const isExtraAddonField = field.startsWith("extra_addon:");
+  const isTowingField = field === "towing_limit";
+  const isBettermentField = field === "waiver_betterment";
+  const isDatePeriodField = field === "coverage_period";
+  const isPerilsField = field === "included_perils";
+  const isFixedCostsField = field === "fixed_costs";
+
+  const popoverWidthPx = isPerilsField
+    ? 320
+    : isTowingField || isBettermentField || isFixedCostsField || isDatePeriodField
+      ? 288
+      : 256;
+
+  const handleClose = useCallback(() => setOpen(false), []);
+  const { triggerRef, portalRef, coords } = useFloatingPopover(open, handleClose, popoverWidthPx);
 
   useEffect(() => {
     if (!open) return;
@@ -151,17 +166,6 @@ export function InlineComparisonFieldEditor({
     includeRunnerFee,
   ]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [open]);
-
   const isNumericField =
     field === "excess" ||
     field === "windscreen_sum_insured" ||
@@ -171,12 +175,7 @@ export function InlineComparisonFieldEditor({
 
   const isToggleField =
     field === "special_perils" || field === "llp" || field === "llop" || field === "llp_llop";
-  const isTowingField = field === "towing_limit";
-  const isBettermentField = field === "waiver_betterment";
   const isAgreedField = field === "agreed_value";
-  const isDatePeriodField = field === "coverage_period";
-  const isPerilsField = field === "included_perils";
-  const isFixedCostsField = field === "fixed_costs";
 
   const handleCommit = async (overrideVal?: string) => {
     setError(null);
@@ -368,7 +367,7 @@ export function InlineComparisonFieldEditor({
       : "w-64";
 
   return (
-    <div className="relative inline-flex items-center gap-1 group max-w-full" ref={popoverRef}>
+    <div className="relative inline-flex items-center gap-1 group max-w-full" ref={triggerRef}>
       <button
         type="button"
         disabled={disabled}
@@ -390,13 +389,17 @@ export function InlineComparisonFieldEditor({
         )}
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label={`Edit ${label}`}
-          onKeyDown={handleKeyDown}
-          className={`absolute right-0 top-full mt-1 z-50 ${popoverWidthClass} rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-white p-3 shadow-xl text-left space-y-2.5 no-print`}
-        >
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={portalRef}
+            role="dialog"
+            aria-label={`Edit ${label}`}
+            onKeyDown={handleKeyDown}
+            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            className={`fixed z-[70] ${popoverWidthClass} rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-white p-3 shadow-xl text-left space-y-2.5 no-print`}
+          >
           <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#e5e5ea]">
             <span className="text-[11px] font-bold text-[#1b1717]">{label}</span>
             <button
@@ -607,8 +610,9 @@ export function InlineComparisonFieldEditor({
               <span>Revert to extracted</span>
             </button>
           )}
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

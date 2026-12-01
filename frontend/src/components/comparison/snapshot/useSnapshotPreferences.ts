@@ -11,10 +11,12 @@ import {
   arePreferencesEqual,
   mergeVisibilityWithDefaults,
   normalizeHiddenAddons,
+  normalizeSnapshotProfile,
   normalizeTemplateId,
   type SnapshotDefaultMeta,
   type SnapshotPreferencesResponse,
   type SnapshotPreferencesState,
+  type SnapshotProfile,
   type SnapshotSectionKey,
   type SnapshotTemplateId,
   type SnapshotTemplateMeta,
@@ -33,6 +35,11 @@ const EMPTY_META: SnapshotDefaultMeta = {
   updatedAt: null,
 };
 
+interface ApplyResponseOptions {
+  preserveCurrent?: boolean;
+  nextSelectedProfileId?: string | null;
+}
+
 export function useSnapshotPreferences(
   isOpen: boolean,
   activeDynamicAddons: DynamicAddonDefinition[] = []
@@ -42,27 +49,55 @@ export function useSnapshotPreferences(
   const [savedDefault, setSavedDefault] = useState<SnapshotPreferencesState>(FACTORY_STATE);
   const [defaultMeta, setDefaultMeta] = useState<SnapshotDefaultMeta>(EMPTY_META);
   const [templates, setTemplates] = useState<SnapshotTemplateMeta[]>(SNAPSHOT_TEMPLATES);
+  const [profiles, setProfiles] = useState<SnapshotProfile[]>([]);
+  const [defaultProfileId, setDefaultProfileId] = useState<string | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
 
-  const applyServerResponse = useCallback((res: SnapshotPreferencesResponse) => {
-    const normalizedState: SnapshotPreferencesState = {
-      template_id: normalizeTemplateId(res.template_id),
-      visibility: mergeVisibilityWithDefaults(res.visibility),
-      hidden_addons: normalizeHiddenAddons(res.hidden_addons),
-    };
-    setSavedDefault(normalizedState);
-    setCurrent(normalizedState);
-    setDefaultMeta({
-      isCustomized: Boolean(res.is_customized),
-      updatedByName: res.updated_by_name ?? null,
-      updatedByEmail: res.updated_by_email ?? null,
-      updatedAt: res.updated_at ?? null,
-    });
-    if (Array.isArray(res.templates) && res.templates.length > 0) {
-      setTemplates(res.templates);
-    }
-  }, []);
+  const applyServerResponse = useCallback(
+    (res: SnapshotPreferencesResponse, opts?: ApplyResponseOptions) => {
+      const normalizedState: SnapshotPreferencesState = {
+        template_id: normalizeTemplateId(res.template_id),
+        visibility: mergeVisibilityWithDefaults(res.visibility),
+        hidden_addons: normalizeHiddenAddons(res.hidden_addons),
+      };
+      const nextProfiles = Array.isArray(res.profiles)
+        ? res.profiles.map(normalizeSnapshotProfile)
+        : [];
+      const nextDefaultProfileId = res.active_profile_id ?? null;
+
+      setSavedDefault(normalizedState);
+      setProfiles(nextProfiles);
+      setDefaultProfileId(nextDefaultProfileId);
+      setDefaultMeta({
+        isCustomized: Boolean(res.is_customized),
+        updatedByName: res.updated_by_name ?? null,
+        updatedByEmail: res.updated_by_email ?? null,
+        updatedAt: res.updated_at ?? null,
+      });
+      if (Array.isArray(res.templates) && res.templates.length > 0) {
+        setTemplates(res.templates);
+      }
+
+      if (!opts?.preserveCurrent) {
+        setCurrent(normalizedState);
+        setSelectedProfileId(
+          opts?.nextSelectedProfileId !== undefined
+            ? opts.nextSelectedProfileId
+            : nextDefaultProfileId
+        );
+      } else if (opts?.nextSelectedProfileId !== undefined) {
+        setSelectedProfileId(opts.nextSelectedProfileId);
+      } else {
+        setSelectedProfileId((prev) =>
+          prev && nextProfiles.some((p) => p.id === prev) ? prev : null
+        );
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -92,12 +127,47 @@ export function useSnapshotPreferences(
     };
   }, [isOpen, applyServerResponse, toast]);
 
-  const setTemplateId = useCallback((templateId: SnapshotTemplateId) => {
-    setCurrent((prev) => ({
-      ...prev,
-      template_id: normalizeTemplateId(templateId),
-    }));
-  }, []);
+  const templateProfiles = useMemo(
+    () => profiles.filter((profile) => profile.template_id === current.template_id),
+    [profiles, current.template_id]
+  );
+
+  const selectedProfile = useMemo(
+    () => templateProfiles.find((profile) => profile.id === selectedProfileId) ?? null,
+    [templateProfiles, selectedProfileId]
+  );
+
+  const setTemplateId = useCallback(
+    (templateId: SnapshotTemplateId) => {
+      const normalizedTemplate = normalizeTemplateId(templateId);
+      setCurrent((prev) => ({
+        ...prev,
+        template_id: normalizedTemplate,
+      }));
+      setSelectedProfileId((prevSelected) => {
+        if (!prevSelected) return null;
+        const stillMatches = profiles.some(
+          (p) => p.id === prevSelected && p.template_id === normalizedTemplate
+        );
+        return stillMatches ? prevSelected : null;
+      });
+    },
+    [profiles]
+  );
+
+  const selectProfile = useCallback(
+    (profileId: string) => {
+      const target = templateProfiles.find((p) => p.id === profileId);
+      if (!target) return;
+      setCurrent({
+        template_id: target.template_id,
+        visibility: { ...target.visibility },
+        hidden_addons: { ...target.hidden_addons },
+      });
+      setSelectedProfileId(target.id);
+    },
+    [templateProfiles]
+  );
 
   const toggleSection = useCallback((key: SnapshotSectionKey) => {
     setCurrent((prev) => ({
@@ -157,7 +227,8 @@ export function useSnapshotPreferences(
       visibility: { ...savedDefault.visibility },
       hidden_addons: { ...savedDefault.hidden_addons },
     });
-  }, [savedDefault]);
+    setSelectedProfileId(defaultProfileId);
+  }, [savedDefault, defaultProfileId]);
 
   const showAllSections = useCallback(() => {
     setCurrent((prev) => ({
@@ -165,7 +236,21 @@ export function useSnapshotPreferences(
       visibility: { ...DEFAULT_SNAPSHOT_VISIBILITY },
       hidden_addons: {},
     }));
+    setSelectedProfileId(null);
   }, []);
+
+  const activeAddonKeys = useMemo(
+    () => activeDynamicAddons.map((a) => a.key),
+    [activeDynamicAddons]
+  );
+
+  const isProfileModified = useMemo(() => {
+    if (!selectedProfile) return false;
+    return !arePreferencesEqual(current, selectedProfile, activeAddonKeys);
+  }, [selectedProfile, current, activeAddonKeys]);
+
+  const effectiveSelectedProfileId =
+    selectedProfile && !isProfileModified ? selectedProfile.id : null;
 
   const saveAsDefault = useCallback(async () => {
     try {
@@ -176,6 +261,7 @@ export function useSnapshotPreferences(
           template_id: current.template_id,
           visibility: current.visibility,
           hidden_addons: normalizeHiddenAddons(current.hidden_addons),
+          active_profile_id: effectiveSelectedProfileId,
         }),
       });
       applyServerResponse(res);
@@ -186,16 +272,121 @@ export function useSnapshotPreferences(
     } finally {
       setSaving(false);
     }
-  }, [current, applyServerResponse, toast]);
+  }, [current, effectiveSelectedProfileId, applyServerResponse, toast]);
 
-  const activeAddonKeys = useMemo(
-    () => activeDynamicAddons.map((a) => a.key),
-    [activeDynamicAddons]
+  const createProfile = useCallback(
+    async (name: string): Promise<boolean> => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        toast("Please enter a profile name.", "error");
+        return false;
+      }
+      try {
+        setProfileBusy(true);
+        const res = await api<SnapshotPreferencesResponse>("/comparison/snapshot-profiles", {
+          method: "POST",
+          body: JSON.stringify({
+            template_id: current.template_id,
+            name: trimmed,
+            visibility: current.visibility,
+            hidden_addons: normalizeHiddenAddons(current.hidden_addons),
+          }),
+        });
+        applyServerResponse(res, {
+          preserveCurrent: true,
+          nextSelectedProfileId: res.profile?.id ?? null,
+        });
+        toast(`Saved team profile "${res.profile?.name ?? trimmed}".`, "success");
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to create profile: ${msg}`, "error");
+        return false;
+      } finally {
+        setProfileBusy(false);
+      }
+    },
+    [current, applyServerResponse, toast]
+  );
+
+  const updateProfile = useCallback(
+    async (
+      profileId: string,
+      updates: { name?: string; useCurrentSettings?: boolean }
+    ): Promise<boolean> => {
+      const body: Record<string, unknown> = {};
+      if (updates.name !== undefined) {
+        const trimmed = updates.name.trim();
+        if (!trimmed) {
+          toast("Profile name cannot be empty.", "error");
+          return false;
+        }
+        body.name = trimmed;
+      }
+      if (updates.useCurrentSettings) {
+        body.visibility = current.visibility;
+        body.hidden_addons = normalizeHiddenAddons(current.hidden_addons);
+      }
+
+      try {
+        setProfileBusy(true);
+        const res = await api<SnapshotPreferencesResponse>(
+          `/comparison/snapshot-profiles/${encodeURIComponent(profileId)}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(body),
+          }
+        );
+        applyServerResponse(res, { preserveCurrent: true });
+        toast(
+          `Updated profile "${res.profile?.name ?? "Snapshot Profile"}".`,
+          "success"
+        );
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to update profile: ${msg}`, "error");
+        return false;
+      } finally {
+        setProfileBusy(false);
+      }
+    },
+    [current, applyServerResponse, toast]
+  );
+
+  const deleteProfile = useCallback(
+    async (profileId: string): Promise<boolean> => {
+      try {
+        setProfileBusy(true);
+        const res = await api<SnapshotPreferencesResponse>(
+          `/comparison/snapshot-profiles/${encodeURIComponent(profileId)}`,
+          {
+            method: "DELETE",
+          }
+        );
+        applyServerResponse(res, {
+          preserveCurrent: true,
+          nextSelectedProfileId:
+            selectedProfileId === profileId ? null : selectedProfileId,
+        });
+        toast("Team profile deleted.", "success");
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to delete profile: ${msg}`, "error");
+        return false;
+      } finally {
+        setProfileBusy(false);
+      }
+    },
+    [selectedProfileId, applyServerResponse, toast]
   );
 
   const hasUnsavedDefaultChanges = useMemo(
-    () => !arePreferencesEqual(current, savedDefault, activeAddonKeys),
-    [current, savedDefault, activeAddonKeys]
+    () =>
+      !arePreferencesEqual(current, savedDefault, activeAddonKeys) ||
+      effectiveSelectedProfileId !== defaultProfileId,
+    [current, savedDefault, activeAddonKeys, effectiveSelectedProfileId, defaultProfileId]
   );
 
   const hiddenCount = useMemo(() => {
@@ -213,16 +404,26 @@ export function useSnapshotPreferences(
     savedDefault,
     defaultMeta,
     templates,
+    profiles: templateProfiles,
+    defaultProfileId,
+    selectedProfileId,
+    selectedProfile,
+    isProfileModified,
     loading,
     saving,
+    profileBusy,
     hasUnsavedDefaultChanges,
     hiddenCount,
     setTemplateId,
+    selectProfile,
     toggleSection,
     toggleAddon,
     setGroupVisibility,
     resetToSavedDefault,
     showAllSections,
     saveAsDefault,
+    createProfile,
+    updateProfile,
+    deleteProfile,
   };
 }

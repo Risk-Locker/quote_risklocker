@@ -6,10 +6,14 @@ import type { PolicyTimelineCardData } from "../types";
 
 export interface PolicyTrendChartProps {
   chronologicalPolicies: PolicyTimelineCardData[];
+  defaultExpanded?: boolean;
 }
 
-export function PolicyTrendChart({ chronologicalPolicies }: PolicyTrendChartProps) {
-  const [expanded, setExpanded] = useState(true);
+export function PolicyTrendChart({
+  chronologicalPolicies,
+  defaultExpanded = true,
+}: PolicyTrendChartProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const points = chronologicalPolicies.filter(
     (p) => p.has_policy_data && (p.sum_insured > 0 || p.motor_premium > 0 || p.total_payable > 0)
   );
@@ -120,7 +124,7 @@ export function PolicyTrendChart({ chronologicalPolicies }: PolicyTrendChartProp
             ))}
             <polyline
               fill="none"
-              stroke="#dc2626"
+              stroke="#ed1c24"
               strokeWidth="2"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -132,8 +136,8 @@ export function PolicyTrendChart({ chronologicalPolicies }: PolicyTrendChartProp
                   cx={c.x}
                   cy={c.premY}
                   r={c.p.role === "current" ? 4 : 3}
-                  fill={c.p.role === "current" ? "#dc2626" : "#ffffff"}
-                  stroke="#dc2626"
+                  fill={c.p.role === "current" ? "#ed1c24" : "#ffffff"}
+                  stroke="#ed1c24"
                   strokeWidth="2"
                 >
                   <title>{`${c.p.year} Premium: RM ${c.premVal.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}</title>

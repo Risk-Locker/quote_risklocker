@@ -11,10 +11,12 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { DynamicAddonDefinition } from "../types";
+import { SnapshotProfilesSection } from "./SnapshotProfilesSection";
 import {
-  SNAPSHOT_TOGGLE_GROUPS,
+  getToggleGroupsForTemplate,
   type SnapshotDefaultMeta,
   type SnapshotPreferencesState,
+  type SnapshotProfile,
   type SnapshotSectionKey,
   type SnapshotTemplateId,
   type SnapshotTemplateMeta,
@@ -24,11 +26,21 @@ interface SnapshotControlsPanelProps {
   current: SnapshotPreferencesState;
   defaultMeta: SnapshotDefaultMeta;
   templates: SnapshotTemplateMeta[];
+  profiles: SnapshotProfile[];
+  defaultProfileId: string | null;
+  selectedProfile: SnapshotProfile | null;
+  isProfileModified: boolean;
   activeDynamicAddons: DynamicAddonDefinition[];
   loading: boolean;
   saving: boolean;
+  profileBusy: boolean;
   hasUnsavedDefaultChanges: boolean;
   onSelectTemplate: (templateId: SnapshotTemplateId) => void;
+  onSelectProfile: (profileId: string) => void;
+  onCreateProfile: (name: string) => Promise<boolean>;
+  onRenameProfile: (profileId: string, name: string) => Promise<boolean>;
+  onUpdateProfileSettings: (profileId: string) => Promise<boolean>;
+  onDeleteProfile: (profileId: string) => Promise<boolean>;
   onToggleSection: (key: SnapshotSectionKey) => void;
   onToggleAddon: (addonKey: string) => void;
   onSetGroupVisibility: (
@@ -58,11 +70,21 @@ export function SnapshotControlsPanel({
   current,
   defaultMeta,
   templates,
+  profiles,
+  defaultProfileId,
+  selectedProfile,
+  isProfileModified,
   activeDynamicAddons,
   loading,
   saving,
+  profileBusy,
   hasUnsavedDefaultChanges,
   onSelectTemplate,
+  onSelectProfile,
+  onCreateProfile,
+  onRenameProfile,
+  onUpdateProfileSettings,
+  onDeleteProfile,
   onToggleSection,
   onToggleAddon,
   onSetGroupVisibility,
@@ -74,6 +96,11 @@ export function SnapshotControlsPanel({
   const allVisible =
     Object.values(current.visibility).every(Boolean) &&
     activeDynamicAddons.every((addon) => !current.hidden_addons[addon.key]);
+  const toggleGroups = getToggleGroupsForTemplate(current.template_id);
+  const saveDefaultLabel =
+    selectedProfile && !isProfileModified
+      ? `Set "${selectedProfile.name}" as Default`
+      : "Set as Team Default";
 
   return (
     <aside className="w-[316px] shrink-0 border-r border-[var(--rl-border)] bg-[var(--rl-surface)] flex flex-col h-full overflow-hidden">
@@ -103,6 +130,22 @@ export function SnapshotControlsPanel({
             ))}
           </select>
         </section>
+
+        {/* Team Customization Profiles (scoped to active template) */}
+        <SnapshotProfilesSection
+          profiles={profiles}
+          selectedProfile={selectedProfile}
+          defaultProfileId={defaultProfileId}
+          isProfileModified={isProfileModified}
+          activeDynamicAddons={activeDynamicAddons}
+          loading={loading}
+          profileBusy={profileBusy}
+          onSelectProfile={onSelectProfile}
+          onCreateProfile={onCreateProfile}
+          onRenameProfile={onRenameProfile}
+          onUpdateProfileSettings={onUpdateProfileSettings}
+          onDeleteProfile={onDeleteProfile}
+        />
 
         {/* Global Team Default Attribution */}
         <section className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3 py-2.5 space-y-1">
@@ -134,7 +177,7 @@ export function SnapshotControlsPanel({
 
         {/* Grouped Show / Hide Toggles */}
         <div className="space-y-3.5">
-          {SNAPSHOT_TOGGLE_GROUPS.map((group) => {
+          {toggleGroups.map((group) => {
             const isSpecsGroup = group.id === "specs";
             const groupSectionKeys = group.items.map((item) => item.key);
             const addonKeys = isSpecsGroup
@@ -265,18 +308,18 @@ export function SnapshotControlsPanel({
           size="sm"
           onClick={onSaveAsDefault}
           loading={saving}
-          disabled={loading || (defaultMeta.isCustomized && !hasUnsavedDefaultChanges)}
+          disabled={loading || profileBusy || (defaultMeta.isCustomized && !hasUnsavedDefaultChanges)}
           icon={<FloppyDisk size={14} weight="bold" />}
           className="w-full justify-center font-bold bg-[var(--rl-text-strong)] hover:bg-black text-white"
         >
-          Set as Team Default
+          <span className="truncate">{saveDefaultLabel}</span>
         </Button>
         <div className="grid grid-cols-2 gap-2">
           <Button
             variant="secondary"
             size="sm"
             onClick={onResetToDefault}
-            disabled={!hasUnsavedDefaultChanges || saving || loading}
+            disabled={!hasUnsavedDefaultChanges || saving || loading || profileBusy}
             icon={<ArrowCounterClockwise size={13} weight="bold" />}
             className="w-full justify-center text-[11.5px] font-semibold"
           >
@@ -286,7 +329,7 @@ export function SnapshotControlsPanel({
             variant="secondary"
             size="sm"
             onClick={onShowAll}
-            disabled={allVisible || saving || loading}
+            disabled={allVisible || saving || loading || profileBusy}
             icon={<Eye size={13} weight="bold" />}
             className="w-full justify-center text-[11.5px] font-semibold"
           >

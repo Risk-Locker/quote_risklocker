@@ -152,7 +152,7 @@ export function buildCardSpecRows(
       key: "towing",
       label: "Towing Limit:",
       value: towingLabel,
-      color: isUnlimitedTowing ? "#6BB235" : isNoTowing ? "#9CA3AF" : "#4B4F56",
+      color: isUnlimitedTowing ? "#1F7A2E" : isNoTowing ? "#52525B" : "#1B1717",
       weightClass: isNoTowing ? "font-semibold" : "font-bold",
     });
   }
@@ -162,7 +162,7 @@ export function buildCardSpecRows(
       key: "ncd",
       label: "NCD:",
       value: `${ncdValue}%`,
-      color: "#4B4F56",
+      color: "#1B1717",
       weightClass: "font-bold",
       tabular: true,
     });
@@ -176,7 +176,7 @@ export function buildCardSpecRows(
       value: hasWindscreen
         ? `MYR ${card.windscreen_sum_insured!.toLocaleString("en-MY")}`
         : "None",
-      color: hasWindscreen ? "#4B4F56" : "#9CA3AF",
+      color: hasWindscreen ? "#1B1717" : "#52525B",
       weightClass: "font-bold",
       tabular: true,
     });
@@ -188,7 +188,7 @@ export function buildCardSpecRows(
       key: "flood_perils",
       label: "Flood/Perils:",
       value: floodCovered ? "Covered" : "Not Included",
-      color: floodCovered ? "#6BB235" : "#9CA3AF",
+      color: floodCovered ? "#1F7A2E" : "#52525B",
       weightClass: floodCovered ? "font-bold" : "font-semibold",
     });
   }
@@ -198,7 +198,7 @@ export function buildCardSpecRows(
       key: "betterment_waiver",
       label: "Betterment Waiver:",
       value: card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No"),
-      color: "#4B4F56",
+      color: "#1B1717",
       weightClass: "font-bold",
     });
   }
@@ -209,7 +209,7 @@ export function buildCardSpecRows(
       key: "llp",
       label: "LLP:",
       value: formatLlpLlop(card.llp),
-      color: llpIncluded ? "#4B4F56" : "#9CA3AF",
+      color: llpIncluded ? "#1B1717" : "#52525B",
       weightClass: llpIncluded ? "font-bold" : "font-semibold",
     });
   }
@@ -220,7 +220,7 @@ export function buildCardSpecRows(
       key: "llop",
       label: "LLOP:",
       value: formatLlpLlop(card.llop),
-      color: llopIncluded ? "#4B4F56" : "#9CA3AF",
+      color: llopIncluded ? "#1B1717" : "#52525B",
       weightClass: llopIncluded ? "font-bold" : "font-semibold",
     });
   }
@@ -235,7 +235,7 @@ export function buildCardSpecRows(
       key: `addon:${addon.key}`,
       label: `${addon.label}:`,
       value: hasVal ? String(addonVal) : "Not Included",
-      color: hasVal ? "#4B4F56" : "#9CA3AF",
+      color: hasVal ? "#1B1717" : "#52525B",
       weightClass: hasVal ? "font-bold" : "font-semibold",
     });
   }

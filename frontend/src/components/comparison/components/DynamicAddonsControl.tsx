@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { CaretDown, Check, Plus, X } from "@phosphor-icons/react";
 import type { DynamicAddonDefinition } from "../types";
+import { useFloatingPopover } from "../hooks/useFloatingPopover";
 
 export const DEFAULT_DYNAMIC_ADDON_CATALOG: DynamicAddonDefinition[] = [
   { key: "ehailing", label: "E-Hailing" },
@@ -35,24 +37,16 @@ export function DynamicAddonsControl({
 }: DynamicAddonsControlProps) {
   const [open, setOpen] = useState(false);
   const [savingKey, setSavingKey] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const handleClose = useCallback(() => setOpen(false), []);
+  const { triggerRef, portalRef, coords } = useFloatingPopover(open, handleClose, 256);
 
   useEffect(() => {
     if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
-    document.addEventListener("mousedown", handleOutside);
     document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleKey);
-    };
+    return () => document.removeEventListener("keydown", handleKey);
   }, [open]);
 
   const activeMap = currentExtraAddons || {};
@@ -68,7 +62,7 @@ export function DynamicAddonsControl({
   };
 
   return (
-    <div ref={rootRef} className="relative inline-block">
+    <div ref={triggerRef} className="relative inline-block">
       <button
         type="button"
         disabled={disabled}
@@ -80,8 +74,14 @@ export function DynamicAddonsControl({
         <CaretDown size={10} weight="bold" className="text-[#6e6e73]" />
       </button>
 
-      {open && (
-        <div className="absolute right-0 top-full mt-1 z-50 w-64 rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-[#ffffff] shadow-xl p-2 space-y-1">
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={portalRef}
+            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            className="fixed z-[70] w-64 rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-[#ffffff] shadow-xl p-2 space-y-1 no-print"
+          >
           <div className="flex items-center justify-between px-1 pb-1 border-b border-[#e5e5ea]">
             <span className="text-[11px] font-bold text-[#1b1717]">Add / Toggle Extra Add-on</span>
             <button
@@ -136,8 +136,9 @@ export function DynamicAddonsControl({
               </div>
             );
           })}
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

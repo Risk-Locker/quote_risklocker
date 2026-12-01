@@ -73,7 +73,22 @@ export interface SnapshotPreferencesState {
   hidden_addons: Record<string, boolean>;
 }
 
+export interface SnapshotProfile extends SnapshotPreferencesState {
+  id: string;
+  name: string;
+  created_by_id: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_by_id: string | null;
+  updated_by_name: string | null;
+  updated_by_email: string | null;
+  updated_at: string | null;
+}
+
 export interface SnapshotPreferencesResponse extends SnapshotPreferencesState {
+  active_profile_id?: string | null;
+  profiles?: SnapshotProfile[];
+  profile?: SnapshotProfile;
   is_customized: boolean;
   updated_by_id: string | null;
   updated_by_name: string | null;
@@ -148,6 +163,16 @@ export const SNAPSHOT_TOGGLE_GROUPS: SnapshotToggleGroup[] = [
   },
 ];
 
+export const TEMPLATE_TOGGLE_GROUPS: Record<SnapshotTemplateId, SnapshotToggleGroup[]> = {
+  executive_v1: SNAPSHOT_TOGGLE_GROUPS,
+};
+
+export function getToggleGroupsForTemplate(
+  templateId: SnapshotTemplateId
+): SnapshotToggleGroup[] {
+  return TEMPLATE_TOGGLE_GROUPS[templateId] ?? SNAPSHOT_TOGGLE_GROUPS;
+}
+
 export const ALL_SNAPSHOT_SECTION_KEYS = Object.keys(
   DEFAULT_SNAPSHOT_VISIBILITY
 ) as SnapshotSectionKey[];
@@ -184,6 +209,23 @@ export function normalizeHiddenAddons(
     }
   }
   return cleaned;
+}
+
+export function normalizeSnapshotProfile(raw: SnapshotProfile): SnapshotProfile {
+  return {
+    id: String(raw.id),
+    name: String(raw.name || "").trim() || "Untitled Profile",
+    template_id: normalizeTemplateId(raw.template_id),
+    visibility: mergeVisibilityWithDefaults(raw.visibility),
+    hidden_addons: normalizeHiddenAddons(raw.hidden_addons),
+    created_by_id: raw.created_by_id ?? null,
+    created_by_name: raw.created_by_name ?? null,
+    created_at: raw.created_at ?? null,
+    updated_by_id: raw.updated_by_id ?? null,
+    updated_by_name: raw.updated_by_name ?? null,
+    updated_by_email: raw.updated_by_email ?? null,
+    updated_at: raw.updated_at ?? null,
+  };
 }
 
 export function arePreferencesEqual(
