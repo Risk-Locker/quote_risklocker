@@ -1,0 +1,306 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowsClockwise,
+  Broadcast,
+  ClockCounterClockwise,
+  GlobeHemisphereWest,
+  HardDrives,
+  Lock,
+  ShieldWarning,
+  Users,
+} from "@phosphor-icons/react";
+import { AppShell } from "@/components/app-shell";
+import { SettingsNav } from "@/components/settings-nav";
+import { ActiveSessionsTab } from "@/components/security/ActiveSessionsTab";
+import { AuditForensicsTab } from "@/components/security/AuditForensicsTab";
+import { ContainerRuntimeTab } from "@/components/security/ContainerRuntimeTab";
+import { NetworksGeoTab } from "@/components/security/NetworksGeoTab";
+import type {
+  SecurityAuditEventItem,
+  SecurityOverview,
+  SecurityRuntimeTelemetry,
+  SecuritySessionItem,
+} from "@/components/security/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useToast } from "@/components/ui/toast";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { apiErrorMessage } from "@/lib/errors";
+
+type SecurityTab = "sessions" | "networks" | "audit" | "runtime";
+
+export default function SettingsSecurityPage() {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+
+  const [activeTab, setActiveTab] = useState<SecurityTab>("sessions");
+  const [overview, setOverview] = useState<SecurityOverview | null>(null);
+  const [sessions, setSessions] = useState<SecuritySessionItem[]>([]);
+  const [statusFilter, setStatusFilter] = useState<"active" | "revoked" | "all">("active");
+  const [sessionSearch, setSessionSearch] = useState("");
+  const [events, setEvents] = useState<SecurityAuditEventItem[]>([]);
+  const [eventsTotal, setEventsTotal] = useState(0);
+  const [auditCategory, setAuditCategory] = useState<"all" | "auth" | "mutations" | "admin">("all");
+  const [auditSearch, setAuditSearch] = useState("");
+  const [auditOffset, setAuditOffset] = useState(0);
+  const [runtime, setRuntime] = useState<SecurityRuntimeTelemetry | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [confirmPanicOpen, setConfirmPanicOpen] = useState(false);
+  const [panicLoading, setPanicLoading] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoading(true);
+    setError("");
+    try {
+      const sessionParams = new URLSearchParams({ status: statusFilter, limit: "100" });
+      if (sessionSearch.trim()) sessionParams.set("search", sessionSearch.trim());
+
+      const auditParams = new URLSearchParams({
+        category: auditCategory,
+        limit: "50",
+        offset: String(auditOffset),
+      });
+      if (auditSearch.trim()) auditParams.set("search", auditSearch.trim());
+
+      const [ovRes, sessRes, auditRes, rtRes] = await Promise.all([
+        api<SecurityOverview>("/security/overview"),
+        api<{ sessions: SecuritySessionItem[] }>(`/security/sessions?${sessionParams.toString()}`),
+        api<{ events: SecurityAuditEventItem[]; total: number }>(`/security/audit-events?${auditParams.toString()}`),
+        api<SecurityRuntimeTelemetry>("/security/runtime"),
+      ]);
+      setOverview(ovRes);
+      setSessions(sessRes.sessions);
+      setEvents(auditRes.events);
+      setEventsTotal(auditRes.total);
+      setRuntime(rtRes);
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin, statusFilter, sessionSearch, auditCategory, auditSearch, auditOffset]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  async function handleRevokeSession(session: SecuritySessionItem) {
+    setError("");
+    try {
+      await api(`/security/sessions/${session.id}/revoke`, { method: "POST" });
+      toast(`Revoked session for ${session.user_email}.`, "success");
+      await loadAll();
+    } catch (err) {
+      const msg = apiErrorMessage(err);
+      setError(msg);
+      toast(msg, "error");
+    }
+  }
+
+  async function handleRevokeAllOthers() {
+    setPanicLoading(true);
+    setError("");
+    try {
+      const res = await api<{ revoked_sessions: number }>("/security/sessions/revoke-all-others", { method: "POST" });
+      toast(`Emergency lockdown: revoked ${res.revoked_sessions} other session(s).`, "success");
+      setConfirmPanicOpen(false);
+      await loadAll();
+    } catch (err) {
+      const msg = apiErrorMessage(err);
+      setError(msg);
+      toast(msg, "error");
+    } finally {
+      setPanicLoading(false);
+    }
+  }
+
+  if (user && !isAdmin) {
+    return (
+      <AppShell>
+        <Card className="p-8 text-center max-w-md mx-auto mt-10">
+          <Lock size={28} className="mx-auto text-[var(--rl-text-muted)] mb-2" />
+          <h1 className="text-base font-bold text-[var(--rl-text-strong)]">Administrators Only</h1>
+          <p className="mt-1 text-[13px] text-[var(--rl-text-muted)]">
+            Security & Access Monitor is restricted to Super Admin and Admin accounts.
+          </p>
+        </Card>
+      </AppShell>
+    );
+  }
+
+  const kpis = overview?.kpis;
+
+  return (
+    <AppShell>
+      <section className="grid gap-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-[30px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
+              Security & Access Monitor
+            </h1>
+            <p className="text-[14px] text-[var(--rl-text-muted)]">
+              Live sessions, networks, GeoIP cities, device fingerprints, forensic audit diffs, and container runtime.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              icon={<ArrowsClockwise size={16} weight="bold" />}
+              loading={loading}
+              onClick={loadAll}
+            >
+              Refresh
+            </Button>
+            <Button
+              variant="danger"
+              icon={<ShieldWarning size={16} weight="bold" />}
+              onClick={() => setConfirmPanicOpen(true)}
+            >
+              Revoke All Other Sessions
+            </Button>
+          </div>
+        </div>
+
+        <SettingsNav />
+
+        {error ? (
+          <div className="rounded-[var(--rl-radius-sm)] bg-[var(--rl-red-light)] px-3 py-2.5 text-[13px] font-semibold text-[var(--rl-red)]">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Active Sessions</div>
+            <div className="mt-1 text-[22px] font-bold text-[var(--rl-text-strong)]">{kpis?.active_sessions ?? "—"}</div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">{kpis?.online_users_5m ?? 0} online (5m)</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Unique IPs / Subnets</div>
+            <div className="mt-1 text-[22px] font-bold text-[var(--rl-text-strong)]">
+              {kpis ? `${kpis.unique_active_ips} / ${kpis.unique_active_networks}` : "—"}
+            </div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">Distinct active networks</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Cities / Areas</div>
+            <div className="mt-1 text-[22px] font-bold text-[var(--rl-text-strong)]">{kpis?.unique_active_cities ?? "—"}</div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">GeoIP resolved areas</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Live SSE Streams</div>
+            <div className="mt-1 text-[22px] font-bold text-[var(--rl-text-strong)]">{kpis?.live_sse_streams ?? "—"}</div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">Connected browser tabs</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Failed Logins (24h)</div>
+            <div className={`mt-1 text-[22px] font-bold ${(kpis?.failed_logins_24h ?? 0) > 0 ? "text-[var(--rl-red)]" : "text-[var(--rl-text-strong)]"}`}>
+              {kpis?.failed_logins_24h ?? "—"}
+            </div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">{kpis?.total_audit_events_24h ?? 0} total events</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rl-text-muted)]">Risk Signals</div>
+            <div className={`mt-1 text-[22px] font-bold ${(kpis?.anomaly_sessions ?? 0) > 0 ? "text-[var(--rl-red)]" : "text-[var(--rl-success)]"}`}>
+              {kpis?.anomaly_sessions ?? "—"}
+            </div>
+            <div className="text-[11px] text-[var(--rl-text-muted)]">IP drift / multi-network</div>
+          </Card>
+        </div>
+
+        <div className="flex flex-wrap gap-2 border-b border-[var(--rl-border)] pb-3">
+          <Button
+            variant={activeTab === "sessions" ? "primary" : "secondary"}
+            size="sm"
+            icon={<Users size={15} weight="bold" />}
+            onClick={() => setActiveTab("sessions")}
+          >
+            Active Sessions & Devices
+          </Button>
+          <Button
+            variant={activeTab === "networks" ? "primary" : "secondary"}
+            size="sm"
+            icon={<GlobeHemisphereWest size={15} weight="bold" />}
+            onClick={() => setActiveTab("networks")}
+          >
+            Networks & GeoIP
+          </Button>
+          <Button
+            variant={activeTab === "audit" ? "primary" : "secondary"}
+            size="sm"
+            icon={<ClockCounterClockwise size={15} weight="bold" />}
+            onClick={() => setActiveTab("audit")}
+          >
+            Forensic Audit Log
+          </Button>
+          <Button
+            variant={activeTab === "runtime" ? "primary" : "secondary"}
+            size="sm"
+            icon={<HardDrives size={15} weight="bold" />}
+            onClick={() => setActiveTab("runtime")}
+          >
+            Docker & Container
+          </Button>
+          <span className="ml-auto hidden lg:inline-flex items-center gap-1.5 text-[12px] text-[var(--rl-text-muted)]">
+            <Broadcast size={14} /> Real-time SSE + IP drift monitoring active
+          </span>
+        </div>
+
+        {activeTab === "sessions" && (
+          <ActiveSessionsTab
+            sessions={sessions}
+            statusFilter={statusFilter}
+            onStatusFilterChange={setStatusFilter}
+            searchQuery={sessionSearch}
+            onSearchQueryChange={setSessionSearch}
+            onRevokeSession={handleRevokeSession}
+            loading={loading}
+          />
+        )}
+
+        {activeTab === "networks" && <NetworksGeoTab overview={overview} />}
+
+        {activeTab === "audit" && (
+          <AuditForensicsTab
+            events={events}
+            total={eventsTotal}
+            category={auditCategory}
+            onCategoryChange={(cat) => {
+              setAuditCategory(cat);
+              setAuditOffset(0);
+            }}
+            searchQuery={auditSearch}
+            onSearchQueryChange={(q) => {
+              setAuditSearch(q);
+              setAuditOffset(0);
+            }}
+            offset={auditOffset}
+            limit={50}
+            onPageChange={setAuditOffset}
+            loading={loading}
+          />
+        )}
+
+        {activeTab === "runtime" && <ContainerRuntimeTab runtime={runtime} />}
+
+        <ConfirmDialog
+          open={confirmPanicOpen}
+          onOpenChange={setConfirmPanicOpen}
+          title="Emergency Session Lockdown"
+          message="This will immediately revoke ALL active sessions across the system except your current session, forcing every other user (and any hijacked browser) to sign in again."
+          confirmLabel="Revoke All Other Sessions"
+          loading={panicLoading}
+          onConfirm={handleRevokeAllOthers}
+        />
+      </section>
+    </AppShell>
+  );
+}

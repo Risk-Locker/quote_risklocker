@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from app.auth.cookies import set_auth_cookies
+from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.db.session import get_db
@@ -54,7 +55,9 @@ def current_auth(
     raw_token = request.cookies.get(settings.session_cookie_name, "")
     if not raw_token:
         raise AppError("Please log in.", 401)
-    user, session = authenticate_session(db, settings, raw_token)
+    client_ip = resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ())
+    user_agent = request.headers.get("user-agent")
+    user, session = authenticate_session(db, settings, raw_token, ip_address=client_ip, user_agent=user_agent)
     set_auth_cookies(response, settings, raw_token, _remaining_session_seconds(session))
     return AuthContext(user=user, session=session, raw_token=raw_token)
 
@@ -74,8 +77,10 @@ def current_auth_optional(
     raw_token = request.cookies.get(settings.session_cookie_name, "")
     if not raw_token:
         return None
+    client_ip = resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ())
+    user_agent = request.headers.get("user-agent")
     try:
-        user, session = authenticate_session(db, settings, raw_token)
+        user, session = authenticate_session(db, settings, raw_token, ip_address=client_ip, user_agent=user_agent)
     except AppError:
         return None
     set_auth_cookies(response, settings, raw_token, _remaining_session_seconds(session))

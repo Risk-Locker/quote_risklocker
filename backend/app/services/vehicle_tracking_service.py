@@ -77,6 +77,19 @@ def normalize_engine_strict(engine: str | None) -> str | None:
     return norm
 
 
+def sanitize_manual_vehicle_identifier(raw: str | None, *, field_label: str) -> str | None:
+    """Canonicalize manual Chassis/Engine input to strict PostgreSQL ^[A-Z0-9]+$ or None."""
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    norm = re.sub(r"[^A-Z0-9]", "", stripped.upper())
+    if not norm:
+        raise ValueError(f"Invalid {field_label}: must contain letters or numbers.")
+    return norm
+
+
 def is_provisional_plate_value(plate: str | None) -> bool:
     """Return True when vehicle_no is empty, synthetic UNPLATED*, or a non-plate placeholder."""
     norm = normalize_plate(plate)

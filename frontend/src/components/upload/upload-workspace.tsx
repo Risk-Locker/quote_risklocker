@@ -32,6 +32,7 @@ import { GeminiQuotaInfoButton, type GeminiQuota } from "@/components/gemini-quo
 import { LiveFleetInspector } from "@/components/upload/LiveFleetInspector";
 import { QueueProgressBanner } from "@/components/upload/queue-progress-banner";
 import { useUploadQueuePoller } from "@/components/upload/useUploadQueuePoller";
+import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { apiErrorMessage } from "@/lib/errors";
@@ -43,6 +44,15 @@ import {
 } from "@/lib/staged-uploads-storage";
 
 export type UploadMode = "single" | "comparison" | "bulk";
+
+const ACCEPTED_UPLOAD_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".webp"];
+const ACCEPTED_UPLOAD_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
+const ACCEPTED_UPLOAD_ATTR = ".pdf,application/pdf,image/png,image/jpeg,image/webp";
+
+function isSupportedUploadFile(f: File): boolean {
+  const lower = f.name.toLowerCase();
+  return ACCEPTED_UPLOAD_MIMES.has(f.type) || ACCEPTED_UPLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
 
 interface UploadWorkspaceProps {
   defaultMode?: UploadMode;
@@ -88,6 +98,8 @@ interface BulkFileItem {
   premium?: string | number;
   ref?: string;
   error?: string;
+  needsLedgerAssignment?: boolean;
+  isReferredCase?: boolean;
   estimatedTokens?: number;
   pageCount?: number;
   isEligible?: boolean;
@@ -168,7 +180,7 @@ function formatElapsed(seconds: number) {
 
 export function extractDateFromFilename(filename: string): { raw: string; formatted: string; iso: string; year: number } | null {
   // Matches YYYYMMDD at start or preceded by delimiter, e.g. 20230830_JRW1813_Quotation_STMB.pdf
-  const match = filename.match(/(?:^|[_\-\s])(\d{4})(\d{2})(\d{2})(?:[_\-\s]|\.pdf)/i);
+  const match = filename.match(/(?:^|[_\-\s])(\d{4})(\d{2})(\d{2})(?:[_\-\s]|\.(?:pdf|png|jpe?g|webp))/i);
   if (match) {
     const [, year, month, day] = match;
     const y = parseInt(year, 10);
@@ -184,7 +196,7 @@ export function extractDateFromFilename(filename: string): { raw: string; format
     }
   }
   // Fallback: match 4-digit year (e.g. 2025, 2026)
-  const yearMatch = filename.match(/(?:^|[_\-\s])(20\d{2})(?:[_\-\s]|\.pdf)/i);
+  const yearMatch = filename.match(/(?:^|[_\-\s])(20\d{2})(?:[_\-\s]|\.(?:pdf|png|jpe?g|webp))/i);
   if (yearMatch) {
     const y = parseInt(yearMatch[1], 10);
     return {
@@ -225,6 +237,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const [file, setFile] = useState<File | null>(null);
   const [enhanced, setEnhanced] = useState(true);
   const [isTestUpload, setIsTestUpload] = useState(false);
+  const [uploadDocMode, setUploadDocMode] = useState<"auto" | "quotation" | "covernote" | "ref">("auto");
+  const [assignModalItem, setAssignModalItem] = useState<BulkFileItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [creatingBlank, setCreatingBlank] = useState(false);
   const [error, setError] = useState("");
@@ -408,9 +422,9 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     setJob(null);
     activeJobId.current = null;
     cancelRequested.current = false;
-    if (nextFile && nextFile.type !== "application/pdf" && !nextFile.name.toLowerCase().endsWith(".pdf")) {
+    if (nextFile && !isSupportedUploadFile(nextFile)) {
       setFile(null);
-      setError("Choose a PDF quotation.");
+      setError("Choose a PDF or image (PNG/JPG/WEBP) quotation.");
       return;
     }
     if (nextFile && nextFile.size > maximum) {
@@ -525,6 +539,12 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     form.append("enhanced_reading", String(enhanced));
     form.append("is_test", String(isTestUpload));
     form.append("upload_mode", mode);
+    if (uploadDocMode !== "auto") {
+      form.append("document_mode", uploadDocMode);
+    }
+    if (existingTenureId) {
+      form.append("tenure_id", existingTenureId);
+    }
     try {
       let runId = activeUploadRunId;
       if (!runId) {
@@ -603,7 +623,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     let nonPdfCount = 0;
 
     for (const f of newFiles) {
-      if (!f.name.toLowerCase().endsWith(".pdf") && f.type !== "application/pdf") {
+      if (!isSupportedUploadFile(f)) {
         nonPdfCount += 1;
         continue;
       }
@@ -616,14 +636,14 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
     if (nonPdfCount > 0 || oversizedCount > 0) {
       setBulkNotice(
-        `Ignored ${nonPdfCount ? `${nonPdfCount} non-PDF file(s)` : ""}${nonPdfCount && oversizedCount ? " and " : ""}${oversizedCount ? `${oversizedCount} file(s) exceeding ${formatBytes(maximum)}` : ""
+        `Ignored ${nonPdfCount ? `${nonPdfCount} non-PDF/image file(s)` : ""}${nonPdfCount && oversizedCount ? " and " : ""}${oversizedCount ? `${oversizedCount} file(s) exceeding ${formatBytes(maximum)}` : ""
         }.`
       );
     }
 
-    // In comparison mode: only capture and match the YEAR (not policy issue date or exact day)
+    // In comparison mode: only capture and match the YEAR when creating a new batch (inside-ledger uploads bypass year lock)
     let targetYear: number | null = null;
-    if (mode === "comparison") {
+    if (mode === "comparison" && !existingTenureId) {
       if (bulkFiles.length > 0) {
         targetYear = extractDateFromFilename(bulkFiles[0].file.name)?.year ?? null;
       } else if (validPdfs.length > 0) {
@@ -644,8 +664,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         continue;
       }
 
-      // In comparison mode: check year only
-      if (mode === "comparison" && targetYear !== null) {
+      // In comparison mode (not inside an existing ledger): check year only
+      if (mode === "comparison" && !existingTenureId && targetYear !== null) {
         const fileDate = extractDateFromFilename(f.name);
         if (fileDate && fileDate.year !== targetYear) {
           disqualifiedCount += 1;
@@ -851,6 +871,9 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 form.append("enhanced_reading", String(enhanced));
                 form.append("is_test", String(isTestUpload));
                 form.append("upload_mode", mode);
+                if (uploadDocMode !== "auto") {
+                  form.append("document_mode", uploadDocMode);
+                }
                 if (batchRunId) {
                   form.append("upload_run_id", batchRunId);
                 }
@@ -978,6 +1001,9 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
       form.append("enhanced_reading", String(enhanced));
       form.append("is_test", String(isTestUpload));
       form.append("upload_mode", mode);
+      if (uploadDocMode !== "auto") {
+        form.append("document_mode", uploadDocMode);
+      }
       if (activeUploadRunId) {
         form.append("upload_run_id", activeUploadRunId);
       }
@@ -1067,8 +1093,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     replaceTargetIdRef.current = null;
     if (!newFile || !targetId) return;
 
-    if (!newFile.name.toLowerCase().endsWith(".pdf") && newFile.type !== "application/pdf") {
-      toast("Please choose a valid PDF file.", "error");
+    if (!isSupportedUploadFile(newFile)) {
+      toast("Please choose a valid PDF or image (PNG/JPG/WEBP) file.", "error");
       return;
     }
     if (newFile.size > maximum) {
@@ -1107,6 +1133,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 quotation_ref?: string;
                 tenure_id?: string;
                 document_type?: string;
+                is_referred_case?: boolean;
+                needs_ledger_assignment?: boolean;
               };
             }>(`/sessions/${sessionId}`);
 
@@ -1157,6 +1185,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                     insurer: sRes.session.detected_company || undefined,
                     premium: sRes.session.total_premium || undefined,
                     ref: sRes.session.quotation_ref || undefined,
+                    needsLedgerAssignment: Boolean(sRes.session.needs_ledger_assignment) && !resolvedTenureId,
+                    isReferredCase: Boolean(sRes.session.is_referred_case),
                   }
                   : i
               )
@@ -1249,7 +1279,14 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         // Keep guard below
       }
     }
-    if (!targetTenureId) return;
+    if (!targetTenureId) {
+      if (item.sessionId && !isTestUpload) {
+        setAssignModalItem(item);
+      } else {
+        toast("This upload is not linked to a ledger yet.", "warning");
+      }
+      return;
+    }
     const url = `/comparison?tenure_id=${targetTenureId}`;
     if (openInNewTab) {
       window.open(url, "_blank");
@@ -1555,6 +1592,48 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
       {mode === "single" && (
         <Card className="p-6 border border-[var(--rl-border)] shadow-xs">
           <form onSubmit={submitSingle} className="grid gap-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3.5 py-2.5">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+                  Document Classification Mode
+                </div>
+                <p className="text-[11px] text-[var(--rl-text-muted)]">
+                  {uploadDocMode === "auto"
+                    ? "Auto detects Quotation, Cover Note, or Referred Case (Ref) automatically."
+                    : uploadDocMode === "ref"
+                      ? "Ref mode: extracts pricing only; never creates/alters customer or vehicle identity."
+                      : uploadDocMode === "covernote"
+                        ? "Forces Cover Note handling even if filename does not say Cover Note."
+                        : "Forces Quotation handling."}
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-white p-1 border border-[var(--rl-border)]">
+                {(
+                  [
+                    { id: "auto", label: "Auto" },
+                    { id: "quotation", label: "Quotation" },
+                    { id: "covernote", label: "Cover Note" },
+                    { id: "ref", label: "Ref" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => setUploadDocMode(opt.id)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                      uploadDocMode === opt.id
+                        ? opt.id === "ref"
+                          ? "bg-amber-500 text-slate-950 font-bold"
+                          : "bg-[#1b1717] text-white"
+                        : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <label
               onDragEnter={handleSingleDragEnter}
               onDragOver={handleSingleDragOver}
@@ -1576,16 +1655,16 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 </span>
                 <div>
                   <span className="font-[var(--font-manrope)] text-[15px] font-semibold text-[var(--rl-text-strong)] block">
-                    {isDragging ? "Drop your PDF quotation here" : "Choose one PDF quotation"}
+                    {isDragging ? "Drop your PDF or image quotation here" : "Choose one PDF or image quotation"}
                   </span>
                   <span className="text-[13px] text-[var(--rl-text-muted)] block mt-0.5">
-                    Drag and drop or browse · PDF only, up to {formatBytes(maximum)}
+                    Drag and drop or browse · PDF or PNG/JPG/WEBP, up to {formatBytes(maximum)}
                   </span>
                 </div>
               </span>
               <input
                 className="sr-only"
-                accept="application/pdf,.pdf"
+                accept={ACCEPTED_UPLOAD_ATTR}
                 type="file"
                 disabled={loading}
                 onChange={(event) => selectFile(event.target.files?.[0] || null)}
@@ -1846,6 +1925,50 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
             </span>
           </div>
 
+          {/* Document Mode Selector (Bulk / Comparison) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--rl-border)] bg-white px-4 py-2.5 shadow-2xs">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+                Document Classification Mode
+              </div>
+              <p className="text-[11px] text-[var(--rl-text-muted)]">
+                {uploadDocMode === "auto"
+                  ? "Auto-classifies each upload as Quotation, Cover Note, or Referred Case (Ref)."
+                  : uploadDocMode === "ref"
+                    ? "Marks every file in this batch as Referred Case (Ref) pricing-only."
+                    : uploadDocMode === "covernote"
+                      ? "Forces Cover Note classification for this batch."
+                      : "Forces standard Quotation classification for this batch."}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--rl-bg)] p-1 border border-[var(--rl-border)]">
+              {(
+                [
+                  { id: "auto", label: "Auto" },
+                  { id: "quotation", label: "Quotation" },
+                  { id: "covernote", label: "Cover Note" },
+                  { id: "ref", label: "Ref" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={bulkProcessing}
+                  onClick={() => setUploadDocMode(opt.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    uploadDocMode === opt.id
+                      ? opt.id === "ref"
+                        ? "bg-amber-500 text-slate-950 font-bold"
+                        : "bg-[#1b1717] text-white"
+                      : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Bulk / Comparison Dropzone */}
           {!bulkProcessing && bulkFiles.length < maxBulkLimit && (
             <Card className="p-6 border border-[var(--rl-border)] shadow-xs">
@@ -1887,7 +2010,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 </span>
                 <input
                   className="sr-only"
-                  accept="application/pdf,.pdf"
+                  accept={ACCEPTED_UPLOAD_ATTR}
                   type="file"
                   multiple
                   disabled={bulkProcessing}
@@ -2034,7 +2157,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
               <input
                 ref={replaceInputRef}
                 type="file"
-                accept="application/pdf,.pdf"
+                accept={ACCEPTED_UPLOAD_ATTR}
                 className="sr-only"
                 onChange={handleReplacePdfPicked}
               />
@@ -2206,6 +2329,16 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                               >
                                 <Columns size={13} weight="bold" />
                                 Compare
+                              </Button>
+                            ) : !item.tenureId && !isTestUpload ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => setAssignModalItem(item)}
+                                className="min-h-[34px] px-3 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer shadow-2xs"
+                                title="Assign this unassigned upload to an existing or new vehicle ledger"
+                              >
+                                Assign to Ledger
                               </Button>
                             ) : (
                               <Button
@@ -2417,6 +2550,32 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
             </Card>
           )}
         </div>
+      )}
+
+      {assignModalItem?.sessionId && (
+        <AssignLedgerModal
+          open={Boolean(assignModalItem)}
+          onClose={() => setAssignModalItem(null)}
+          sessionId={assignModalItem.sessionId}
+          filename={assignModalItem.file?.name}
+          initialVehicleNo={assignModalItem.plate || null}
+          initialIsRef={Boolean(assignModalItem.isReferredCase ?? uploadDocMode === "ref")}
+          onAssigned={(res) => {
+            setBulkFiles((prev) =>
+              prev.map((curr) =>
+                curr.id === assignModalItem.id
+                  ? {
+                      ...curr,
+                      tenureId: res.tenure_id,
+                      plate: res.vehicle_no || curr.plate,
+                      needsLedgerAssignment: false,
+                      isReferredCase: res.is_referred_case,
+                    }
+                  : curr
+              )
+            );
+          }}
+        />
       )}
     </div>
   );

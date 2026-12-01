@@ -54,7 +54,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 from app.services.benefit_concept_service import serialize_concept
@@ -806,7 +806,7 @@ def publish_catalog_revision(db, user, catalog_id: str, *, base_revision: int) -
 
 
 def get_catalog_workspace(db, user, catalog_id: str) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     catalog = db.get(BenefitCatalog, catalog_id)
     if catalog is None:
         raise AppError("Catalog not found.", 404)
@@ -919,7 +919,7 @@ def get_catalog_workspace(db, user, catalog_id: str) -> dict:
 
 
 def list_source_documents(db, user, *, page: int, page_size: int) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     total = int(db.scalar(select(func.count()).select_from(SourceDocument)) or 0)
     rows = db.scalars(
         select(SourceDocument).order_by(SourceDocument.created_at.desc()).limit(page_size).offset((page - 1) * page_size)

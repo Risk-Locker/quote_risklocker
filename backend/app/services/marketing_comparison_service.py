@@ -383,13 +383,15 @@ def _build_marketing_comparison_payload(
         extra_company_ids=[e.company_id for e in entries if e.company_id],
     )
 
-    # Clean up any comparison entries erroneously created for Cover Note sessions or pointing to trashed/missing sessions
+    # Clean up any comparison entries erroneously created for Cover Note / Ref sessions or pointing to trashed/missing sessions
+    from app.extraction.referred_case import is_referred_case_session
+
     valid_entries = []
     seen_companies: dict[str, Any] = {}
     for e in entries:
         if e.session_id:
             sess = session_map.get(e.session_id)
-            if not sess or sess.status == "trash" or is_covernote_document(sess, db):
+            if not sess or sess.status == "trash" or is_covernote_document(sess, db) or is_referred_case_session(sess):
                 if allow_commit:
                     db.delete(e)
                 needs_commit = True
@@ -436,12 +438,19 @@ def _build_marketing_comparison_payload(
         valid_entries.append(e)
     entries = valid_entries
 
-    # Separate quotation sessions from cover note sessions — only active, extracted quotation sessions form comparison columns
+    # Separate quotation sessions from cover note & Ref sessions — only active normal quotation sessions form comparison columns
     quote_sessions = [
         s for s in sessions
         if not is_covernote_document(s, db)
+        and not is_referred_case_session(s)
         and s.is_tenure_active is not False
         and not (s.draft is not None and getattr(s.draft, "status", None) == "preparing" and not s.detected_company)
+    ]
+    ref_sessions = [
+        s for s in sessions
+        if is_referred_case_session(s)
+        and not is_covernote_document(s, db)
+        and s.is_tenure_active is not False
     ]
 
     # Auto-link Cover Note to tenure if not already assigned (exclude unlinked_covernote),
@@ -1161,6 +1170,7 @@ def _build_marketing_comparison_payload(
                     "extracted_chassis": mm.get("extracted_chassis"),
                     "ledger_plate": mm.get("ledger_plate") or tenure.vehicle_no,
                     "ledger_chassis": mm.get("ledger_chassis"),
+                    "mismatched_fields": mm.get("mismatched_fields") or [],
                 })
             for mk in ("customer_name", "vehicle_no", "car_model", "car_brand"):
                 f_mk = s.draft.fields.get(mk)
@@ -2137,6 +2147,56 @@ def _build_marketing_comparison_payload(
         company_vehicles_count=comp_veh_cnt,
     )
 
+    ref_entries: list[dict[str, Any]] = []
+    for rs in ref_sessions:
+        rf_fields = rs.draft.fields if (rs.draft and isinstance(rs.draft.fields, dict)) else {}
+        rs_opts = (rs.draft.display_options or {}) if rs.draft else {}
+        rs_cid = resolve_session_company_id(rs)
+        rs_b = _resolve_comparison_benefits(
+            db, rs, rs_cid, rf_fields, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+        )
+        rs_sum_ins = _extract_vehicle_sum_insured(rf_fields, s_obj=rs)
+        rs_motor_prem = _extract_vehicle_motor_premium(rf_fields)
+        rs_val_type, rs_agreed = _extract_valuation_type(rf_fields, s_obj=rs)
+        rs_excess = _extract_excess(rf_fields, s_obj=rs)
+        rs_comp_excess = to_decimal(_safe_str(rf_fields.get("compulsory_excess")), ZERO)
+        rs_basic = to_decimal(_safe_str(rf_fields.get("basic_premium") or rf_fields.get("basic_premium_vehicle")), ZERO)
+        rs_gross = to_decimal(_safe_str(rf_fields.get("gross_premium")), ZERO)
+        rs_sst = to_decimal(_safe_str(rf_fields.get("service_tax")), ZERO)
+        rs_rt = road_tax_val if eff_inc_rt else ZERO
+        rs_rf = runner_fee_val if eff_inc_rf else ZERO
+        rs_total_pay = q2(rs_motor_prem + rs_rt + rs_rf)
+        ref_entries.append({
+            "session_id": rs.id,
+            "tenure_id": tenure.id,
+            "company_name": rs.detected_company or (rs.uploaded_file.original_filename if rs.uploaded_file else "Referred Quotation"),
+            "company_id": rs_cid,
+            "quotation_ref": rs.quotation_ref,
+            "uploaded_file_id": rs.uploaded_file_id,
+            "original_filename": rs.uploaded_file.original_filename if rs.uploaded_file else None,
+            "draft_status": rs.draft.status if rs.draft else "ready",
+            "sum_insured": q2(rs_sum_ins),
+            "valuation_type": rs_val_type,
+            "agreed_value": rs_agreed,
+            "basic_premium": q2(rs_basic),
+            "gross_premium": q2(rs_gross),
+            "service_tax": q2(rs_sst),
+            "motor_premium": q2(rs_motor_prem),
+            "road_tax": rs_rt,
+            "runner_fee": rs_rf,
+            "total_payable": rs_total_pay,
+            "excess": q2(rs_excess),
+            "compulsory_excess": q2(rs_comp_excess),
+            "windscreen_sum_insured": q2(rs_b["windscreen_sum_insured"]) if rs_b.get("windscreen_sum_insured") else None,
+            "special_perils": rs_b.get("special_perils"),
+            "towing_limit": rs_b.get("towing_km"),
+            "extra_addons": dict(rs_b.get("extra_addons") or {}),
+            "is_referred_case": True,
+            "full_quote_hint": bool(rs_opts.get("ref_full_quote_hint")),
+            "converted_from_image": bool(rs_opts.get("converted_from_image")),
+            "created_at": rs.created_at.isoformat() if rs.created_at else None,
+        })
+
     payload = {
         "tenure": {
             "id": tenure.id,
@@ -2242,6 +2302,7 @@ def _build_marketing_comparison_payload(
             for d in DYNAMIC_ADDON_DEFINITIONS
         ],
         "needs_materialize": bool(needs_commit),
+        "ref_entries": ref_entries,
         "upload_sessions": upload_sessions,
         "duplicate_alerts": duplicate_alerts,
         "disqualified_documents": disqualified_documents,
@@ -3506,7 +3567,7 @@ def rescan_comparison_tenure(
 
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value
     from app.extraction.referred_case import is_referred_case_session
-    from app.services.vehicle_tracking_service import normalize_chassis_strict, normalize_engine_strict
+    from app.services.vehicle_tracking_service import normalize_chassis_strict, normalize_engine_strict, normalize_plate
 
     detected_ws = None
     for s in sessions:
@@ -3596,9 +3657,10 @@ def rescan_comparison_tenure(
         if tv:
             tenure.tracked_vehicle = tv
     if not tv and tenure.vehicle_no:
-        tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == tenure.vehicle_no))
+        norm_tv_vno = normalize_plate(tenure.vehicle_no) or "UNPLATED"
+        tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_tv_vno))
         if not tv:
-            tv = TrackedVehicle(vehicle_no=tenure.vehicle_no)
+            tv = TrackedVehicle(vehicle_no=norm_tv_vno)
             db.add(tv)
             db.flush()
         tenure.tracked_vehicle = tv

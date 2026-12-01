@@ -79,6 +79,17 @@ def create_session(
     return session
 
 
+def _needs_ledger_assignment_expr():
+    return and_(
+        SessionModel.is_test.is_(False),
+        SessionModel.tenure_id.is_(None),
+        or_(
+            func.cast(QuotationDraft.display_options, String).ilike('%"needs_ledger_assignment": true%'),
+            func.cast(QuotationDraft.display_options, String).ilike('%"needs_ledger_assignment":true%'),
+        ),
+    )
+
+
 def _base_visible_sessions_query():
     return (
         select(SessionModel)
@@ -95,6 +106,7 @@ def _base_visible_sessions_query():
                     InsuranceTenure.id.is_not(None),
                     InsuranceTenure.is_discarded.is_(False),
                 ),
+                _needs_ledger_assignment_expr(),
             ),
         )
     )
@@ -108,6 +120,14 @@ def get_session_tab_counts(db: Session) -> dict[str, int]:
         db.scalar(
             select(func.count()).select_from(
                 base.where(SessionModel.is_test.is_(True)).subquery()
+            )
+        )
+        or 0
+    )
+    unassigned_cnt = (
+        db.scalar(
+            select(func.count()).select_from(
+                base.where(_needs_ledger_assignment_expr()).subquery()
             )
         )
         or 0
@@ -132,6 +152,7 @@ def get_session_tab_counts(db: Session) -> dict[str, int]:
         "live": live_cnt,
         "quotations": quote_cnt,
         "covernotes": cn_cnt,
+        "unassigned": unassigned_cnt,
         "test": test_cnt,
         "staging_batches": int(runs_cnt),
     }
@@ -245,6 +266,8 @@ def list_sessions(
             SessionModel.is_test.is_(False),
             SessionModel.document_type == "covernote",
         )
+    elif tf == "unassigned":
+        base = base.where(_needs_ledger_assignment_expr())
 
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
 
@@ -289,8 +312,7 @@ def list_sessions(
                 joinedload(SessionModel.draft)
                 .defer(QuotationDraft.scalar_decisions)
                 .defer(QuotationDraft.warnings)
-                .defer(QuotationDraft.layout_override)
-                .defer(QuotationDraft.display_options),
+                .defer(QuotationDraft.layout_override),
                 joinedload(SessionModel.owner),
                 joinedload(SessionModel.last_edited_by),
             )
@@ -379,6 +401,20 @@ def serialize_session(
         if not template_name:
             template_name = "Agency Motor (Bilingual)"
 
+    from app.extraction.referred_case import is_referred_case_session
+
+    opts = (
+        session.draft.display_options
+        if session.draft and isinstance(session.draft.display_options, dict)
+        else {}
+    )
+    is_ref = is_referred_case_session(session, uploaded=session.uploaded_file, draft=session.draft)
+    needs_assign = (
+        bool(opts.get("needs_ledger_assignment"))
+        and not session.tenure_id
+        and not bool(getattr(session, "is_test", False))
+    )
+
     return {
         "id": session.id,
         "owner_id": session.owner_id,
@@ -408,6 +444,10 @@ def serialize_session(
         "total_premium": total_premium,
         "quotation_status": session.quotation_status or "pending",
         "document_type": getattr(session, "document_type", "quotation"),
+        "is_referred_case": is_ref,
+        "needs_ledger_assignment": needs_assign,
+        "unassigned_reason": opts.get("unassigned_reason") if isinstance(opts.get("unassigned_reason"), str) else None,
+        "converted_from_image": bool(opts.get("converted_from_image")),
         "policy_number": getattr(session, "policy_number", None),
         "miss_reason": session.miss_reason,
         "coverage_start_date": session.coverage_start_date.isoformat() if session.coverage_start_date else None,

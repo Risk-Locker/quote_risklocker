@@ -621,4 +621,57 @@ def test_referred_case_redetect_protects_ledger_and_scrubs_gross_premium(tmp_pat
         assert tv_after_non_ref.engine_no is None or bool(re.fullmatch(r"[A-Z0-9]+", tv_after_non_ref.engine_no))
 
 
+def test_ref_plate_exclusion_image_to_pdf_and_full_quote_hint():
+    import io
+    from PIL import Image
+    from app.extraction.referred_case import (
+        detect_referred_case_full_quote_hint,
+        is_referred_case_filename,
+    )
+    from app.services.file_validation import normalize_upload_to_pdf
+
+    # Malaysian plates starting with REF must NOT falsely trigger Ref mode
+    assert is_referred_case_filename("REF1234_QBE.pdf") is False
+    assert is_referred_case_filename("20261201_REF88A_Etiqa.pdf") is False
+    assert is_referred_case_filename("REF 88_Allianz.pdf") is False
+    # Genuine Ref filenames still trigger (both PDF and images)
+    assert is_referred_case_filename("20271123_TJA7706_Quotation_Liberty_Ref.pdf") is True
+    assert is_referred_case_filename("TJA7706_Ref.png") is True
+
+    # Real 1x1 PNG wraps losslessly into a valid PDF
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(12, 34, 56)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    out_name, pdf_bytes, converted = normalize_upload_to_pdf(
+        "quote_ref.png", "image/png", png_bytes, 10_000_000
+    )
+    assert converted is True
+    assert out_name == "quote_ref.pdf"
+    assert pdf_bytes.startswith(b"%PDF")
+
+    # Corrupt PNG bytes must raise ValueError cleanly
+    with pytest.raises(ValueError):
+        normalize_upload_to_pdf("corrupt.png", "image/png", b"\x89PNG", 10_000_000)
+
+    # Full-quote hint detection distinguishes rich quotes from sparse Ref slips
+    full_fields = {
+        "vehicle_no": {"value": "TJA7706"},
+        "car_model": {"value": "HILUX 2.8"},
+        "chassis_no": {"value": "PL9CANSLL4C025204"},
+        "customer_name": {"value": "ZARIQ ZAKARIYA ENTERPRISE"},
+        "insurance_company": {"value": "Liberty"},
+        "coverage_amount": {"value": "135000.00"},
+        "motor_premium": {"value": "6376.33"},
+    }
+    assert detect_referred_case_full_quote_hint(native_fields=full_fields) is True
+
+    sparse_fields = {
+        "insurance_company": {"value": "Liberty"},
+        "coverage_amount": {"value": "135000.00"},
+        "motor_premium": {"value": "6376.33"},
+    }
+    assert detect_referred_case_full_quote_hint(native_fields=sparse_fields) is False
+
+
 

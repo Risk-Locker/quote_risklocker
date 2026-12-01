@@ -439,6 +439,8 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     from decimal import Decimal
     from types import SimpleNamespace
     from app.domain.motor.discount_calculator import calculate_motor_discount, to_decimal_clean
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+    from app.extraction.referred_case import _collect_ledger_identity_values, is_referred_case_session
     from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
     from app.services.subagent_service import serialize_subagent_assignment
 
@@ -455,10 +457,24 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     if "quotation_validity" in raw_fields:
         raw_fields["quotation_validity"] = dict(resolved_validity)
     tenure_obj = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
+    is_ref_workspace = is_referred_case_session(session, draft=draft)
     subagent_info = None
     if tenure_obj is not None:
         veh_obj = db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id) if tenure_obj.tracked_vehicle_id else None
         cust_obj = db.get(CustomerAccount, tenure_obj.customer_id) if tenure_obj.customer_id else None
+        if is_ref_workspace:
+            ledger_vals = _collect_ledger_identity_values(tenure_obj, veh_obj, cust_obj)
+            for lkey, lval in ledger_vals.items():
+                cur_entry = raw_fields.get(lkey)
+                cur_s = str(cur_entry.get("value") or "").strip() if isinstance(cur_entry, dict) else str(cur_entry or "").strip()
+                is_cust_k = lkey in {"customer_name", "insured_name", "client_name"}
+                if not cur_s or (is_placeholder_customer_name(cur_s) if is_cust_k else is_blocked_vehicle_field_value(cur_s)):
+                    raw_fields[lkey] = {"value": lval, "status": "ready", "message": ""}
+            if "vehicle_year" in ledger_vals and "manufacture_year" in raw_fields:
+                cur_m = raw_fields.get("manufacture_year")
+                cur_ms = str(cur_m.get("value") or "").strip() if isinstance(cur_m, dict) else str(cur_m or "").strip()
+                if not cur_ms or is_blocked_vehicle_field_value(cur_ms):
+                    raw_fields["manufacture_year"] = {"value": ledger_vals["vehicle_year"], "status": "ready", "message": ""}
         comp_veh_cnt = 0
         if cust_obj is not None:
             comp_veh_cnt = int(
@@ -540,6 +556,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "is_tenure_active": getattr(session, "is_tenure_active", True),
         "subagent": subagent_info,
         "document_type": getattr(session, "document_type", "quotation"),
+        "is_referred_case": is_ref_workspace,
         "coverage_start_date": session.coverage_start_date.isoformat() if getattr(session, "coverage_start_date", None) else None,
         "coverage_end_date": session.coverage_end_date.isoformat() if getattr(session, "coverage_end_date", None) else None,
         "display_options": draft.display_options or {},

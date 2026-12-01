@@ -387,6 +387,7 @@ from app.api.routers import comparison as comparison_router_mod
 from app.api.routers import pic as pic_router_mod
 from app.api.routers import subagents as subagents_router_mod
 from app.api.routers import realtime as realtime_router_mod
+from app.api.routers import security as security_router_mod
 from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
 router = APIRouter(route_class=DecimalNumberAPIRoute)
@@ -403,6 +404,7 @@ router.include_router(comparison_router_mod.router)
 router.include_router(pic_router_mod.router)
 router.include_router(subagents_router_mod.router)
 router.include_router(realtime_router_mod.router)
+router.include_router(security_router_mod.router)
 
 _all_subrouter_modules = [
     auth_router_mod,
@@ -417,6 +419,7 @@ _all_subrouter_modules = [
     pic_router_mod,
     subagents_router_mod,
     realtime_router_mod,
+    security_router_mod,
 ]
 
 # Expose all endpoint functions on the module namespace for backward compatibility

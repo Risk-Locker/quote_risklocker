@@ -10,13 +10,14 @@ from typing import Any, Literal
 
 from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
+from app.core.audit import record_audit_event
 from app.core.config import Settings
 from app.db.session import get_db
 from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
@@ -369,6 +370,7 @@ def update_fixed_costs(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Update tenure-level fixed costs and coverage dates."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -399,6 +401,16 @@ def update_fixed_costs(
             quotation_discount=payload.quotation_discount,
             motor_discount_pct=payload.motor_discount_pct,
         )
+        record_audit_event(
+            db,
+            user.id,
+            "comparison.fixed_costs_update",
+            "insurance_tenure",
+            tenure_id,
+            payload.model_dump(exclude_none=True),
+            request=request,
+        )
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -427,6 +439,7 @@ def toggle_tenure_fees(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Quickly toggle include_road_tax and/or include_runner_fee, or adjust fee amounts."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -452,6 +465,16 @@ def toggle_tenure_fees(
             include_runner_fee=inc_rf,
             motor_discount_pct=payload.motor_discount_pct,
         )
+        record_audit_event(
+            db,
+            user.id,
+            "comparison.toggle_fees",
+            "insurance_tenure",
+            tenure_id,
+            {"road_tax": str(rt), "runner_fee": str(rf), "include_road_tax": inc_rt, "include_runner_fee": inc_rf},
+            request=request,
+        )
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -516,12 +539,23 @@ def upsert_entry(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Create or update an underwriter comparison column."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = save_comparison_entry(db, tenure_id, payload.model_dump())
+        record_audit_event(
+            db,
+            user.id,
+            "comparison.entry_upsert",
+            "insurance_tenure",
+            tenure_id,
+            payload.model_dump(exclude_none=True),
+            request=request,
+        )
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -550,12 +584,23 @@ def delete_entry(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Delete a comparison column."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = delete_comparison_entry(db, tenure_id, entry_id, delete_all_versions=all_versions)
+        record_audit_event(
+            db,
+            user.id,
+            "comparison.entry_delete",
+            "insurance_tenure",
+            tenure_id,
+            {"entry_id": entry_id, "all_versions": all_versions},
+            request=request,
+        )
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -616,6 +661,7 @@ def choose_winner(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Select or toggle the winning underwriter from comparison and prepare Quotation Builder draft."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
@@ -628,6 +674,16 @@ def choose_winner(
             user.id,
             force_state=payload.force_state,
         )
+        record_audit_event(
+            db,
+            user.id,
+            "comparison.select_winner",
+            "insurance_tenure",
+            tenure_id,
+            {"entry_id": payload.entry_id, "force_state": payload.force_state},
+            request=request,
+        )
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -675,14 +731,14 @@ async def upload_comparison_quote(
     tenure_id: str,
     file: UploadFile = File(...),
     is_test: bool = Form(False),
+    document_mode: Literal["auto", "quotation", "covernote", "ref"] = Form("auto"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Upload an underwriter quotation PDF directly into this comparison deal.
+    """Upload an underwriter quotation, cover note, or Ref (PDF/Image) directly into this comparison deal.
 
-    Enqueues the document, extracts quotation figures, and binds the session directly
-    to the active insurance tenure so it immediately appears as a comparison column.
+    Always attaches the upload to the selected comparison ledger regardless of filename date.
     """
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     _require_comparison_edit_lock(tenure_id, user)
@@ -707,35 +763,6 @@ async def upload_comparison_quote(
             detail=f"Duplicate quotation: '{fname}' has already been uploaded for this comparison.",
         )
 
-    # Check if filename specifies a date/year and verify against the tenure renewal window
-    from app.domain.motor.quotation_validity import extract_issue_date_from_filename
-    from app.extraction.referred_case import is_referred_case_filename
-
-    if tenure.coverage_start_date:
-        t_start = tenure.coverage_start_date.date() if isinstance(tenure.coverage_start_date, datetime) else tenure.coverage_start_date
-        t_end = (
-            tenure.coverage_end_date.date()
-            if isinstance(tenure.coverage_end_date, datetime)
-            else (tenure.coverage_end_date or t_start)
-        )
-        fn_date = extract_issue_date_from_filename(fname)
-        if fn_date is not None:
-            if not (t_start - timedelta(days=300) <= fn_date <= t_end + timedelta(days=90)):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Cannot upload: quotation date ({fn_date.isoformat()}) does not match comparison period ({t_start.isoformat()} to {t_end.isoformat()}).",
-                )
-        else:
-            year_match = re.search(r"(?:^|[_\-\s])(20\d{2})(?:[_\-\s]|\.pdf|\d{4})", fname, re.IGNORECASE)
-            if year_match:
-                file_year = int(year_match.group(1))
-                in_cross_year_renewal = (file_year == t_start.year - 1 and t_start.month <= 3)
-                if file_year != t_start.year and not in_cross_year_renewal and not is_referred_case_filename(fname):
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"Cannot upload: quotation year ({file_year}) does not match comparison year ({t_start.year}).",
-                    )
-
     idempotency_key = f"comp_{tenure_id}_{new_id()[:12]}"
     try:
         queued = await create_queued_upload(
@@ -747,6 +774,7 @@ async def upload_comparison_quote(
             enhanced_reading=False,
             is_test=is_test,
             tenure_id=tenure_id,
+            document_mode=document_mode,
         )
         if queued.session:
             queued.session.tenure_id = tenure_id
@@ -812,6 +840,73 @@ def generate_all_deal_quotes(
 class ComparisonRescanRequest(BaseModel):
     session_id: str | None = None
     deep: bool = True
+
+
+class ConvertRefSessionRequest(BaseModel):
+    is_referred_case: bool
+
+
+@router.post("/{tenure_id}/sessions/{session_id}/convert-ref")
+def convert_comparison_session_ref_mode(
+    tenure_id: str,
+    session_id: str,
+    payload: ConvertRefSessionRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Toggle a session between Referred Case (Ref) and Normal Quotation inside a comparison ledger."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.extraction.referred_case import hydrate_referred_case_draft_from_ledger
+    from app.models.tables import CustomerAccount, QuotationDraft, TrackedVehicle
+
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
+    session = db.get(SessionModel, session_id)
+    if not session or session.tenure_id != tenure_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found in this ledger")
+    draft = db.get(QuotationDraft, session.draft_id) if session.draft_id else None
+    if not draft:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quotation draft not found")
+
+    opts = dict(draft.display_options or {})
+    opts["is_referred_case"] = bool(payload.is_referred_case)
+    if not payload.is_referred_case:
+        opts.pop("ref_full_quote_hint", None)
+    draft.display_options = opts
+    flag_modified(draft, "display_options")
+
+    if payload.is_referred_case:
+        stale_entries = list(
+            db.scalars(
+                select(TenureComparisonEntry).where(
+                    TenureComparisonEntry.tenure_id == tenure_id,
+                    TenureComparisonEntry.session_id == session_id,
+                )
+            ).all()
+        )
+        for st in stale_entries:
+            db.delete(st)
+        veh = db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
+        cust = db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None
+        hydrate_referred_case_draft_from_ledger(draft, tenure=tenure, veh=veh, cust_account=cust)
+
+    db.flush()
+    refreshed = get_marketing_comparison(db, tenure_id, allow_commit=True)
+    db.commit()
+    publish_realtime_update(
+        scope="comparison",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Converted quotation Ref mode",
+        extra_scopes=("ledger", "workspace"),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return refreshed
 
 
 @router.post("/{tenure_id}/redetect")
@@ -1039,10 +1134,16 @@ async def _ingest_timeline_policy_upload(
         except Exception as mat_exc:
             logger.warning("Could not materialize comparison for target_tenure %s: %s", target_tenure.id, mat_exc)
 
+        from app.extraction.referred_case import is_referred_case_session
+        from app.models.tables import QuotationDraft as _QuotationDraft
+
         db.refresh(target_tenure)
+        uploaded_is_ref = False
         if queued.session:
             db.refresh(queued.session)
-            if created_new and queued.session.coverage_start_date:
+            fresh_draft = db.get(_QuotationDraft, queued.session.draft_id) if queued.session.draft_id else None
+            uploaded_is_ref = bool(is_referred_case_session(queued.session, draft=fresh_draft))
+            if not uploaded_is_ref and created_new and queued.session.coverage_start_date:
                 s_dt = queued.session.coverage_start_date
                 if s_dt.tzinfo is None:
                     s_dt = s_dt.replace(tzinfo=timezone.utc)
@@ -1068,20 +1169,21 @@ async def _ingest_timeline_policy_upload(
             ).all()
         )
         best_entry = prev_entries[0] if prev_entries else None
-        if target_tenure.covernote_session_id and queued.session and queued.session.id == target_tenure.covernote_session_id:
-            if queued.session.policy_number:
-                target_tenure.policy_number = queued.session.policy_number
-        elif best_entry:
-            if best_entry.company_id:
-                target_tenure.winning_company_id = best_entry.company_id
-            if to_decimal(best_entry.total_payable, ZERO) > ZERO:
-                target_tenure.won_premium = q2(best_entry.total_payable)
-            if getattr(best_entry, "quotation_ref", None):
-                target_tenure.winning_quotation_ref = best_entry.quotation_ref
+        if not uploaded_is_ref:
+            if target_tenure.covernote_session_id and queued.session and queued.session.id == target_tenure.covernote_session_id:
+                if queued.session.policy_number:
+                    target_tenure.policy_number = queued.session.policy_number
+            elif best_entry:
+                if best_entry.company_id:
+                    target_tenure.winning_company_id = best_entry.company_id
+                if to_decimal(best_entry.total_payable, ZERO) > ZERO:
+                    target_tenure.won_premium = q2(best_entry.total_payable)
+                if getattr(best_entry, "quotation_ref", None):
+                    target_tenure.winning_quotation_ref = best_entry.quotation_ref
 
         if target_tenure.coverage_end_date:
             target_tenure.expiry_month = target_tenure.coverage_end_date.strftime("%Y-%m")
-        if direction == "previous" or target_tenure.covernote_session_id:
+        if not uploaded_is_ref and (direction == "previous" or target_tenure.covernote_session_id):
             target_tenure.status = "hit"
             target_tenure.stage = "Close - Win"
             record_stage_timestamp(target_tenure, "Close - Win")

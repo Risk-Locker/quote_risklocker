@@ -53,7 +53,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 from app.services.benefit_profile_service import find_active_benefit_profile, get_active_benefit_profile
@@ -63,7 +63,7 @@ __all__ = ['list_company_conditions', 'save_company_condition', 'delete_company_
 
 
 def list_company_conditions(db, user, company_id: str, profile_id: str | None = None) -> list[dict]:
-    _require_business(user)
+    _require_business_read(user)
     if profile_id:
         target_profile = db.get(BenefitProfile, profile_id)
         if target_profile is None:

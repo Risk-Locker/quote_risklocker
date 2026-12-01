@@ -57,6 +57,8 @@ export interface UnderwriterQuoteCardProps {
   onDeleteEntry: (id: string, deleteCompany: boolean) => void;
   onPatchEntryField?: (entry: ComparisonEntry, patch: Record<string, any>) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
+  onMoveToRef?: (sessionId: string) => Promise<void>;
+  movingToRefSessionId?: string | null;
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
@@ -90,6 +92,8 @@ export function UnderwriterQuoteCard({
   onDeleteEntry,
   onPatchEntryField,
   onOpenWorkspace,
+  onMoveToRef,
+  movingToRefSessionId = null,
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
@@ -990,7 +994,18 @@ export function UnderwriterQuoteCard({
         )}
 
         {!isReadOnly && (
-          <div className="flex items-center justify-between px-1 pt-1 border-t border-neutral-100 mt-1">
+          <div className="flex items-center justify-between gap-2 px-1 pt-1 border-t border-neutral-100 mt-1 flex-wrap">
+          {entry.session_id && onMoveToRef && (
+            <button
+              type="button"
+              disabled={movingToRefSessionId === entry.session_id}
+              onClick={() => void onMoveToRef(entry.session_id!)}
+              className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 hover:underline cursor-pointer disabled:opacity-50"
+              title="Move this quotation to the Referred Cases (Ref) section"
+            >
+              {movingToRefSessionId === entry.session_id ? "Moving..." : "Move to Ref"}
+            </button>
+          )}
           {group.entries.length > 1 ? (
             <>
               <button

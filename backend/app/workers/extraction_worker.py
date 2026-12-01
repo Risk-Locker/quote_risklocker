@@ -30,6 +30,7 @@ from app.extraction.company_resolution import build_companies_payload, resolve_c
 from app.extraction.db_lookups import get_db_packs, get_correction_memory
 from app.extraction.pacer_sentinel import PacerSentinel, get_pacer_sentinel
 from app.extraction.referred_case import (
+    detect_referred_case_full_quote_hint,
     hydrate_referred_case_draft_from_ledger,
     is_referred_case_filename,
     match_referred_case_tenure,
@@ -426,7 +427,12 @@ def process_extraction_job(
         if isinstance(field, dict) and field.get("value") not in (None, "") and field.get("status") != "check_needed":
             field["status"] = "ready"
 
-    is_ref_case = is_referred_case_filename(uploaded.original_filename)
+    _draft_opts_init = dict(draft.display_options or {})
+    _explicit_upload_mode = str(_draft_opts_init.get("upload_document_mode") or "").lower()
+    is_ref_case = bool(_draft_opts_init.get("is_referred_case")) or (
+        is_referred_case_filename(uploaded.original_filename)
+        and _explicit_upload_mode not in {"quotation", "covernote"}
+    )
     from app.extraction.entity_classifier import is_commercial_heavy_vehicle
     _vtype_w = str((fields.get("vehicle_type") or {}).get("value") or "")
     _model_w = str((fields.get("car_model") or {}).get("value") or "")
@@ -926,6 +932,10 @@ def process_extraction_job(
         curr_opts.pop("document_type_uncertain", None)
     if is_ref_case:
         curr_opts["is_referred_case"] = True
+        if detect_referred_case_full_quote_hint(raw_text=raw_doc_text):
+            curr_opts["ref_full_quote_hint"] = True
+        else:
+            curr_opts.pop("ref_full_quote_hint", None)
     elif str((fields.get("include_road_tax") or {}).get("value") or "").lower() == "false" or is_commercial_heavy_vehicle(
         vehicle_type=str((fields.get("vehicle_type") or {}).get("value") or ""),
         car_model=effective_model,
@@ -1003,15 +1013,55 @@ def process_extraction_job(
                 if cust_account:
                     session.customer_id = cust_account.id
             else:
-                # Option 1 Mismatch Guard: check if the uploaded PDF printed a DIFFERENT real plate or chassis
+                # Option 1 Mismatch Guard: detect Plate, Chassis, BRN/IC, Customer Name, or Vehicle Brand mismatches
+                from app.services.identity_normalization_service import normalize_government_id
+
+                mismatched_fields: list[dict[str, str]] = []
                 veh_real_plate = normalize_plate(veh.vehicle_no) if is_valid_malaysian_plate(veh.vehicle_no) else ""
                 veh_real_chassis = normalize_chassis_strict(veh.chassis_no)
                 pdf_real_plate = normalize_plate(_pdf_raw_plate) if is_valid_malaysian_plate(_pdf_raw_plate) else ""
                 pdf_real_chassis = normalize_chassis_strict(_pdf_raw_chassis)
-                plate_differs = bool(veh_real_plate and pdf_real_plate and pdf_real_plate != veh_real_plate)
-                chassis_differs = bool(veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis)
+                if veh_real_plate and pdf_real_plate and pdf_real_plate != veh_real_plate:
+                    mismatched_fields.append({"field": "Plate No", "extracted": pdf_real_plate, "ledger": veh_real_plate})
+                if veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis:
+                    mismatched_fields.append({"field": "Chassis / VIN", "extracted": pdf_real_chassis, "ledger": veh_real_chassis})
 
-                if plate_differs or chassis_differs:
+                led_ic_raw = str(getattr(cust_account, "id_number", None) or "").strip() if cust_account else ""
+                if raw_id and led_ic_raw and not led_ic_raw.upper().startswith(("AUTO-", "TEMP-", "PENDING-")):
+                    ext_id_norm, ext_id_t = normalize_government_id(raw_id)
+                    led_id_norm, led_id_t = normalize_government_id(led_ic_raw)
+                    if ext_id_t in {"nric", "brn_new", "brn_old", "passport"} and led_id_t in {"nric", "brn_new", "brn_old", "passport"} and ext_id_norm != led_id_norm:
+                        mismatched_fields.append({"field": "IC / BRN", "extracted": ext_id_norm, "ledger": led_id_norm})
+
+                led_cust_name = (
+                    (cust_account.canonical_name if cust_account else None)
+                    or anchored_tenure.customer_name
+                    or ""
+                ).strip()
+                if customer and led_cust_name and not is_placeholder_customer_name(led_cust_name):
+                    _stop_words = {"SDN", "BHD", "BERHAD", "ENTERPRISE", "TRADING", "PLT", "LTD", "CORP", "BIN", "BINTI"}
+                    ext_tokens = {w for w in re.findall(r"[A-Z0-9]{3,}", customer.upper()) if w not in _stop_words}
+                    led_tokens = {w for w in re.findall(r"[A-Z0-9]{3,}", led_cust_name.upper()) if w not in _stop_words}
+                    if ext_tokens and led_tokens and not (ext_tokens & led_tokens):
+                        mismatched_fields.append({"field": "Customer Name", "extracted": customer, "ledger": led_cust_name})
+
+                led_brand = str(veh.car_brand or "").strip()
+                if (
+                    effective_brand
+                    and led_brand
+                    and not is_blocked_vehicle_field_value(effective_brand)
+                    and not is_blocked_vehicle_field_value(led_brand)
+                ):
+                    norm_eb = normalize_plate(effective_brand)
+                    norm_lb = normalize_plate(led_brand)
+                    if norm_eb and norm_lb and norm_eb != norm_lb and norm_eb not in norm_lb and norm_lb not in norm_eb:
+                        mismatched_fields.append({
+                            "field": "Vehicle Brand / Model",
+                            "extracted": " ".join(p for p in (effective_brand, effective_model) if p),
+                            "ledger": " ".join(p for p in (led_brand, veh.car_model) if p),
+                        })
+
+                if mismatched_fields:
                     has_ledger_mismatch = True
                     curr_opts["ledger_plate_mismatch"] = {
                         "extracted_plate": pdf_real_plate or None,
@@ -1020,6 +1070,7 @@ def process_extraction_job(
                         "ledger_chassis": veh_real_chassis,
                         "filename": uploaded.original_filename,
                         "detected_company": session.detected_company,
+                        "mismatched_fields": mismatched_fields,
                     }
                     if cust_account:
                         session.customer_id = cust_account.id
@@ -1224,7 +1275,7 @@ def process_extraction_job(
                 curr_opts["owner_change_alert"] = owner_alert
                 draft.display_options = curr_opts
 
-        # Insurance Tenure (100% Guaranteed Anchor with Any Date or Today)
+        # Insurance Tenure (or quarantine standalone unmatched Ref / blank UNPLATED uploads for manual assignment)
         tenure: InsuranceTenure | None = ref_matched_tenure
         if not tenure and session.tenure_id:
             tenure = db.get(InsuranceTenure, session.tenure_id)
@@ -1234,158 +1285,184 @@ def process_extraction_job(
                 if cust_account and not tenure.customer_id:
                     tenure.customer_id = cust_account.id
 
+        quarantine_reason: str | None = None
         if not tenure:
-            tenure = resolve_or_create_tenure(
-                db=db,
-                vehicle_no=effective_veh_no,
-                customer_name=customer or "Valued Client",
-                start_date=(fn_date.isoformat() if (is_ref_case and fn_date) else (cover_start or None)),
-                end_date=(None if is_ref_case else (cover_end or None)),
-                tracked_vehicle_id=veh.id if veh else None,
-                customer_id=cust_account.id if cust_account else None,
-                chassis_no=None if is_ref_case else (clean_chassis or None),
-                engine_no=None if is_ref_case else (clean_engine or None),
-                created_by_id=getattr(session, "created_by_id", None) or getattr(session, "owner_id", None),
-            )
+            if is_ref_case:
+                quarantine_reason = "ref_no_matching_ledger"
+            elif effective_veh_no == "UNPLATED" and not customer:
+                quarantine_reason = "missing_vehicle_and_customer"
 
-        session.tenure_id = tenure.id
-        if is_ref_case:
-            session.coverage_start_date = tenure.coverage_start_date
-            session.coverage_end_date = tenure.coverage_end_date
-            hydrate_referred_case_draft_from_ledger(
-                draft,
-                tenure=tenure,
-                veh=veh or tenure.tracked_vehicle,
-                cust_account=cust_account or tenure.customer,
-            )
-            curr_opts = {**(draft.display_options or {}), **curr_opts, "is_referred_case": True}
-            draft.display_options = curr_opts
+        if quarantine_reason is not None:
+            session.tenure_id = None
+            session.document_type = "covernote" if (is_cn and not is_ref_case) else "quotation"
+            curr_opts["document_type"] = session.document_type
+            curr_opts["needs_ledger_assignment"] = True
+            curr_opts["unassigned_reason"] = quarantine_reason
+            if is_ref_case:
+                curr_opts["is_referred_case"] = True
+            draft.display_options = dict(curr_opts)
             flag_modified(draft, "display_options")
-        elif parsed_s_start:
-            session.coverage_start_date = parsed_s_start
-            session.coverage_end_date = parsed_s_end
-            is_same_year = (parsed_s_start.year == tenure.coverage_start_date.year)
-            # Only align planning dates on an unsealed root tenure before binding;
-            # never let a quotation overwrite a chained auto-created renewal branch or sealed policy!
-            if (
-                not is_cn
-                and is_same_year
-                and not tenure.covernote_session_id
-                and tenure.previous_tenure_id is None
-            ):
-                tenure.coverage_start_date = parsed_s_start
-                if parsed_s_end:
-                    tenure.coverage_end_date = parsed_s_end
-                    tenure.expiry_month = parsed_s_end.strftime("%Y-%m")
+            tenure_id_out = None
         else:
-            session.coverage_start_date = tenure.coverage_start_date
-            session.coverage_end_date = tenure.coverage_end_date
-        tenure.last_activity_at = datetime.now(timezone.utc)
+            curr_opts.pop("needs_ledger_assignment", None)
+            curr_opts.pop("unassigned_reason", None)
+            if not tenure:
+                tenure = resolve_or_create_tenure(
+                    db=db,
+                    vehicle_no=effective_veh_no,
+                    customer_name=customer or "Valued Client",
+                    start_date=(fn_date.isoformat() if (is_ref_case and fn_date) else (cover_start or None)),
+                    end_date=(None if is_ref_case else (cover_end or None)),
+                    tracked_vehicle_id=veh.id if veh else None,
+                    customer_id=cust_account.id if cust_account else None,
+                    chassis_no=None if is_ref_case else (clean_chassis or None),
+                    engine_no=None if is_ref_case else (clean_engine or None),
+                    created_by_id=getattr(session, "created_by_id", None) or getattr(session, "owner_id", None),
+                )
 
-        if not is_ref_case and tenure and tenure.ncd_percentage is None and isinstance(draft.fields, dict):
-            from app.services.marketing_comparison_service import _extract_ncd_from_draft
-            ext_ncd = _extract_ncd_from_draft(draft.fields)
-            if ext_ncd is not None:
-                tenure.ncd_percentage = ext_ncd
-
-        if is_cn:
-            from app.services.insurance_tenure_service import seal_tenure_with_covernote
-
-            cand_pno = str((draft.fields.get("policy_number") or {}).get("value") or "").strip()
-            if not cand_pno:
-                cand_qno = str((draft.fields.get("quotation_no") or {}).get("value") or "").strip()
-                if cand_qno and any(ch in cand_qno for ch in ["/", "-", "."]):
-                    cand_pno = cand_qno
-            draft.display_options = curr_opts
-            savepoint_ctx = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
-            try:
-                with savepoint_ctx:
-                    seal_tenure_with_covernote(
-                        db=db,
-                        tenure=tenure,
-                        session=session,
-                        user_id=getattr(session, "owner_id", None) or getattr(session, "created_by_id", None),
-                        parsed_start=parsed_s_start,
-                        parsed_end=parsed_s_end,
-                        policy_number=cand_pno or None,
-                        company_id=company_id,
-                    )
-            except Exception as exc:
-                logger.warning("Could not seal tenure %s with covernote (savepoint rolled back cleanly): %s", tenure.id, exc)
-                curr_opts = dict(curr_opts)
-                curr_opts["covernote_seal_warning"] = f"Covernote seal skipped ({type(exc).__name__})."
+            session.tenure_id = tenure.id
+            if is_ref_case:
+                session.coverage_start_date = tenure.coverage_start_date
+                session.coverage_end_date = tenure.coverage_end_date
+                hydrate_referred_case_draft_from_ledger(
+                    draft,
+                    tenure=tenure,
+                    veh=veh or tenure.tracked_vehicle,
+                    cust_account=cust_account or tenure.customer,
+                )
+                curr_opts = {**(draft.display_options or {}), **curr_opts, "is_referred_case": True}
                 draft.display_options = curr_opts
                 flag_modified(draft, "display_options")
-            curr_opts = dict(draft.display_options or {})
-        else:
-            session.document_type = "quotation"
-            curr_opts["document_type"] = "quotation"
-
-            action, existing_sess, version = evaluate_tenure_ingestion(
-                db=db,
-                tenure_id=tenure.id,
-                company_name=session.detected_company,
-                company_id=draft.company_id,
-                content_hash=content_hash,
-                current_session_id=session.id,
-            )
-            if action == "SKIP_IDENTICAL" and existing_sess and existing_sess.id != session.id:
-                from app.models.tables import Session as SessionModel
-                existing_company_sessions = list(
-                    db.scalars(
-                        select(SessionModel).where(
-                            SessionModel.tenure_id == tenure.id,
-                            SessionModel.status != "trash",
-                        )
-                    ).all()
-                )
-                clean_comp = (session.detected_company or "").strip().lower()
-                same_comp_sessions = [
-                    s for s in existing_company_sessions
-                    if s.detected_company and s.detected_company.strip().lower() == clean_comp
-                ]
-                max_v = max((s.tenure_version for s in same_comp_sessions), default=existing_sess.tenure_version)
-                new_version = max_v + 1
-
-                session.status = "active"
-                session.is_tenure_active = False
-                session.tenure_version = new_version
-                session.duplicate_of_session_id = existing_sess.id
-                session.duplicate_resolution = "pending"
-
-                curr_opts["duplicate_detected"] = True
-                curr_opts["original_session_id"] = existing_sess.id
-                curr_opts["original_version"] = existing_sess.tenure_version
-                curr_opts["new_version"] = new_version
-                curr_opts["duplicate_message"] = (
-                    f"Uploaded quote for {session.detected_company or 'this insurer'} is identical to v{existing_sess.tenure_version}."
-                )
+            elif parsed_s_start:
+                session.coverage_start_date = parsed_s_start
+                session.coverage_end_date = parsed_s_end
+                is_same_year = (parsed_s_start.year == tenure.coverage_start_date.year)
+                # Only align planning dates on an unsealed root tenure before binding;
+                # never let a quotation overwrite a chained auto-created renewal branch or sealed policy!
+                if (
+                    not is_cn
+                    and is_same_year
+                    and not tenure.covernote_session_id
+                    and tenure.previous_tenure_id is None
+                ):
+                    tenure.coverage_start_date = parsed_s_start
+                    if parsed_s_end:
+                        tenure.coverage_end_date = parsed_s_end
+                        tenure.expiry_month = parsed_s_end.strftime("%Y-%m")
             else:
-                session.tenure_version = version
-                session.is_tenure_active = True
-                if version > 1:
-                    curr_opts["tenure_version_notice"] = f"Created revised version v{version} under {session.detected_company or 'insurer'}."
-                    from app.domain.quote_sync_engine import resolve_session_company_id
-                    from app.services.session_service import archive_superseded_company_sessions
-                    archive_superseded_company_sessions(
-                        db=db,
-                        tenure_id=tenure.id,
-                        company_id=resolve_session_company_id(session),
-                        detected_company=session.detected_company,
-                        current_session_id=session.id,
+                session.coverage_start_date = tenure.coverage_start_date
+                session.coverage_end_date = tenure.coverage_end_date
+            tenure.last_activity_at = datetime.now(timezone.utc)
+
+            if not is_ref_case and tenure and tenure.ncd_percentage is None and isinstance(draft.fields, dict):
+                from app.services.marketing_comparison_service import _extract_ncd_from_draft
+                ext_ncd = _extract_ncd_from_draft(draft.fields)
+                if ext_ncd is not None:
+                    tenure.ncd_percentage = ext_ncd
+
+            if is_cn and not is_ref_case:
+                from app.services.insurance_tenure_service import seal_tenure_with_covernote
+
+                cand_pno = str((draft.fields.get("policy_number") or {}).get("value") or "").strip()
+                if not cand_pno:
+                    cand_qno = str((draft.fields.get("quotation_no") or {}).get("value") or "").strip()
+                    if cand_qno and any(ch in cand_qno for ch in ["/", "-", "."]):
+                        cand_pno = cand_qno
+                draft.display_options = curr_opts
+                savepoint_ctx = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+                try:
+                    with savepoint_ctx:
+                        seal_tenure_with_covernote(
+                            db=db,
+                            tenure=tenure,
+                            session=session,
+                            user_id=getattr(session, "owner_id", None) or getattr(session, "created_by_id", None),
+                            parsed_start=parsed_s_start,
+                            parsed_end=parsed_s_end,
+                            policy_number=cand_pno or None,
+                            company_id=company_id,
+                        )
+                except Exception as exc:
+                    logger.warning("Could not seal tenure %s with covernote (savepoint rolled back cleanly): %s", tenure.id, exc)
+                    curr_opts = dict(curr_opts)
+                    curr_opts["covernote_seal_warning"] = f"Covernote seal skipped ({type(exc).__name__})."
+                    draft.display_options = curr_opts
+                    flag_modified(draft, "display_options")
+                curr_opts = dict(draft.display_options or {})
+            else:
+                session.document_type = "quotation"
+                curr_opts["document_type"] = "quotation"
+
+                action, existing_sess, version = evaluate_tenure_ingestion(
+                    db=db,
+                    tenure_id=tenure.id,
+                    company_name=session.detected_company,
+                    company_id=draft.company_id,
+                    content_hash=content_hash,
+                    current_session_id=session.id,
+                )
+                if action == "SKIP_IDENTICAL" and existing_sess and existing_sess.id != session.id:
+                    from app.models.tables import Session as SessionModel
+                    existing_company_sessions = list(
+                        db.scalars(
+                            select(SessionModel).where(
+                                SessionModel.tenure_id == tenure.id,
+                                SessionModel.status != "trash",
+                            )
+                        ).all()
                     )
-        draft.display_options = dict(curr_opts)
-        flag_modified(draft, "display_options")
-        tenure_id_out = tenure.id
+                    clean_comp = (session.detected_company or "").strip().lower()
+                    same_comp_sessions = [
+                        s for s in existing_company_sessions
+                        if s.detected_company and s.detected_company.strip().lower() == clean_comp
+                    ]
+                    max_v = max((s.tenure_version for s in same_comp_sessions), default=existing_sess.tenure_version)
+                    new_version = max_v + 1
+
+                    session.status = "active"
+                    session.is_tenure_active = False
+                    session.tenure_version = new_version
+                    session.duplicate_of_session_id = existing_sess.id
+                    session.duplicate_resolution = "pending"
+
+                    curr_opts["duplicate_detected"] = True
+                    curr_opts["original_session_id"] = existing_sess.id
+                    curr_opts["original_version"] = existing_sess.tenure_version
+                    curr_opts["new_version"] = new_version
+                    curr_opts["duplicate_message"] = (
+                        f"Uploaded quote for {session.detected_company or 'this insurer'} is identical to v{existing_sess.tenure_version}."
+                    )
+                else:
+                    session.tenure_version = version
+                    session.is_tenure_active = True
+                    if version > 1 and not is_ref_case:
+                        curr_opts["tenure_version_notice"] = f"Created revised version v{version} under {session.detected_company or 'insurer'}."
+                        from app.domain.quote_sync_engine import resolve_session_company_id
+                        from app.services.session_service import archive_superseded_company_sessions
+                        archive_superseded_company_sessions(
+                            db=db,
+                            tenure_id=tenure.id,
+                            company_id=resolve_session_company_id(session),
+                            detected_company=session.detected_company,
+                            current_session_id=session.id,
+                        )
+            draft.display_options = dict(curr_opts)
+            flag_modified(draft, "display_options")
+            tenure_id_out = tenure.id
         _trace(
             95,
             "tenure_ingestion",
-            f"Ingested as {session.document_type} v{getattr(session, 'tenure_version', 1)} into tenure {tenure.id} (duplicate={bool(curr_opts.get('duplicate_detected'))}).",
+            (
+                f"Quarantined upload ({quarantine_reason}) for manual ledger assignment."
+                if quarantine_reason
+                else f"Ingested as {session.document_type} v{getattr(session, 'tenure_version', 1)} into tenure {tenure_id_out} (duplicate={bool(curr_opts.get('duplicate_detected'))})."
+            ),
             {
-                "tenure_id": tenure.id,
+                "tenure_id": tenure_id_out,
                 "document_type": session.document_type,
                 "version": getattr(session, "tenure_version", 1),
                 "duplicate_detected": bool(curr_opts.get("duplicate_detected")),
+                "quarantine_reason": quarantine_reason,
             },
         )
 

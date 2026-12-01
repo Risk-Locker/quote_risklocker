@@ -236,20 +236,48 @@ export function CustomerVehicleLedgerPane({
                 </div>
               )}
               {tenure.plate_mismatch_warnings && tenure.plate_mismatch_warnings.length > 0 && (
-                <div className="text-[11px] bg-amber-50 text-amber-950 px-2.5 py-1.5 rounded-lg border border-amber-200 space-y-0.5">
-                  <div className="font-bold">Plate / Chassis Mismatch Detected (Ledger Preserved)</div>
+                <div className="text-[11px] bg-amber-50 text-amber-950 px-2.5 py-1.5 rounded-lg border border-amber-200 space-y-1">
+                  <div className="font-bold">Identity Mismatch Detected (Ledger Preserved)</div>
                   {tenure.plate_mismatch_warnings.map((mw) => (
-                    <div key={mw.session_id} className="text-[10px] leading-snug">
-                      {mw.company_name || "Upload"}
-                      {mw.filename ? ` (${mw.filename})` : ""} detected{" "}
-                      <span className="font-mono font-bold">
-                        {mw.extracted_plate || mw.extracted_chassis || "different vehicle"}
-                      </span>{" "}
-                      — kept ledger{" "}
-                      <span className="font-mono font-bold">
-                        {mw.ledger_plate || tenure.vehicle_no}
-                      </span>
-                      .
+                    <div key={mw.session_id} className="text-[10px] leading-snug space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold">{mw.company_name || "Upload"}</span>
+                          {mw.filename ? ` (${mw.filename})` : ""} differed from this ledger:
+                        </div>
+                        <a
+                          href={`/sessions/${mw.session_id}/review`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 font-bold text-amber-900 hover:underline"
+                          title="Open uploaded session in Quotation Workspace to verify or re-assign"
+                        >
+                          Inspect →
+                        </a>
+                      </div>
+                      {mw.mismatched_fields && mw.mismatched_fields.length > 0 ? (
+                        <ul className="pl-3 list-disc space-y-0.5">
+                          {mw.mismatched_fields.map((mf, idx) => (
+                            <li key={`${mw.session_id}-${mf.field}-${idx}`}>
+                              <span className="font-semibold">{mf.field}:</span>{" "}
+                              <span className="font-mono font-bold">{mf.extracted}</span> vs ledger{" "}
+                              <span className="font-mono font-bold">{mf.ledger}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <div>
+                          Detected{" "}
+                          <span className="font-mono font-bold">
+                            {mw.extracted_plate || mw.extracted_chassis || "different vehicle"}
+                          </span>{" "}
+                          — kept ledger{" "}
+                          <span className="font-mono font-bold">
+                            {mw.ledger_plate || tenure.vehicle_no}
+                          </span>
+                          .
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

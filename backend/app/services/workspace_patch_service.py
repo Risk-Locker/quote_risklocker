@@ -1940,28 +1940,31 @@ def apply_workspace_patch(
                     v_chassis = _get_v("chassis_no")
                     v_engine = _get_v("engine_no")
 
+                    from app.extraction.referred_case import is_referred_case_session
                     from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
-                    sync_tenure_identity_transaction(
-                        db,
-                        tenure.id,
-                        customer_name=str(c_name).strip() if c_name else None,
-                        ic_or_brn=str(c_ic).strip() if c_ic else None,
-                        vehicle_no=str(v_no).strip() if v_no else None,
-                        car_brand=str(v_brand).strip() if v_brand else None,
-                        car_model=str(v_model).strip() if v_model else None,
-                        engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else (str(v_cc).strip() if v_cc else None),
-                        manufacture_year=v_year,
-                        vehicle_type=str(v_type).strip() if v_type else None,
-                        powertrain=str(v_pt).strip() if v_pt else None,
-                        chassis_no=str(v_chassis).strip() if v_chassis else None,
-                        engine_no=str(v_engine).strip() if v_engine else None,
-                        road_tax=val_rt,
-                        runner_fee=val_sf,
-                        include_road_tax=inc_rt,
-                        include_runner_fee=inc_rf,
-                        motor_discount_pct=val_disc_pct,
-                        quotation_discount=val_flat_disc,
-                    )
+
+                    if not is_referred_case_session(session, draft=draft):
+                        sync_tenure_identity_transaction(
+                            db,
+                            tenure.id,
+                            customer_name=str(c_name).strip() if c_name else None,
+                            ic_or_brn=str(c_ic).strip() if c_ic else None,
+                            vehicle_no=str(v_no).strip() if v_no else None,
+                            car_brand=str(v_brand).strip() if v_brand else None,
+                            car_model=str(v_model).strip() if v_model else None,
+                            engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else (str(v_cc).strip() if v_cc else None),
+                            manufacture_year=v_year,
+                            vehicle_type=str(v_type).strip() if v_type else None,
+                            powertrain=str(v_pt).strip() if v_pt else None,
+                            chassis_no=str(v_chassis).strip() if v_chassis else None,
+                            engine_no=str(v_engine).strip() if v_engine else None,
+                            road_tax=val_rt,
+                            runner_fee=val_sf,
+                            include_road_tax=inc_rt,
+                            include_runner_fee=inc_rf,
+                            motor_discount_pct=val_disc_pct,
+                            quotation_discount=val_flat_disc,
+                        )
 
                 # Sync comparison entries under this tenure (Invariant 2: Two-way quotation sync)
                 from app.domain.quote_sync_engine import sync_comparison_from_workspace

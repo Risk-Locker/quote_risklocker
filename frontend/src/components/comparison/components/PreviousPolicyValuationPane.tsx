@@ -232,6 +232,7 @@ export function PreviousPolicyValuationPane({
                 onClick={() => addPrevBoxFileRef.current?.click()}
                 icon={<UploadSimple size={11} weight="bold" />}
                 className="min-h-[26px] h-7 px-2.5 text-[11px] bg-[#1b1717] hover:bg-black text-white"
+                title="Upload Previous Policy PDF or Image — auto-assigns to this prior-year slot"
               >
                 <span>{isUploadingPrevPolicy ? "Extracting..." : "Upload PDF"}</span>
               </Button>
@@ -305,6 +306,7 @@ export function PreviousPolicyValuationPane({
                     onClick={() => prevFileInputRef.current?.click()}
                     icon={<UploadSimple size={11} weight="bold" />}
                     className="min-h-[28px] h-7 px-2.5 text-[11px] bg-[#1b1717] hover:bg-black text-white flex-1"
+                    title="Upload last year's Cover Note or Quotation PDF/Image — auto-assigns to Previous Policy"
                   >
                     <span>{isUploadingPrevPolicy ? "Extracting..." : "Upload Policy PDF"}</span>
                   </Button>
@@ -394,6 +396,7 @@ export function PreviousPolicyValuationPane({
             <Link
               href={`/upload?mode=comparison&tenure_id=${tenureId}` as Route}
               className="min-h-[28px] h-7 px-2.5 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black text-white text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+              title="Upload Cover Note, Quotation, or Ref (PDF/Image) — auto-assigns directly under this ledger"
             >
               <UploadSimple size={11} weight="bold" />
               <span>Upload Cover Note</span>
@@ -433,6 +436,7 @@ export function PreviousPolicyValuationPane({
                   onClick={() => addFutureBoxFileRef.current?.click()}
                   icon={<UploadSimple size={11} weight="bold" />}
                   className="min-h-[26px] h-7 px-2.5 text-[11px] bg-[#1b1717] hover:bg-black text-white"
+                  title="Upload Future Policy PDF or Image — auto-assigns to this future-year slot"
                 >
                   <span>{isUploadingPrevPolicy ? "Extracting..." : "Upload PDF"}</span>
                 </Button>

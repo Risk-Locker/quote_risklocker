@@ -200,7 +200,7 @@ def test_plan_crud_requires_an_addon_bundle_and_plans_freezes_into_publish_hash(
     db = FakeDb(values)
 
     with pytest.raises(AppError) as error:
-        save_plan(db, user(), "catalog-1", "package-main", {"base_revision": 1, "name": "Nope"})
+        save_plan(db, user("admin"), "catalog-1", "package-main", {"base_revision": 1, "name": "Nope"})
     assert error.value.status_code == 422
 
     rev = db.get(BenefitCatalogRevision, "catalog-revision-1")
@@ -212,16 +212,16 @@ def test_plan_crud_requires_an_addon_bundle_and_plans_freezes_into_publish_hash(
     # FakeDb cannot filter by package/plan key; remove the fixture plan so the
     # duplicate scan sees an empty table for this package.
     db.values.pop((BenefitPackagePlan, "plan-a"), None)
-    plan = save_plan(db, user(), "catalog-1", "package-bundle", {"base_revision": 1, "name": "Driver Protection Plan B"})
+    plan = save_plan(db, user("admin"), "catalog-1", "package-bundle", {"base_revision": 1, "name": "Driver Protection Plan B"})
     assert plan["package_id"] == "package-bundle"
     assert plan["plan_key"] == "driver-protection-plan-b"
     assert db.commits == 1
 
     with pytest.raises(AppError) as error:
-        save_plan(db, user(), "catalog-1", "package-bundle", {"base_revision": 2, "name": "Driver Protection Plan B"})
+        save_plan(db, user("admin"), "catalog-1", "package-bundle", {"base_revision": 2, "name": "Driver Protection Plan B"})
     assert error.value.status_code == 409
 
-    retire_plan(db, user(), "catalog-1", "package-bundle", plan["id"])
+    retire_plan(db, user("admin"), "catalog-1", "package-bundle", plan["id"])
     retired_plan = db.get(BenefitPackagePlan, plan["id"])
     assert retired_plan is not None
     assert retired_plan.status == "retired"
@@ -231,7 +231,7 @@ def test_plan_items_replace_atomically_and_validate_overrides():
     values = plan_fixture_values(with_base_selection=False)
     db = FakeDb(values)
     result = save_plan_items(
-        db, user(), "catalog-1", "package-bundle", "plan-a",
+        db, user("admin"), "catalog-1", "package-bundle", "plan-a",
         {"base_revision": 1, "items": [
             {
                 "offering_id": "offering-towing-200",
@@ -247,14 +247,14 @@ def test_plan_items_replace_atomically_and_validate_overrides():
 
     with pytest.raises(AppError) as error:
         save_plan_items(
-            db, user(), "catalog-1", "package-bundle", "plan-a",
+            db, user("admin"), "catalog-1", "package-bundle", "plan-a",
             {"base_revision": 2, "items": [{"offering_id": "offering-towing-200", "typed_value_override": {"type": "distance", "unlimited": True, "value": 3, "unit": "km"}}]},
         )
     assert error.value.status_code == 422
 
     with pytest.raises(AppError) as error:
         save_plan_items(
-            db, user(), "catalog-1", "package-bundle", "plan-a",
+            db, user("admin"), "catalog-1", "package-bundle", "plan-a",
             {"base_revision": 2, "items": [{"offering_id": "offering-towing-200"}, {"offering_id": "offering-towing-200"}]},
         )
     assert error.value.status_code == 422

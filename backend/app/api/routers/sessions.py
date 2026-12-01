@@ -8,16 +8,18 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Request, Response as FastAPIResponse, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, settings_dep
+from app.core.audit import build_field_diff, record_audit_event
 from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update
 from app.api.schemas import (
     BenefitAliasSaveRequest,
@@ -414,6 +416,7 @@ async def upload_one(
     is_test: bool = Form(False),
     tenure_id: str | None = Form(None),
     document_type: str | None = Form(None),
+    document_mode: str | None = Form(None),
     upload_run_id: str | None = Form(None),
     upload_mode: str | None = Form(None),
     replace_session_id: str | None = Form(None),
@@ -447,6 +450,7 @@ async def upload_one(
         is_test=is_test,
         tenure_id=tenure_id,
         document_type=document_type,
+        document_mode=document_mode,
         upload_run_id=upload_run_id,
         priority=priority,
         replace_session_id=replace_session_id,
@@ -750,6 +754,7 @@ def draft_update(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     draft = update_draft_fields(
         db,
@@ -759,6 +764,16 @@ def draft_update(
         template_id=payload.template_id,
         layout_override=payload.layout_override,
     )
+    record_audit_event(
+        db,
+        user.id,
+        "draft.update",
+        "quotation_draft",
+        draft_id,
+        {"updated_fields": payload.fields, "template_id": payload.template_id},
+        request=request,
+    )
+    db.commit()
     publish_realtime_update(
         scope="workspace",
         resource_id=draft_id,
@@ -883,13 +898,27 @@ def sessions_bulk_delete(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     from app.services.trash_service import permanent_delete_session
+    deleted_ids: list[str] = []
     for sid in payload.item_ids:
         try:
             permanent_delete_session(db, user, sid, SupabaseStorage(settings))
+            deleted_ids.append(sid)
         except Exception:
             pass # Skip if not found or already deleted
+    if deleted_ids:
+        record_audit_event(
+            db,
+            user.id,
+            "session.bulk_delete",
+            "session",
+            None,
+            {"deleted_ids": deleted_ids, "count": len(deleted_ids)},
+            request=request,
+        )
+        db.commit()
     publish_realtime_update(scope="sessions", resource_id="all", actor=user, summary="Sessions deleted", extra_scopes=("comparison", "ledger"), origin_tab_id=x_client_tab_id)
     return {"deleted": True}
 
@@ -1019,10 +1048,16 @@ def update_session(
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     session = get_session(db, session_id)
     if not session or not can_view_owner_record(db, user, session.owner_id):
         raise AppError("Session not found.", 404)
+    before_state = {
+        "document_type": session.document_type,
+        "status": session.status,
+        "detected_company": session.detected_company,
+    }
 
     if payload.document_type:
         target_type = payload.document_type.lower().strip()
@@ -1066,6 +1101,22 @@ def update_session(
     if payload.detected_company:
         session.detected_company = payload.detected_company
 
+    after_state = {
+        "document_type": session.document_type,
+        "status": session.status,
+        "detected_company": session.detected_company,
+    }
+    diff = build_field_diff(before_state, after_state)
+    if diff:
+        record_audit_event(
+            db,
+            user.id,
+            "session.update",
+            "session",
+            session.id,
+            {"changes": diff},
+            request=request,
+        )
     db.commit()
     publish_realtime_update(
         scope="sessions",
@@ -1088,8 +1139,12 @@ def session_delete(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     session = get_session(db, session_id)
+    if not can_view_owner_record(db, user, session.owner_id):
+        raise AppError("Session not found.", 404)
     active_jobs = db.scalars(
         select(Job).where(
             Job.session_id == session_id,
@@ -1109,6 +1164,15 @@ def session_delete(
             pass
 
     session.status = "trash"
+    record_audit_event(
+        db,
+        user.id,
+        "session.delete",
+        "session",
+        session_id,
+        {"detected_company": session.detected_company},
+        request=request,
+    )
     db.commit()
     publish_realtime_update(
         scope="sessions",
@@ -1396,6 +1460,168 @@ def redetect_job_cancel(
     from app.services.redetect_job_service import cancel_redetect_job
 
     return cancel_redetect_job(job_id, user)
+
+
+class AssignSessionLedgerRequest(BaseModel):
+    mode: Literal["existing", "create"]
+    tenure_id: str | None = None
+    as_ref: bool | None = None
+    vehicle_no: str | None = None
+    chassis_no: str | None = None
+    customer_name: str | None = None
+    car_brand: str | None = None
+    car_model: str | None = None
+    engine_cc: str | None = None
+    manufacture_year: int | None = None
+    coverage_start_date: str | None = None
+
+
+@router.post("/sessions/{session_id}/assign-ledger")
+def assign_session_ledger(
+    session_id: str,
+    payload: AssignSessionLedgerRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Bind an unassigned/quarantined session to an existing ledger or create a new ledger for it."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.extraction.referred_case import hydrate_referred_case_draft_from_ledger, is_referred_case_session
+    from app.models.tables import (
+        CustomerAccount,
+        InsuranceTenure,
+        QuotationDraft,
+        Session as SessionModel,
+        TenureComparisonEntry,
+        TrackedVehicle,
+    )
+    from app.services.customer_account_service import resolve_or_create_customer
+    from app.services.insurance_tenure_service import resolve_or_create_tenure
+    from app.services.marketing_comparison.materialize import materialize_comparison_entries
+    from app.services.vehicle_tracking_service import (
+        get_or_create_vehicle_tracking,
+        normalize_chassis_strict,
+        normalize_plate,
+    )
+
+    session = db.get(SessionModel, session_id)
+    if not session or not can_view_owner_record(db, user, session.owner_id):
+        raise AppError("Session not found.", 404)
+    draft = db.get(QuotationDraft, session.draft_id) if session.draft_id else None
+
+    target_tenure: InsuranceTenure | None = None
+    veh: TrackedVehicle | None = None
+    cust_account: CustomerAccount | None = None
+
+    if payload.mode == "existing":
+        if not payload.tenure_id or not payload.tenure_id.strip():
+            raise AppError("Please choose an existing ledger.", 422)
+        target_tenure = db.get(InsuranceTenure, payload.tenure_id.strip())
+        if not target_tenure or target_tenure.deleted_at is not None or target_tenure.is_discarded:
+            raise AppError("Target ledger not found.", 404)
+        veh = db.get(TrackedVehicle, target_tenure.tracked_vehicle_id) if target_tenure.tracked_vehicle_id else None
+        cust_account = (
+            db.get(CustomerAccount, target_tenure.customer_id)
+            if target_tenure.customer_id
+            else (db.get(CustomerAccount, veh.customer_id) if (veh and veh.customer_id) else None)
+        )
+    else:
+        norm_plate = normalize_plate(payload.vehicle_no) if payload.vehicle_no else ""
+        strict_chassis = normalize_chassis_strict(payload.chassis_no) if payload.chassis_no else None
+        if payload.chassis_no and payload.chassis_no.strip() and not strict_chassis:
+            raw_clean = re.sub(r"[^A-Z0-9]", "", payload.chassis_no.strip().upper())
+            if len(raw_clean) < 5:
+                raise AppError("Please enter a valid Chassis / VIN (at least 5 alphanumeric characters).", 422)
+            strict_chassis = raw_clean
+        if not norm_plate and not strict_chassis:
+            raise AppError("Please enter at least a Vehicle Plate No. or Chassis / VIN.", 422)
+
+        cust_name = (payload.customer_name or "").strip()
+        if cust_name:
+            cust_account, _ = resolve_or_create_customer(db=db, raw_name=cust_name, raw_id=None)
+
+        veh, _ = get_or_create_vehicle_tracking(
+            db=db,
+            vehicle_no=norm_plate or strict_chassis,
+            customer_name=cust_name or None,
+            validity_date=payload.coverage_start_date or None,
+            session_id=session.id,
+            brand=payload.car_brand.strip() if (payload.car_brand and payload.car_brand.strip()) else None,
+            model=payload.car_model.strip() if (payload.car_model and payload.car_model.strip()) else None,
+            engine_cc=payload.engine_cc.strip() if (payload.engine_cc and payload.engine_cc.strip()) else None,
+            chassis_no=strict_chassis,
+            customer_id=cust_account.id if cust_account else None,
+        )
+        if payload.manufacture_year and veh and not veh.manufacture_year:
+            veh.manufacture_year = payload.manufacture_year
+        target_tenure = resolve_or_create_tenure(
+            db=db,
+            vehicle_no=norm_plate or strict_chassis or "UNPLATED",
+            customer_name=cust_name or "Valued Client",
+            start_date=payload.coverage_start_date or None,
+            end_date=None,
+            tracked_vehicle_id=veh.id if veh else None,
+            customer_id=cust_account.id if cust_account else None,
+            chassis_no=strict_chassis,
+            created_by_id=user.id,
+        )
+
+    assert target_tenure is not None
+    session.tenure_id = target_tenure.id
+    session.is_tenure_active = True
+    if veh:
+        session.tracked_vehicle_id = veh.id
+    if cust_account:
+        session.customer_id = cust_account.id
+    session.coverage_start_date = target_tenure.coverage_start_date
+    session.coverage_end_date = target_tenure.coverage_end_date
+
+    if draft is not None:
+        opts = dict(draft.display_options or {})
+        opts.pop("needs_ledger_assignment", None)
+        opts.pop("unassigned_reason", None)
+        if payload.as_ref is not None:
+            opts["is_referred_case"] = bool(payload.as_ref)
+        draft.display_options = opts
+        flag_modified(draft, "display_options")
+        if is_referred_case_session(session, draft=draft):
+            stale_entries = list(
+                db.scalars(
+                    select(TenureComparisonEntry).where(
+                        TenureComparisonEntry.session_id == session.id,
+                    )
+                ).all()
+            )
+            for st in stale_entries:
+                db.delete(st)
+            hydrate_referred_case_draft_from_ledger(
+                draft,
+                tenure=target_tenure,
+                veh=veh or target_tenure.tracked_vehicle,
+                cust_account=cust_account or target_tenure.customer,
+            )
+
+    target_tenure.last_activity_at = datetime.now(timezone.utc)
+    db.flush()
+    materialize_comparison_entries(db, str(target_tenure.id))
+    db.commit()
+    publish_realtime_update(
+        scope="comparison",
+        resource_id=str(target_tenure.id),
+        actor=user,
+        summary="Assigned upload to ledger",
+        extra_scopes=("ledger", "sessions"),
+        targets=build_session_sync_targets(session),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {
+        "status": "success",
+        "session_id": session.id,
+        "tenure_id": target_tenure.id,
+        "vehicle_no": target_tenure.vehicle_no,
+        "customer_name": target_tenure.customer_name,
+        "is_referred_case": is_referred_case_session(session, draft=draft),
+    }
 
 
 @router.post("/sessions/{session_id}/rescan")

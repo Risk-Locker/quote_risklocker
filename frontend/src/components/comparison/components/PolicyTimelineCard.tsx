@@ -231,6 +231,7 @@ export function PolicyTimelineCard({
                 onClick={() => fileInputRef.current?.click()}
                 icon={<UploadSimple size={11} weight="bold" />}
                 className="text-[11px] h-7 px-2.5 bg-[#1b1717] hover:bg-black text-white flex-1"
+                title="Upload Policy PDF or Image — auto-assigns directly under this ledger timeline slot"
               >
                 <span>{isUploading ? "Uploading..." : "Upload PDF"}</span>
               </Button>

@@ -28,7 +28,7 @@ from app.models.tables import (
     new_id,
 )
 from app.services.document_security import quarantined_pdf
-from app.services.file_validation import display_filename, validate_upload_bytes
+from app.services.file_validation import normalize_upload_to_pdf
 from app.services.quotation_reference_service import generate_quotation_reference
 from app.storage.supabase import StorageError, SupabaseStorage
 
@@ -87,6 +87,7 @@ async def create_queued_upload(
     is_test: bool = False,
     tenure_id: str | None = None,
     document_type: str | None = None,
+    document_mode: str | None = None,
     upload_run_id: str | None = None,
     priority: int = 100,
     replace_session_id: str | None = None,
@@ -109,33 +110,47 @@ async def create_queued_upload(
         return _existing_result(db, existing)
 
     data = await upload.read()
-    filename = display_filename(upload.filename)
     try:
-        validate_upload_bytes(
+        filename, data, converted_from_image = normalize_upload_to_pdf(
             upload.filename,
             upload.content_type,
             data,
             settings.max_source_pdf_bytes,
         )
-        
-        # --- Pre-flight PDF Token Estimator ---
-        token_estimate = 0
-        pdf_page_count = 0
-        if upload.filename and upload.filename.lower().endswith(".pdf"):
-            from app.services.token_preflight_service import estimate_pdf_tokens
 
-            preflight = estimate_pdf_tokens(data, filename=upload.filename)
-            if not preflight["is_eligible"]:
-                raise AppError(
-                    preflight["warning"] or "PDF exceeds safe token limits for AI extraction",
-                    status_code=400,
-                )
-            token_estimate = preflight["estimated_tokens"]
-            pdf_page_count = preflight["page_count"]
+        # --- Pre-flight PDF Token Estimator ---
+        from app.services.token_preflight_service import estimate_pdf_tokens
+
+        preflight = estimate_pdf_tokens(data, filename=filename)
+        if not preflight["is_eligible"]:
+            raise AppError(
+                preflight["warning"] or "PDF exceeds safe token limits for AI extraction",
+                status_code=400,
+            )
+        token_estimate = preflight["estimated_tokens"]
+        pdf_page_count = preflight["page_count"]
         # --------------------------------------
 
     except ValueError as exc:
         raise AppError(str(exc)) from exc
+
+    clean_doc_mode = (document_mode or "").strip().lower()
+    draft_opts: dict[str, Any] = {}
+    if converted_from_image:
+        draft_opts["converted_from_image"] = True
+    if clean_doc_mode == "ref":
+        draft_opts["is_referred_case"] = True
+        draft_opts["upload_document_mode"] = "ref"
+    elif clean_doc_mode == "covernote":
+        document_type = "covernote"
+        draft_opts["is_referred_case"] = False
+        draft_opts["document_type_manual_override"] = "covernote"
+        draft_opts["upload_document_mode"] = "covernote"
+    elif clean_doc_mode == "quotation":
+        document_type = "quotation"
+        draft_opts["is_referred_case"] = False
+        draft_opts["document_type_manual_override"] = "quotation"
+        draft_opts["upload_document_mode"] = "quotation"
 
     # RL-DISABLED filename hard-deduplication — disabled 2026-09-09; preserve multi-quote sessions for agency comparison and bulk upload.
 
@@ -212,6 +227,7 @@ async def create_queued_upload(
             },
             scalar_decisions={},
             warnings=[],
+            display_options=draft_opts,
         )
         session = QuotationSession(
             id=session_id,

@@ -73,6 +73,7 @@ import type {
   DynamicAddonDefinition,
   PolicyTimelineCardData,
   PolicyTimelinePayload,
+  RefComparisonEntry,
   RoundingMode,
   TenureSpec,
 } from "./types";
@@ -95,6 +96,7 @@ import {
 import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
 import { ComparisonRemarksBox } from "./components/ComparisonRemarksBox";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
+import { RefQuotationsSection } from "./components/RefQuotationsSection";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
 import { PolicyYoyDeltaPane } from "./components/PolicyYoyDeltaPane";
@@ -174,6 +176,7 @@ export function ComparisonMatrix({
   const [data, setData] = useState<{
     tenure: TenureSpec;
     entries: ComparisonEntry[];
+    ref_entries?: RefComparisonEntry[];
     previous_policy: any;
     policy_timeline?: PolicyTimelinePayload;
     active_dynamic_addons?: DynamicAddonDefinition[];
@@ -893,6 +896,7 @@ export function ComparisonMatrix({
   const [expandedBreakdownId, setExpandedBreakdownId] = useState<Record<string, boolean>>({});
   const [rescanningQuoteId, setRescanningQuoteId] = useState<string | null>(null);
   const [redetectingPolicySessionId, setRedetectingPolicySessionId] = useState<string | null>(null);
+  const [busyRefSessionId, setBusyRefSessionId] = useState<string | null>(null);
   const [reranking, setReranking] = useState(false);
   const [showDetectionLogsModal, setShowDetectionLogsModal] = useState(false);
 
@@ -900,6 +904,7 @@ export function ComparisonMatrix({
     onCompleted: async () => {
       setRescanningQuoteId(null);
       setRedetectingPolicySessionId(null);
+      setBusyRefSessionId(null);
       await fetchComparison(true);
       triggerStatus(
         "success",
@@ -909,10 +914,12 @@ export function ComparisonMatrix({
     },
     onCancelled: () => {
       setRescanningQuoteId(null);
+      setBusyRefSessionId(null);
       triggerStatus("info", "Re-detect Cancelled", "Existing comparison values were left unchanged.");
     },
     onFailed: (msg) => {
       setRescanningQuoteId(null);
+      setBusyRefSessionId(null);
       triggerStatus("error", "Re-detect Failed", msg);
     },
   });
@@ -1475,6 +1482,68 @@ export function ComparisonMatrix({
     }
   };
 
+  const handleConvertRefSession = async (sessionId: string) => {
+    if (!sessionId) return;
+    try {
+      setBusyRefSessionId(sessionId);
+      await api(`/comparison/${tenureId}/sessions/${sessionId}/convert-ref`, {
+        method: "POST",
+        body: JSON.stringify({ is_referred_case: false }),
+      });
+      await fetchComparison(true);
+      toast("Moved Ref quotation into comparison columns.", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to convert Ref quotation.", "error");
+    } finally {
+      setBusyRefSessionId(null);
+    }
+  };
+
+  const handleMoveQuoteToRef = async (sessionId: string) => {
+    if (!sessionId) return;
+    try {
+      setBusyRefSessionId(sessionId);
+      await api(`/comparison/${tenureId}/sessions/${sessionId}/convert-ref`, {
+        method: "POST",
+        body: JSON.stringify({ is_referred_case: true }),
+      });
+      await fetchComparison(true);
+      toast("Moved quotation to Referred Cases (Ref).", "success");
+    } catch (err: any) {
+      toast(err?.message || "Failed to move quotation to Ref.", "error");
+    } finally {
+      setBusyRefSessionId(null);
+    }
+  };
+
+  const handleDeleteRefSession = async (sessionId: string) => {
+    if (!sessionId) return;
+    try {
+      setBusyRefSessionId(sessionId);
+      await api(`/sessions/${sessionId}`, { method: "DELETE" });
+      await fetchComparison(true);
+      toast("Removed Ref quotation.", "info");
+    } catch (err: any) {
+      toast(err?.message || "Failed to delete Ref quotation.", "error");
+    } finally {
+      setBusyRefSessionId(null);
+    }
+  };
+
+  const handleRedetectRefSession = async (sessionId: string) => {
+    if (!sessionId) return;
+    try {
+      setRescanningQuoteId(null);
+      setRedetectingPolicySessionId(null);
+      setBusyRefSessionId(sessionId);
+      setOperationStatus(null);
+      await deepRedetect.startComparisonRedetect(tenureId, sessionId);
+    } catch (err: any) {
+      setBusyRefSessionId(null);
+      triggerStatus("error", "Ref Re-detect Failed", err?.message || String(err));
+    }
+  };
+
   const handleUploadPreviousPolicy = async (file: File) => {
     if (!file) return;
     try {
@@ -2032,6 +2101,8 @@ export function ComparisonMatrix({
         }}
         onPatchEntryField={isReadOnly ? undefined : handleInlinePatchEntry}
         onOpenWorkspace={handleOpenQuotationWorkspace}
+        onMoveToRef={isReadOnly ? undefined : handleMoveQuoteToRef}
+        movingToRefSessionId={busyRefSessionId}
         onPromoteToCovernote={handlePromoteToCovernote}
         onDeleteEntry={handleDeleteEntry}
         roundingMode={roundingMode}
@@ -2691,10 +2762,10 @@ export function ComparisonMatrix({
               <Link
                 href={`/upload?mode=comparison&tenure_id=${tenure.id}` as Route}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#e5e5ea] bg-white hover:bg-neutral-50 text-xs font-semibold text-[#1b1717] transition-colors shadow-2xs cursor-pointer"
-                title="Upload underwriter quotation or cover note PDF for this vehicle"
+                title="Auto-detects Quotation, Cover Note, or Ref (PDF or Image) and assigns directly to this ledger"
               >
                 <UploadSimple size={15} weight="bold" />
-                <span>Upload PDF</span>
+                <span>Upload (Auto)</span>
               </Link>
 
               <Button
@@ -3247,9 +3318,10 @@ export function ComparisonMatrix({
                         <Link
                           href={`/upload?mode=comparison&tenure_id=${tenureId}` as Route}
                           className="bg-[#1b1717] hover:bg-black text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                          title="Auto-detects Quotation, Cover Note, or Ref (PDF or Image) and assigns directly to this ledger"
                         >
                           <UploadSimple size={14} weight="bold" />
-                          <span>Upload PDF</span>
+                          <span>Upload (Auto)</span>
                         </Link>
                         <Button
                           type="button"
@@ -3295,6 +3367,16 @@ export function ComparisonMatrix({
                   </div>
                 )}
               </div>
+
+              <RefQuotationsSection
+                refEntries={data.ref_entries || []}
+                isReadOnly={isReadOnly}
+                busySessionId={busyRefSessionId}
+                onConvertToQuote={handleConvertRefSession}
+                onDeleteRef={handleDeleteRefSession}
+                onRedetectRef={isReadOnly ? undefined : handleRedetectRefSession}
+                onOpenWorkspace={(url) => handleOpenQuotationWorkspace(url, true)}
+              />
             </div>
           );
 

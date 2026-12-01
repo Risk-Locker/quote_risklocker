@@ -53,7 +53,7 @@ from app.storage.supabase import SupabaseStorage
 
 from app.services.business_setup_common import (
     BUSINESS_ROLES, OFFERING_KINDS, STATUSES, ALIAS_KINDS, VARIANT_TYPES,
-    _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
+    _require_business, _require_business_read, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
 
@@ -182,7 +182,7 @@ def serialize_concept(db, item: BenefitConcept, preloaded_assets: dict | None = 
 def list_benefit_concepts(
     db, user, *, search: str, page: int, page_size: int, visual_profile_id: str | None = None, status: str | None = None
 ) -> dict:
-    _require_business(user)
+    _require_business_read(user)
     from app.models.tables import GlobalBenefitProfile, GlobalBenefitProfileAsset
 
     query = select(BenefitConcept)

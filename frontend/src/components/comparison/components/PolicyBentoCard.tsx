@@ -275,6 +275,11 @@ export function PolicyBentoCard({
                 onClick={() => fileInputRef.current?.click()}
                 icon={<UploadSimple size={11} weight="bold" />}
                 className="min-h-[28px] h-7 px-2.5 text-[11px] bg-[#1b1717] hover:bg-black text-white"
+                title={
+                  isPrev
+                    ? "Upload Previous Policy PDF or Image — auto-assigns to this previous policy slot without altering current ledger"
+                    : "Upload Future Policy PDF or Image — auto-assigns to this future policy slot"
+                }
               >
                 <span>{isUploading ? "Uploading..." : "Upload PDF"}</span>
               </Button>

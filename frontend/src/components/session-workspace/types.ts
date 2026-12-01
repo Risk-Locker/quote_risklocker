@@ -87,6 +87,7 @@ export type WorkspaceSnapshot = {
   status: string;
   tenure_id?: string | null;
   document_type?: "quotation" | "covernote" | string;
+  is_referred_case?: boolean;
   is_test?: boolean;
   subagent?: SubagentAssignmentState | null;
   discount_summary?: {

@@ -93,6 +93,7 @@ export function ManualQuoteModal({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string>("");
   const [uploadError, setUploadError] = useState<string>("");
+  const [documentMode, setDocumentMode] = useState<"auto" | "quotation" | "covernote" | "ref">("auto");
   const [isTestUpload, setIsTestUpload] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -268,28 +269,9 @@ export function ManualQuoteModal({
     }
   };
 
-  function validateDateMatch(pdf: File): boolean {
-    if (!tenureStartDate) return true;
-    const fileDate = extractDateFromFilename(pdf.name);
-    if (!fileDate) return true; // No date in filename, allowed through
-
-    let targetYear: number | null = null;
-    const targetDate = extractDateFromFilename(tenureStartDate);
-    if (targetDate?.year) {
-      targetYear = targetDate.year;
-    } else {
-      const yearMatch = tenureStartDate.match(/(20\d{2})/);
-      if (yearMatch) targetYear = parseInt(yearMatch[1], 10);
-    }
-
-    if (fileDate.year && targetYear && fileDate.year !== targetYear) {
-      setUploadError(
-        `Cannot upload: quotation year (${fileDate.year}) does not match comparison year (${targetYear}).`
-      );
-      setUploadFile(null);
-      return false;
-    }
-    return true;
+  function isSupportedUploadFile(f: File): boolean {
+    const low = f.name.toLowerCase();
+    return low.endsWith(".pdf") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp");
   }
 
   const handleFileDrop = (e: React.DragEvent) => {
@@ -297,28 +279,24 @@ export function ManualQuoteModal({
     setIsDragging(false);
     if (uploading) return;
     const files = Array.from(e.dataTransfer.files || []);
-    const pdf = files.find((f) => f.name.toLowerCase().endsWith(".pdf"));
-    if (pdf) {
-      if (validateDateMatch(pdf)) {
-        setUploadFile(pdf);
-        setUploadError("");
-      }
+    const picked = files.find(isSupportedUploadFile);
+    if (picked) {
+      setUploadFile(picked);
+      setUploadError("");
     } else {
-      setUploadError("Please drop a valid underwriter PDF file.");
+      setUploadError("Please drop a valid PDF or screenshot image (PNG, JPG, WEBP).");
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (!file.name.toLowerCase().endsWith(".pdf")) {
-        setUploadError("Please select a PDF file.");
+      if (!isSupportedUploadFile(file)) {
+        setUploadError("Please select a PDF or screenshot image (PNG, JPG, WEBP).");
         return;
       }
-      if (validateDateMatch(file)) {
-        setUploadFile(file);
-        setUploadError("");
-      }
+      setUploadFile(file);
+      setUploadError("");
     }
   };
 
@@ -326,12 +304,13 @@ export function ManualQuoteModal({
     if (!uploadFile || !tenureId || uploading) return;
     setUploading(true);
     setUploadError("");
-    setUploadProgress("Uploading underwriter PDF...");
+    setUploadProgress("Uploading document to this ledger...");
 
     try {
       const form = new FormData();
       form.append("file", uploadFile);
       form.append("is_test", String(isTestUpload));
+      form.append("document_mode", documentMode);
 
       const data = await api<{
         status: string;
@@ -446,9 +425,49 @@ export function ManualQuoteModal({
           </div>
         )}
 
-        {/* Tab 1: Upload Quotation PDF */}
+        {/* Tab 1: Upload Document */}
         {activeTab === "upload" && !initialData && (
           <div className="p-6 space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                  Upload Mode (Auto-Assigned to This Ledger)
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { key: "auto", label: "Auto (Detect)" },
+                    { key: "quotation", label: "Quotation" },
+                    { key: "covernote", label: "Cover Note" },
+                    { key: "ref", label: "Ref Quote" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setDocumentMode(opt.key)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      documentMode === opt.key
+                        ? "bg-[#1b1717] text-white border-[#1b1717]"
+                        : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-neutral-50"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10.5px] text-[#6e6e73]">
+                {documentMode === "ref"
+                  ? "Ref Quote: extracts pricing/addons only and fills ledger customer/vehicle details without changing the ledger."
+                  : documentMode === "covernote"
+                    ? "Cover Note: binds and seals this policy directly inside the current ledger."
+                    : documentMode === "quotation"
+                      ? "Quotation: adds/updates the insurer column in this ledger regardless of filename date."
+                      : "Auto: detects Quotation, Cover Note, or Ref (from filename) and keeps it inside this ledger."}
+              </p>
+            </div>
+
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -468,7 +487,7 @@ export function ManualQuoteModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,application/pdf"
+                accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
                 className="hidden"
                 onChange={handleFileChange}
               />

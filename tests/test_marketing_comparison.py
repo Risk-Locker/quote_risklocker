@@ -646,16 +646,16 @@ def test_update_tenure_fixed_costs_persists_engine_chassis_and_customer(db_sessi
 
     # Refresh and verify
     db_session.refresh(tenure)
-    assert tenure.tracked_vehicle.engine_no == "ENG-HND-8899"
-    assert tenure.tracked_vehicle.chassis_no == "CHS-HND-7766"
+    assert tenure.tracked_vehicle.engine_no == "ENGHND8899"
+    assert tenure.tracked_vehicle.chassis_no == "CHSHND7766"
     assert tenure.tracked_vehicle.car_model == "Honda City RS"
     assert tenure.customer is not None
     assert tenure.customer.id_number == "821021085432"
 
     # Verify get_marketing_comparison returns them without any sessions
     data = get_marketing_comparison(db_session, tenure.id)
-    assert data["tenure"]["engine_no"] == "ENG-HND-8899"
-    assert data["tenure"]["chassis_no"] == "CHS-HND-7766"
+    assert data["tenure"]["engine_no"] == "ENGHND8899"
+    assert data["tenure"]["chassis_no"] == "CHSHND7766"
     assert data["tenure"]["ic_no"] == "821021085432"
     assert data["tenure"]["vehicle_model"] == "Honda City RS"
 

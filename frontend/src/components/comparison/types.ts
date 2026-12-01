@@ -75,6 +75,11 @@ export interface TenureSpec {
     extracted_chassis?: string | null;
     ledger_plate?: string | null;
     ledger_chassis?: string | null;
+    mismatched_fields?: Array<{
+      field: string;
+      extracted: string;
+      ledger: string;
+    }>;
   }>;
   subagent?: SubagentAssignmentState;
 }
@@ -289,9 +294,41 @@ export interface PolicyTimelinePayload {
   total_future_count: number;
 }
 
+export interface RefComparisonEntry {
+  session_id: string;
+  tenure_id: string;
+  company_name: string;
+  company_id?: string | null;
+  quotation_ref?: string | null;
+  uploaded_file_id?: string | null;
+  original_filename?: string | null;
+  draft_status?: string;
+  sum_insured: number;
+  valuation_type: string;
+  agreed_value: boolean;
+  basic_premium: number;
+  gross_premium: number;
+  service_tax: number;
+  motor_premium: number;
+  road_tax: number;
+  runner_fee: number;
+  total_payable: number;
+  excess: number;
+  compulsory_excess: number;
+  windscreen_sum_insured?: number | null;
+  special_perils?: string | null;
+  towing_limit?: string | null;
+  extra_addons?: Record<string, string>;
+  is_referred_case: boolean;
+  full_quote_hint?: boolean;
+  converted_from_image?: boolean;
+  created_at?: string | null;
+}
+
 export interface ComparisonMatrixData {
   tenure: TenureSpec;
   entries: ComparisonEntry[];
+  ref_entries?: RefComparisonEntry[];
   needs_materialize?: boolean;
   previous_policy: any;
   covernote_policy?: any;

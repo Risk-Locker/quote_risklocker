@@ -23,7 +23,7 @@ def require_admin(user) -> None:
 
 
 def require_business_setup(user) -> None:
-    if user.role not in {Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value}:
+    if user.role not in {Role.ADMIN.value, Role.SUPER_ADMIN.value}:
         raise AppError("You do not have permission to manage business templates.", 403)
 
 
