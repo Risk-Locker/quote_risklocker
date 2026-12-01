@@ -107,13 +107,28 @@ def apply_gemini_result(
     from app.domain.motor.discount_calculator import calculate_motor_discount, to_decimal_clean
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value
     from app.extraction.draft_mapper import normalize_vehicle_model_text, reconcile_vehicle_capacity_and_fees
-    from app.models.tables import InsuranceTenure, TrackedVehicle
+    from app.extraction.referred_case import (
+        REFERRED_CASE_ALLOWED_FIELDS,
+        hydrate_referred_case_draft_from_ledger,
+        is_referred_case_session,
+        sanitize_referred_case_gemini_result,
+    )
+    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
     from app.services.insurance_tenure_service import (
         is_valid_chassis,
         normalize_chassis,
         record_vehicle_plate_history,
     )
-    from app.services.vehicle_tracking_service import is_valid_malaysian_plate, normalize_plate
+    from app.services.vehicle_tracking_service import (
+        is_valid_malaysian_plate,
+        normalize_chassis_strict,
+        normalize_engine_strict,
+        normalize_plate,
+    )
+
+    is_ref_case = is_referred_case_session(session, uploaded=uploaded, draft=draft)
+    if is_ref_case:
+        gemini_res = sanitize_referred_case_gemini_result(gemini_res)
 
     _SKIP_KEYS = {
         "detected_benefits",
@@ -147,9 +162,11 @@ def apply_gemini_result(
         gem_val = gemini_res.get(auth_key)
         gem_blank = gem_val is None or str(gem_val).strip() == ""
         should_clear = (
-            (gem_has_key and gem_blank)
-            or is_blocked_vehicle_field_value(existing_val)
+            (not is_ref_case and gem_has_key and gem_blank)
+            or (bool(existing_val) and is_blocked_vehicle_field_value(existing_val))
             or (auth_key == "vehicle_no" and bool(existing_val) and not is_valid_malaysian_plate(existing_val))
+            or (auth_key == "engine_no" and bool(existing_val) and normalize_engine_strict(existing_val) is None)
+            or (auth_key == "chassis_no" and bool(existing_val) and normalize_chassis_strict(existing_val) is None)
         )
         if should_clear and auth_key in fields:
             if isinstance(existing_entry, dict):
@@ -160,6 +177,8 @@ def apply_gemini_result(
     for key, val in gemini_res.items():
         if key in _SKIP_KEYS or val is None:
             continue
+        if is_ref_case and key not in REFERRED_CASE_ALLOWED_FIELDS:
+            continue
         clean_val = str(val).strip()
         if not clean_val:
             continue
@@ -167,6 +186,16 @@ def apply_gemini_result(
             continue
         if key == "vehicle_no" and not is_valid_malaysian_plate(clean_val):
             continue
+        if key == "engine_no":
+            strict_eng = normalize_engine_strict(clean_val)
+            if not strict_eng:
+                continue
+            clean_val = strict_eng
+        if key == "chassis_no":
+            strict_cha = normalize_chassis_strict(clean_val)
+            if not strict_cha:
+                continue
+            clean_val = strict_cha
         if key == "issue_date":
             from app.domain.motor.quotation_validity import parse_source_date
 
@@ -176,38 +205,62 @@ def apply_gemini_result(
             clean_val = parsed_issue.isoformat()
         fields[key] = {"value": clean_val, "status": "ready", "message": ""}
 
-    # Normalize car_model so stale field-label prefixes or blocked brands never linger
-    raw_brand_v = str((fields.get("car_brand") or {}).get("value") if isinstance(fields.get("car_brand"), dict) else (fields.get("car_brand") or "")).strip()
-    raw_model_v = str((fields.get("car_model") or {}).get("value") if isinstance(fields.get("car_model"), dict) else (fields.get("car_model") or "")).strip()
-    if raw_model_v:
-        clean_model_v = normalize_vehicle_model_text(raw_model_v, raw_brand_v or None)
-        if clean_model_v:
-            fields["car_model"] = {"value": clean_model_v, "status": "ready", "message": ""}
+    if not is_ref_case:
+        # Normalize car_model so stale field-label prefixes or blocked brands never linger
+        raw_brand_v = str((fields.get("car_brand") or {}).get("value") if isinstance(fields.get("car_brand"), dict) else (fields.get("car_brand") or "")).strip()
+        raw_model_v = str((fields.get("car_model") or {}).get("value") if isinstance(fields.get("car_model"), dict) else (fields.get("car_model") or "")).strip()
+        if raw_model_v:
+            clean_model_v = normalize_vehicle_model_text(raw_model_v, raw_brand_v or None)
+            if clean_model_v:
+                fields["car_model"] = {"value": clean_model_v, "status": "ready", "message": ""}
 
-    # Unregistered vehicle fallback: if vehicle_no has no valid Malaysian plate, fall back to bare normalized chassis_no
-    cur_vno = str((fields.get("vehicle_no") or {}).get("value") if isinstance(fields.get("vehicle_no"), dict) else (fields.get("vehicle_no") or "")).strip()
-    cur_chassis = str((fields.get("chassis_no") or {}).get("value") if isinstance(fields.get("chassis_no"), dict) else (fields.get("chassis_no") or "")).strip()
-    clean_chassis = normalize_chassis(cur_chassis) if (cur_chassis and not is_blocked_vehicle_field_value(cur_chassis)) else ""
-    if is_valid_malaysian_plate(cur_vno):
-        norm_vno = normalize_plate(cur_vno)
-        fields["vehicle_no"] = {"value": norm_vno, "status": "ready", "message": ""}
-    elif is_valid_chassis(clean_chassis):
-        fields["vehicle_no"] = {"value": clean_chassis, "status": "ready", "message": ""}
+        # Unregistered vehicle fallback: if vehicle_no has no valid Malaysian plate, fall back to bare normalized chassis_no
+        cur_vno = str((fields.get("vehicle_no") or {}).get("value") if isinstance(fields.get("vehicle_no"), dict) else (fields.get("vehicle_no") or "")).strip()
+        cur_chassis = str((fields.get("chassis_no") or {}).get("value") if isinstance(fields.get("chassis_no"), dict) else (fields.get("chassis_no") or "")).strip()
+        clean_chassis = normalize_chassis(cur_chassis) if (cur_chassis and not is_blocked_vehicle_field_value(cur_chassis)) else ""
+        if is_valid_malaysian_plate(cur_vno):
+            norm_vno = normalize_plate(cur_vno)
+            fields["vehicle_no"] = {"value": norm_vno, "status": "ready", "message": ""}
+        elif is_valid_chassis(clean_chassis):
+            fields["vehicle_no"] = {"value": clean_chassis, "status": "ready", "message": ""}
 
     gemini_benefits = gemini_res.get("detected_benefits") or []
 
     evidence_text = raw_text or (extraction.raw_text or "")
-    _entity_type, resolved_vtype, inc_rt, inc_rf = reconcile_vehicle_capacity_and_fees(
-        fields,
-        gemini_hints=gemini_res,
-        raw_text=evidence_text,
-        db=db,
-    )
-    _apply_service_fee_if_included(
-        db,
-        fields,
-        inc_rf=inc_rf,
-    )
+    anchored_tenure_ref = db.get(InsuranceTenure, session.tenure_id) if (is_ref_case and getattr(session, "tenure_id", None)) else None
+    if is_ref_case:
+        existing_opts = dict(draft.display_options or {})
+        inc_rt = (
+            anchored_tenure_ref.include_road_tax is not False
+            if anchored_tenure_ref is not None
+            else bool(existing_opts.get("include_road_tax", False))
+        )
+        inc_rf = (
+            anchored_tenure_ref.include_runner_fee is not False
+            if anchored_tenure_ref is not None
+            else bool(existing_opts.get("include_runner_fee", False))
+        )
+        resolved_vtype = (
+            (anchored_tenure_ref.tracked_vehicle.vehicle_type if (anchored_tenure_ref and anchored_tenure_ref.tracked_vehicle) else None)
+            or str((fields.get("vehicle_type") or {}).get("value") or "Car")
+        )
+        if anchored_tenure_ref is not None:
+            fields["include_road_tax"] = {"value": "true" if inc_rt else "false", "status": "ready", "message": ""}
+            fields["include_runner_fee"] = {"value": "true" if inc_rf else "false", "status": "ready", "message": ""}
+            fields["roadtax"] = {"value": f"{float(anchored_tenure_ref.road_tax or 0.0):.2f}" if inc_rt else "0.00", "status": "ready", "message": ""}
+            fields["service_fee"] = {"value": f"{float(anchored_tenure_ref.runner_fee or 0.0):.2f}" if inc_rf else "0.00", "status": "ready", "message": ""}
+    else:
+        _entity_type, resolved_vtype, inc_rt, inc_rf = reconcile_vehicle_capacity_and_fees(
+            fields,
+            gemini_hints=gemini_res,
+            raw_text=evidence_text,
+            db=db,
+        )
+        _apply_service_fee_if_included(
+            db,
+            fields,
+            inc_rf=inc_rf,
+        )
 
     from app.extraction.canonical_draft_builder import apply_verified_motor_pricing
 
@@ -222,10 +275,11 @@ def apply_gemini_result(
         inc_rf=inc_rf,
     )
 
-    start_d = str(gemini_res.get("cover_start_date") or "").strip()
-    end_d = str(gemini_res.get("cover_end_date") or "").strip()
-    if start_d and end_d:
-        fields["cover_period"] = {"value": f"{start_d} to {end_d}", "status": "ready", "message": ""}
+    if not is_ref_case:
+        start_d = str(gemini_res.get("cover_start_date") or "").strip()
+        end_d = str(gemini_res.get("cover_end_date") or "").strip()
+        if start_d and end_d:
+            fields["cover_period"] = {"value": f"{start_d} to {end_d}", "status": "ready", "message": ""}
 
     fields["quotation_reference"] = {"value": quotation_ref, "status": "ready", "message": ""}
 
@@ -242,11 +296,15 @@ def apply_gemini_result(
         run_level2_grounding_gate,
     )
 
-    fields, level2_grounding, referee_notices = run_level2_grounding_gate(
-        db=db,
-        fields=fields,
-        raw_text=evidence_text,
-    )
+    if is_ref_case:
+        level2_grounding = {"source": "referred_case_ledger_lock"}
+        referee_notices: list[str] = []
+    else:
+        fields, level2_grounding, referee_notices = run_level2_grounding_gate(
+            db=db,
+            fields=fields,
+            raw_text=evidence_text,
+        )
     if accounting_verdict.quarantine_reason:
         referee_notices = [
             *referee_notices,
@@ -262,6 +320,8 @@ def apply_gemini_result(
     curr_opts = dict(draft.display_options or {})
     curr_opts["include_road_tax"] = str((fields.get("include_road_tax") or {}).get("value") or "true").lower() != "false"
     curr_opts["include_runner_fee"] = str((fields.get("include_runner_fee") or {}).get("value") or "true").lower() != "false"
+    if is_ref_case:
+        curr_opts["is_referred_case"] = True
     draft.display_options = curr_opts
     flag_modified(draft, "display_options")
     draft.fields = fields
@@ -281,14 +341,37 @@ def apply_gemini_result(
     ):
         comp_name = str(brand_verdict["canonical_company"]).strip()
     resolved = resolve_company(comp_name, db_companies)
+    if resolved["status"] != "matched" and is_ref_case and getattr(uploaded, "original_filename", None):
+        fn_clean = str(uploaded.original_filename).replace("_", " ").replace("-", " ")
+        resolved = resolve_company(fn_clean, db_companies)
     if resolved["status"] == "matched":
         company = next((c for c in db_companies if c["company_id"] == resolved["company_id"]), None)
         if company:
             draft.company_id = company["company_id"]
             draft.fields["insurance_company"] = {"value": company["name"], "status": "ready", "message": ""}
             session.detected_company = company["name"]
+    elif is_ref_case and session.detected_company:
+        draft.fields["insurance_company"] = {"value": session.detected_company, "status": "ready", "message": ""}
 
-    if getattr(session, "tracked_vehicle_id", None):
+    if is_ref_case:
+        # Ref cases must NEVER mutate TrackedVehicle, CustomerAccount, or InsuranceTenure;
+        # hydrate read-only ledger metadata onto draft.fields for clean display.
+        tv_ro = (
+            (anchored_tenure_ref.tracked_vehicle if anchored_tenure_ref else None)
+            or (db.get(TrackedVehicle, session.tracked_vehicle_id) if getattr(session, "tracked_vehicle_id", None) else None)
+        )
+        cust_ro = (
+            db.get(CustomerAccount, anchored_tenure_ref.customer_id)
+            if (anchored_tenure_ref and anchored_tenure_ref.customer_id)
+            else (db.get(CustomerAccount, session.customer_id) if getattr(session, "customer_id", None) else None)
+        )
+        hydrate_referred_case_draft_from_ledger(
+            draft,
+            tenure=anchored_tenure_ref,
+            veh=tv_ro,
+            cust_account=cust_ro,
+        )
+    elif getattr(session, "tracked_vehicle_id", None):
         tv = db.get(TrackedVehicle, session.tracked_vehicle_id)
         if tv:
             f_brand = str((fields.get("car_brand") or {}).get("value") or "").strip()
@@ -317,11 +400,23 @@ def apply_gemini_result(
                 tv.engine_cc = clean_f_cc
             elif tv.engine_cc and not VehicleCapacityParser.sanitize_for_storage(tv.engine_cc, vehicle_type=tv.vehicle_type):
                 tv.engine_cc = None
-            if f_chassis and not is_blocked_vehicle_field_value(f_chassis) and not tv.chassis_no:
-                tv.chassis_no = normalize_chassis(f_chassis) or f_chassis
-            if f_engine and not is_blocked_vehicle_field_value(f_engine):
-                tv.engine_no = f_engine
-            elif tv.engine_no and is_blocked_vehicle_field_value(tv.engine_no):
+
+            strict_f_chassis = normalize_chassis_strict(f_chassis)
+            if strict_f_chassis and not normalize_chassis_strict(tv.chassis_no):
+                c_clash = db.scalar(
+                    select(TrackedVehicle).where(TrackedVehicle.chassis_no == strict_f_chassis, TrackedVehicle.id != tv.id)
+                )
+                if not c_clash:
+                    tv.chassis_no = strict_f_chassis
+
+            strict_f_engine = normalize_engine_strict(f_engine)
+            if strict_f_engine:
+                e_clash = db.scalar(
+                    select(TrackedVehicle).where(TrackedVehicle.engine_no == strict_f_engine, TrackedVehicle.id != tv.id)
+                )
+                if not e_clash:
+                    tv.engine_no = strict_f_engine
+            elif tv.engine_no and (is_blocked_vehicle_field_value(tv.engine_no) or normalize_engine_strict(tv.engine_no) is None):
                 tv.engine_no = None
 
             tv_vno_bad = (

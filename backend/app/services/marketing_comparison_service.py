@@ -258,6 +258,7 @@ def _score_session_identity_completeness(
         is_blocked_vehicle_field_value,
         is_placeholder_customer_name,
     )
+    from app.extraction.referred_case import is_referred_case_session
     from app.services.identity_normalization_service import normalize_government_id
     from app.services.insurance_tenure_service import normalize_chassis
     from app.services.vehicle_tracking_service import (
@@ -265,6 +266,9 @@ def _score_session_identity_completeness(
         normalize_engine_strict,
     )
     from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    if is_referred_case_session(s):
+        return -5
 
     draft = getattr(s, "draft", None)
     if not draft or not isinstance(getattr(draft, "fields", None), dict):
@@ -478,10 +482,13 @@ def _build_marketing_comparison_payload(
         is_blocked_vehicle_field_value,
         is_placeholder_customer_name,
     )
+    from app.extraction.referred_case import is_referred_case_session
 
     cand_cust = "" if is_placeholder_customer_name(tenure.customer_name) else (tenure.customer_name or "")
     cand_ic = ""
     for s in sessions_by_completeness:
+        if is_referred_case_session(s):
+            continue
         if s.draft and isinstance(s.draft.fields, dict):
             if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
                 continue
@@ -524,6 +531,8 @@ def _build_marketing_comparison_payload(
                 break
 
     for s in sessions_by_completeness:
+        if is_referred_case_session(s):
+            continue
         if s.draft and isinstance(s.draft.fields, dict):
             if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
                 continue
@@ -1113,11 +1122,14 @@ def _build_marketing_comparison_payload(
 
     # Aggregate customer & vehicle metadata from linked sessions and master records
     # Completeness-first extraction (Cover Note / Complete Quotation before partial screenshots) + non-destructive merge
+    from app.extraction.referred_case import is_referred_case_session
     from app.services.insurance_tenure_service import is_valid_chassis, normalize_chassis
     from app.services.vehicle_tracking_service import (
         is_provisional_plate_value,
         is_valid_malaysian_plate,
         is_valid_manual_plate,
+        normalize_chassis_strict,
+        normalize_engine_strict,
         normalize_plate,
     )
 
@@ -1156,6 +1168,8 @@ def _build_marketing_comparison_payload(
                     manual_ledger_override_detected = True
 
     for s in sessions_by_completeness:
+        if is_referred_case_session(s):
+            continue
         if s.draft and isinstance(s.draft.fields, dict):
             if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
                 continue
@@ -1205,12 +1219,14 @@ def _build_marketing_comparison_payload(
                     waterfall_brand = b
             if not waterfall_engine_no:
                 eno = _safe_str(f.get("engine_number") or f.get("engine_no"))
-                if eno and not is_blocked_vehicle_field_value(eno):
-                    waterfall_engine_no = eno
+                strict_eno = normalize_engine_strict(eno)
+                if strict_eno:
+                    waterfall_engine_no = strict_eno
             if not waterfall_chassis_no:
                 chn = _safe_str(f.get("chassis_number") or f.get("chassis_no") or f.get("vin"))
-                if chn and not is_blocked_vehicle_field_value(chn):
-                    waterfall_chassis_no = chn
+                strict_chn = normalize_chassis_strict(chn)
+                if strict_chn:
+                    waterfall_chassis_no = strict_chn
             if not waterfall_engine_cc and not is_manual_clear_cc:
                 ecc = _safe_str(f.get("engine_cc") or f.get("capacity"))
                 clean_ecc = VehicleCapacityParser.sanitize_for_storage(ecc)
@@ -1272,12 +1288,20 @@ def _build_marketing_comparison_payload(
     )
     existing_tv_engine = (
         ""
-        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.engine_no))
+        if (
+            not tenure.tracked_vehicle
+            or is_blocked_vehicle_field_value(tenure.tracked_vehicle.engine_no)
+            or normalize_engine_strict(tenure.tracked_vehicle.engine_no) is None
+        )
         else (tenure.tracked_vehicle.engine_no or "").strip()
     )
     existing_tv_chassis = (
         ""
-        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.chassis_no))
+        if (
+            not tenure.tracked_vehicle
+            or is_blocked_vehicle_field_value(tenure.tracked_vehicle.chassis_no)
+            or normalize_chassis_strict(tenure.tracked_vehicle.chassis_no) is None
+        )
         else (tenure.tracked_vehicle.chassis_no or "").strip()
     )
     existing_tv_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
@@ -1309,6 +1333,8 @@ def _build_marketing_comparison_payload(
     first_uploaded_cc = ""
     if not is_manual_clear_cc:
         for s in reversed(sessions_desc):
+            if is_referred_case_session(s):
+                continue
             if s.draft and isinstance(s.draft.fields, dict):
                 if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
                     continue
@@ -1445,13 +1471,35 @@ def _build_marketing_comparison_payload(
             if allow_commit:
                 tenure.tracked_vehicle.car_brand = veh_brand
             needs_commit = True
-        if veh_engine_no and tenure.tracked_vehicle.engine_no != veh_engine_no:
+        strict_veh_engine = normalize_engine_strict(veh_engine_no)
+        cur_tv_engine_strict = normalize_engine_strict(tenure.tracked_vehicle.engine_no)
+        if strict_veh_engine and cur_tv_engine_strict != strict_veh_engine:
             if allow_commit:
-                tenure.tracked_vehicle.engine_no = veh_engine_no
+                e_clash = db.scalar(
+                    select(TrackedVehicle).where(
+                        TrackedVehicle.engine_no == strict_veh_engine,
+                        TrackedVehicle.id != tenure.tracked_vehicle.id,
+                    )
+                )
+                if not e_clash:
+                    tenure.tracked_vehicle.engine_no = strict_veh_engine
             needs_commit = True
-        if veh_chassis_no and tenure.tracked_vehicle.chassis_no != veh_chassis_no:
+        elif tenure.tracked_vehicle.engine_no and cur_tv_engine_strict is None:
             if allow_commit:
-                tenure.tracked_vehicle.chassis_no = veh_chassis_no
+                tenure.tracked_vehicle.engine_no = None
+            needs_commit = True
+        strict_veh_chassis = normalize_chassis_strict(veh_chassis_no)
+        cur_tv_chassis_strict = normalize_chassis_strict(tenure.tracked_vehicle.chassis_no)
+        if strict_veh_chassis and cur_tv_chassis_strict != strict_veh_chassis:
+            if allow_commit:
+                c_clash = db.scalar(
+                    select(TrackedVehicle).where(
+                        TrackedVehicle.chassis_no == strict_veh_chassis,
+                        TrackedVehicle.id != tenure.tracked_vehicle.id,
+                    )
+                )
+                if not c_clash:
+                    tenure.tracked_vehicle.chassis_no = strict_veh_chassis
             needs_commit = True
         if veh_engine_cc and tenure.tracked_vehicle.engine_cc != veh_engine_cc:
             if allow_commit:
@@ -3456,13 +3504,21 @@ def rescan_comparison_tenure(
             tenure.include_runner_fee = False
             tenure.runner_fee = 0.0
 
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+    from app.extraction.referred_case import is_referred_case_session
+    from app.services.vehicle_tracking_service import normalize_chassis_strict, normalize_engine_strict
+
     detected_ws = None
     for s in sessions:
         f = s.draft.fields if s.draft and isinstance(s.draft.fields, dict) else {}
         b_res = _resolve_comparison_benefits(
             db, s, getattr(s, "company_id", None), f, q2(tenure.windscreen_target) if tenure.windscreen_target else None
         )
-        if b_res.get("windscreen_sum_insured") and to_decimal(b_res["windscreen_sum_insured"], ZERO) > ZERO:
+        if (
+            not is_referred_case_session(s)
+            and b_res.get("windscreen_sum_insured")
+            and to_decimal(b_res["windscreen_sum_insured"], ZERO) > ZERO
+        ):
             detected_ws = q2(b_res["windscreen_sum_insured"])
 
         entry = entry_by_session.get(s.id)
@@ -3550,16 +3606,33 @@ def rescan_comparison_tenure(
 
     if tv:
         for s in sessions:
+            if is_referred_case_session(s):
+                continue
             if s.draft and isinstance(s.draft.fields, dict):
                 f = s.draft.fields
                 if not tv.car_model and f.get("car_model"):
-                    tv.car_model = _safe_str(f.get("car_model"))
+                    cand_m = _safe_str(f.get("car_model"))
+                    if cand_m and not is_blocked_vehicle_field_value(cand_m):
+                        tv.car_model = cand_m
                 if not tv.engine_cc and f.get("engine_cc"):
-                    tv.engine_cc = _safe_str(f.get("engine_cc"))
+                    clean_cc_val = VehicleCapacityParser.sanitize_for_storage(
+                        _safe_str(f.get("engine_cc")),
+                        vehicle_type=tv.vehicle_type,
+                    )
+                    if clean_cc_val:
+                        tv.engine_cc = clean_cc_val
                 if not tv.chassis_no and (f.get("chassis_number") or f.get("chassis_no")):
-                    tv.chassis_no = _safe_str(f.get("chassis_number") or f.get("chassis_no"))
+                    strict_c = normalize_chassis_strict(_safe_str(f.get("chassis_number") or f.get("chassis_no")))
+                    if strict_c:
+                        c_clash = db.scalar(select(TrackedVehicle).where(TrackedVehicle.chassis_no == strict_c, TrackedVehicle.id != tv.id))
+                        if not c_clash:
+                            tv.chassis_no = strict_c
                 if not tv.engine_no and (f.get("engine_number") or f.get("engine_no")):
-                    tv.engine_no = _safe_str(f.get("engine_number") or f.get("engine_no"))
+                    strict_e = normalize_engine_strict(_safe_str(f.get("engine_number") or f.get("engine_no")))
+                    if strict_e:
+                        e_clash = db.scalar(select(TrackedVehicle).where(TrackedVehicle.engine_no == strict_e, TrackedVehicle.id != tv.id))
+                        if not e_clash:
+                            tv.engine_no = strict_e
                 if not tv.manufacture_year and (f.get("manufacture_year") or f.get("yom")):
                     try:
                         tv.manufacture_year = int(_safe_str(f.get("manufacture_year") or f.get("yom")))

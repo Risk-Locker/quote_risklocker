@@ -622,6 +622,160 @@ def test_comparison_remarks_persistence_and_covernote_redetect(
     assert captured.get("session_ids") == [cn_sess.id]
 
 
+def test_referred_case_upload_window_and_ledger_isolation(client: TestClient, db_session: Session, monkeypatch):
+    """Ref PDFs upload cleanly across year-end renewal windows and never corrupt ledger/vehicle metadata."""
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+    from app.extraction.referred_case import match_referred_case_tenure
+    from app.models.tables import Batch, ExtractionRecord, QuotationDraft, UploadedFile
+    from app.services.marketing_comparison_service import get_marketing_comparison
+
+    vehicle = TrackedVehicle(
+        vehicle_no="TJA7706",
+        car_brand="OTHER COMMERCIAL",
+        car_model="Suara Kekal Trailers ALL Models",
+        vehicle_type="Lorry",
+        manufacture_year=2024,
+        engine_cc="35 TON",
+        chassis_no="PL9CANSLL4C025204",
+        engine_no=None,
+    )
+    db_session.add(vehicle)
+    db_session.flush()
+
+    jan_2027_tenure = InsuranceTenure(
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="TJA7706",
+        customer_name="ZARIQ ZAKARIYA ENTERPRISE",
+        coverage_start_date=datetime(2027, 1, 9, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2028, 1, 8, tzinfo=timezone.utc),
+        expiry_month="2028-01",
+        status="draft",
+        road_tax=0.0,
+        runner_fee=20.0,
+        include_road_tax=False,
+        include_runner_fee=True,
+    )
+    db_session.add(jan_2027_tenure)
+    db_session.commit()
+
+    # 1. Direct upload of Dec-2026 Ref PDF into Jan-2027 renewal ledger must succeed
+    async def fake_create(db, settings, **kwargs):
+        sess = SessionModel(
+            id=new_id(),
+            owner_id=kwargs.get("owner_id", "user-1"),
+            uploaded_file_id=new_id(),
+            draft_id=new_id(),
+            status="active",
+            is_test=kwargs.get("is_test", False),
+        )
+        db.add(sess)
+        db.commit()
+        return SimpleNamespace(
+            created=True,
+            session=sess,
+            job=SimpleNamespace(id="job-ref-1"),
+            uploaded_file=SimpleNamespace(id="file-ref-1"),
+            draft=SimpleNamespace(id="draft-ref-1"),
+        )
+
+    from app.api.routers import comparison
+
+    monkeypatch.setattr(comparison, "create_queued_upload", fake_create)
+    up_res = client.post(
+        f"/api/comparison/{jan_2027_tenure.id}/upload-quote",
+        files={"file": ("20261201_TJA7706_Ref_QBE.pdf", b"%PDF-1.4 ref bytes", "application/pdf")},
+    )
+    assert up_res.status_code == 200
+    assert up_res.json()["status"] == "success"
+
+    # 2. Standalone date-based matching finds the right open renewal ledger
+    matched = match_referred_case_tenure(
+        db_session,
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="TJA7706",
+        filename_date=date(2026, 12, 1),
+    )
+    assert matched is not None
+    assert matched.id == jan_2027_tenure.id
+
+    # 3. Comparison sync must ignore garbage identity fields from a Ref session while displaying its pricing
+    admin_user = db_session.query(User).first()
+    assert admin_user is not None
+    batch = Batch(id=new_id(), owner_id=admin_user.id, name="Ref Comp Batch")
+    db_session.add(batch)
+    db_session.flush()
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin_user.id,
+        original_filename="20261201_TJA7706_Ref_QBE.pdf",
+        content_type="application/pdf",
+        size_bytes=100,
+        storage_sha256="d" * 64,
+        storage_path="uploads/ref_comp.pdf",
+    )
+    db_session.add(uf)
+    db_session.flush()
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin_user.id,
+        fields={
+            "insurance_company": {"value": "QBE", "status": "ready"},
+            "customer_name": {"value": "SUMMARY", "status": "ready"},
+            "engine_no": {"value": "Gross Premium", "status": "ready"},
+            "coverage_amount": {"value": "135000.00", "status": "ready"},
+            "motor_premium": {"value": "6376.33", "status": "ready"},
+            "premium": {"value": "6376.33", "status": "ready"},
+        },
+        display_options={"is_referred_case": True},
+    )
+    db_session.add(draft)
+    db_session.flush()
+    ext = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        method_summary=[],
+        raw_text="SUMMARY COMPREHENSIVE Sum Insured RM 135000.00 Total Payable RM 6376.33",
+        ocr_text="",
+        page_text=[],
+        words=[],
+        blocks=[],
+        tables=[],
+        images=[],
+        regions=[],
+        candidates={},
+        warnings=[],
+        reading_quality="ready",
+    )
+    db_session.add(ext)
+    db_session.flush()
+    ref_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin_user.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft.id,
+        tenure_id=jan_2027_tenure.id,
+        tracked_vehicle_id=vehicle.id,
+        detected_company="QBE",
+        status="ready",
+    )
+    db_session.add(ref_sess)
+    db_session.commit()
+
+    comp = get_marketing_comparison(db_session, jan_2027_tenure.id, allow_commit=True)
+    assert comp["tenure"]["customer_name"] == "ZARIQ ZAKARIYA ENTERPRISE"
+    assert comp["tenure"]["engine_no"] in ("", None)
+    assert any(float(e["motor_premium"]) == 6376.33 and float(e["sum_insured"]) == 135000.0 for e in comp["entries"])
+
+    db_session.expire_all()
+    reloaded_tv = db_session.get(TrackedVehicle, vehicle.id)
+    assert reloaded_tv is not None
+    assert reloaded_tv.engine_no is None
+
+
+
 
 
 

@@ -374,4 +374,251 @@ def test_rescan_apply_gemini_result_clears_stale_hallucinations_and_uses_chassis
         assert reloaded_tenure.vehicle_no == "LRWYHCEK6TC667999"
 
 
+def test_referred_case_detection_strict_engine_and_implicit_stamp_duty():
+    from decimal import Decimal
+    from app.extraction.accounting_proof_gate import verify_quotation_accounting
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+    from app.extraction.referred_case import is_referred_case_filename
+    from app.services.vehicle_tracking_service import normalize_engine_strict
+
+    assert is_referred_case_filename("TJA7706 Ref.pdf") is True
+    assert is_referred_case_filename("20261201_TJA7706_ref_QBE.pdf") is True
+    assert is_referred_case_filename("TJA7706-Ref-2.pdf") is True
+    assert is_referred_case_filename("TJA7706Ref.pdf") is True
+    assert is_referred_case_filename("Referred_TJA7706.pdf") is True
+    assert is_referred_case_filename("Preferred_WXY1234.pdf") is False
+    assert is_referred_case_filename("Reference_WXY1234.pdf") is False
+    assert is_referred_case_filename("20261201_TJA7706_QBE.pdf") is False
+
+    assert is_blocked_vehicle_field_value("Gross Premium") is True
+    assert normalize_engine_strict("Gross Premium") is None
+    assert normalize_engine_strict("Total Basic") is None
+    assert normalize_engine_strict("2GD1234567") == "2GD1234567"
+    assert normalize_engine_strict("TZ200XSK") == "TZ200XSK"
+    assert normalize_engine_strict("J08E-998877") == "J08E998877"
+
+    verdict = verify_quotation_accounting({
+        "coverage_type": "Comprehensive",
+        "coverage_amount": "135000.00",
+        "basic_premium": "5894.75",
+        "loading_amount": "0.00",
+        "ncd_amount": "0.00",
+        "total_optional_cover_amount": "0.00",
+        "gross_premium": "5894.75",
+        "service_tax": "471.58",
+        "total_amount": "6376.33",
+        "compulsory_excess": "2700.00",
+    })
+    assert verdict.passed is True
+    assert verdict.authoritative_motor_premium == Decimal("6376.33")
+
+
+def test_referred_case_redetect_protects_ledger_and_scrubs_gross_premium(tmp_path):
+    from datetime import datetime, timezone
+    import re
+    from types import SimpleNamespace
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.tables import (
+        Base,
+        Batch,
+        CustomerAccount,
+        ExtractionRecord,
+        InsuranceTenure,
+        QuotationDraft,
+        Session as SessionModel,
+        TrackedVehicle,
+        UploadedFile,
+        User,
+        new_id,
+    )
+    from app.services.session_rescan_service import apply_gemini_result
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ref_case_redetect.db'}")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    with SessionLocal() as db:
+        user = User(id=new_id(), email="ref@test.com", name="Ref Admin", password_hash="x", role="admin")
+        cust = CustomerAccount(
+            id=new_id(),
+            entity_type="company",
+            id_type="brn_new",
+            id_number="202303016731",
+            canonical_name="ZARIQ ZAKARIYA ENTERPRISE",
+        )
+        batch = Batch(id=new_id(), owner_id=user.id, name="ref-batch")
+        tv = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="TJA7706",
+            car_brand="OTHER COMMERCIAL",
+            car_model="Suara Kekal Trailers ALL Models",
+            vehicle_type="Lorry",
+            manufacture_year=2024,
+            engine_cc="35 TON",
+            chassis_no="PL9CANSLL4C025204",
+            engine_no=None,
+            customer_id=cust.id,
+        )
+        start_dt = datetime(2027, 1, 9, tzinfo=timezone.utc)
+        end_dt = datetime(2028, 1, 8, tzinfo=timezone.utc)
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=tv.id,
+            customer_id=cust.id,
+            vehicle_no="TJA7706",
+            customer_name="ZARIQ ZAKARIYA ENTERPRISE",
+            coverage_start_date=start_dt,
+            coverage_end_date=end_dt,
+            expiry_month="2028-01",
+            road_tax=0.0,
+            runner_fee=20.0,
+            include_road_tax=False,
+            include_runner_fee=True,
+            windscreen_target=0.0,
+            ncd_percentage=0.0,
+        )
+        uf = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=user.id,
+            original_filename="20261201_TJA7706_Ref_QBE.pdf",
+            content_type="application/pdf",
+            size_bytes=123,
+            storage_sha256="c" * 64,
+            storage_path="uploads/ref.pdf",
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uf.id,
+            owner_id=user.id,
+            status="ready",
+            fields={
+                "engine_no": {"value": "Gross Premium", "status": "ready"},
+                "customer_name": {"value": "ZARIQ ZAKARIYA ENTERPRISE", "status": "ready"},
+            },
+            warnings=[],
+        )
+        ext = ExtractionRecord(
+            id=new_id(),
+            uploaded_file_id=uf.id,
+            method_summary=[],
+            raw_text="SUMMARY COMPREHENSIVE Sum Insured RM 135000.00 Total Payable RM 6376.33",
+            ocr_text="",
+            page_text=[],
+            words=[],
+            blocks=[],
+            tables=[],
+            images=[],
+            regions=[],
+            candidates={},
+            warnings=[],
+            reading_quality="good",
+        )
+        sess = SessionModel(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf.id,
+            draft_id=draft.id,
+            tracked_vehicle_id=tv.id,
+            customer_id=cust.id,
+            tenure_id=tenure.id,
+            detected_company="QBE",
+            status="active",
+            quotation_ref="RL26REF001",
+        )
+        db.add_all([user, cust, batch, tv, tenure, uf, draft, ext, sess])
+        db.commit()
+
+        # Ref case re-detect with hallucinated identity/vehicle fields
+        apply_gemini_result(
+            db=db,
+            settings=SimpleNamespace(),
+            draft=draft,
+            session=sess,
+            uploaded=uf,
+            extraction=ext,
+            gemini_res={
+                "customer_name": "SUMMARY",
+                "car_brand": "COMPREHENSIVE",
+                "car_model": "INSURED DETAILS",
+                "vehicle_no": "WXY9999",
+                "engine_no": "Gross Premium",
+                "chassis_no": "Total Basic",
+                "cover_start_date": "01/01/2026",
+                "cover_end_date": "31/12/2026",
+                "vehicle_type": "Car",
+                "coverage_type": "Comprehensive",
+                "coverage_amount": "135000.00",
+                "basic_premium": "5894.75",
+                "loading_amount": "0.00",
+                "ncd_amount": "0.00",
+                "ncd_percent": "0.00",
+                "total_optional_cover_amount": "0.00",
+                "gross_premium": "5894.75",
+                "service_tax": "471.58",
+                "total_amount": "6376.33",
+                "compulsory_excess": "2700.00",
+            },
+            quotation_ref="RL26REF001",
+            db_companies=[],
+            db_benefit_concepts=[],
+            raw_text="SUMMARY COMPREHENSIVE",
+        )
+        db.commit()
+        db.expire_all()
+
+        reloaded_draft = db.get(QuotationDraft, draft.id)
+        reloaded_tv = db.get(TrackedVehicle, tv.id)
+        reloaded_tenure = db.get(InsuranceTenure, tenure.id)
+        assert reloaded_draft is not None
+        assert reloaded_tv is not None
+        assert reloaded_tenure is not None
+
+        # Ledger & TrackedVehicle basic info must be 100% untouched
+        assert reloaded_tenure.customer_name == "ZARIQ ZAKARIYA ENTERPRISE"
+        assert reloaded_tenure.vehicle_no == "TJA7706"
+        assert reloaded_tenure.coverage_start_date.date() == start_dt.date()
+        assert reloaded_tenure.coverage_end_date.date() == end_dt.date()
+        assert float(reloaded_tenure.runner_fee) == 20.0
+        assert reloaded_tv.car_brand == "OTHER COMMERCIAL"
+        assert reloaded_tv.car_model == "Suara Kekal Trailers ALL Models"
+        assert reloaded_tv.engine_cc == "35 TON"
+        assert reloaded_tv.manufacture_year == 2024
+        assert reloaded_tv.chassis_no == "PL9CANSLL4C025204"
+        assert reloaded_tv.engine_no is None
+
+        # Ref draft pricing updated + ledger identity hydrated cleanly + Gross Premium scrubbed
+        assert reloaded_draft.fields["coverage_amount"]["value"] == "135000.00"
+        assert reloaded_draft.fields["gross_premium"]["value"] == "5894.75"
+        assert reloaded_draft.fields["premium"]["value"] == "6376.33"
+        assert reloaded_draft.fields["compulsory_excess"]["value"] == "2700.00"
+        assert reloaded_draft.fields["customer_name"]["value"] == "ZARIQ ZAKARIYA ENTERPRISE"
+        assert reloaded_draft.fields["vehicle_no"]["value"] == "TJA7706"
+        assert reloaded_draft.fields["engine_no"]["value"] == ""
+        assert reloaded_draft.display_options.get("is_referred_case") is True
+
+        # Non-Ref session also rejects "Gross Premium" for engine_no (never violates ^[A-Z0-9]+$)
+        uf.original_filename = "20261201_TJA7706_QBE.pdf"
+        reloaded_draft.display_options = {}
+        apply_gemini_result(
+            db=db,
+            settings=SimpleNamespace(),
+            draft=reloaded_draft,
+            session=sess,
+            uploaded=uf,
+            extraction=ext,
+            gemini_res={"engine_no": "Gross Premium", "total_amount": "6376.33"},
+            quotation_ref="RL26REF001",
+            db_companies=[],
+            db_benefit_concepts=[],
+            raw_text="Total Payable: RM 6,376.33",
+        )
+        db.commit()
+        db.expire_all()
+        tv_after_non_ref = db.get(TrackedVehicle, tv.id)
+        assert tv_after_non_ref is not None
+        assert tv_after_non_ref.engine_no is None or bool(re.fullmatch(r"[A-Z0-9]+", tv_after_non_ref.engine_no))
+
+
 

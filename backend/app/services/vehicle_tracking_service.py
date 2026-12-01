@@ -49,8 +49,10 @@ def normalize_chassis_strict(chassis: str | None) -> str | None:
         return None
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value
 
-    cleaned = chassis.strip()
+    cleaned = re.sub(r"\s+", " ", chassis.strip())
     if not cleaned or is_blocked_vehicle_field_value(cleaned):
+        return None
+    if " " in cleaned and not any(ch.isdigit() for ch in cleaned):
         return None
     norm = re.sub(r"[^A-Z0-9]", "", cleaned.upper())
     if len(norm) < 8 or norm in PROVISIONAL_PLATE_TOKENS:
@@ -64,8 +66,10 @@ def normalize_engine_strict(engine: str | None) -> str | None:
         return None
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value
 
-    cleaned = engine.strip()
+    cleaned = re.sub(r"\s+", " ", engine.strip())
     if not cleaned or is_blocked_vehicle_field_value(cleaned):
+        return None
+    if " " in cleaned and not any(ch.isdigit() for ch in cleaned):
         return None
     norm = re.sub(r"[^A-Z0-9]", "", cleaned.upper())
     if len(norm) < 5 or norm in PROVISIONAL_PLATE_TOKENS:
