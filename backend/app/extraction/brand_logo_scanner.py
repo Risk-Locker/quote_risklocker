@@ -8,6 +8,7 @@ and MMIP pool documents without letting shared parent text
 
 from __future__ import annotations
 
+import base64
 from io import BytesIO
 import json
 import logging
@@ -376,7 +377,7 @@ def verify_brand_logo_with_vision(
                     {
                         "inline_data": {
                             "mime_type": "image/png",
-                            "data": __import__("base64").b64encode(crop_png).decode("utf-8"),
+                            "data": base64.b64encode(crop_png).decode("utf-8"),
                         }
                     },
                     {"text": user_text},

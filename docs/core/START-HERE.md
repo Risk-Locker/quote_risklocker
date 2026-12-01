@@ -112,6 +112,7 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/plans/ENTERPRISE-LEVEL-Extraction-2026-11-16-1830.md` | Master field rationalization, workspace schema unification & 3-Tier Multi-Level AI loop vision | Master enterprise architecture reference |
 | `docs/plans/2026-11-17-principal-fintech-audit-and-master-roadmap.md` | Principal Fintech 7-pillar architectural audit & remaining M6 operational lifecycle roadmap | Operational recovery / slicing tasks change |
 | `docs/plans/2026-11-18-v30.6-premium-box1-covernote-typography-batch-plan.md` | v30.6 premium integrity, bidirectional workspace/comparison sync, Box 1 <-> Design 2 1:1 parity, cover note editing & 100-PDF batch scaling | v30.6 execution & verification |
+| `docs/plans/2026-12-01-core-issues-and-ledger-verification.md` | Root-cause forensics, P0 remediation roadmap (Ledger, Betterment, Realtime/502) & live ledger verification matrix | After each P0 fix or Audit Wave verification pass |
 | `docs/plans/agent-system-reset/00-master-plan.md` | Multi-tier agent harness reset master plan (`deep` / `balanced` / `flash` profiles & task-size routing) | Agent harness updates |
 | `docs/plans/agent-system-reset/01-audit-findings.md` | Empirical token and rule audit of `.agents/` and `AGENTS.md` | Reference audit |
 | `docs/plans/agent-system-reset/02-core-contract-and-model-profiles.md` | Model-tier operating contract and profile specifications (`Argon`, `Hydrogen`, `Claude`, `3.8 Flash`) | Agent harness updates |

@@ -55,6 +55,8 @@ export interface PreviousPolicyValuationPaneProps {
     patch: Record<string, any>,
     periodLabel: string
   ) => Promise<void>;
+  onRedetectPolicy?: (sessionId: string) => void;
+  redetectingSessionId?: string | null;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
   onActiveTabChange?: (selection: {
     prevTenureId: string | null;
@@ -87,6 +89,8 @@ export function PreviousPolicyValuationPane({
   onOpenEditTimelineCard,
   onPatchCovernoteField,
   onPatchTimelinePolicy,
+  onRedetectPolicy,
+  redetectingSessionId = null,
   onOpenWorkspace,
   onActiveTabChange,
 }: PreviousPolicyValuationPaneProps) {
@@ -272,6 +276,8 @@ export function PreviousPolicyValuationPane({
             onOpenEditTimelineCard={onOpenEditTimelineCard}
             onUploadPolicyPdf={handleUploadTimelineWrapper}
             onUnlinkTimelineCovernote={onUnlinkTimelineCovernote}
+            onRedetectPolicy={onRedetectPolicy}
+            redetectingSessionId={redetectingSessionId}
             onOpenWorkspace={onOpenWorkspace}
             onFocusField={onFocusField}
           />
@@ -353,6 +359,8 @@ export function PreviousPolicyValuationPane({
           onPatchCovernoteField={onPatchCovernoteField}
           onOpenEditCovernote={onOpenEditCovernote}
           onUnlinkCovernote={onUnlinkCovernote}
+          onRedetectPolicy={onRedetectPolicy}
+          redetectingSessionId={redetectingSessionId}
           onOpenWorkspace={onOpenWorkspace}
           onFocusField={onFocusField}
         />
@@ -469,6 +477,8 @@ export function PreviousPolicyValuationPane({
               onOpenEditTimelineCard={onOpenEditTimelineCard}
               onUploadPolicyPdf={handleUploadTimelineWrapper}
               onUnlinkTimelineCovernote={onUnlinkTimelineCovernote}
+              onRedetectPolicy={onRedetectPolicy}
+              redetectingSessionId={redetectingSessionId}
               onOpenWorkspace={onOpenWorkspace}
               onFocusField={onFocusField}
             />

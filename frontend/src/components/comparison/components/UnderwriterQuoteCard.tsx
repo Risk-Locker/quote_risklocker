@@ -290,7 +290,7 @@ export function UnderwriterQuoteCard({
                 }`}
               title={entry.ranking_explanation || entry.notes || undefined}
             >
-              <div className="line-clamp-5 whitespace-pre-line">{entry.ranking_explanation || entry.notes}</div>
+              <div className="whitespace-pre-line break-words">{entry.ranking_explanation || entry.notes}</div>
             </div>
           ) : null}
 
@@ -879,7 +879,7 @@ export function UnderwriterQuoteCard({
             </div>
             {entry.notes ? (
               <p
-                className="text-[11px] text-[#454545] bg-[#f5f5f7] p-2 rounded border border-[#e5e5ea] leading-tight line-clamp-2"
+                className="text-[11px] text-[#454545] bg-[#f5f5f7] p-2 rounded border border-[#e5e5ea] leading-tight whitespace-pre-line break-words"
                 title={entry.notes}
               >
                 {entry.notes}

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,7 @@ from app.api.schemas import (
     ProfileCleanupRequest,
     SessionCleanupRequest,
 )
+from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
 from app.core.config import Settings, resolve_active_gemini_model
 from app.core.errors import AppError
@@ -34,11 +36,15 @@ from app.models.tables import AuditEvent, CopilotArtifact, CopilotMessage, Copil
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
 def _is_admin_role(user: User) -> bool:
     return user.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}
+
+
+class AiPromptUpdateRequest(BaseModel):
+    text: str = Field(default="")
 
 
 @router.post("/copilot/chat", response_model=CopilotChatResponse)
@@ -47,6 +53,7 @@ def copilot_chat_route(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.copilot_chat_service import chat_with_copilot
 
     history_dicts = [h.model_dump() for h in payload.history]
@@ -68,6 +75,7 @@ def copilot_sessions_cleanup_route(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.copilot_chat_service import execute_session_cleanup
 
     return execute_session_cleanup(db, settings, user, payload.session_ids)
@@ -79,6 +87,7 @@ def copilot_profiles_cleanup_route(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.copilot_chat_service import execute_profile_cleanup
 
     return execute_profile_cleanup(db, user, payload.profile_ids)
@@ -126,6 +135,7 @@ def settings_ai_context(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.gemini_extractor import get_key_pool, build_rag_system_prompt
     from app.models.tables import InsuranceCompany, BenefitConcept, FieldAlias, ClientRecord, QuotationDraft
 
@@ -215,6 +225,7 @@ def settings_ai_grounding_chat(
     user: User = Depends(current_user),
 ) -> dict:
     """Answer targeted grounding queries with ultra-low token context."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.services.grounding_assistant import answer_grounding_query
     return answer_grounding_query(db, query=payload.query, session_id=payload.session_id)
 
@@ -225,6 +236,7 @@ def settings_ai_memory_get(
     user: User = Depends(current_user),
 ) -> dict:
     """Return all AI correction memory items learned from user reviews."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.models.tables import CorrectionMemory, InsuranceCompany
     from sqlalchemy import func, desc
 
@@ -269,6 +281,7 @@ def settings_ai_prompt_get(
     user: User = Depends(current_user),
 ) -> dict:
     """Return the global AI system-prompt override and the effective prompt."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.extraction.gemini_extractor import build_rag_system_prompt
     from app.models.tables import AppSetting, InsuranceCompany, BenefitConcept
 
@@ -290,16 +303,15 @@ def settings_ai_prompt_get(
 
 @router.put("/settings/ai-prompt")
 def settings_ai_prompt_put(
-    payload: dict,
+    payload: AiPromptUpdateRequest,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
     """Set (or clear) the global AI system-prompt override. Admin/super_admin only."""
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value}:
-        raise AppError("Only administrators can change the AI system prompt.", 403)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
     from app.models.tables import AppSetting
 
-    text = str(payload.get("text") or "").strip()
+    text = str(payload.text or "").strip()
     if len(text) > 12_000:
         raise AppError("The AI system prompt is too long (max 12,000 characters).", 422)
     setting = db.get(AppSetting, "ai_system_prompt")

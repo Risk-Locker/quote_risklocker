@@ -9,8 +9,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
+from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
 from app.db.session import get_db
+from app.domain.motor.money import q2
 from app.models.enums import Role
 from app.models.tables import User
 from app.services.realtime_hub import publish_realtime_update
@@ -26,7 +28,7 @@ from app.services.subagent_service import (
     update_subagent,
 )
 
-router = APIRouter(prefix="/subagents", tags=["subagents"])
+router = APIRouter(prefix="/subagents", tags=["subagents"], route_class=DecimalNumberAPIRoute)
 
 _ALLOWED_ROLES = (Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
 
@@ -114,7 +116,7 @@ def create_subagent_route(
         "phone": sa.phone,
         "email": sa.email,
         "agency_group": sa.agency_group,
-        "commission_rate": float(sa.commission_rate or 0.0),
+        "commission_rate": q2(sa.commission_rate),
         "notes": sa.notes,
         "vehicles_count": 0,
         "companies_count": 0,
@@ -276,7 +278,7 @@ def update_subagent_route(
         "phone": sa.phone,
         "email": sa.email,
         "agency_group": sa.agency_group,
-        "commission_rate": float(sa.commission_rate or 0.0),
+        "commission_rate": q2(sa.commission_rate),
         "notes": sa.notes,
     }
 

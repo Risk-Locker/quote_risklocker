@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import os
 import sys
 from pathlib import Path
@@ -215,16 +216,16 @@ def test_workspace_discount_syncs_bidirectionally_and_resets_cleanly(db_session)
     assert d1.fields["total_amount"]["value"] == "1342.95"
     # Comparison serializer & sibling draft synced in lockstep
     comp5 = get_marketing_comparison(db_session, tenure.id)
-    assert comp5["tenure"]["motor_discount_pct"] == 5.0
+    assert comp5["tenure"]["motor_discount_pct"] == Decimal("5.00")
     ce1 = next(x for x in comp5["entries"] if x["id"] == e1.id)
     ce2 = next(x for x in comp5["entries"] if x["id"] == e2.id)
-    assert ce1["motor_discount_pct"] == 5.0
-    assert ce1["motor_discount_amount"] == 63.31
-    assert ce1["net_motor_premium"] == 1202.95
-    assert ce1["net_total_payable"] == 1342.95
+    assert ce1["motor_discount_pct"] == Decimal("5.00")
+    assert ce1["motor_discount_amount"] == Decimal("63.31")
+    assert ce1["net_motor_premium"] == Decimal("1202.95")
+    assert ce1["net_total_payable"] == Decimal("1342.95")
     # Kurnia sibling (1400.00 * 5% = 70.00 -> net 1330.00 -> total 1470.00)
-    assert ce2["motor_discount_amount"] == 70.0
-    assert ce2["net_motor_premium"] == 1330.0
+    assert ce2["motor_discount_amount"] == Decimal("70.00")
+    assert ce2["net_motor_premium"] == Decimal("1330.00")
     assert d2.fields["motor_discount_pct"]["value"] == "5.00"
     assert d2.fields["net_motor_premium"]["value"] == "1330.00"
     assert d2.fields["total_amount"]["value"] == "1470.00"
@@ -258,10 +259,10 @@ def test_workspace_discount_syncs_bidirectionally_and_resets_cleanly(db_session)
     comp0 = get_marketing_comparison(db_session, tenure.id)
     ce1_0 = next(x for x in comp0["entries"] if x["id"] == e1.id)
     assert float(tenure.motor_discount_pct) == 0.0
-    assert ce1_0["motor_discount_pct"] == 0.0
-    assert ce1_0["motor_discount_amount"] == 0.0
-    assert ce1_0["net_motor_premium"] == 1266.26
-    assert ce1_0["net_total_payable"] == 1406.26
+    assert ce1_0["motor_discount_pct"] == Decimal("0.00")
+    assert ce1_0["motor_discount_amount"] == Decimal("0.00")
+    assert ce1_0["net_motor_premium"] == Decimal("1266.26")
+    assert ce1_0["net_total_payable"] == Decimal("1406.26")
 
 
 def test_design2_html_and_pdf_discount_parity_bilingual_and_english(db_session, tmp_path):

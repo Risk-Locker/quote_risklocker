@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -640,8 +641,8 @@ def test_company_benefit_config_baseline_cost_and_fallback(db_session: Session):
 
     addon_cards = {c["concept_key"]: c for c in res["available_addons"]}
     # CART inherited baseline_cost 58.30
-    assert addon_cards["test_addon_cart"]["price"]["value"] == 58.30
+    assert addon_cards["test_addon_cart"]["price"]["value"] == Decimal("58.30")
     # Windscreen evaluated 15% of 1,000 = 150.00
-    assert addon_cards["test_windscreen"]["price"]["value"] == 150.00
+    assert addon_cards["test_windscreen"]["price"]["value"] == Decimal("150.00")
 
 

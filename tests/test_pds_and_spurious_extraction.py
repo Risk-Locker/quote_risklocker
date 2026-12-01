@@ -362,3 +362,277 @@ def test_lonpac_comparison_ignores_historical_pds_leakage():
     assert "LLOP" in res["canonical_perils"]
     assert "LLP" not in res["canonical_perils"]
 
+
+def test_covernote_excludes_policy_wording_pages_and_prevents_addon_hallucination():
+    """Multi-page cover note with Page 1 optional covers (LLOP, LLP, Windscreen RM 3,000)
+    and Pages 2-4 standard Policy Wording must NOT hallucinate Special Perils, Betterment,
+    All Drivers, PA, CART, SRCC, Key Care, Compassionate, or Towing.
+    """
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from app.extraction.page_filter import split_operative_pages
+    from app.services.marketing_comparison.benefits_extractor import _resolve_comparison_benefits
+
+    p1_schedule = (
+        "MOTOR POLICY SCHEDULE\n"
+        "Premium / Premium RM 2,287.06\n"
+        "NCD / Diskaun Tanpa Tuntutan 38.33% 876.63\n"
+        "Wef / Berkuatkuasa dari 06-01-2026 1,410.43\n"
+        "Optional Cover\n"
+        "Legal Liability Of Passengers / Liabiliti Penumpang Di Sisi Undang-Undang Kerana Perbuatan Cuai 7.50\n"
+        "Legal Liability To Passengers / Liabiliti Dari Segi Undang-Undang Terhadap Penumpang 37.80\n"
+        "Windscreen Damage (Tempered/Laminated Glass Inclusive Labour Cost) RM 3,000.00 450.00\n"
+        "Gross Premium / Premium Kasar 1,905.73\n"
+        "Service Tax / Cukai Perkhidmatan 8% 152.46\n"
+        "Stamp Duty / Duti Setem 10.00\n"
+    )
+    p2_wording = (
+        "STANDARD MOTOR POLICY\n"
+        "SECTION A - LOSS OR DAMAGE TO YOUR VEHICLE\n"
+        "Endorsement 57: Inclusion of Special Perils (Flood, Typhoon, Storm)\n"
+        "Endorsement 113: Waiver of Betterment\n"
+        "Endorsement 108: All Drivers / Unnamed Drivers\n"
+        "Endorsement 112: Compensation for Assessed Repair Time (CART / Loss of Use)\n"
+        "Endorsement 25: Strike, Riot and Civil Commotion (SRCC)\n"
+        "Personal Accident & Compassionate Benefit & Key Care Replacement & Unlimited Towing\n"
+        "It is hereby understood and agreed that in consideration of the payment...\n"
+    )
+    p3_exceptions = (
+        "GENERAL EXCEPTIONS\n"
+        "This policy does not cover liability or loss arising from...\n"
+        "24-hr Emergency Towing & E-Hailing exclusions.\n"
+    )
+
+    pages = [
+        {"page": 1, "text": p1_schedule},
+        {"page": 2, "text": p2_wording},
+        {"page": 3, "text": p3_exceptions},
+    ]
+    op_pages, excluded_pages = split_operative_pages(pages)
+    assert [p["page"] for p in op_pages] == [1]
+    assert excluded_pages == {2, 3}
+
+    # Even if structured benefit lines exist on Page 1 and raw_text includes wording text,
+    # covernote benefit resolution must extract ONLY LLP, LLOP, WINDSCREEN.
+    ext_lines = [
+        SimpleNamespace(
+            raw_label="Legal Liability Of Passengers",
+            normalized_label="Legal Liability of Passengers",
+            page_number=1,
+            evidence={"premium_cost": "7.50"},
+            candidate_mappings=[{"concept_key": "legal-liability-of-passengers", "premium_cost": "7.50"}],
+            extracted_value={},
+        ),
+        SimpleNamespace(
+            raw_label="Legal Liability To Passengers",
+            normalized_label="Legal Liability to Passengers",
+            page_number=1,
+            evidence={"premium_cost": "37.80"},
+            candidate_mappings=[{"concept_key": "legal-liability-to-passengers", "premium_cost": "37.80"}],
+            extracted_value={},
+        ),
+        SimpleNamespace(
+            raw_label="Windscreen Damage RM 3,000.00",
+            normalized_label="Windscreen Coverage",
+            page_number=1,
+            evidence={"premium_cost": "450.00", "coverage_limit": "3000.00"},
+            candidate_mappings=[{"concept_key": "windscreen", "premium_cost": "450.00", "coverage_limit": "3000.00"}],
+            extracted_value={"coverage_limit": "3000.00"},
+        ),
+    ]
+    ext_rec = SimpleNamespace(
+        raw_text="\n".join([p1_schedule, p2_wording, p3_exceptions]),
+        ocr_text="",
+        page_text=pages,
+        benefit_lines=[],
+        words=[],
+        blocks=[],
+        candidates={},
+    )
+    session = SimpleNamespace(
+        draft_id=None,
+        uploaded_file_id="f-cn-1",
+        company_id=None,
+        detected_company="Allianz",
+        document_type="covernote",
+        coverage_start_date=datetime(2026, 1, 6, tzinfo=timezone.utc),
+        uploaded_file=SimpleNamespace(extraction_record=ext_rec),
+    )
+
+    class _DummyDB:
+        def scalars(self, *args, **kwargs):
+            return SimpleNamespace(all=lambda: [])
+
+        def get(self, *args, **kwargs):
+            return None
+
+    res = _resolve_comparison_benefits(
+        _DummyDB(),
+        session,
+        None,
+        {"insurance_company": "Allianz"},
+        prefetched={
+            "all_selections_by_draft": {},
+            "selections_by_draft": {},
+            "concepts_by_id": {},
+            "ext_lines_by_file": {"f-cn-1": ext_lines},
+            "ext_records_by_file": {"f-cn-1": ext_rec},
+            "companies_by_id": {},
+            "conditions_by_company": {},
+            "towing_by_rev": {},
+            "bundles_by_company": {},
+            "catalog_rev_names": {},
+        },
+    )
+    assert set(res["canonical_perils"]) == {"LLOP", "LLP", "WINDSCREEN"}
+    assert res["windscreen_sum_insured"] == 3000.0
+    assert res["special_perils"] is None
+    assert res["extra_addons"] == {}
+    assert res["perils_used_raw_fallback"] is False
+
+
+def test_covernote_schedule_math_crosscheck_warns_on_mismatch():
+    """Verify build_tenure_policy_card stays silent when schedule math balances (7.50+37.80+450.00 = 495.30)
+    and emits an explicit verification warning when optional cover prices disagree with gross - after_ncd.
+    """
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from app.services.marketing_comparison.policy_timeline import build_tenure_policy_card
+
+    class _MockQueryDB:
+        def scalars(self, *args, **kwargs):
+            return SimpleNamespace(all=lambda: [])
+
+        def get(self, *args, **kwargs):
+            return None
+
+    pages = [
+        {
+            "page": 1,
+            "text": (
+                "MOTOR POLICY SCHEDULE\n"
+                "Premium 2,287.06\n"
+                "NCD 38.33% 876.63\n"
+                "Optional Cover\n"
+                "Legal Liability Of Passengers 7.50\n"
+                "Legal Liability To Passengers 37.80\n"
+                "Windscreen Damage RM 3,000.00 450.00\n"
+                "Gross Premium 1,905.73\n"
+            ),
+        }
+    ]
+    ext_rec = SimpleNamespace(
+        raw_text=pages[0]["text"],
+        ocr_text="",
+        page_text=pages,
+        benefit_lines=[],
+        words=[],
+        blocks=[],
+        candidates={},
+    )
+    ext_lines = [
+        SimpleNamespace(
+            raw_label="Legal Liability Of Passengers",
+            normalized_label="Legal Liability of Passengers",
+            page_number=1,
+            evidence={"premium_cost": "7.50"},
+            candidate_mappings=[{"concept_key": "legal-liability-of-passengers", "premium_cost": "7.50"}],
+            extracted_value={},
+        ),
+        SimpleNamespace(
+            raw_label="Legal Liability To Passengers",
+            normalized_label="Legal Liability to Passengers",
+            page_number=1,
+            evidence={"premium_cost": "37.80"},
+            candidate_mappings=[{"concept_key": "legal-liability-to-passengers", "premium_cost": "37.80"}],
+            extracted_value={},
+        ),
+        SimpleNamespace(
+            raw_label="Windscreen Damage RM 3,000.00",
+            normalized_label="Windscreen Coverage",
+            page_number=1,
+            evidence={"premium_cost": "450.00", "coverage_limit": "3000.00"},
+            candidate_mappings=[{"concept_key": "windscreen", "premium_cost": "450.00", "coverage_limit": "3000.00"}],
+            extracted_value={"coverage_limit": "3000.00"},
+        ),
+    ]
+
+    def _run_card(gross_str: str):
+        draft = SimpleNamespace(
+            fields={
+                "insurance_company": {"value": "Allianz"},
+                "coverage_amount": {"value": "90000.00"},
+                "basic_premium": {"value": "2287.06"},
+                "ncd_amount": {"value": "876.63"},
+                "gross_premium": {"value": gross_str},
+                "premium": {"value": "2068.19"},
+            }
+        )
+        sess = SimpleNamespace(
+            id="s-cn-1",
+            draft_id=None,
+            draft=draft,
+            uploaded_file_id="f-cn-1",
+            uploaded_file=SimpleNamespace(original_filename="cn.pdf", extraction_record=ext_rec),
+            company_id=None,
+            detected_company="Allianz",
+            document_type="covernote",
+            status="ready",
+            tenure_id="t-1",
+            coverage_start_date=datetime(2026, 1, 6, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 1, 5, tzinfo=timezone.utc),
+            policy_number="POL-123",
+            quotation_ref=None,
+            coverage_type="Comprehensive",
+        )
+        tenure = SimpleNamespace(
+            id="t-1",
+            covernote_session_id="s-cn-1",
+            winning_company_id=None,
+            winning_company=None,
+            won_premium=None,
+            policy_number="POL-123",
+            road_tax=0,
+            runner_fee=0,
+            include_road_tax=False,
+            include_runner_fee=False,
+            motor_discount_pct=0,
+            quotation_discount=0,
+            windscreen_target=None,
+            ncd_percentage=38.33,
+            coverage_start_date=datetime(2026, 1, 6, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 1, 5, tzinfo=timezone.utc),
+            tracked_vehicle=None,
+            stage="Quotations",
+            status="won",
+            sub_agent_name="",
+        )
+        return build_tenure_policy_card(
+            _MockQueryDB(),
+            tenure,
+            role="previous",
+            step_offset=-1,
+            sessions_override=[sess],
+            prefetched={
+                "all_selections_by_draft": {},
+                "selections_by_draft": {},
+                "concepts_by_id": {},
+                "ext_lines_by_file": {"f-cn-1": ext_lines},
+                "ext_records_by_file": {"f-cn-1": ext_rec},
+                "companies_by_id": {},
+                "conditions_by_company": {},
+                "towing_by_rev": {},
+                "bundles_by_company": {},
+                "catalog_rev_names": {},
+            },
+        )
+
+    balanced_card = _run_card("1905.73")
+    assert balanced_card["extraction_warnings"] == []
+
+    mismatched_card = _run_card("1455.73")
+    assert len(mismatched_card["extraction_warnings"]) == 1
+    assert "differ from schedule delta" in mismatched_card["extraction_warnings"][0]
+
+
+

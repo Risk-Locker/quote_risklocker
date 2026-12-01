@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -168,10 +171,13 @@ def connect_with_retry(
             err_msg = str(exc).strip().replace("\n", " ")
             if len(err_msg) > 160:
                 err_msg = err_msg[:157] + "..."
-            print(
-                f"[db:migrations] Database connection busy or pool limit reached ({err_msg}). "
-                f"Retrying in {delay:.1f}s (attempt {attempt}/{max_attempts})...",
-                flush=True,
+            logger.warning(
+                "[db:migrations] Database connection busy or pool limit reached (%s). "
+                "Retrying in %.1fs (attempt %d/%d)...",
+                err_msg,
+                delay,
+                attempt,
+                max_attempts,
             )
             time.sleep(delay)
             delay = min(delay * backoff_factor, max_delay)
@@ -238,12 +244,13 @@ def main() -> None:
         poolclass=NullPool,
         pool_pre_ping=True,
     )
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     plan = apply_migrations(engine, discover_migrations(args.root), dry_run=args.dry_run)
     verb = "Would apply" if args.dry_run else "Applied"
     for migration in plan:
-        print(f"{verb} {migration.name}")
+        logger.info("%s %s", verb, migration.name)
     if not plan:
-        print("Schema is current.")
+        logger.info("Schema is current.")
 
 
 if __name__ == "__main__":

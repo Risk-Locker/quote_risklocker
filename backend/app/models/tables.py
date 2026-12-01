@@ -377,6 +377,7 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     agency_payment_done: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     client_preference_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    comparison_remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
     loss_reason_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
     stage_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     stage_history: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))

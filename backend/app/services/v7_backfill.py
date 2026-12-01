@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from hashlib import sha256
@@ -227,8 +228,8 @@ def apply_backfill_plan(db, plan: dict) -> dict:
                         "id": stable_uuid("legacy-template-revision", action["legacy_id"]),
                         "template_id": action["legacy_id"],
                         "page_id": page_id,
-                        "config": __import__("json").dumps(payload.get("config", {}), sort_keys=True),
-                        "config_hash": sha256(__import__("json").dumps(payload.get("config", {}), sort_keys=True).encode()).hexdigest(),
+                        "config": json.dumps(payload.get("config", {}), sort_keys=True),
+                        "config_hash": sha256(json.dumps(payload.get("config", {}), sort_keys=True).encode()).hexdigest(),
                     },
                 )
                 statements += 1
@@ -256,7 +257,7 @@ def apply_backfill_plan(db, plan: dict) -> dict:
                         "key": f"legacy-{action['legacy_id']}",
                         "concept_id": concept_id,
                         "label": payload["label"],
-                        "typed_value": __import__("json").dumps({"legacy_variants": payload["variants"]}, sort_keys=True),
+                        "typed_value": json.dumps({"legacy_variants": payload["variants"]}, sort_keys=True),
                     },
                 )
                 statements += 1

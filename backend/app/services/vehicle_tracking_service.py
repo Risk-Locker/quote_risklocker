@@ -25,7 +25,10 @@ PROVISIONAL_PLATE_TOKENS = frozenset({
 })
 
 _PLACEHOLDER_CUSTOMER_NAMES = frozenset({
-    "", "valued client", "unknown customer", "unknown", "client", "na", "n/a", "none", "nil",
+    "", "valued client", "unknown customer", "unknown", "client", "customer", "insured",
+    "na", "n/a", "none", "nil", "not stated", "non stated", "notstated", "nonstated",
+    "not available", "not provided", "not specified", "none stated", "nil stated",
+    "unspecified", "tba", "tbd", "pending", "-", "--", "---",
 })
 
 
@@ -77,8 +80,10 @@ def is_provisional_plate_value(plate: str | None) -> bool:
 
 
 def _clean_real_customer_name(name: str | None) -> str:
+    from app.extraction.candidate_finder import is_placeholder_customer_name
+
     cleaned = (name or "").strip()
-    if cleaned.lower() in _PLACEHOLDER_CUSTOMER_NAMES:
+    if cleaned.lower() in _PLACEHOLDER_CUSTOMER_NAMES or is_placeholder_customer_name(cleaned):
         return ""
     return cleaned
 
@@ -1029,7 +1034,9 @@ def check_vehicle_ownership_conflict(
             return str(item.get("value") or "").strip() or None
         return str(item or "").strip() or None
 
-    new_customer = _extract_val("client_name") or _extract_val("insured_name") or _extract_val("customer_name")
+    new_customer = _clean_real_customer_name(
+        _extract_val("client_name") or _extract_val("insured_name") or _extract_val("customer_name")
+    )
     if not new_customer:
         return {"has_conflict": False, "reason": "No customer name extracted"}
 
@@ -1044,10 +1051,12 @@ def check_vehicle_ownership_conflict(
 
     # Find existing tracked vehicle
     veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
-    if not veh or not veh.current_owner_name:
+    if not veh:
         return {"has_conflict": False, "reason": "Vehicle has no prior recorded owner"}
 
-    prev_owner_name = veh.current_owner_name
+    prev_owner_name = _clean_real_customer_name(veh.current_owner_name)
+    if not prev_owner_name:
+        return {"has_conflict": False, "reason": "Vehicle has no prior recorded owner"}
     if is_same_customer(prev_owner_name, new_customer):
         return {"has_conflict": False, "reason": "Same customer"}
 

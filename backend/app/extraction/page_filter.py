@@ -24,6 +24,16 @@ ACTIVE_SCHEDULE_MARKERS: tuple[str, ...] = (
     "e-cover note",
 )
 
+_COVERNOTE_SCHEDULE_MARKERS: tuple[str, ...] = (
+    "jadual polisi",
+    "gross premium / premium kasar",
+    "premium / premium",
+    "optional cover",
+    "diskaun tanpa tuntutan",
+    "cukai perkhidmatan",
+    "certificate of insurance",
+)
+
 PDS_FORM_CODE_RE = re.compile(r"\b(?:\d{2}/prn/pds/|pds/vc\b|pds/vp\d*\b)", re.IGNORECASE)
 
 PDS_QA_MARKERS: tuple[str, ...] = (
@@ -89,9 +99,70 @@ def is_pds_page_text(text: str, *, page_number: int | None = None) -> bool:
 is_pds_text = is_pds_page_text
 
 
+_POLICY_WORDING_SECTION_MARKERS: tuple[str, ...] = (
+    "section a - loss or damage",
+    "section a: loss or damage",
+    "section b - liability to third parties",
+    "section b: liability to third parties",
+    "general exceptions",
+    "general exclusions",
+    "pengecualian am",
+    "meaning of words",
+    "ombudsman for financial services",
+    "standard motor policy",
+    "policy wording",
+    "claims procedure",
+    "how to make a claim",
+)
+
+_ENDORSEMENT_HEADING_RE = re.compile(
+    r"(?im)^\s*(?:endorsement|endorsmen)\s+[0-9a-zA-Z]+\s*[:\-–]"
+)
+
+_LEGAL_BOILERPLATE_MARKERS: tuple[str, ...] = (
+    "in consideration of the payment",
+    "it is hereby understood and agreed",
+    "we will indemnify",
+    "this policy does not cover",
+    "subject otherwise to the terms",
+)
+
+
+def is_policy_wording_page_text(text: str, *, page_number: int | None = None) -> bool:
+    """Return True when a page (2+) is standard Policy Wording / Endorsement definitions boilerplate."""
+    if page_number == 1:
+        return False
+    low = (text or "").lower()
+    if not low.strip():
+        return False
+
+    if any(marker in low for marker in ACTIVE_SCHEDULE_MARKERS) or any(
+        marker in low for marker in _COVERNOTE_SCHEDULE_MARKERS
+    ):
+        return False
+
+    if any(marker in low for marker in _POLICY_WORDING_SECTION_MARKERS):
+        return True
+
+    if "important notice" in low and any(
+        k in low for k in ("policy", "conditions", "memorandum", "terms", "complaint")
+    ):
+        return True
+
+    endorsement_headings = _ENDORSEMENT_HEADING_RE.findall(low)
+    if len(endorsement_headings) >= 2 and any(
+        m in low for m in _LEGAL_BOILERPLATE_MARKERS
+    ):
+        return True
+
+    return False
+
+
 def split_operative_pages(page_text: list[dict[str, Any]] | None) -> tuple[list[dict[str, Any]], set[int]]:
     """Split page dicts into (operative_pages, excluded_pds_page_numbers).
 
+    Excludes both Product Disclosure Sheet (PDS) pages and standard multi-page
+    Policy Wording / Endorsement definition booklet pages.
     Safety invariant: if all pages would be excluded (e.g. a standalone PDS upload),
     returns the original pages so extraction never blanks out completely.
     """
@@ -110,7 +181,9 @@ def split_operative_pages(page_text: list[dict[str, Any]] | None) -> tuple[list[
         except (TypeError, ValueError):
             page_num = idx
         txt = str(page.get("text") or "")
-        if is_pds_page_text(txt, page_number=page_num):
+        if is_pds_page_text(txt, page_number=page_num) or is_policy_wording_page_text(
+            txt, page_number=page_num
+        ):
             excluded_page_numbers.add(page_num)
         else:
             operative_pages.append(page)

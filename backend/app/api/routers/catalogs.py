@@ -379,9 +379,11 @@ from app.services.benefit_template_preset_service import (
 
 
 
+from app.api.routers.common import DecimalNumberAPIRoute
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
 @router.get("/business/template-page-profiles")
@@ -773,6 +775,7 @@ def business_company_matrix_diff(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     existing = get_company_matrix_data(db, company_id)
     diff = diff_company_matrix(existing, payload.model_dump())
     return {"diff": diff}
@@ -786,6 +789,7 @@ def business_catalog_operations_preview(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     operations = parse_catalog_intent(db, payload.query, company_id, payload.profile_id)
     preview = preview_catalog_operations(db, company_id, operations, payload.profile_id)
     return {
@@ -1073,15 +1077,13 @@ def get_tpo_surcharge(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    from app.domain.motor.money import q2
     from app.models.tables import CoverageType, AppSetting
     tpo_cov = db.scalar(select(CoverageType).where(CoverageType.coverage_key == "third_party"))
-    amount = float(tpo_cov.extra_premium_amount) if tpo_cov else 100.00
+    amount = q2(tpo_cov.extra_premium_amount) if tpo_cov else Decimal("100.00")
     setting = db.scalar(select(AppSetting).where(AppSetting.key == "tpo_extra_premium"))
     if setting and isinstance(setting.value, dict) and "amount" in setting.value:
-        try:
-            amount = float(setting.value["amount"])
-        except Exception:
-            pass
+        amount = q2(setting.value["amount"], amount)
     return {"amount": amount, "currency": "MYR", "enabled": True}
 
 
@@ -1091,6 +1093,7 @@ def update_tpo_surcharge(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
     from app.models.tables import CoverageType, AppSetting
     tpo_cov = db.scalar(select(CoverageType).where(CoverageType.coverage_key == "third_party"))
     if tpo_cov:

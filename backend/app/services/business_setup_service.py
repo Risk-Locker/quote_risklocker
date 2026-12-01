@@ -113,6 +113,7 @@ from app.services.catalog_lifecycle_service import (
     update_catalog_context,
 )
 from app.services.benefit_profile_service import (
+    find_active_benefit_profile,
     activate_benefit_profile,
     activate_company_profile,
     clone_benefit_profile,

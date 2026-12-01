@@ -1,6 +1,13 @@
+from decimal import Decimal
+import logging
+import urllib.parse
 import urllib.request
 import re
-from typing import Optional, Dict
+from typing import Any, Optional, Dict
+
+from app.domain.motor.money import q2, to_decimal
+
+logger = logging.getLogger(__name__)
 
 class WindscreenScraper:
     """
@@ -23,9 +30,12 @@ class WindscreenScraper:
     def _cache_data(self):
         """Fetches and parses the HTML to build a lookup dictionary."""
         try:
+            parsed = urllib.parse.urlparse(self.URL)
+            if parsed.scheme != "https" or parsed.hostname != "www.autoglass.com.my":
+                raise ValueError(f"Blocked unexpected windscreen pricelist URL: {self.URL}")
             req = urllib.request.Request(self.URL, headers=self.HEADERS)
-            response = urllib.request.urlopen(req)
-            html = response.read().decode('utf-8', errors='ignore')
+            with urllib.request.urlopen(req, timeout=10) as response:
+                html = response.read().decode('utf-8', errors='ignore')
             
             # Simple regex to extract the table rows
             row_pattern = re.compile(r'<tr>(.*?)</tr>', re.IGNORECASE | re.DOTALL)
@@ -39,21 +49,19 @@ class WindscreenScraper:
                     coverage_str = self._clean_text(cols[1])
                     
                     if 'RM' in coverage_str.upper():
-                        try:
-                            # Extract numeric value
-                            coverage_val = float(re.sub(r'[^\d.]', '', coverage_str))
+                        cleaned_cov = re.sub(r'[^\d.]', '', coverage_str)
+                        if cleaned_cov:
+                            coverage_val = q2(to_decimal(cleaned_cov))
                             self.pricing_data[model.lower()] = coverage_val
-                        except ValueError:
-                            continue
         except Exception as e:
-            print(f"[WindscreenScraper] Failed to fetch data: {e}")
+            logger.warning("[WindscreenScraper] Failed to fetch data: %s", e)
 
     def _clean_text(self, text: str) -> str:
         """Removes HTML tags and cleans up whitespace."""
         clean = re.sub(r'<[^>]+>', '', text)
         return ' '.join(clean.split()).strip()
 
-    def get_windscreen_pricing(self, car_model: str) -> Optional[Dict[str, float]]:
+    def get_windscreen_pricing(self, car_model: str) -> Optional[Dict[str, Any]]:
         """
         Looks up the car model in the cached data. 
         Returns a dict with 'sum_insured' and 'cost' (15% of sum insured).
@@ -69,7 +77,7 @@ class WindscreenScraper:
             return {
                 'model_matched': car_model_lower,
                 'sum_insured': sum_insured,
-                'cost': round(sum_insured * 0.15, 2)
+                'cost': q2(sum_insured * Decimal("0.15"))
             }
 
         # 2. Partial Match (find best substring match)
@@ -84,19 +92,20 @@ class WindscreenScraper:
             return {
                 'model_matched': best_match[0],
                 'sum_insured': sum_insured,
-                'cost': round(sum_insured * 0.15, 2)
+                'cost': q2(sum_insured * Decimal("0.15"))
             }
 
         return None
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     scraper = WindscreenScraper()
-    print("Testing Windscreen Scraper...")
+    logger.info("Testing Windscreen Scraper...")
     
     test_models = ['Perodua Myvi', 'Honda Civic', 'Proton X70', 'Unknown Car']
     for model in test_models:
         result = scraper.get_windscreen_pricing(model)
         if result:
-            print(f"[FOUND] '{model}' -> Matched as '{result['model_matched']}': Sum Insured RM{result['sum_insured']}, Premium RM{result['cost']}")
+            logger.info("[FOUND] '%s' -> Matched as '%s': Sum Insured RM%s, Premium RM%s", model, result['model_matched'], result['sum_insured'], result['cost'])
         else:
-            print(f"[MISSING] '{model}' not found in pricelist.")
+            logger.info("[MISSING] '%s' not found in pricelist.", model)

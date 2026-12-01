@@ -63,7 +63,7 @@ GEMINI_EXTRACTION_SCHEMA = {
     "properties": {
         "customer_name": {
             "type": "string",
-            "description": "Full name of the policyholder/insured customer or company (e.g. found under 'The Insured / Pihak Diinsuranskan', 'Insured Name', 'Participant'). NEVER extract the Agent's Name, Agency, or Broker.",
+            "description": "Full name of the policyholder/insured customer or company (e.g. found under 'The Insured / Pihak Diinsuranskan', 'Insured Name', 'Participant'). NEVER extract the Agent's Name, Agency, or Broker. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "client_type": {
             "type": "string",
@@ -71,7 +71,7 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "ic_or_brn": {
             "type": "string",
-            "description": "Extract the Customer IC No. (if Private) or Business Registration No. / ROC / ROB (if Company). Look for 'New IC No.', 'NRIC', 'Business Regist. No.', 'Company Registration'.",
+            "description": "Extract the Customer IC No. (if Private) or Business Registration No. / ROC / ROB (if Company). Look for 'New IC No.', 'NRIC', 'Business Regist. No.', 'Company Registration'. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "representative_name": {
             "type": "string",
@@ -95,15 +95,15 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "vehicle_no": {
             "type": "string",
-            "description": "Vehicle registration / plate number (e.g. 'JUM2709', 'WYY1234', 'VAA8888').",
+            "description": "Vehicle registration / plate number (e.g. 'JUM2709', 'WYY1234', 'VAA8888'). If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "car_brand": {
             "type": "string",
-            "description": "Vehicle make/manufacturer (e.g. 'PERODUA', 'PROTON', 'HONDA', 'TOYOTA', 'MAZDA', 'MERCEDES-BENZ', 'BMW', 'BYD', 'SANY', 'SHACMAN', 'ISUZU', 'HINO').",
+            "description": "Vehicle make/manufacturer (e.g. 'PERODUA', 'PROTON', 'HONDA', 'TOYOTA', 'MAZDA', 'MERCEDES-BENZ', 'BMW', 'BYD', 'SANY', 'SHACMAN', 'ISUZU', 'HINO'). If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "car_model": {
             "type": "string",
-            "description": "Complete vehicle model including make/brand prefix in canonical format (e.g. 'TESLA MODEL 3 PREMIUM RWD', 'PERODUA ATIVA AV', 'BMW M3', 'MERCEDES-BENZ S 400 L', 'SANY', 'BYD DOLPHIN STANDARD'). CAR MODEL SIMPLY MEANS: CAR BRAND + CAR MODEL. Strip PDF placeholder filler like 'OTHER COMMERCIAL MAKE' or 'ALL MODELS (COMMERCIAL)'. If Make is listed separately as 'BMW' and Model is 'BMW M3', do not duplicate Make. If text was truncated at table margins (such as 'AUTOPILO' or 'AUTOMATI'), reconstruct the full word.",
+            "description": "Complete vehicle model including make/brand prefix in canonical format (e.g. 'TESLA MODEL 3 PREMIUM RWD', 'PERODUA ATIVA AV', 'BMW M3', 'MERCEDES-BENZ S 400 L', 'SANY', 'BYD DOLPHIN STANDARD'). CAR MODEL SIMPLY MEANS: CAR BRAND + CAR MODEL. Strip PDF placeholder filler like 'OTHER COMMERCIAL MAKE' or 'ALL MODELS (COMMERCIAL)'. If Make is listed separately as 'BMW' and Model is 'BMW M3', do not duplicate Make. If text was truncated at table margins (such as 'AUTOPILO' or 'AUTOMATI'), reconstruct the full word. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "clean_vehicle_name": {
             "type": "string",
@@ -130,7 +130,7 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "vehicle_year": {
             "type": "string",
-            "description": "Year of manufacture (e.g. '2021', '2023').",
+            "description": "Year of manufacture (e.g. '2021', '2023'). If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "engine_cc": {
             "type": "string",
@@ -138,11 +138,11 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "chassis_no": {
             "type": "string",
-            "description": "Vehicle chassis / VIN number.",
+            "description": "Vehicle chassis / VIN number. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "engine_no": {
             "type": "string",
-            "description": "Vehicle engine / motor number.",
+            "description": "Vehicle engine / motor number. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
         },
         "coverage_type": {
             "type": "string",
@@ -420,6 +420,9 @@ Return strictly structured JSON adhering to the provided schema.
 Extract accurate, grounded JSON data matching the provided schema from the quotation document, cover note, or policy schedule.
 
 ### CRITICAL GROUNDING RULES:
+0. **MISSING FIELDS / CROPPED SCREENSHOTS (CRITICAL)**:
+   - When a pricing screenshot or partial PDF omits `customer_name`, `ic_or_brn`, `vehicle_no`, `car_brand`, `car_model`, `vehicle_year`, `chassis_no`, or `engine_no`, ALWAYS output empty string `""`.
+   - NEVER invent or write `'Not Stated'`, `'Non Stated'`, `'N/A'`, `'None'`, or `'Unknown'`.
 1. **CUSTOMER NAME & CLIENT TYPE (The Insured)**:
    - Extract the customer/policyholder name (e.g. under 'The Insured / Pihak Diinsuranskan', 'Insured Name', 'Participant').
    - NEVER extract the Agent's Name, Broker Name, Agency Name, or Account Number (e.g. IGNORE 'Account No. / Agent\'s Name', 'Nama Ejen', '02103586', 'AGENCY NAME SDN. BHD.').

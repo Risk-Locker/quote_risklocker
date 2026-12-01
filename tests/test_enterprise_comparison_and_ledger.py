@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -120,7 +121,7 @@ def test_exact_rate_formula_precision_and_takaful():
     rate_str, factor = calculate_exact_rate(basic_prem, sum_ins)
     assert factor is not None
     # 1234.56 / 50000.0 = 0.0246912 -> rounded to 6 decimals: 0.024691
-    assert abs(factor - 0.024691) < 0.00001
+    assert abs(factor - Decimal("0.024691")) < Decimal("0.00001")
     assert rate_str == "0.024691"
 
 

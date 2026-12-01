@@ -56,7 +56,7 @@ from app.services.business_setup_common import (
     _require_business, _slug, _require_revision, _audit, _asset_summary, _normalize_string_list
 )
 
-from app.services.benefit_profile_service import get_active_benefit_profile
+from app.services.benefit_profile_service import find_active_benefit_profile, get_active_benefit_profile
 
 
 __all__ = ['list_company_conditions', 'save_company_condition', 'delete_company_condition']
@@ -70,7 +70,10 @@ def list_company_conditions(db, user, company_id: str, profile_id: str | None = 
             raise AppError("Profile not found.", 404)
         active_prof_id = target_profile.id
     else:
-        active_prof_id = get_active_benefit_profile(db).id
+        active_prof = find_active_benefit_profile(db)
+        if active_prof is None:
+            return []
+        active_prof_id = active_prof.id
 
     conditions = list(
         db.scalars(

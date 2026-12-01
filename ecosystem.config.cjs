@@ -39,7 +39,7 @@ module.exports = {
         // so rl-quote-api stays lightweight and responsive (600M RAM) without competing.
         ENABLE_EMBEDDED_WORKER: "0",
       },
-      max_memory_restart: "600M",
+      max_memory_restart: "768M",
       kill_timeout: 15000,
       listen_timeout: 30000,
       autorestart: true,

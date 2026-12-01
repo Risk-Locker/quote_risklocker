@@ -423,3 +423,69 @@ def test_vehicle_ownership_conflict_and_resolution(db_session: Session):
     assert post_conflict["resolved"] is True
 
 
+def test_placeholder_customer_names_never_trigger_ownership_conflict_or_account(db_session: Session):
+    """'Not Stated' / 'Non Stated' placeholders must never create customer accounts or ownership conflicts."""
+    from app.extraction.candidate_finder import (
+        is_blocked_vehicle_field_value,
+        is_placeholder_customer_name,
+    )
+    from app.services.customer_account_service import resolve_or_create_customer
+
+    assert is_placeholder_customer_name("Not Stated") is True
+    assert is_placeholder_customer_name("Non Stated") is True
+    assert is_blocked_vehicle_field_value("Non Stated") is True
+
+    cust, disc = resolve_or_create_customer(db_session, raw_name="Non Stated", raw_id=None)
+    assert cust is None
+    assert disc == []
+
+    user_id = new_id()
+    f1 = new_id()
+    d1 = QuotationDraft(id=new_id(), owner_id=user_id, uploaded_file_id=f1, fields={})
+    db_session.add(d1)
+    s1 = SessionModel(
+        id=new_id(),
+        owner_id=user_id,
+        uploaded_file_id=f1,
+        draft_id=d1.id,
+        quotation_ref="RL260000801",
+        quotation_status="pending",
+    )
+    db_session.add(s1)
+    db_session.flush()
+
+    veh, _ = get_or_create_vehicle_tracking(
+        db=db_session,
+        vehicle_no="JX 111",
+        customer_name="REAL OWNER SDN BHD",
+        validity_date="2026-10-01",
+        session_id=s1.id,
+    )
+    assert veh is not None
+
+    f2 = new_id()
+    d2 = QuotationDraft(
+        id=new_id(),
+        owner_id=user_id,
+        uploaded_file_id=f2,
+        fields={
+            "vehicle_no": {"value": "JX 111"},
+            "customer_name": {"value": "Non Stated"},
+        },
+    )
+    db_session.add(d2)
+    s2 = SessionModel(
+        id=new_id(),
+        owner_id=user_id,
+        uploaded_file_id=f2,
+        draft_id=d2.id,
+        quotation_ref="RL260000802",
+        quotation_status="pending",
+    )
+    db_session.add(s2)
+    db_session.commit()
+
+    conflict = check_vehicle_ownership_conflict(db_session, s2.id)
+    assert conflict["has_conflict"] is False
+
+

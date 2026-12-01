@@ -659,7 +659,7 @@ def get_runner_fee_default(db: Session) -> float:
         return 20.0
 
 
-def set_runner_fee_default(db: Session, user, amount: float) -> float:
+def set_runner_fee_default(db: Session, user, amount: float | Decimal) -> float:
     from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
     require_admin(user)

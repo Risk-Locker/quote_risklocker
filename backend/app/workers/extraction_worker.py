@@ -6,8 +6,10 @@ import contextlib
 import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from dateutil.relativedelta import relativedelta
 from pathlib import Path
 
 from app.services.vehicle_tracking_service import (
@@ -45,6 +47,7 @@ from app.models.tables import (
     Job,
     QuotationDraft,
     Session,
+    TrackedVehicle,
     UploadedFile,
     VehicleBrand,
     VehicleModel,
@@ -212,7 +215,7 @@ def process_extraction_job(
 
     heartbeat_job(db, job, worker_id=worker_id, progress=5, phase="validating_source", lease_seconds=300)
     logger.info("Job %s: validating source document (file=%s, name=%s)", job.id, uploaded.id, uploaded.original_filename)
-    _job_started_perf = __import__("time").perf_counter()
+    _job_started_perf = time.perf_counter()
     pipeline_trace: list[dict] = []
 
     def _trace(progress: int, stage: str, message: str, detail: dict | None = None, ts: str | None = None) -> None:
@@ -233,43 +236,7 @@ def process_extraction_job(
         {"job_id": str(job.id), "filename": uploaded.original_filename, "attempt": job.attempt},
         ts=job.created_at.isoformat() if getattr(job, "created_at", None) else None,
     )
-    # Track the local ephemeral path for post-extraction Supabase promotion.
-    _ephemeral_path: Path | None = None
-    if uploaded.storage_provider == "local_ephemeral":
-        resolved_file = resolve_qc_path(uploaded.storage_path)
-        _ephemeral_path = resolved_file
-        source_bytes = None
-        import time
-        for _ in range(6):
-            if _ephemeral_path.exists():
-                try:
-                    source_bytes = _ephemeral_path.read_bytes()
-                    break
-                except (PermissionError, FileNotFoundError, OSError):
-                    pass
-            if source_bytes is None:
-                for candidate in [
-                    QC_TEMP_ROOT / "stateless_uploads" / f"{uploaded.id}.pdf",
-                    REPOSITORY_ROOT / "backend" / ".qc-tmp" / "stateless_uploads" / f"{uploaded.id}.pdf",
-                    Path(".qc-tmp/stateless_uploads") / f"{uploaded.id}.pdf",
-                ]:
-                    if candidate.exists():
-                        try:
-                            source_bytes = candidate.read_bytes()
-                            _ephemeral_path = candidate
-                            break
-                        except Exception:
-                            pass
-            if source_bytes is not None:
-                break
-            time.sleep(0.3)
-                
-        if source_bytes is None:
-            import os
-            logger.error("EPHEMERAL MISSING. storage_path=%r, resolved_file=%r, cwd=%r", uploaded.storage_path, str(resolved_file), os.getcwd())
-            raise JobProcessingError("source_missing", "The ephemeral uploaded document is no longer available.")
-    else:
-        source_bytes = (storage or SupabaseStorage(settings)).download_bytes(uploaded.storage_path)
+    source_bytes = (storage or SupabaseStorage(settings)).download_bytes(uploaded.storage_path)
 
     expected_hash = uploaded.storage_sha256 or ""
     if not expected_hash or not hashlib.sha256(source_bytes).hexdigest() == expected_hash:
@@ -504,32 +471,27 @@ def process_extraction_job(
     if is_tpo:
         if not cov_val or "third" not in cov_val:
             fields["coverage_type"] = {"value": "Third Party", "status": "ready", "message": ""}
+        from decimal import Decimal
+        from app.domain.motor.money import ZERO, q2, to_decimal
+
         tpo_setting = db.get(AppSetting, "tpo_extra_premium")
-        surcharge = 100.0
+        surcharge = Decimal("100.00")
         if tpo_setting and isinstance(tpo_setting.value, dict):
-            try:
-                surcharge = float(tpo_setting.value.get("amount", 100.0))
-            except (ValueError, TypeError):
-                surcharge = 100.0
-        if surcharge > 0:
+            raw_amt = tpo_setting.value.get("amount")
+            surcharge = to_decimal(raw_amt, Decimal("100.00")) if raw_amt is not None else Decimal("100.00")
+        if surcharge > ZERO:
             premium_f = fields.get("premium")
             if isinstance(premium_f, dict) and premium_f.get("value"):
-                try:
-                    curr_p = float(str(premium_f["value"]).replace(",", ""))
-                    new_p = curr_p + surcharge
-                    premium_f["value"] = f"{new_p:.2f}"
+                curr_p = to_decimal(premium_f["value"], ZERO)
+                if curr_p > ZERO:
+                    premium_f["value"] = f"{q2(curr_p + surcharge):.2f}"
                     fields["premium"] = premium_f
-                except (ValueError, TypeError):
-                    pass
             tot_f = fields.get("total_amount")
             if isinstance(tot_f, dict) and tot_f.get("value"):
-                try:
-                    curr_tot = float(str(tot_f["value"]).replace(",", ""))
-                    new_tot = curr_tot + surcharge
-                    tot_f["value"] = f"{new_tot:.2f}"
+                curr_tot = to_decimal(tot_f["value"], ZERO)
+                if curr_tot > ZERO:
+                    tot_f["value"] = f"{q2(curr_tot + surcharge):.2f}"
                     fields["total_amount"] = tot_f
-                except (ValueError, TypeError):
-                    pass
 
     # Strictly preserve internal system quotation reference (never overwrite from PDF)
     existing_qref = (draft.fields or {}).get("quotation_reference") or session.quotation_ref
@@ -610,6 +572,100 @@ def process_extraction_job(
     if company_id:
         draft.company_id = company_id
         uploaded.insurance_company_id = company_id
+
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.extraction.candidate_finder import (
+        is_blocked_vehicle_field_value,
+        is_placeholder_customer_name,
+    )
+
+    def _fval(k: str) -> str:
+        item = (draft.fields or {}).get(k)
+        if isinstance(item, dict):
+            val = item.get("value")
+            return str(val).strip() if val is not None else ""
+        return str(item).strip() if item is not None else ""
+
+    fields_mutated = False
+    if isinstance(draft.fields, dict):
+        for cust_key in ("customer_name", "insured_name", "client_name"):
+            cur_val = _fval(cust_key)
+            if cur_val and is_placeholder_customer_name(cur_val) and cust_key in draft.fields:
+                if isinstance(draft.fields[cust_key], dict):
+                    draft.fields[cust_key] = {**draft.fields[cust_key], "value": ""}
+                else:
+                    draft.fields[cust_key] = ""
+                fields_mutated = True
+        for blocked_key in (
+            "vehicle_no",
+            "car_brand",
+            "car_model",
+            "chassis_no",
+            "engine_no",
+            "ic_or_brn",
+            "customer_ic_no",
+            "vehicle_year",
+            "manufacture_year",
+        ):
+            cur_val = _fval(blocked_key)
+            if cur_val and is_blocked_vehicle_field_value(cur_val) and blocked_key in draft.fields:
+                if isinstance(draft.fields[blocked_key], dict):
+                    draft.fields[blocked_key] = {**draft.fields[blocked_key], "value": ""}
+                else:
+                    draft.fields[blocked_key] = ""
+                fields_mutated = True
+        if fields_mutated:
+            flag_modified(draft, "fields")
+
+    # Capture raw PDF plate & chassis BEFORE any in-tenure pre-hydration so Option 1 mismatch checks stay faithful
+    from app.services.insurance_tenure_service import normalize_chassis as _norm_chassis_raw
+    _pdf_raw_plate = normalize_plate(_fval("vehicle_no")) if _fval("vehicle_no") else ""
+    _pdf_raw_chassis = _norm_chassis_raw(_fval("chassis_no")) if _fval("chassis_no") else ""
+
+    # Early pre-hydration from anchored tenure BEFORE catalog seeding & benefit auto-apply
+    if not bool(getattr(session, "is_test", False)) and getattr(session, "tenure_id", None) and isinstance(draft.fields, dict):
+        pre_tenure = db.get(InsuranceTenure, session.tenure_id)
+        if pre_tenure:
+            pre_tv = db.get(TrackedVehicle, pre_tenure.tracked_vehicle_id) if pre_tenure.tracked_vehicle_id else None
+            pre_cust = db.get(CustomerAccount, pre_tenure.customer_id) if pre_tenure.customer_id else None
+            pre_mutated = False
+
+            def _pre_fill(key: str, val: object, *, is_cust: bool = False) -> None:
+                nonlocal pre_mutated
+                if val is None:
+                    return
+                s_val = str(val).strip()
+                if not s_val:
+                    return
+                if is_cust and is_placeholder_customer_name(s_val):
+                    return
+                if not is_cust and is_blocked_vehicle_field_value(s_val):
+                    return
+                cur_obj = draft.fields.get(key)
+                cur_s = str(cur_obj.get("value") or "").strip() if isinstance(cur_obj, dict) else str(cur_obj or "").strip()
+                if cur_s and not (is_placeholder_customer_name(cur_s) if is_cust else is_blocked_vehicle_field_value(cur_s)):
+                    return
+                draft.fields[key] = {"value": s_val, "status": "ready", "source": "vehicle_profile_autofill"}
+                pre_mutated = True
+
+            pre_cust_name = (pre_cust.canonical_name if pre_cust else None) or pre_tenure.customer_name
+            _pre_fill("customer_name", pre_cust_name, is_cust=True)
+            if pre_tv:
+                if pre_tv.manufacture_year:
+                    _pre_fill("vehicle_year", pre_tv.manufacture_year)
+                    if "manufacture_year" in draft.fields:
+                        _pre_fill("manufacture_year", pre_tv.manufacture_year)
+                if pre_tv.vehicle_type:
+                    _pre_fill("vehicle_type", pre_tv.vehicle_type)
+                if pre_tv.car_brand:
+                    _pre_fill("car_brand", pre_tv.car_brand)
+                if pre_tv.car_model:
+                    _pre_fill("car_model", pre_tv.car_model)
+                if is_valid_malaysian_plate(pre_tv.vehicle_no):
+                    _pre_fill("vehicle_no", pre_tv.vehicle_no)
+            if pre_mutated:
+                flag_modified(draft, "fields")
+
     catalog_ctx, three_eye = finalize_catalog_and_3eye_gate(
         db=db,
         draft=draft,
@@ -677,8 +733,6 @@ def process_extraction_job(
     # -------------------------------------------------------------------------
     # Auto-Resolve Vehicle, Customer Account & Insurance Tenure for All Quotes
     # -------------------------------------------------------------------------
-    from sqlalchemy.orm.attributes import flag_modified
-    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
     from app.services.insurance_tenure_service import (
         compute_quotation_content_hash,
         evaluate_tenure_ingestion,
@@ -690,26 +744,7 @@ def process_extraction_job(
     from app.services.vehicle_tracking_service import (
         get_or_create_vehicle_tracking,
         is_valid_malaysian_plate,
-        normalize_plate,
     )
-
-    def _fval(k: str) -> str:
-        item = (draft.fields or {}).get(k)
-        if isinstance(item, dict):
-            val = item.get("value")
-            return str(val).strip() if val is not None else ""
-        return str(item).strip() if item is not None else ""
-
-    fields_mutated = False
-    for blocked_key in ("vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no"):
-        cur_val = _fval(blocked_key)
-        if cur_val and is_blocked_vehicle_field_value(cur_val):
-            if isinstance(draft.fields, dict) and blocked_key in draft.fields:
-                if isinstance(draft.fields[blocked_key], dict):
-                    draft.fields[blocked_key] = {**draft.fields[blocked_key], "value": ""}
-                else:
-                    draft.fields[blocked_key] = ""
-                fields_mutated = True
 
     raw_plate = _fval("vehicle_no")
     raw_chassis = _fval("chassis_no")
@@ -726,8 +761,10 @@ def process_extraction_job(
                 veh_yom_val = int(m_yom.group(1))
             except Exception:
                 pass
-    customer = _fval("customer_name") or _fval("insured_name")
-    raw_id = _fval("ic_or_brn") or _fval("customer_ic_no")
+    raw_cust = _fval("customer_name") or _fval("insured_name") or _fval("client_name")
+    customer = "" if is_placeholder_customer_name(raw_cust) else raw_cust
+    raw_id_cand = _fval("ic_or_brn") or _fval("customer_ic_no")
+    raw_id = "" if is_blocked_vehicle_field_value(raw_id_cand) else raw_id_cand
 
     # Universal Tenure Dates Fallback: cover_start -> issue_date -> valid_until -> today
     cover_start = _fval("cover_start_date") or _fval("issue_date") or _fval("valid_until")
@@ -825,7 +862,7 @@ def process_extraction_job(
     if parsed_s_end and parsed_s_end.tzinfo is None:
         parsed_s_end = parsed_s_end.replace(tzinfo=timezone.utc)
     elif parsed_s_start:
-        parsed_s_end = (parsed_s_start + timedelta(days=364)).replace(tzinfo=timezone.utc)
+        parsed_s_end = (parsed_s_start + relativedelta(years=1) - timedelta(days=1)).replace(tzinfo=timezone.utc)
 
     content_hash = compute_quotation_content_hash(
         fields=draft.fields,
@@ -890,11 +927,15 @@ def process_extraction_job(
         draft.display_options = curr_opts
         tenure_id_out = None
     else:
-        def _autofill_draft_field(key: str, value: object) -> bool:
+        def _autofill_draft_field(key: str, value: object, *, is_cust: bool = False) -> bool:
             if value is None or not isinstance(draft.fields, dict):
                 return False
             str_val = str(value).strip()
             if not str_val:
+                return False
+            if is_cust and is_placeholder_customer_name(str_val):
+                return False
+            if not is_cust and is_blocked_vehicle_field_value(str_val):
                 return False
             existing = draft.fields.get(key)
             existing_val = (
@@ -902,7 +943,7 @@ def process_extraction_job(
                 if isinstance(existing, dict)
                 else str(existing or "").strip()
             )
-            if existing_val and not is_blocked_vehicle_field_value(existing_val):
+            if existing_val and not (is_placeholder_customer_name(existing_val) if is_cust else is_blocked_vehicle_field_value(existing_val)):
                 return False
             draft.fields[key] = {
                 "value": str_val,
@@ -911,138 +952,195 @@ def process_extraction_job(
             }
             return True
 
-        # Customer account resolution when PDF includes customer name/IC; otherwise vehicle-first auto-hydration runs
-        cust_account = None
-        if customer or raw_id:
-            cust_account, discrepancies = resolve_or_create_customer(
-                db=db,
-                raw_name=customer or "Valued Client",
-                raw_id=raw_id or None,
-            )
-            if cust_account:
-                session.customer_id = cust_account.id
-                if discrepancies:
-                    curr_opts = draft.display_options or {}
-                    curr_opts["customer_discrepancies"] = discrepancies
-                    draft.display_options = curr_opts
-
-        # Vehicle Tracking & Full Spec Persistence (3-fingerprint identity: chassis, engine, plate)
-        veh, owner_alert = get_or_create_vehicle_tracking(
-            db=db,
-            vehicle_no=clean_plate or None,
-            customer_name=customer or None,
-            validity_date=cover_end or cover_start or None,
-            session_id=session.id,
-            brand=effective_brand,
-            model=effective_model,
-            engine_cc=raw_cc or None,
-            chassis_no=clean_chassis or None,
-            engine_no=clean_engine or None,
-            customer_id=cust_account.id if cust_account else None,
+        # Check if this upload is anchored inside an existing InsuranceTenure FIRST
+        anchored_tenure = db.get(InsuranceTenure, session.tenure_id) if session.tenure_id else None
+        anchored_veh = (
+            db.get(TrackedVehicle, anchored_tenure.tracked_vehicle_id)
+            if (anchored_tenure and anchored_tenure.tracked_vehicle_id)
+            else None
         )
+        cust_account: CustomerAccount | None = None
+        veh: TrackedVehicle | None = None
+        owner_alert: dict[str, Any] | None = None
+        has_ledger_mismatch = False
+
+        if anchored_tenure is not None and anchored_veh is not None:
+            veh = anchored_veh
+            session.tracked_vehicle_id = veh.id
+            if anchored_tenure.customer_id:
+                cust_account = db.get(CustomerAccount, anchored_tenure.customer_id)
+            if cust_account is None and veh.customer_id:
+                cust_account = db.get(CustomerAccount, veh.customer_id)
+
+            # Option 1 Mismatch Guard: check if the uploaded PDF printed a DIFFERENT real plate or chassis
+            veh_real_plate = normalize_plate(veh.vehicle_no) if is_valid_malaysian_plate(veh.vehicle_no) else ""
+            veh_real_chassis = normalize_chassis_strict(veh.chassis_no)
+            pdf_real_plate = normalize_plate(_pdf_raw_plate) if is_valid_malaysian_plate(_pdf_raw_plate) else ""
+            pdf_real_chassis = normalize_chassis_strict(_pdf_raw_chassis)
+            plate_differs = bool(veh_real_plate and pdf_real_plate and pdf_real_plate != veh_real_plate)
+            chassis_differs = bool(veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis)
+
+            if plate_differs or chassis_differs:
+                has_ledger_mismatch = True
+                curr_opts["ledger_plate_mismatch"] = {
+                    "extracted_plate": pdf_real_plate or None,
+                    "extracted_chassis": pdf_real_chassis or None,
+                    "ledger_plate": veh_real_plate or anchored_tenure.vehicle_no,
+                    "ledger_chassis": veh_real_chassis,
+                    "filename": uploaded.original_filename,
+                    "detected_company": session.detected_company,
+                }
+                if cust_account:
+                    session.customer_id = cust_account.id
+            else:
+                curr_opts.pop("ledger_plate_mismatch", None)
+                if cust_account is None and (customer or raw_id):
+                    cust_account, _ = resolve_or_create_customer(
+                        db=db,
+                        raw_name=customer or None,
+                        raw_id=raw_id or None,
+                    )
+                    if cust_account:
+                        anchored_tenure.customer_id = cust_account.id
+                        if not veh.customer_id:
+                            veh.customer_id = cust_account.id
+                if cust_account:
+                    session.customer_id = cust_account.id
+        else:
+            # Standalone upload or unanchored tenure: resolve customer & vehicle normally
+            if customer or raw_id:
+                cust_account, discrepancies = resolve_or_create_customer(
+                    db=db,
+                    raw_name=customer or None,
+                    raw_id=raw_id or None,
+                )
+                if cust_account:
+                    session.customer_id = cust_account.id
+                    if discrepancies:
+                        curr_opts = draft.display_options or {}
+                        curr_opts["customer_discrepancies"] = discrepancies
+                        draft.display_options = curr_opts
+
+            veh, owner_alert = get_or_create_vehicle_tracking(
+                db=db,
+                vehicle_no=clean_plate or None,
+                customer_name=customer or None,
+                validity_date=cover_end or cover_start or None,
+                session_id=session.id,
+                brand=effective_brand,
+                model=effective_model,
+                engine_cc=raw_cc or None,
+                chassis_no=clean_chassis or None,
+                engine_no=clean_engine or None,
+                customer_id=cust_account.id if cust_account else None,
+            )
+
         autofill_mutated = False
         if veh:
             session.tracked_vehicle_id = veh.id
 
-            # Auto-hydrate missing customer from matched master vehicle / active ownership
+            # Auto-hydrate missing customer from matched master vehicle / active ownership / anchored tenure
             if not customer and not raw_id:
-                if veh.customer_id:
+                if not cust_account and veh.customer_id:
                     cust_account = db.get(CustomerAccount, veh.customer_id)
                 if not cust_account and veh.current_owner and getattr(veh.current_owner, "customer_id", None):
                     cust_account = db.get(CustomerAccount, veh.current_owner.customer_id)
                 hydrated_name = (
                     (cust_account.canonical_name if cust_account else None)
                     or veh.current_owner_name
+                    or (anchored_tenure.customer_name if anchored_tenure else None)
                     or ""
                 ).strip()
-                if hydrated_name.lower() in ("valued client", "unknown customer", "unknown"):
+                if is_placeholder_customer_name(hydrated_name):
                     hydrated_name = ""
                 hydrated_ic = (
                     cust_account.id_number
-                    if (cust_account and getattr(cust_account, "id_number", None) and not str(cust_account.id_number).upper().startswith(("AUTO-", "TEMP-")))
+                    if (cust_account and getattr(cust_account, "id_number", None) and not str(cust_account.id_number).upper().startswith(("AUTO-", "TEMP-", "PENDING-")))
                     else None
                 )
                 if cust_account:
                     session.customer_id = cust_account.id
                 if hydrated_name:
                     customer = hydrated_name
-                    if _autofill_draft_field("customer_name", hydrated_name):
+                    if _autofill_draft_field("customer_name", hydrated_name, is_cust=True):
                         autofill_mutated = True
                     if isinstance(draft.fields, dict) and "insured_name" in draft.fields:
-                        if _autofill_draft_field("insured_name", hydrated_name):
+                        if _autofill_draft_field("insured_name", hydrated_name, is_cust=True):
                             autofill_mutated = True
                 if hydrated_ic:
                     raw_id = hydrated_ic
                     if _autofill_draft_field("ic_or_brn", hydrated_ic):
                         autofill_mutated = True
 
-            # Auto-hydrate missing vehicle plate/specs from matched TrackedVehicle onto draft.fields
-            if is_valid_malaysian_plate(veh.vehicle_no) and not is_valid_malaysian_plate(clean_plate):
-                effective_veh_no = veh.vehicle_no
-                clean_plate = normalize_plate(veh.vehicle_no)
-                if isinstance(draft.fields, dict):
-                    draft.fields["vehicle_no"] = {
-                        "value": veh.vehicle_no,
-                        "status": "ready",
-                        "source": "vehicle_profile_autofill",
-                    }
-                    autofill_mutated = True
-            if veh.chassis_no and not clean_chassis:
-                clean_chassis = veh.chassis_no
-                if _autofill_draft_field("chassis_no", veh.chassis_no):
-                    autofill_mutated = True
-            if veh.engine_no and not clean_engine:
-                clean_engine = veh.engine_no
-                if _autofill_draft_field("engine_no", veh.engine_no):
-                    autofill_mutated = True
-            if veh.car_brand and not effective_brand:
-                effective_brand = veh.car_brand
-                if _autofill_draft_field("car_brand", veh.car_brand):
-                    autofill_mutated = True
-            if veh.car_model and not effective_model:
-                effective_model = veh.car_model
-                if _autofill_draft_field("car_model", veh.car_model):
-                    autofill_mutated = True
-            if effective_brand or effective_model:
-                combined_vm = " ".join(p for p in (effective_brand, effective_model) if p)
-                if _autofill_draft_field("vehicle_model", combined_vm):
-                    autofill_mutated = True
-            if veh.engine_cc and not raw_cc:
-                raw_cc = veh.engine_cc
-                if _autofill_draft_field("engine_cc", veh.engine_cc):
-                    autofill_mutated = True
-            if veh.manufacture_year and not veh_yom_val:
-                veh_yom_val = veh.manufacture_year
-                if _autofill_draft_field("vehicle_year", veh.manufacture_year):
-                    autofill_mutated = True
-                if isinstance(draft.fields, dict) and "manufacture_year" in draft.fields:
-                    if _autofill_draft_field("manufacture_year", veh.manufacture_year):
+            # Auto-hydrate missing vehicle plate/specs from matched TrackedVehicle onto draft.fields (skip if mismatch)
+            if not has_ledger_mismatch:
+                if is_valid_malaysian_plate(veh.vehicle_no) and not is_valid_malaysian_plate(clean_plate):
+                    effective_veh_no = veh.vehicle_no
+                    clean_plate = normalize_plate(veh.vehicle_no)
+                    if isinstance(draft.fields, dict):
+                        draft.fields["vehicle_no"] = {
+                            "value": veh.vehicle_no,
+                            "status": "ready",
+                            "source": "vehicle_profile_autofill",
+                        }
                         autofill_mutated = True
-            if veh.vehicle_type:
-                if _autofill_draft_field("vehicle_type", veh.vehicle_type):
-                    autofill_mutated = True
+                if veh.chassis_no and not clean_chassis:
+                    clean_chassis = veh.chassis_no
+                    if _autofill_draft_field("chassis_no", veh.chassis_no):
+                        autofill_mutated = True
+                if veh.engine_no and not clean_engine:
+                    clean_engine = veh.engine_no
+                    if _autofill_draft_field("engine_no", veh.engine_no):
+                        autofill_mutated = True
+                if veh.car_brand and not effective_brand:
+                    effective_brand = veh.car_brand
+                    if _autofill_draft_field("car_brand", veh.car_brand):
+                        autofill_mutated = True
+                if veh.car_model and not effective_model:
+                    effective_model = veh.car_model
+                    if _autofill_draft_field("car_model", veh.car_model):
+                        autofill_mutated = True
+                if effective_brand or effective_model:
+                    combined_vm = " ".join(p for p in (effective_brand, effective_model) if p)
+                    if _autofill_draft_field("vehicle_model", combined_vm):
+                        autofill_mutated = True
+                if veh.engine_cc and not raw_cc:
+                    raw_cc = veh.engine_cc
+                    if _autofill_draft_field("engine_cc", veh.engine_cc):
+                        autofill_mutated = True
+                if veh.manufacture_year and not veh_yom_val:
+                    veh_yom_val = veh.manufacture_year
+                    if _autofill_draft_field("vehicle_year", veh.manufacture_year):
+                        autofill_mutated = True
+                    if isinstance(draft.fields, dict) and "manufacture_year" in draft.fields:
+                        if _autofill_draft_field("manufacture_year", veh.manufacture_year):
+                            autofill_mutated = True
+                if veh.vehicle_type:
+                    if _autofill_draft_field("vehicle_type", veh.vehicle_type):
+                        autofill_mutated = True
 
             if autofill_mutated:
                 flag_modified(draft, "fields")
 
-            # Reverse-enrich TrackedVehicle with any newly extracted specs from this PDF
-            if veh_yom_val and not veh.manufacture_year:
-                veh.manufacture_year = veh_yom_val
-            if raw_cc and not veh.engine_cc:
-                veh.engine_cc = raw_cc
-            strict_chassis = normalize_chassis_strict(clean_chassis)
-            if strict_chassis and not normalize_chassis_strict(veh.chassis_no):
-                veh.chassis_no = strict_chassis
-            strict_engine = normalize_engine_strict(clean_engine)
-            if strict_engine and not normalize_engine_strict(veh.engine_no):
-                veh.engine_no = strict_engine
-            if effective_brand and not veh.car_brand:
-                veh.car_brand = effective_brand
-            if effective_model and not veh.car_model:
-                veh.car_model = effective_model
-            raw_vt = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
-            if raw_vt and "综合" not in raw_vt and not veh.vehicle_type:
-                veh.vehicle_type = raw_vt
+            # Reverse-enrich TrackedVehicle ONLY when no plate/chassis mismatch was detected
+            if not has_ledger_mismatch:
+                if veh_yom_val and not veh.manufacture_year:
+                    veh.manufacture_year = veh_yom_val
+                if raw_cc and not veh.engine_cc:
+                    veh.engine_cc = raw_cc
+                strict_chassis = normalize_chassis_strict(clean_chassis)
+                if strict_chassis and not normalize_chassis_strict(veh.chassis_no):
+                    veh.chassis_no = strict_chassis
+                strict_engine = normalize_engine_strict(clean_engine)
+                if strict_engine and not normalize_engine_strict(veh.engine_no):
+                    veh.engine_no = strict_engine
+                if effective_brand and not is_blocked_vehicle_field_value(effective_brand) and not veh.car_brand:
+                    veh.car_brand = effective_brand
+                if effective_model and not is_blocked_vehicle_field_value(effective_model) and not veh.car_model:
+                    veh.car_model = effective_model
+                raw_vt = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
+                if raw_vt and "综合" not in raw_vt and not veh.vehicle_type:
+                    veh.vehicle_type = raw_vt
             if owner_alert:
                 curr_opts = draft.display_options or {}
                 curr_opts["owner_change_alert"] = owner_alert
@@ -1201,7 +1299,7 @@ def process_extraction_job(
             },
         )
 
-    _total_ms = int((__import__("time").perf_counter() - _job_started_perf) * 1000)
+    _total_ms = int((time.perf_counter() - _job_started_perf) * 1000)
     _trace(
         100,
         "completed",
@@ -1251,79 +1349,6 @@ def process_extraction_job(
 
     logger.info("Job %s: review saved and job marked complete (session=%s, draft=%s, tenure=%s)", job.id, session.id, draft.id, tenure_id_out)
 
-    # Deferred Supabase promotion: runs AFTER the job is marked complete so the
-    # user sees results immediately. Uses a fresh httpx.Client (not the shared
-    # singleton) to avoid thread-safety issues from asyncio.to_thread context.
-    # RL-NOTE: _ephemeral_path is set only when storage_provider=="local_ephemeral".
-    if _ephemeral_path is not None:
-        try:
-            import httpx as _httpx
-            with _httpx.Client(timeout=_httpx.Timeout(60.0, connect=10.0)) as _http:
-                _sc = SupabaseStorage(settings, client=_http)
-                now = datetime.now(timezone.utc)
-                _object_key = f"source/{now:%Y}/{now:%m}/{uploaded.id}/{uploaded.original_filename}"
-                _uploader = getattr(_sc, "upload_source_pdf", getattr(_sc, "upload_pdf", None))
-                if _uploader is not None:
-                    _stored = _uploader(_object_key, source_bytes)
-                    uploaded.storage_path = _stored.object_key
-                    uploaded.storage_provider = "supabase"
-                    uploaded.storage_bucket = getattr(_stored, "bucket", None)
-                    uploaded.storage_etag = getattr(_stored, "etag", None)
-                    db.commit()
-                    _ephemeral_path.unlink(missing_ok=True)
-                    logger.info("Source PDF promoted to Supabase after extraction: %s", _stored.object_key)
-        except Exception as _upload_exc:
-            logger.warning("Post-extraction Supabase promotion failed (ephemeral file retained): %s", _upload_exc)
-
-
-
-def _promote_ephemeral_uploads_for_pause(db, settings, *, primary_uploaded_id: str | None, upload_run_id: str | None) -> None:
-    """Promote local_ephemeral PDFs to Supabase Storage before a long daily-quota pause."""
-    try:
-        target_files: list[UploadedFile] = []
-        if primary_uploaded_id:
-            uf = db.get(UploadedFile, primary_uploaded_id)
-            if uf and uf.storage_provider == "local_ephemeral":
-                target_files.append(uf)
-        if upload_run_id:
-            sibling_jobs = db.scalars(
-                select(Job).where(
-                    Job.upload_run_id == upload_run_id,
-                    Job.state.in_(["queued", "paused_quota"]),
-                ).limit(25)
-            ).all()
-            seen = {uf.id for uf in target_files}
-            for sj in sibling_jobs:
-                if sj.uploaded_file_id and sj.uploaded_file_id not in seen:
-                    uf = db.get(UploadedFile, sj.uploaded_file_id)
-                    if uf and uf.storage_provider == "local_ephemeral":
-                        target_files.append(uf)
-                        seen.add(uf.id)
-        if not target_files:
-            return
-        import httpx as _httpx
-        with _httpx.Client(timeout=_httpx.Timeout(30.0, connect=10.0)) as _http:
-            _sc = SupabaseStorage(settings, client=_http)
-            _uploader = getattr(_sc, "upload_source_pdf", getattr(_sc, "upload_pdf", None))
-            if _uploader is None:
-                return
-            now = datetime.now(timezone.utc)
-            for uf in target_files:
-                local_path = resolve_qc_path(uf.storage_path)
-                if not local_path.exists():
-                    continue
-                data = local_path.read_bytes()
-                obj_key = f"source/{now:%Y}/{now:%m}/{uf.id}/{uf.original_filename}"
-                stored = _uploader(obj_key, data)
-                uf.storage_path = stored.object_key
-                uf.storage_provider = "supabase"
-                uf.storage_bucket = getattr(stored, "bucket", None)
-                uf.storage_etag = getattr(stored, "etag", None)
-                db.commit()
-                local_path.unlink(missing_ok=True)
-    except Exception as exc:
-        logger.warning("Pre-pause Supabase promotion skipped/partial: %s", exc)
-
 
 def run_one_job(
     db,
@@ -1372,12 +1397,6 @@ def run_one_job(
         fresh_job = db.get(Job, job_id)
         if fresh_job is not None:
             if exc.is_daily_exhausted:
-                _promote_ephemeral_uploads_for_pause(
-                    db,
-                    settings,
-                    primary_uploaded_id=fresh_job.uploaded_file_id,
-                    upload_run_id=upload_run_id,
-                )
                 resume_at = exc.resume_at_utc or compute_next_pt_midnight_utc()
                 requeue_job_for_quota(
                     db,

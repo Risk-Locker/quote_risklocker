@@ -9,6 +9,7 @@ import {
 import type { BlockTree, CustomerSessionPreview } from "./types";
 import { compileBlockTreeToCanvasElements } from "@/lib/template-block-engine";
 import { api } from "@/lib/api";
+import { useHtmlPreviewBlobUrl } from "@/hooks/useHtmlPreviewBlobUrl";
 
 interface LiveA4PreviewProps {
   tree: BlockTree;
@@ -32,6 +33,7 @@ export function LiveA4Preview({
   const [loadProfile, setLoadProfile] = useState<"minimum" | "medium" | "high">("medium");
 
   const [previewHtml, setPreviewHtml] = useState<string>("");
+  const previewBlobUrl = useHtmlPreviewBlobUrl(previewHtml);
   const [renderLoading, setRenderLoading] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
 
@@ -227,9 +229,10 @@ export function LiveA4Preview({
             </div>
           )}
 
-          {previewHtml && (
+          {previewBlobUrl && (
             <iframe
-              srcDoc={previewHtml}
+              src={previewBlobUrl}
+              sandbox=""
               title="Live Quotation A4 Preview"
               className="w-[794px] h-[1123px] border-0 select-auto pointer-events-auto"
             />

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -274,8 +275,8 @@ def test_five_year_policy_timeline_chain_deltas_and_ncd(db_session: Session):
     assert delta_24_25["insurer_changed"] is True
 
     # NCD stepped from 2024 (30%) -> 2025 renewal (38.33%)
-    assert payload["ncd"]["current"] == pytest.approx(30.0)
-    assert payload["ncd"]["next"] == pytest.approx(38.33)
+    assert payload["ncd"]["current"] == Decimal("30")
+    assert payload["ncd"]["next"] == Decimal("38.33")
 
 
 def test_previous_policy_covernote_beats_competing_quotation_and_adds_addons(db_session: Session):

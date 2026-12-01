@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal
+
+from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
@@ -26,6 +29,7 @@ from app.services.marketing_comparison_service import (
     generate_quotation_for_entry,
     get_marketing_comparison,
     rank_comparison_entries,
+    read_marketing_comparison,
     refresh_tenure_ledger,
     rescan_comparison_tenure,
     reset_comparison_entry_to_detected,
@@ -41,11 +45,12 @@ from app.services.snapshot_preferences_service import (
     save_global_snapshot_preferences,
     update_snapshot_profile,
 )
+from app.api.routers.common import DecimalNumberAPIRoute
 from app.services.upload_intake_service import create_queued_upload
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/comparison", tags=["marketing-comparison"])
+router = APIRouter(prefix="/comparison", tags=["marketing-comparison"], route_class=DecimalNumberAPIRoute)
 
 
 def _require_comparison_edit_lock(tenure_id: str, user: User) -> None:
@@ -303,7 +308,7 @@ def get_comparison(
 ) -> dict[str, Any]:
     """Retrieve full marketing comparison matrix for an insurance tenure."""
     try:
-        return get_marketing_comparison(db, tenure_id, allow_commit=False)
+        return read_marketing_comparison(db, tenure_id)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -430,8 +435,8 @@ def toggle_tenure_fees(
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
 
-    rt = payload.road_tax if payload.road_tax is not None else float(tenure.road_tax)
-    rf = payload.runner_fee if payload.runner_fee is not None else float(tenure.runner_fee)
+    rt = q2(payload.road_tax) if payload.road_tax is not None else q2(tenure.road_tax)
+    rf = q2(payload.runner_fee) if payload.runner_fee is not None else q2(tenure.runner_fee)
     inc_rt = payload.include_road_tax if payload.include_road_tax is not None else (tenure.include_road_tax is not False)
     inc_rf = payload.include_runner_fee if payload.include_runner_fee is not None else (tenure.include_runner_fee is not False)
     if payload.motor_discount_pct is not None and (payload.motor_discount_pct < 0 or payload.motor_discount_pct > 100):
@@ -465,6 +470,43 @@ def toggle_tenure_fees(
     except Exception as e:
         logger.exception("Failed to toggle fees for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to toggle fees")
+
+
+class UpdateComparisonRemarksRequest(BaseModel):
+    remarks: str | None = Field(default="", max_length=5000)
+
+
+@router.patch("/{tenure_id}/remarks")
+def update_comparison_remarks(
+    tenure_id: str,
+    payload: UpdateComparisonRemarksRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Save quick comparison-workspace remarks uniquely for this vehicle tenure."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
+
+    raw_remarks = payload.remarks or ""
+    cleaned = raw_remarks.strip()
+    tenure.comparison_remarks = cleaned if cleaned else None
+    db.commit()
+    publish_realtime_update(
+        scope="comparison",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Comparison remarks updated",
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id,
+    )
+    return {
+        "tenure_id": tenure_id,
+        "comparison_remarks": tenure.comparison_remarks or "",
+    }
 
 
 @router.post("/{tenure_id}/entry")
@@ -908,8 +950,8 @@ async def _ingest_timeline_policy_upload(
             business_type="Renewal",
             tenure_chain_id=tenure.tenure_chain_id,
             expiry_month=t_end.strftime("%Y-%m"),
-            road_tax=float(tenure.road_tax),
-            runner_fee=float(tenure.runner_fee),
+            road_tax=q2(tenure.road_tax),
+            runner_fee=q2(tenure.runner_fee),
             include_road_tax=tenure.include_road_tax,
             include_runner_fee=tenure.include_runner_fee,
             sub_agent_name=tenure.sub_agent_name,
@@ -1013,8 +1055,8 @@ async def _ingest_timeline_policy_upload(
         elif best_entry:
             if best_entry.company_id:
                 target_tenure.winning_company_id = best_entry.company_id
-            if float(best_entry.total_payable or 0) > 0:
-                target_tenure.won_premium = float(best_entry.total_payable)
+            if to_decimal(best_entry.total_payable, ZERO) > ZERO:
+                target_tenure.won_premium = q2(best_entry.total_payable)
             if getattr(best_entry, "quotation_ref", None):
                 target_tenure.winning_quotation_ref = best_entry.quotation_ref
 
@@ -1258,7 +1300,7 @@ def patch_comparison_entry(
         entry.manual_rank = payload.manual_rank if payload.manual_rank > 0 else None
 
     if payload.sum_insured is not None:
-        entry.sum_insured = round(float(payload.sum_insured), 2)
+        entry.sum_insured = q2(payload.sum_insured)
         edited_fields.append("sum_insured")
 
     if payload.agreed_value is not None or payload.valuation_type is not None:
@@ -1280,12 +1322,12 @@ def patch_comparison_entry(
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
     elif b_mode == "waived":
         entry.waiver_betterment = True
-        entry.betterment_rate = 0.0
+        entry.betterment_rate = ZERO
         entry.betterment_display = "Yes (0%)"
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
     elif payload.betterment_rate is not None:
-        b_rate_val = round(float(payload.betterment_rate), 2)
-        entry.waiver_betterment = b_rate_val == 0.0
+        b_rate_val = q2(payload.betterment_rate)
+        entry.waiver_betterment = b_rate_val == ZERO
         entry.betterment_rate = b_rate_val
         entry.betterment_display = format_betterment_waiver_display(entry.waiver_betterment, b_rate_val)
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
@@ -1293,15 +1335,19 @@ def patch_comparison_entry(
         waived_flag = False if b_mode == "copay" else bool(payload.waiver_betterment)
         entry.waiver_betterment = waived_flag
         if entry.waiver_betterment:
-            entry.betterment_rate = 0.0
+            entry.betterment_rate = ZERO
             entry.betterment_display = "Yes (0%)"
         else:
             veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
-            quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
-            veh_age = max(0, quote_year - (veh_yom or quote_year))
-            b_rate, b_disp = get_standard_betterment_rate(veh_age)
-            entry.betterment_rate = b_rate
-            entry.betterment_display = b_disp
+            if veh_yom:
+                quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
+                veh_age = max(0, quote_year - veh_yom)
+                b_rate, b_disp = get_standard_betterment_rate(veh_age)
+                entry.betterment_rate = b_rate
+                entry.betterment_display = b_disp
+            else:
+                entry.betterment_rate = None
+                entry.betterment_display = "No"
         edited_fields.append("waiver_betterment")
 
     if payload.extra_addons is not None:
@@ -1311,7 +1357,7 @@ def patch_comparison_entry(
         edited_fields.append("extra_addons")
 
     if payload.motor_premium is not None:
-        entry.motor_premium = round(float(payload.motor_premium), 2)
+        entry.motor_premium = q2(payload.motor_premium)
         edited_fields.append("motor_premium")
 
     if payload.towing_limit is not None:
@@ -1378,11 +1424,12 @@ def patch_comparison_entry(
             clear_field = "llp_llop"
 
     if payload.excess is not None:
-        entry.excess = float(payload.excess)
+        entry.excess = q2(payload.excess)
         edited_fields.append("excess")
 
     if payload.windscreen_sum_insured is not None:
-        entry.windscreen_sum_insured = float(payload.windscreen_sum_insured) if payload.windscreen_sum_insured > 0 else None
+        ws_val = q2(payload.windscreen_sum_insured)
+        entry.windscreen_sum_insured = ws_val if ws_val > ZERO else None
         edited_fields.append("windscreen_sum_insured")
 
     if payload.notes is not None:
@@ -1451,6 +1498,9 @@ def patch_comparison_entry(
                 entry.extra_addons = dict(b_rev.get("extra_addons") or {})
                 flag_modified(entry, "extra_addons")
             elif clear_field in ("waiver_betterment", "betterment_rate"):
+                from app.domain.quote_sync_engine import resolve_session_company_id
+                from app.models.tables import BenefitConcept, DraftBenefitSelection
+
                 if isinstance(f_rev.get("waiver_of_betterment"), dict) and f_rev["waiver_of_betterment"].get("status") == "manual_override":
                     f_rev.pop("waiver_of_betterment", None)
                 if isinstance(f_rev.get("betterment_rate"), dict):
@@ -1460,8 +1510,20 @@ def patch_comparison_entry(
                     flag_modified(s_rev.draft, "fields")
                 veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
                 quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
-                has_p = check_has_betterment_peril(f_rev, b_rev.get("combined_text", ""))
-                comp_obj = db.get(InsuranceCompany, s_rev.company_id) if getattr(s_rev, "company_id", None) else None
+                rev_selections = (
+                    list(db.scalars(select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == s_rev.draft.id)).all())
+                    if s_rev.draft
+                    else []
+                )
+                rev_concepts = {c.id: c for c in db.scalars(select(BenefitConcept)).all()}
+                has_p = check_has_betterment_peril(
+                    f_rev,
+                    b_rev.get("combined_text", ""),
+                    selections=rev_selections,
+                    concepts_by_id=rev_concepts,
+                )
+                rev_cid = resolve_session_company_id(s_rev) or entry.company_id
+                comp_obj = db.get(InsuranceCompany, rev_cid) if rev_cid else None
                 reg_raw_rev = f_rev.get("registration_date") or f_rev.get("reg_date")
                 reg_dt_rev = reg_raw_rev.get("value") if isinstance(reg_raw_rev, dict) else reg_raw_rev
                 cov_raw_rev = f_rev.get("coverage_type")
@@ -1602,7 +1664,7 @@ def patch_comparison_entry(
                 "agreed_value": entry.agreed_value,
                 "valuation_type": entry.valuation_type,
                 "waiver_betterment": entry.waiver_betterment,
-                "betterment_rate": float(entry.betterment_rate) if entry.betterment_rate is not None else None,
+                "betterment_rate": q2(entry.betterment_rate) if entry.betterment_rate is not None else None,
                 "betterment_mode": b_mode,
                 "betterment_display": entry.betterment_display,
                 "towing_limit": entry.towing_limit,
@@ -1617,8 +1679,8 @@ def patch_comparison_entry(
             explicit_motor_premium=("motor_premium" in sync_fields),
             user_id=user.id if getattr(user, "id", None) else None,
         )
-        if prem_delta_dec != Decimal("0.00") and "motor_premium" not in sync_fields:
-            entry.motor_premium = round(max(0.0, float(entry.motor_premium or 0.0) + float(prem_delta_dec)), 2)
+        if prem_delta_dec != ZERO and "motor_premium" not in sync_fields:
+            entry.motor_premium = max(ZERO, q2(to_decimal(entry.motor_premium, ZERO) + prem_delta_dec))
 
         cleared_for_draft = list(dict.fromkeys([*auto_cleared_fields, *([clear_field] if clear_field else [])]))
         if cleared_for_draft and s_baseline_sess and s_baseline_sess.draft and isinstance(s_baseline_sess.draft.fields, dict):
@@ -1649,27 +1711,29 @@ def patch_comparison_entry(
                 s_baseline_sess.draft.fields = df_clean
                 flag_modified(s_baseline_sess.draft, "fields")
 
-    eff_rt = float(tenure.road_tax) if (tenure and tenure.include_road_tax is not False) else 0.0
-    eff_rf = float(tenure.runner_fee) if (tenure and tenure.include_runner_fee is not False) else 0.0
+    eff_rt = q2(tenure.road_tax) if (tenure and tenure.include_road_tax is not False) else ZERO
+    eff_rf = q2(tenure.runner_fee) if (tenure and tenure.include_runner_fee is not False) else ZERO
     entry.road_tax = eff_rt
     entry.runner_fee = eff_rf
     entry.include_road_tax = (tenure.include_road_tax is not False) if tenure else True
     entry.include_runner_fee = (tenure.include_runner_fee is not False) if tenure else True
-    entry.total_payable = round(float(entry.motor_premium or 0.0) + eff_rt + eff_rf, 2)
-    if float(entry.sum_insured or 0.0) > 0 and float(entry.motor_premium or 0.0) > 0:
-        entry.rate_percentage = round((float(entry.motor_premium) / float(entry.sum_insured)) * 100, 4)
+    mp_entry = q2(entry.motor_premium)
+    si_entry = q2(entry.sum_insured)
+    entry.total_payable = q2(mp_entry + eff_rt + eff_rf)
+    if si_entry > ZERO and mp_entry > ZERO:
+        entry.rate_percentage = q_rate((mp_entry / si_entry) * Decimal("100"), 4)
     else:
-        entry.rate_percentage = 0.0
+        entry.rate_percentage = ZERO
     if tenure and tenure.covernote_session_id and entry.session_id == tenure.covernote_session_id:
         from app.domain.motor.discount_calculator import calculate_motor_discount
 
-        flat_disc = entry.discount if entry.discount is not None else getattr(tenure, "quotation_discount", 0.0)
+        flat_disc = entry.discount if entry.discount is not None else getattr(tenure, "quotation_discount", ZERO)
         disc_bd = calculate_motor_discount(
             entry.motor_premium,
-            getattr(tenure, "motor_discount_pct", 0.0),
+            getattr(tenure, "motor_discount_pct", ZERO),
             flat_disc,
         )
-        tenure.won_premium = float(disc_bd.net_total_payable(eff_rt, eff_rf))
+        tenure.won_premium = disc_bd.net_total_payable(eff_rt, eff_rf)
 
     # Handle explicit user confirmation of review/uncertain flags
     confirmed_review_fields: list[str] = []
@@ -1749,14 +1813,14 @@ def patch_comparison_entry(
         "manual_rank": entry.manual_rank,
         "rank": entry.rank,
         "version": entry.version or 1,
-        "sum_insured": float(entry.sum_insured or 0.0),
-        "motor_premium": float(entry.motor_premium or 0.0),
-        "total_payable": float(entry.total_payable or 0.0),
-        "rate_percentage": float(entry.rate_percentage or 0.0),
+        "sum_insured": q2(entry.sum_insured),
+        "motor_premium": q2(entry.motor_premium),
+        "total_payable": q2(entry.total_payable),
+        "rate_percentage": q_rate(entry.rate_percentage, 4),
         "agreed_value": entry.agreed_value,
         "valuation_type": entry.valuation_type,
         "waiver_betterment": entry.waiver_betterment,
-        "betterment_rate": float(entry.betterment_rate) if entry.betterment_rate is not None else None,
+        "betterment_rate": q2(entry.betterment_rate) if entry.betterment_rate is not None else None,
         "betterment_display": normalize_betterment_display(entry.betterment_display, entry.waiver_betterment, entry.betterment_rate),
         "towing_limit": entry.towing_limit,
         "towing_km": entry.towing_limit if "towing_limit" in get_entry_overrides(entry) else (entry.towing_km or entry.towing_limit),
@@ -1769,8 +1833,8 @@ def patch_comparison_entry(
         "betterment_is_auto": not any(
             k in get_entry_overrides(entry) for k in ("waiver_betterment", "betterment_rate")
         ),
-        "excess": float(entry.excess or 0.0),
-        "windscreen_sum_insured": float(entry.windscreen_sum_insured) if entry.windscreen_sum_insured else None,
+        "excess": q2(entry.excess),
+        "windscreen_sum_insured": q2(entry.windscreen_sum_insured) if entry.windscreen_sum_insured else None,
         "notes": entry.notes,
         "is_manual": entry.is_manual,
         "manual_overrides": get_entry_overrides(entry),

@@ -20,6 +20,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.domain.motor.money import ZERO, q2, to_decimal
+
 from app.models.enums import AccountStatus
 from app.models.tables import (
     CustomerAccount,
@@ -130,10 +132,9 @@ def compute_quotation_content_hash(
 
     def _clean_num(val_str: str) -> str:
         cleaned = re.sub(r"[^\d.]", "", val_str)
-        try:
-            return f"{float(cleaned):.2f}"
-        except Exception:
-            return val_str.lower().strip()
+        if cleaned:
+            return f"{q2(cleaned):.2f}"
+        return val_str.lower().strip()
 
     norm_company = _val("insurance_company").lower()
     norm_plate = normalize_plate(_val("vehicle_no") or _val("vehicle_number"))
@@ -166,7 +167,7 @@ def compute_quotation_content_hash(
         "end": norm_end,
         "benefits": norm_benefits,
     }
-    raw_str = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    raw_str = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw_str.encode("utf-8")).hexdigest()
 
 
@@ -741,7 +742,7 @@ def get_tenure_timeline(db: Session, tenure_id: str) -> dict[str, Any] | None:
             "coverage_end_date": prev_tenure.coverage_end_date.isoformat(),
             "expiry_month": prev_tenure.expiry_month,
             "status": prev_tenure.status,
-            "won_premium": float(prev_tenure.won_premium) if prev_tenure.won_premium is not None else None,
+            "won_premium": q2(prev_tenure.won_premium) if prev_tenure.won_premium is not None else None,
             "winning_quotation_ref": prev_tenure.winning_quotation_ref,
         }
 
@@ -788,7 +789,7 @@ def get_tenure_timeline(db: Session, tenure_id: str) -> dict[str, Any] | None:
         "previous_tenure_id": tenure.previous_tenure_id,
         "winning_company_id": tenure.winning_company_id,
         "winning_quotation_ref": tenure.winning_quotation_ref,
-        "won_premium": float(tenure.won_premium) if tenure.won_premium is not None else None,
+        "won_premium": q2(tenure.won_premium) if tenure.won_premium is not None else None,
         "miss_reason": tenure.miss_reason,
         "notes": tenure.notes,
         "sourced_quotes_by_company": company_groups,
@@ -1022,8 +1023,8 @@ def create_next_year_renewal_tenure(
         business_type="Renewal",
         previous_tenure_id=tenure.id,
         tenure_chain_id=tenure.tenure_chain_id,
-        road_tax=0.0 if _is_comm_renew else float(tenure.road_tax or 0.0),
-        runner_fee=0.0 if _is_comm_renew else (float(tenure.runner_fee) if (tenure.runner_fee is not None and float(tenure.runner_fee) > 0) else get_runner_fee_default(db)),
+        road_tax=ZERO if _is_comm_renew else q2(tenure.road_tax),
+        runner_fee=ZERO if _is_comm_renew else (q2(tenure.runner_fee) if (tenure.runner_fee is not None and to_decimal(tenure.runner_fee) > ZERO) else q2(get_runner_fee_default(db))),
         include_road_tax=False if _is_comm_renew else tenure.include_road_tax,
         include_runner_fee=False if _is_comm_renew else tenure.include_runner_fee,
         pic_id=tenure.pic_id,
@@ -1306,7 +1307,7 @@ def seal_tenure_with_covernote(
         tot_val = (session.draft.fields.get("total_amount") or {}).get("value") or (session.draft.fields.get("total_payable") or {}).get("value")
         dec_prem = parse_money_decimal(tot_val)
         if dec_prem > 0:
-            tenure.won_premium = float(dec_prem)
+            tenure.won_premium = dec_prem
 
     # Auto-Hit upon Cover Note seal
     tenure.stage = "Close - Win"

@@ -63,7 +63,22 @@ from app.services.business_setup_common import (
 from app.services.company_setup_service import _catalog
 
 
-__all__ = ['get_active_benefit_profile', 'get_active_company_profile', 'list_benefit_profiles', 'list_company_profiles', 'create_benefit_profile', 'create_company_profile', 'clone_benefit_profile', 'clone_company_profile', 'update_benefit_profile', 'update_company_profile', 'activate_benefit_profile', 'activate_company_profile', 'delete_benefit_profile', 'delete_company_profile', 'get_company_benefit_configs', '_clean_baseline_cost', 'update_company_benefit_configs', 'sync_company_catalogs_to_profile']
+__all__ = ['find_active_benefit_profile', 'get_active_benefit_profile', 'get_active_company_profile', 'list_benefit_profiles', 'list_company_profiles', 'create_benefit_profile', 'create_company_profile', 'clone_benefit_profile', 'clone_company_profile', 'update_benefit_profile', 'update_company_profile', 'activate_benefit_profile', 'activate_company_profile', 'delete_benefit_profile', 'delete_company_profile', 'get_company_benefit_configs', '_clean_baseline_cost', 'update_company_benefit_configs', 'sync_company_catalogs_to_profile']
+
+
+def find_active_benefit_profile(db) -> BenefitProfile | None:
+    """Strictly read-only lookup for the active benefit profile (returns None if none seeded yet)."""
+    profile = db.scalar(
+        select(BenefitProfile).where(
+            BenefitProfile.is_active.is_(True),
+        )
+    )
+    if profile is not None:
+        return profile
+    return db.scalar(
+        select(BenefitProfile)
+        .order_by(BenefitProfile.version_number.desc())
+    )
 
 
 def get_active_benefit_profile(db) -> BenefitProfile:
@@ -117,14 +132,28 @@ def list_benefit_profiles(db, user) -> list[dict]:
     if cached is not None:
         return cached
 
-    get_active_benefit_profile(db)
-
     profiles = list(
         db.scalars(
             select(BenefitProfile)
             .order_by(BenefitProfile.is_active.desc(), BenefitProfile.version_number.desc(), BenefitProfile.created_at.desc())
         ).all()
     )
+    if not profiles:
+        return [
+            {
+                "id": "default-unseeded",
+                "name": "Main Unified Baseline (14/09/2026)",
+                "version_number": 1,
+                "is_active": True,
+                "status": "active",
+                "notes": "Read-only default baseline preview (auto-persisted on first mutation)",
+                "configs_count": 0,
+                "conditions_count": 0,
+                "bundles_count": 0,
+                "created_at": None,
+                "updated_at": None,
+            }
+        ]
 
     # 2 bulk aggregate count queries instead of N+1 lazy queries
     configs_counts = dict(
@@ -535,7 +564,10 @@ def get_company_benefit_configs(db, user, company_id: str, profile_id: str | Non
             raise AppError("Profile not found.", 404)
         active_prof_id = target_profile.id
     else:
-        active_prof_id = get_active_benefit_profile(db).id
+        active_prof = find_active_benefit_profile(db)
+        if active_prof is None:
+            return []
+        active_prof_id = active_prof.id
 
     configs = list(
         db.scalars(

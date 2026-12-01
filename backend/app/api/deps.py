@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from fastapi import Depends, Request, Response
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.auth.cookies import set_auth_cookies
 from app.core.config import Settings, get_settings
@@ -31,7 +34,7 @@ def ensure_trusted_origin(request: Request, settings: Settings) -> None:
         return
     origin = (request.headers.get("origin") or "").rstrip("/")
     if origin and origin not in settings.cors_origins:
-        print(f"DEBUG(deps): Rejected origin {origin!r}. Allowed: {settings.cors_origins}", flush=True)
+        logger.warning("Rejected untrusted origin %r; allowed=%s", origin, settings.cors_origins)
         raise AppError("This request origin is not allowed.", 403)
     if settings.app_env == "production" and not origin:
         raise AppError("This request origin is not allowed.", 403)

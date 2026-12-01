@@ -387,9 +387,9 @@ from app.api.routers import comparison as comparison_router_mod
 from app.api.routers import pic as pic_router_mod
 from app.api.routers import subagents as subagents_router_mod
 from app.api.routers import realtime as realtime_router_mod
-from app.api.routers.common import _pdf_response
+from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
-router = APIRouter()
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 router.include_router(auth_router_mod.router)
 router.include_router(catalogs_router_mod.router)

@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
+from app.domain.motor.money import INF, ZERO, q2, to_decimal
 from app.models.tables import TenureComparisonEntry
 
 # Malaysian Private Car NCD Rate Scale (ordered 1st year to 6th+ year max)
-NCD_RATE_SCALE = [0.0, 25.0, 30.0, 38.33, 45.0, 55.0]
-COMMERCIAL_NCD_SCALE = [0.0, 15.0, 20.0, 25.0]
+NCD_RATE_SCALE = [Decimal("0.0"), Decimal("25.0"), Decimal("30.0"), Decimal("38.33"), Decimal("45.0"), Decimal("55.0")]
+COMMERCIAL_NCD_SCALE = [Decimal("0.0"), Decimal("15.0"), Decimal("20.0"), Decimal("25.0")]
 
 
 def calculate_ncd_pair(
-    ncd_value: float | None, is_commercial: bool = False
-) -> tuple[float | None, float | None]:
+    ncd_value: Decimal | float | None, is_commercial: bool = False
+) -> tuple[Decimal | None, Decimal | None]:
     """Calculate (current_ncd, next_ncd) according to Malaysian PIAM NCD Rate Scale.
 
     Private Car scale:
@@ -29,19 +31,15 @@ def calculate_ncd_pair(
     """
     if ncd_value is None:
         return None, None
-    try:
-        val = float(ncd_value)
-    except (ValueError, TypeError):
-        return None, None
-
-    if val < 0.0:
+    val = to_decimal(ncd_value, Decimal("-1"))
+    if val < ZERO:
         return None, None
 
     scale = COMMERCIAL_NCD_SCALE if is_commercial else NCD_RATE_SCALE
 
     # Find closest tier in scale
     best_idx = 0
-    min_diff = float("inf")
+    min_diff = INF
     for idx, tier in enumerate(scale):
         diff = abs(tier - val)
         if diff < min_diff:
@@ -73,7 +71,7 @@ def calculate_vehicle_age(
 
 def format_betterment_waiver_display(
     waiver_betterment: bool,
-    betterment_rate: float | None,
+    betterment_rate: Decimal | float | None,
     *,
     bare_no: bool = False,
 ) -> str:
@@ -87,17 +85,17 @@ def format_betterment_waiver_display(
         return "Yes (0%)"
     if bare_no or betterment_rate is None:
         return "No"
-    r = round(float(betterment_rate), 2)
-    if r <= 0.0:
+    r = q2(betterment_rate)
+    if r <= ZERO:
         return "No"
-    fmt = int(r) if float(r).is_integer() else r
+    fmt = int(r) if r == r.to_integral_value() else r.normalize()
     return f"No ({fmt}%)"
 
 
 def normalize_betterment_display(
     raw_display: str | None,
     waiver_betterment: bool,
-    betterment_rate: float | None,
+    betterment_rate: Decimal | float | None,
 ) -> str:
     """Normalize legacy DB betterment_display strings into Yes (0%) / No (X%) / No."""
     txt = str(raw_display or "").strip()
@@ -109,14 +107,14 @@ def normalize_betterment_display(
     if low in ("n/a (third party)", "n/a", "no"):
         return "No"
     m_legacy_pct = re.match(r"^yes\s*\((\d+(?:\.\d+)?)%\)$", txt, re.IGNORECASE)
-    if m_legacy_pct and float(m_legacy_pct.group(1)) > 0.0:
+    if m_legacy_pct and to_decimal(m_legacy_pct.group(1), ZERO) > ZERO:
         return f"No ({m_legacy_pct.group(1)}%)"
     if low == "yes":
         return format_betterment_waiver_display(False, betterment_rate)
     return txt
 
 
-def get_standard_betterment_rate(age_in_years: int) -> tuple[float, str]:
+def get_standard_betterment_rate(age_in_years: int) -> tuple[Decimal, str]:
     """Calculate Malaysian Tariff standard scale for Betterment Waiver status:
     < 5 years: 0% ("Yes (0%)")
     5 years: 15% ("No (15%)")
@@ -127,34 +125,85 @@ def get_standard_betterment_rate(age_in_years: int) -> tuple[float, str]:
     >= 10 years: 40% ("No (40%)")
     """
     if age_in_years < 5:
-        return 0.0, "Yes (0%)"
+        return ZERO, "Yes (0%)"
     elif age_in_years == 5:
-        return 15.0, "No (15%)"
+        return Decimal("15.0"), "No (15%)"
     elif age_in_years == 6:
-        return 20.0, "No (20%)"
+        return Decimal("20.0"), "No (20%)"
     elif age_in_years == 7:
-        return 25.0, "No (25%)"
+        return Decimal("25.0"), "No (25%)"
     elif age_in_years == 8:
-        return 30.0, "No (30%)"
+        return Decimal("30.0"), "No (30%)"
     elif age_in_years == 9:
-        return 35.0, "No (35%)"
+        return Decimal("35.0"), "No (35%)"
     else:  # >= 10
-        return 40.0, "No (40%)"
+        return Decimal("40.0"), "No (40%)"
 
 
 def check_has_betterment_peril(
-    f: dict | None = None, combined_text: str = "", raw_w: Any = None
+    f: dict | None = None,
+    combined_text: str = "",
+    raw_w: Any = None,
+    *,
+    selections: Any = None,
+    concepts_by_id: dict[str, Any] | None = None,
 ) -> bool:
-    """Check if quotation draft fields, perils, or benefit selections include betterment benefits/riders."""
+    """Check if quotation draft fields, perils, or benefit selections explicitly include betterment waiver."""
     if raw_w is not None:
-        if str(raw_w).strip().lower() in ("true", "yes", "1"):
+        raw_str = str(raw_w).strip().lower()
+        if raw_str in ("true", "yes", "1", "included"):
             return True
-        if str(raw_w).strip().lower() in ("false", "no", "0"):
+        if raw_str in ("false", "no", "0", "not included", "excluded", "none", "n/a", "not_applicable"):
             return False
+
+    if selections:
+        from app.domain.quote_sync_engine import selection_is_betterment
+
+        c_map = concepts_by_id or {}
+        for sel in selections:
+            if getattr(sel, "state", None) != "current":
+                continue
+            if not selection_is_betterment(sel, c_map):
+                continue
+            ev = getattr(sel, "evidence_snapshot", None)
+            src = str(ev.get("source") or "").strip().lower() if isinstance(ev, dict) else ""
+            if (
+                getattr(sel, "cost_status", None) == "paid"
+                or src in {"extracted_addon", "extracted_upgrade", "extraction", "comparison_sync", "manual"}
+                or (isinstance(ev, dict) and ev.get("manually_edited"))
+            ):
+                return True
 
     txt = (combined_text or "").lower()
     if f and isinstance(f, dict):
-        txt += " " + " ".join(str(v) for v in f.values()).lower()
+        parts: list[str] = []
+        for k, v in f.items():
+            if str(k).lower() in ("waiver_of_betterment", "betterment_rate"):
+                raw_v = v.get("value") if isinstance(v, dict) else v
+                if str(raw_v or "").strip().lower() in ("false", "no", "0", "not included", "excluded", "none", "n/a"):
+                    continue
+            parts.append(str(v).lower())
+        txt += " " + " ".join(parts)
+
+    # Strip negated/disclaimer phrasing before matching positive betterment waiver evidence
+    cleaned_txt = re.sub(
+        r"\b(?:without|excluding|excluded|not\s+included|not\s+covered|no)\s+(?:waiver\s+of\s+betterment|betterment\s+waiver|betterment)\b",
+        " ",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    cleaned_txt = re.sub(
+        r"\b(?:waiver\s+of\s+betterment|betterment\s+waiver)\s*[:\-]\s*(?:not\s+included|not\s+covered|excluded|no|none|n/a|0(?:\.0+)?)\b",
+        " ",
+        cleaned_txt,
+        flags=re.IGNORECASE,
+    )
+    cleaned_txt = re.sub(
+        r"\b(?:subject\s+to\s+betterment|scale\s+of\s+betterment|betterment\s+(?:applies|scale|deduction\s+applies))\b",
+        " ",
+        cleaned_txt,
+        flags=re.IGNORECASE,
+    )
 
     keywords = (
         "waiver of betterment",
@@ -164,9 +213,12 @@ def check_has_betterment_peril(
         "waiver for betterment",
         "waiver of betterment contribution",
         "exemption of betterment",
-        "betterment",
     )
-    return any(k in txt for k in keywords)
+    if any(k in cleaned_txt for k in keywords):
+        return True
+    if re.search(r"\b(?:endorsement|endt\.?|end\.?)\s*(?:113|0?30)\b", cleaned_txt, re.IGNORECASE):
+        return True
+    return False
 
 
 def evaluate_betterment_rules(
@@ -287,13 +339,13 @@ def normalize_towing_km(raw_towing: Any, combined_text: str = "", company_name: 
     # Preserve explicit user-entered RM or KM caps verbatim cleanly (e.g. RM 100, RM 400, 50 km, 100 km)
     m_explicit_rm = re.match(r"^(?:rm|myr)\s*([\d,]+(?:\.\d{1,2})?)$", val_str, re.IGNORECASE)
     if m_explicit_rm:
-        amt = float(m_explicit_rm.group(1).replace(",", ""))
-        return f"RM {int(amt):,}" if amt.is_integer() else f"RM {amt:,.2f}"
+        amt = q2(m_explicit_rm.group(1).replace(",", ""))
+        return f"RM {int(amt):,}" if amt == amt.to_integral_value() else f"RM {amt:,.2f}"
 
     m_explicit_km = re.match(r"^(\d+(?:\.\d+)?)\s*(?:km|kilomet(?:er|re)s?)$", val_str, re.IGNORECASE)
     if m_explicit_km:
-        km_f = float(m_explicit_km.group(1))
-        return f"{int(km_f)} km" if km_f.is_integer() else f"{km_f} km"
+        km_f = to_decimal(m_explicit_km.group(1), ZERO)
+        return f"{int(km_f)} km" if km_f == km_f.to_integral_value() else f"{km_f.normalize()} km"
 
     m_raw_num = re.match(r"^(\d+)$", val_str)
     if m_raw_num:
@@ -311,19 +363,19 @@ def normalize_towing_km(raw_towing: Any, combined_text: str = "", company_name: 
     return entitlement.formatted
 
 
-def _towing_sort_value(towing_str: str | None) -> float:
+def _towing_sort_value(towing_str: str | None) -> Decimal:
     """Sort helper for towing distance: higher is better (negative for ASC sort)."""
     s = (towing_str or "").lower().strip()
     if "unlimited" in s:
-        return -999999.0
+        return Decimal("-999999")
     s_clean = s.replace(",", "")
     m = re.search(r"(\d+)", s_clean)
     if m:
-        num = float(m.group(1))
+        num = to_decimal(m.group(1), ZERO)
         if "rm" in s:
-            num = num * 0.5
+            num = num * Decimal("0.5")
         return -num
-    return 0.0
+    return ZERO
 
 
 def rank_comparison_entries(
@@ -349,12 +401,14 @@ def rank_comparison_entries(
     ]
 
     def sort_key(e: TenureComparisonEntry):
-        tot = float(e.total_payable) if e.total_payable else float("inf")
-        if tot <= 0.0:
-            tot = float("inf")
-        exc = float(e.excess) if e.excess is not None else 0.0
-        bet = 0.0 if bool(getattr(e, "waiver_betterment", False)) else (
-            float(e.betterment_rate) if e.betterment_rate is not None else 100.0
+        tot = to_decimal(e.total_payable, INF) if e.total_payable else INF
+        if tot <= ZERO:
+            tot = INF
+        exc = to_decimal(e.excess, ZERO) if e.excess is not None else ZERO
+        bet = ZERO if bool(getattr(e, "waiver_betterment", False)) else (
+            to_decimal(e.betterment_rate, Decimal("100.00"))
+            if e.betterment_rate is not None
+            else Decimal("100.00")
         )
         tow = _towing_sort_value(e.towing_km or e.towing_limit)
         return (tot, exc, bet, tow)

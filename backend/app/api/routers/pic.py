@@ -8,7 +8,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
+from app.api.routers.common import DecimalNumberAPIRoute
+from app.auth.rbac import require_role
 from app.db.session import get_db
+from app.domain.motor.money import q2
+from app.models.enums import Role
 from app.models.tables import User
 from app.services.realtime_hub import publish_realtime_update
 from app.services.pic_service import (
@@ -19,7 +23,7 @@ from app.services.pic_service import (
     update_pic,
 )
 
-router = APIRouter(prefix="/pics", tags=["person-in-charge"])
+router = APIRouter(prefix="/pics", tags=["person-in-charge"], route_class=DecimalNumberAPIRoute)
 
 
 class CreatePicRequest(BaseModel):
@@ -65,6 +69,7 @@ def add_pic(
     user: User = Depends(current_user),
 ):
     """Create a new Person In Charge or SubAgent."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     pic = create_pic(
         db,
         name=payload.name,
@@ -83,7 +88,7 @@ def add_pic(
         "name": pic.name,
         "type": pic.type,
         "agency_group": pic.agency_group,
-        "commission_rate": float(pic.commission_rate or 0.0),
+        "commission_rate": q2(pic.commission_rate),
         "phone": pic.phone,
         "whatsapp_number": pic.whatsapp_number,
         "email": pic.email,
@@ -113,6 +118,7 @@ def update_single_pic(
     user: User = Depends(current_user),
 ):
     """Update Person In Charge fields."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     pic = update_pic(
         db,
         pic_id,
@@ -134,7 +140,7 @@ def update_single_pic(
         "name": pic.name,
         "type": pic.type,
         "agency_group": pic.agency_group,
-        "commission_rate": float(pic.commission_rate or 0.0),
+        "commission_rate": q2(pic.commission_rate),
         "phone": pic.phone,
         "whatsapp_number": pic.whatsapp_number,
         "email": pic.email,
@@ -150,6 +156,7 @@ def remove_pic(
     user: User = Depends(current_user),
 ):
     """Delete a Person In Charge record."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     success = delete_pic(db, pic_id)
     if not success:
         raise HTTPException(status_code=404, detail="Person in charge not found")

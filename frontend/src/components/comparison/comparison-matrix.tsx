@@ -2,7 +2,7 @@
 
 import { Fragment, type ReactNode, useEffect, useState, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
+import { Group, Panel, Separator, usePanelRef, type Layout, type LayoutChangedMeta } from "react-resizable-panels";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
 import { useAuth } from "@/lib/auth";
@@ -93,6 +93,7 @@ import {
   replayCovernotePatch,
 } from "./hooks/useComparisonUndoHistory";
 import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
+import { ComparisonRemarksBox } from "./components/ComparisonRemarksBox";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
@@ -271,6 +272,7 @@ export function ComparisonMatrix({
       uploaded_file_id?: string | null;
       original_filename?: string | null;
       is_covernote?: boolean;
+      extraction_warnings?: string[];
     } | null;
     unlinked_covernotes?: Array<{
       session_id: string;
@@ -352,11 +354,26 @@ export function ComparisonMatrix({
   const [editingTimelineCard, setEditingTimelineCard] = useState<PolicyTimelineCardData | null>(null);
   const undoHistoryRef = useRef<ReturnType<typeof useComparisonUndoHistory> | null>(null);
 
-  // Desktop xl + Print detection & Collapsible/Resizable 4-pane workspace controls
+  // Desktop lg+ & Print detection & Collapsible/Resizable 4-pane (+ docked PDF) workspace controls
   const leftPanelRef = usePanelRef();
   const rightPanelRef = usePanelRef();
+  const pdfPanelRef = usePanelRef();
   const [isDesktopXl, setIsDesktopXl] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [isPanelDragging, setIsPanelDragging] = useState(false);
+  const [savedPanelLayouts, setSavedPanelLayouts] = useState<Record<string, Layout>>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = localStorage.getItem("rl:comparison-panel-sizes-v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
   const [selectedTimelineTabs, setSelectedTimelineTabs] = useState<{
     prevTenureId: string | null;
     futureTenureId: string | null;
@@ -417,7 +434,7 @@ export function ComparisonMatrix({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(min-width: 1280px)");
+    const mq = window.matchMedia("(min-width: 1024px)");
     const updateMatch = () => setIsDesktopXl(mq.matches);
     updateMatch();
     mq.addEventListener("change", updateMatch);
@@ -431,6 +448,21 @@ export function ComparisonMatrix({
       window.removeEventListener("afterprint", onAfterPrint);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isPanelDragging) return;
+    const endDrag = () => setIsPanelDragging(false);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    return () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+    };
+  }, [isPanelDragging]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -483,7 +515,7 @@ export function ComparisonMatrix({
     const rPanel = rightPanelRef.current;
     if (rPanel && !matrixCollapsed) {
       if (rPanel.isCollapsed()) rPanel.expand();
-      rPanel.resize(nextExpanded ? 560 : 380);
+      rPanel.resize(nextExpanded ? "42%" : "26%");
     }
   };
 
@@ -493,9 +525,11 @@ export function ComparisonMatrix({
     setRightCollapsed(false);
     setYoyCollapsed(true);
     setRightExpanded(false);
+    setSavedPanelLayouts({});
     if (typeof window !== "undefined") {
       try {
         localStorage.removeItem("rl:comparison-layout-v2");
+        localStorage.removeItem("rl:comparison-panel-sizes-v1");
       } catch {
         // ignore
       }
@@ -801,18 +835,20 @@ export function ComparisonMatrix({
       const saved = localStorage.getItem("rl_comparison_pdf_width");
       if (saved) {
         const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed) && parsed >= 340 && parsed <= 880) return parsed;
+        if (!isNaN(parsed) && parsed >= 240 && parsed <= 1100) return parsed;
       }
     }
-    return 600;
+    return 460;
   });
+  const pdfPanelWidthRef = useRef(pdfPanelWidth);
+  pdfPanelWidthRef.current = pdfPanelWidth;
 
   const [pdfDockMode, setPdfDockMode] = useState<"docked" | "floating">(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("rl_comparison_pdf_dock");
       if (saved === "docked" || saved === "floating") return saved;
     }
-    return "floating";
+    return "docked";
   });
 
   const [isResizing, setIsResizing] = useState(false);
@@ -821,22 +857,29 @@ export function ComparisonMatrix({
     if (!isResizing) return;
 
     const handleMouseMove = (e: MouseEvent) => {
-      const newWidth = Math.max(340, Math.min(880, window.innerWidth - e.clientX));
+      const minW = Math.max(240, Math.round(window.innerWidth * 0.18));
+      const maxW = Math.max(420, Math.round(window.innerWidth * 0.75));
+      const newWidth = Math.max(minW, Math.min(maxW, window.innerWidth - e.clientX));
+      pdfPanelWidthRef.current = newWidth;
       setPdfPanelWidth(newWidth);
     };
 
     const handleMouseUp = () => {
       setIsResizing(false);
-      localStorage.setItem("rl_comparison_pdf_width", String(pdfPanelWidth));
+      localStorage.setItem("rl_comparison_pdf_width", String(pdfPanelWidthRef.current));
     };
 
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     return () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [isResizing, pdfPanelWidth]);
+  }, [isResizing]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -849,12 +892,14 @@ export function ComparisonMatrix({
   const [splitModeByCompany, setSplitModeByCompany] = useState<Record<string, boolean>>({});
   const [expandedBreakdownId, setExpandedBreakdownId] = useState<Record<string, boolean>>({});
   const [rescanningQuoteId, setRescanningQuoteId] = useState<string | null>(null);
+  const [redetectingPolicySessionId, setRedetectingPolicySessionId] = useState<string | null>(null);
   const [reranking, setReranking] = useState(false);
   const [showDetectionLogsModal, setShowDetectionLogsModal] = useState(false);
 
   const deepRedetect = useDeepRedetect({
     onCompleted: async () => {
       setRescanningQuoteId(null);
+      setRedetectingPolicySessionId(null);
       await fetchComparison(true);
       triggerStatus(
         "success",
@@ -1409,10 +1454,24 @@ export function ComparisonMatrix({
   const handleRescanQuotes = async () => {
     try {
       setRescanningQuoteId(null);
+      setRedetectingPolicySessionId(null);
       setOperationStatus(null);
       await deepRedetect.startComparisonRedetect(tenureId);
     } catch (err: any) {
       triggerStatus("error", "Re-detect Failed", err.message || String(err));
+    }
+  };
+
+  const handleRedetectPolicySession = async (policySessionId: string) => {
+    if (!policySessionId) return;
+    try {
+      setRescanningQuoteId(null);
+      setRedetectingPolicySessionId(policySessionId);
+      setOperationStatus(null);
+      await deepRedetect.startComparisonRedetect(tenureId, policySessionId);
+    } catch (err: any) {
+      setRedetectingPolicySessionId(null);
+      triggerStatus("error", "Policy Re-detect Failed", err.message || String(err));
     }
   };
 
@@ -2657,7 +2716,7 @@ export function ComparisonMatrix({
         </div>
 
         {/* Dedicated Pricing Display & Fixed Fee Controls Toolbar */}
-        <div className="rounded-2xl border border-[#e5e5ea] bg-white p-3.5 shadow-xs flex flex-col xl:flex-row items-start xl:items-center justify-between gap-3 no-print print:hidden">
+        <div className="rounded-2xl border border-[#e5e5ea] bg-white p-3.5 shadow-xs flex flex-col xl:flex-row items-start justify-between gap-3 no-print print:hidden">
           {/* Left: Pricing & Currency Rounding Mode + Fee Quick Toggles */}
           <div className="flex items-center gap-3 flex-wrap">
             {/* Sub-Group A: Pricing Mode */}
@@ -2848,6 +2907,28 @@ export function ComparisonMatrix({
                 </button>
               </div>
             </div>
+
+            <div className="h-6 w-px bg-[#e5e5ea] hidden sm:block self-center" />
+
+            {/* Sub-Group D: Quick Remarks for this vehicle comparison */}
+            <ComparisonRemarksBox
+              tenureId={tenureId}
+              initialValue={tenure.comparison_remarks || ""}
+              isReadOnly={isReadOnly}
+              onSaved={(saved) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        tenure: {
+                          ...prev.tenure,
+                          comparison_remarks: saved,
+                        },
+                      }
+                    : prev
+                )
+              }
+            />
           </div>
 
           {/* Right: Matrix Utilities, Undo/Redo, Layout Controls & Audit Diagnostics */}
@@ -2939,7 +3020,7 @@ export function ComparisonMatrix({
                 <button
                   type="button"
                   onClick={toggleRightExpanded}
-                  className={`hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`hidden lg:inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer ${
                     rightExpanded
                       ? "bg-[#ed1c24] text-white"
                       : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
@@ -2975,7 +3056,7 @@ export function ComparisonMatrix({
                   </span>
                 )}
               </button>
-              {(leftCollapsed || matrixCollapsed || rightCollapsed || rightExpanded || !yoyCollapsed) && (
+              {(leftCollapsed || matrixCollapsed || rightCollapsed || rightExpanded || !yoyCollapsed || Object.keys(savedPanelLayouts).length > 0) && (
                 <button
                   type="button"
                   onClick={resetPaneLayout}
@@ -3243,6 +3324,8 @@ export function ComparisonMatrix({
               onOpenEditTimelineCard={(card) => setEditingTimelineCard(card)}
               onPatchCovernoteField={isReadOnly ? undefined : handlePatchCovernote}
               onPatchTimelinePolicy={isReadOnly ? undefined : handlePatchTimelinePolicy}
+              onRedetectPolicy={isReadOnly ? undefined : handleRedetectPolicySession}
+              redetectingSessionId={redetectingPolicySessionId}
               onOpenWorkspace={handleOpenQuotationWorkspace}
               onActiveTabChange={setSelectedTimelineTabs}
             />
@@ -3266,15 +3349,16 @@ export function ComparisonMatrix({
             />
           );
 
+          const hasDockedPdf = Boolean(isDesktopXl && !isPrinting && activePdfSession && pdfDockMode === "docked");
+
           if (isDesktopXl && !isPrinting) {
-            const layoutSignature = `${!leftCollapsed}-${!matrixCollapsed}-${!rightCollapsed}-${!yoyCollapsed}`;
+            const layoutSignature = `${!leftCollapsed}-${!matrixCollapsed}-${!rightCollapsed}-${!yoyCollapsed}-${hasDockedPdf}`;
             const panes: Array<{
               id: string;
               panelRef?: typeof leftPanelRef;
-              defaultSize?: number;
-              minSize: number;
-              maxSize?: number;
-              onResize?: (panelSize: { inPixels: number }) => void;
+              weight: number;
+              minSize: string;
+              maxSize?: string;
               node: ReactNode;
               separatorTitle?: string;
             }> = [];
@@ -3283,9 +3367,9 @@ export function ComparisonMatrix({
               panes.push({
                 id: "left-ledger",
                 panelRef: leftPanelRef,
-                defaultSize: 270,
-                minSize: 220,
-                maxSize: 400,
+                weight: 18,
+                minSize: "11%",
+                maxSize: "35%",
                 node: leftPane,
                 separatorTitle: "Drag to resize Customer Ledger",
               });
@@ -3293,7 +3377,8 @@ export function ComparisonMatrix({
             if (!matrixCollapsed) {
               panes.push({
                 id: "center-matrix",
-                minSize: 300,
+                weight: hasDockedPdf ? 34 : 56,
+                minSize: "20%",
                 node: centerPane,
                 separatorTitle: "Drag to resize Comparison Matrix",
               });
@@ -3302,20 +3387,9 @@ export function ComparisonMatrix({
               panes.push({
                 id: "right-timeline",
                 panelRef: rightPanelRef,
-                ...(matrixCollapsed
-                  ? { minSize: 360 }
-                  : {
-                      defaultSize: rightExpanded ? 560 : 380,
-                      minSize: 300,
-                      maxSize: 760,
-                      onResize: (panelSize) => {
-                        if (panelSize.inPixels >= 460) {
-                          setRightExpanded(true);
-                        } else if (panelSize.inPixels > 10 && panelSize.inPixels <= 410) {
-                          setRightExpanded(false);
-                        }
-                      },
-                    }),
+                weight: matrixCollapsed ? 46 : (rightExpanded ? 38 : 26),
+                minSize: "15%",
+                maxSize: matrixCollapsed ? undefined : "65%",
                 node: rightPane,
                 separatorTitle: "Drag to resize Policy Dock",
               });
@@ -3323,33 +3397,103 @@ export function ComparisonMatrix({
             if (!yoyCollapsed) {
               panes.push({
                 id: "far-right-yoy",
-                defaultSize: matrixCollapsed ? 360 : 290,
-                minSize: 250,
-                maxSize: 560,
+                weight: matrixCollapsed ? 32 : 19,
+                minSize: "13%",
+                maxSize: "45%",
                 node: yoyPane,
+                separatorTitle: "Drag to resize YoY Delta",
+              });
+            }
+            if (hasDockedPdf && activePdfSession) {
+              panes.push({
+                id: "source-pdf",
+                panelRef: pdfPanelRef,
+                weight: 28,
+                minSize: "18%",
+                maxSize: "65%",
+                node: (
+                  <SourcePdfViewerPane
+                    activePdfSession={activePdfSession}
+                    dockMode="docked"
+                    panelWidth={pdfPanelWidth}
+                    embedded={true}
+                    isResizing={isPanelDragging || isResizing}
+                    onSetDockMode={setPdfDockMode}
+                    onSelectWidthPreset={(pct) => {
+                      pdfPanelRef.current?.resize(pct);
+                    }}
+                    onClose={() => setActivePdfSession(null)}
+                    onStartResizing={() => setIsResizing(true)}
+                  />
+                ),
+                separatorTitle: "Drag to resize Source PDF",
               });
             }
 
+            const totalWeight = panes.reduce((acc, p) => acc + p.weight, 0) || 1;
+            const normalizedDefaults: Layout = {};
+            let runningPct = 0;
+            panes.forEach((p, idx) => {
+              if (idx === panes.length - 1) {
+                normalizedDefaults[p.id] = Number(Math.max(0, 100 - runningPct).toFixed(2));
+              } else {
+                const pct = Number(((p.weight / totalWeight) * 100).toFixed(2));
+                normalizedDefaults[p.id] = pct;
+                runningPct += pct;
+              }
+            });
+
+            const savedForSig = savedPanelLayouts[layoutSignature];
+            const activeLayout: Layout =
+              savedForSig &&
+              panes.every((p) => typeof savedForSig[p.id] === "number" && savedForSig[p.id] > 0) &&
+              Object.keys(savedForSig).length === panes.length
+                ? savedForSig
+                : normalizedDefaults;
+
+            const handlePanelLayoutChanged = (layout: Layout, meta: LayoutChangedMeta) => {
+              if (!meta.isUserInteraction) return;
+              setSavedPanelLayouts((prev) => {
+                const next = { ...prev, [layoutSignature]: layout };
+                try {
+                  localStorage.setItem("rl:comparison-panel-sizes-v1", JSON.stringify(next));
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+            };
+
             return (
-              <Group key={layoutSignature} orientation="horizontal" className="items-start w-full">
+              <Group
+                key={layoutSignature}
+                orientation="horizontal"
+                defaultLayout={activeLayout}
+                onLayoutChanged={handlePanelLayoutChanged}
+                className={`items-start w-full ${isPanelDragging ? "select-none" : ""}`}
+              >
                 {panes.map((pane, idx) => (
                   <Fragment key={pane.id}>
                     {idx > 0 && (
                       <Separator
-                        className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                        onPointerDown={() => setIsPanelDragging(true)}
+                        className="w-2.5 mx-0.5 self-stretch flex items-start justify-center group cursor-col-resize select-none"
                         title={panes[idx - 1]?.separatorTitle || "Drag to resize column"}
                       >
-                        <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
+                        <div
+                          className={`sticky top-[45vh] w-1 h-16 rounded-full transition-colors ${
+                            isPanelDragging ? "bg-[#1b1717]" : "bg-[#d1d1d6] group-hover:bg-[#1b1717]"
+                          }`}
+                        />
                       </Separator>
                     )}
                     <Panel
                       id={pane.id}
                       panelRef={pane.panelRef}
-                      defaultSize={pane.defaultSize}
+                      defaultSize={`${activeLayout[pane.id]}%`}
                       minSize={pane.minSize}
                       maxSize={pane.maxSize}
-                      onResize={pane.onResize}
-                      style={{ overflow: "hidden" }}
+                      className="min-w-0"
                     >
                       {pane.node}
                     </Panel>
@@ -3458,15 +3602,18 @@ export function ComparisonMatrix({
         )}
       </div>
 
-      {/* Source PDF Viewer Pane (Docked or Floating Overlay) */}
-      <SourcePdfViewerPane
-        activePdfSession={activePdfSession}
-        dockMode={pdfDockMode}
-        panelWidth={pdfPanelWidth}
-        onSetDockMode={setPdfDockMode}
-        onClose={() => setActivePdfSession(null)}
-        onStartResizing={() => setIsResizing(true)}
-      />
+      {/* Source PDF Viewer Pane (Floating Overlay or Mobile Docked Fallback) */}
+      {(!isDesktopXl || pdfDockMode === "floating") && (
+        <SourcePdfViewerPane
+          activePdfSession={activePdfSession}
+          dockMode={pdfDockMode}
+          panelWidth={pdfPanelWidth}
+          isResizing={isResizing}
+          onSetDockMode={setPdfDockMode}
+          onClose={() => setActivePdfSession(null)}
+          onStartResizing={() => setIsResizing(true)}
+        />
+      )}
 
 
       {/* High-Resolution NxM Comparison Snapshot Grid Modal */}

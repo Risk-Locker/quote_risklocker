@@ -40,7 +40,7 @@ def is_covernote_document(
     # 1. Inspect original filename
     fn = ""
     if session.uploaded_file:
-        fn = (session.uploaded_file.original_filename or "").lower()
+        fn = (getattr(session.uploaded_file, "original_filename", None) or "").lower()
     if not fn and getattr(session, "display_options", None) and isinstance(session.display_options, dict):
         fn = str(session.display_options.get("filename") or "").lower()
     if not fn and isinstance(draft_opts, dict):

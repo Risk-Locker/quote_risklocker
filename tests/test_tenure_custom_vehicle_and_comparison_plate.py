@@ -454,3 +454,84 @@ def test_yoy_stats_anchors_strictly_on_start_year(client: TestClient, db_session
     assert deal_27["stage"] == "Quotations"
     assert deal_27["covernote_policy"] is None
     assert deal_27["is_covernote_issued"] is False
+
+
+def test_ledger_preserves_qbe_identity_over_newer_not_stated_screenshot_and_tracks_source(
+    client: TestClient,
+    db_session: Session,
+):
+    """Newer partial screenshot with 'Not Stated'/'Non Stated' must not wipe QBE identity or emit false flags."""
+    from datetime import datetime, timedelta, timezone
+
+    t_res = client.post(
+        "/api/tenures",
+        json={"vehicle_no": "JX111", "customer_name": "ACME LOGISTICS SDN BHD"},
+    )
+    assert t_res.status_code == 200
+    tenure_id = t_res.json()["id"]
+
+    # 1. Older complete QBE quotation
+    s_qbe = make_test_session(
+        db_session=db_session,
+        tenure_id=tenure_id,
+        detected_company="QBE",
+        document_type="quotation",
+        filename="JX111_QBE_Full.pdf",
+    )
+    s_qbe.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    s_qbe.draft.fields = {
+        "customer_name": {"value": "ACME LOGISTICS SDN BHD", "status": "ready"},
+        "ic_or_brn": {"value": "202001012345", "status": "ready"},
+        "vehicle_no": {"value": "JX111", "status": "ready"},
+        "car_brand": {"value": "TOYOTA", "status": "ready"},
+        "car_model": {"value": "TOYOTA HILUX 2.4", "status": "ready"},
+        "chassis_no": {"value": "MR0KB8CD000123456", "status": "ready"},
+        "engine_no": {"value": "2GD1234567", "status": "ready"},
+        "vehicle_year": {"value": "2023", "status": "ready"},
+        "engine_cc": {"value": "2393 CC", "status": "ready"},
+        "sum_insured": {"value": "120000.00", "status": "ready"},
+        "total_payable": {"value": "3200.00", "status": "ready"},
+    }
+
+    # 2. Newer cropped AmGen pricing screenshot with Not Stated / Non Stated placeholders & check_needed
+    s_amgen = make_test_session(
+        db_session=db_session,
+        tenure_id=tenure_id,
+        detected_company="AmAssurance",
+        document_type="quotation",
+        filename="amgen_ss.pdf",
+    )
+    s_amgen.created_at = datetime.now(timezone.utc)
+    s_amgen.draft.fields = {
+        "customer_name": {"value": "Non Stated", "status": "check_needed", "message": "Missing"},
+        "vehicle_no": {"value": "Not Stated", "status": "check_needed", "message": "Missing"},
+        "car_model": {"value": "Not Stated", "status": "check_needed", "message": "Missing"},
+        "chassis_no": {"value": "Non Stated", "status": "check_needed"},
+        "vehicle_year": {"value": "", "status": "check_needed", "message": "Missing"},
+        "sum_insured": {"value": "93000.00", "status": "ready"},
+        "total_payable": {"value": "2754.93", "status": "ready"},
+    }
+    s_amgen.draft.display_options = {
+        "ledger_plate_mismatch": {
+            "extracted_plate": "ABC999",
+            "ledger_plate": "JX111",
+            "filename": "amgen_ss.pdf",
+            "detected_company": "AmAssurance",
+        }
+    }
+    db_session.commit()
+
+    comp_res = client.get(f"/api/comparison/{tenure_id}")
+    assert comp_res.status_code == 200
+    tenure_data = comp_res.json()["tenure"]
+
+    assert tenure_data["vehicle_no"] == "JX111"
+    assert tenure_data["customer_name"] == "ACME LOGISTICS SDN BHD"
+    assert "HILUX" in tenure_data["vehicle_model"].upper()
+    assert tenure_data["chassis_no"] == "MR0KB8CD000123456"
+    assert tenure_data["manufacture_year"] == 2023
+    assert tenure_data["ledger_source"]["label"] == "QBE Quotation"
+    assert tenure_data["ledger_source"]["filename"] == "JX111_QBE_Full.pdf"
+    assert len(tenure_data["plate_mismatch_warnings"]) == 1
+    assert tenure_data["plate_mismatch_warnings"][0]["extracted_plate"] == "ABC999"
+    assert tenure_data["review_flags"] == {}

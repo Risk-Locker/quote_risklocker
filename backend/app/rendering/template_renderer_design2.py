@@ -13,8 +13,11 @@ Matches RISK LOCKER-QUOTATION DESIGN 2.pdf:
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from html import escape
 from typing import Any
+
+from app.domain.motor.money import ZERO, q2, to_decimal
 
 from app.rendering.benefit_schedule_renderer import (
     DEFAULT_AGENCY_NAME,
@@ -70,18 +73,12 @@ def _format_money(val: Any) -> str:
     if s.upper().startswith("RM"):
         cleaned = re.sub(r"[^0-9.]", "", s)
         if cleaned:
-            try:
-                return f"RM {float(cleaned):,.2f}"
-            except Exception:
-                return s
+            return f"RM {q2(cleaned):,.2f}"
         return s
-    try:
-        clean = re.sub(r"[^0-9.]", "", s)
-        if not clean:
-            return "RM 0.00"
-        return f"RM {float(clean):,.2f}"
-    except Exception:
-        return f"RM {s}"
+    clean = re.sub(r"[^0-9.]", "", s)
+    if not clean:
+        return "RM 0.00"
+    return f"RM {q2(clean):,.2f}"
 
 
 def _wrap_duitnow_qr(qr_uri: str) -> str:
@@ -154,7 +151,7 @@ def render_design2_html(
         or disp_opts.get("hide_addon_upgrades")
     )
     raw_page_h = (template_config.get("page_profile") or {}).get("height") or (template_config.get("canvas") or {}).get("height")
-    page_height = int(float(raw_page_h)) if raw_page_h else (580 if hide_addon_upgrades else 1123)
+    page_height = int(to_decimal(raw_page_h, ZERO)) if raw_page_h else (580 if hide_addon_upgrades else 1123)
 
     inc_rt = disp_opts.get("include_road_tax") is not False and _get_val(draft_fields, "include_road_tax", "true").lower() not in {"false", "0", "no"}
     inc_rf = disp_opts.get("include_runner_fee") is not False and _get_val(draft_fields, "include_runner_fee", "true").lower() not in {"false", "0", "no"}
@@ -184,12 +181,9 @@ def render_design2_html(
         )
     displayed_premium = f"{disc_bd.net_motor_premium:.2f}" if has_discount else premium
 
-    try:
-        rt_num = float(re.sub(r"[^0-9.]", "", roadtax or "0") or "0") if inc_rt else 0.0
-        rf_num = float(re.sub(r"[^0-9.]", "", runner or "0") or "0") if inc_rf else 0.0
-        rt_combined = f"RM {rt_num + rf_num:,.2f}"
-    except Exception:
-        rt_combined = _format_money(roadtax) if inc_rt else "RM 0.00"
+    rt_num = q2(re.sub(r"[^0-9.]", "", roadtax or "0") or "0") if inc_rt else ZERO
+    rf_num = q2(re.sub(r"[^0-9.]", "", runner or "0") or "0") if inc_rf else ZERO
+    rt_combined = f"RM {rt_num + rf_num:,.2f}"
 
     assets = get_design2_asset_uris(insurer, template_config, resolved_assets, db)
     rl_logo_uri = assets["rl_logo_uri"]

@@ -292,6 +292,19 @@ function BenefitsPageContent() {
     field: "display_value" | "description";
     value: string;
   } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmActionLoading, setConfirmActionLoading] = useState(false);
+  const [renameModal, setRenameModal] = useState<{
+    title: string;
+    value: string;
+    onSubmit: (nextName: string) => Promise<void>;
+  } | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
 
   async function saveMatrixInlineEdit() {
     if (!editingMatrixItem) return;
@@ -689,38 +702,50 @@ function BenefitsPageContent() {
     }
   }, [selectedCompanyId, selectedProfileId, loadCompanyConditions]);
 
-  const handleActivateProfile = useCallback(async (profileId: string) => {
+  const handleActivateProfile = useCallback((profileId: string) => {
     if (!profileId) return;
-    if (!window.confirm("Activate this benefit profile? It will become the live master configuration across all insurance companies for quotations and PDF generation.")) return;
-    setProfileActionLoading(true);
-    setError("");
-    try {
-      await api(`/business/benefit-profiles/${profileId}/activate`, {
-        method: "POST",
-      });
-      await loadBenefitProfiles(profileId);
-    } catch (err) {
-      if (mountedRef.current) setError(apiErrorMessage(err));
-    } finally {
-      if (mountedRef.current) setProfileActionLoading(false);
-    }
+    setConfirmAction({
+      title: "Activate Benefit Profile",
+      message: "Activate this benefit profile? It will become the live master configuration across all insurance companies for quotations and PDF generation.",
+      confirmLabel: "Activate",
+      onConfirm: async () => {
+        setProfileActionLoading(true);
+        setError("");
+        try {
+          await api(`/business/benefit-profiles/${profileId}/activate`, {
+            method: "POST",
+          });
+          await loadBenefitProfiles(profileId);
+        } catch (err) {
+          if (mountedRef.current) setError(apiErrorMessage(err));
+        } finally {
+          if (mountedRef.current) setProfileActionLoading(false);
+        }
+      },
+    });
   }, [loadBenefitProfiles]);
 
-  const handleDeleteDraftProfile = useCallback(async (profileId: string) => {
+  const handleDeleteDraftProfile = useCallback((profileId: string) => {
     if (!profileId) return;
-    if (!window.confirm("Are you sure you want to delete this benefit profile? This cannot be undone.")) return;
-    setProfileActionLoading(true);
-    setError("");
-    try {
-      await api(`/business/benefit-profiles/${profileId}`, {
-        method: "DELETE",
-      });
-      await loadBenefitProfiles();
-    } catch (err) {
-      if (mountedRef.current) setError(apiErrorMessage(err));
-    } finally {
-      if (mountedRef.current) setProfileActionLoading(false);
-    }
+    setConfirmAction({
+      title: "Delete Benefit Profile",
+      message: "Are you sure you want to delete this benefit profile? This cannot be undone.",
+      confirmLabel: "Delete",
+      onConfirm: async () => {
+        setProfileActionLoading(true);
+        setError("");
+        try {
+          await api(`/business/benefit-profiles/${profileId}`, {
+            method: "DELETE",
+          });
+          await loadBenefitProfiles();
+        } catch (err) {
+          if (mountedRef.current) setError(apiErrorMessage(err));
+        } finally {
+          if (mountedRef.current) setProfileActionLoading(false);
+        }
+      },
+    });
   }, [loadBenefitProfiles]);
 
   const handleCloneProfile = useCallback(async () => {
@@ -2439,19 +2464,26 @@ ${aiMarkdownTable}`;
     }
   }
 
-  async function retirePlan(bundle: Package, plan: Record<string, unknown>) {
+  function retirePlan(bundle: Package, plan: Record<string, unknown>) {
     if (!selectedCatalog) return;
-    if (!window.confirm(`Retire plan "${plan.name}"? Existing quotations keep their pinned revision.`)) return;
-    setPlanSaving(true);
-    setError("");
-    try {
-      await api(`/business/catalogs/${selectedCatalog.id}/packages/${bundle.id}/plans/${plan.id}`, { method: "DELETE" });
-      await loadCatalog(selectedCatalog.id, true);
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setPlanSaving(false);
-    }
+    const catalogId = selectedCatalog.id;
+    setConfirmAction({
+      title: "Retire Plan",
+      message: `Retire plan "${plan.name}"? Existing quotations keep their pinned revision.`,
+      confirmLabel: "Retire Plan",
+      onConfirm: async () => {
+        setPlanSaving(true);
+        setError("");
+        try {
+          await api(`/business/catalogs/${catalogId}/packages/${bundle.id}/plans/${plan.id}`, { method: "DELETE" });
+          await loadCatalog(catalogId, true);
+        } catch (err) {
+          setError(apiErrorMessage(err));
+        } finally {
+          setPlanSaving(false);
+        }
+      },
+    });
   }
 
   async function addPlanItem(bundle: Package, plan: Record<string, unknown>) {
@@ -2606,89 +2638,118 @@ ${aiMarkdownTable}`;
     }
   }
 
-  async function renamePackage(pkg: Package | PackageSummary) {
+  function renamePackage(pkg: Package | PackageSummary) {
     if (!selectedCatalog) return;
-    const next = window.prompt("Rename bundle / package", pkg.name);
-    if (!next || !next.trim() || next.trim() === pkg.name) return;
-    setSaving(true);
-    setError("");
-    try {
-      await api(`/business/catalogs/${selectedCatalog.id}/packages/${pkg.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          base_revision: selectedCatalog.revision,
-          name: next.trim(),
-          package_key: pkg.package_key || undefined,
-          package_kind: pkg.package_kind,
-          sort_order: pkg.sort_order || 0,
-          status: pkg.status || "active",
-        }),
-      });
-      await loadCatalog(selectedCatalog.id, true);
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    const catalogId = selectedCatalog.id;
+    const baseRevision = selectedCatalog.revision;
+    setRenameModal({
+      title: "Rename Bundle / Package",
+      value: pkg.name,
+      onSubmit: async (nextName: string) => {
+        const trimmed = nextName.trim();
+        if (!trimmed || trimmed === pkg.name) return;
+        setSaving(true);
+        setError("");
+        try {
+          await api(`/business/catalogs/${catalogId}/packages/${pkg.id}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              base_revision: baseRevision,
+              name: trimmed,
+              package_key: pkg.package_key || undefined,
+              package_kind: pkg.package_kind,
+              sort_order: pkg.sort_order || 0,
+              status: pkg.status || "active",
+            }),
+          });
+          await loadCatalog(catalogId, true);
+        } catch (err) {
+          setError(apiErrorMessage(err));
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
   }
 
-  async function retireBundle(bundle: Package) {
+  function retireBundle(bundle: Package) {
     if (!selectedCatalog) return;
-    if (!window.confirm(`Retire bundle "${bundle.name}" and all its plans? Existing quotations keep their pinned revision.`)) return;
-    setSaving(true);
-    setError("");
-    try {
-      await api(`/business/catalogs/${selectedCatalog.id}/packages/${bundle.id}`, { method: "DELETE" });
-      await loadCatalog(selectedCatalog.id, true);
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    const catalogId = selectedCatalog.id;
+    setConfirmAction({
+      title: "Retire Bundle",
+      message: `Retire bundle "${bundle.name}" and all its plans? Existing quotations keep their pinned revision.`,
+      confirmLabel: "Retire Bundle",
+      onConfirm: async () => {
+        setSaving(true);
+        setError("");
+        try {
+          await api(`/business/catalogs/${catalogId}/packages/${bundle.id}`, { method: "DELETE" });
+          await loadCatalog(catalogId, true);
+        } catch (err) {
+          setError(apiErrorMessage(err));
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
   }
 
-  async function renamePlan(bundle: Package, plan: Record<string, any>) {
+  function renamePlan(bundle: Package, plan: Record<string, any>) {
     if (!selectedCatalog) return;
-    const next = window.prompt("Rename plan", plan.name);
-    if (!next || !next.trim() || next.trim() === plan.name) return;
-    setPlanSaving(true);
-    setError("");
-    try {
-      await api(`/business/catalogs/${selectedCatalog.id}/packages/${bundle.id}/plans/${plan.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          base_revision: selectedCatalog.revision,
-          name: next.trim(),
-          plan_key: plan.plan_key || undefined,
-          sort_order: plan.sort_order || 0,
-          status: plan.status || "active",
-        }),
-      });
-      await loadCatalog(selectedCatalog.id, true);
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setPlanSaving(false);
-    }
+    const catalogId = selectedCatalog.id;
+    const baseRevision = selectedCatalog.revision;
+    setRenameModal({
+      title: "Rename Plan",
+      value: String(plan.name || ""),
+      onSubmit: async (nextName: string) => {
+        const trimmed = nextName.trim();
+        if (!trimmed || trimmed === plan.name) return;
+        setPlanSaving(true);
+        setError("");
+        try {
+          await api(`/business/catalogs/${catalogId}/packages/${bundle.id}/plans/${plan.id}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              base_revision: baseRevision,
+              name: trimmed,
+              plan_key: plan.plan_key || undefined,
+              sort_order: plan.sort_order || 0,
+              status: plan.status || "active",
+            }),
+          });
+          await loadCatalog(catalogId, true);
+        } catch (err) {
+          setError(apiErrorMessage(err));
+        } finally {
+          setPlanSaving(false);
+        }
+      },
+    });
   }
 
-  async function handleDeleteCatalog(catalog: Catalog | null) {
+  function handleDeleteCatalog(catalog: Catalog | null) {
     if (!catalog) return;
-    if (!window.confirm(`Are you sure you want to delete "${catalog.name}"? This will permanently remove this package configuration and its benefit assignments.`)) return;
-    setSaving(true);
-    setError("");
-    try {
-      await api(`/business/catalogs/${catalog.id}`, { method: "DELETE" });
-      catalogCacheRef.current.delete(catalog.id);
-      if (selectedCompanyId) {
-        companyCacheRef.current.delete(selectedCompanyId);
-        await loadCompany(selectedCompanyId, selectedProductId);
-      }
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    setConfirmAction({
+      title: `Delete "${catalog.name}"?`,
+      message: `Are you sure you want to delete "${catalog.name}"? This will permanently remove this package configuration and its benefit assignments.`,
+      confirmLabel: "Delete Package",
+      onConfirm: async () => {
+        setSaving(true);
+        setError("");
+        try {
+          await api(`/business/catalogs/${catalog.id}`, { method: "DELETE" });
+          catalogCacheRef.current.delete(catalog.id);
+          if (selectedCompanyId) {
+            companyCacheRef.current.delete(selectedCompanyId);
+            await loadCompany(selectedCompanyId, selectedProductId);
+          }
+        } catch (err) {
+          setError(apiErrorMessage(err));
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
   }
 
   const retireCatalog = handleDeleteCatalog;
@@ -3771,6 +3832,53 @@ ${aiMarkdownTable}`;
           }
         }}
       />
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(open) => {
+          if (!open && !confirmActionLoading) setConfirmAction(null);
+        }}
+        title={confirmAction?.title || "Confirm Action"}
+        message={confirmAction?.message}
+        confirmLabel={confirmAction?.confirmLabel || "Confirm"}
+        loading={confirmActionLoading}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          setConfirmActionLoading(true);
+          try {
+            await confirmAction.onConfirm();
+            setConfirmAction(null);
+          } finally {
+            setConfirmActionLoading(false);
+          }
+        }}
+      />
+
+      <Dialog
+        open={Boolean(renameModal)}
+        onOpenChange={(open) => {
+          if (!open && !renameSaving) setRenameModal(null);
+        }}
+        title={renameModal?.title || "Rename"}
+        confirmLabel="Save Name"
+        loading={renameSaving}
+        onConfirm={async () => {
+          if (!renameModal) return;
+          setRenameSaving(true);
+          try {
+            await renameModal.onSubmit(renameModal.value);
+            setRenameModal(null);
+          } finally {
+            setRenameSaving(false);
+          }
+        }}
+      >
+        <Input
+          value={renameModal?.value || ""}
+          onChange={(e) => setRenameModal((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+          placeholder="Enter new name"
+          autoFocus
+        />
+      </Dialog>
     </AppShell>
   );
 }

@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
+import ast
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 import logging
-import math
 import re
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.domain.motor.money import CENT, INF, ZERO, q2, to_decimal
 from app.models.tables import RoadTaxRule
 
 logger = logging.getLogger(__name__)
-
-import ast
 
 _ALLOWED_OPERATORS = {
     ast.Add: lambda a, b: a + b,
@@ -30,16 +30,16 @@ _ALLOWED_UNARY_OPERATORS = {
 }
 
 
-def _eval_ast_node(node: ast.AST, cc: int) -> float | None:
+def _eval_ast_node(node: ast.AST, cc: int) -> Decimal | None:
     if isinstance(node, ast.Expression):
         return _eval_ast_node(node.body, cc)
     if isinstance(node, ast.Constant):
-        if isinstance(node.value, (int, float)):
-            return float(node.value)
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return Decimal(str(node.value))
         return None
     if isinstance(node, ast.Name):
         if node.id == "cc":
-            return float(cc)
+            return Decimal(cc)
         return None
     if isinstance(node, ast.BinOp):
         op_func = _ALLOWED_OPERATORS.get(type(node.op))
@@ -51,8 +51,8 @@ def _eval_ast_node(node: ast.AST, cc: int) -> float | None:
             return None
         try:
             res = op_func(left, right)
-            return float(res) if res is not None else None
-        except (ZeroDivisionError, OverflowError, ValueError):
+            return res if res is not None else None
+        except (ZeroDivisionError, OverflowError, ValueError, ArithmeticError):
             return None
     if isinstance(node, ast.UnaryOp):
         op_func = _ALLOWED_UNARY_OPERATORS.get(type(node.op))
@@ -62,13 +62,13 @@ def _eval_ast_node(node: ast.AST, cc: int) -> float | None:
         if operand is None:
             return None
         try:
-            return float(op_func(operand))
-        except (OverflowError, ValueError):
+            return op_func(operand)
+        except (OverflowError, ValueError, ArithmeticError):
             return None
     return None
 
 
-def _eval_formula(formula: str, cc: int) -> float | None:
+def _eval_formula(formula: str, cc: int) -> Decimal | None:
     if not formula or not isinstance(formula, str):
         return None
     clean_formula = formula.strip()
@@ -85,57 +85,57 @@ def _eval_formula(formula: str, cc: int) -> float | None:
 # ── 1. Peninsular / West Malaysia Rate Tables ────────────────────────────────
 
 _WEST_MY_PRIVATE_CAR_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 55.00, 0.0, 0),
-    (1400, 70.00, 0.0, 0),
-    (1600, 90.00, 0.0, 0),
-    (1800, 200.00, 0.40, 1600),
-    (2000, 280.00, 0.50, 1800),
-    (2500, 380.00, 1.00, 2000),
-    (3000, 880.00, 2.50, 2500),
-    (float("inf"), 2130.00, 4.50, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("55.00"), ZERO, 0),
+    (1400, Decimal("70.00"), ZERO, 0),
+    (1600, Decimal("90.00"), ZERO, 0),
+    (1800, Decimal("200.00"), Decimal("0.40"), 1600),
+    (2000, Decimal("280.00"), Decimal("0.50"), 1800),
+    (2500, Decimal("380.00"), Decimal("1.00"), 2000),
+    (3000, Decimal("880.00"), Decimal("2.50"), 2500),
+    (INF, Decimal("2130.00"), Decimal("4.50"), 3000),
 )
 
 _WEST_MY_COMPANY_CAR_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 110.00, 0.0, 0),
-    (1400, 140.00, 0.0, 0),
-    (1600, 180.00, 0.0, 0),
-    (1800, 400.00, 0.80, 1600),
-    (2000, 560.00, 1.00, 1800),
-    (2500, 760.00, 3.00, 2000),
-    (3000, 2260.00, 7.50, 2500),
-    (float("inf"), 6010.00, 13.50, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("110.00"), ZERO, 0),
+    (1400, Decimal("140.00"), ZERO, 0),
+    (1600, Decimal("180.00"), ZERO, 0),
+    (1800, Decimal("400.00"), Decimal("0.80"), 1600),
+    (2000, Decimal("560.00"), Decimal("1.00"), 1800),
+    (2500, Decimal("760.00"), Decimal("3.00"), 2000),
+    (3000, Decimal("2260.00"), Decimal("7.50"), 2500),
+    (INF, Decimal("6010.00"), Decimal("13.50"), 3000),
 )
 
 _WEST_MY_NON_SALOON_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 85.00, 0.0, 1000),
-    (1400, 100.00, 0.0, 1200),
-    (1600, 120.00, 0.0, 1400),
-    (1800, 300.00, 0.30, 1600),
-    (2000, 360.00, 0.40, 1800),
-    (2500, 440.00, 0.80, 2000),
-    (3000, 840.00, 1.60, 2500),
-    (float("inf"), 1640.00, 1.60, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("85.00"), ZERO, 1000),
+    (1400, Decimal("100.00"), ZERO, 1200),
+    (1600, Decimal("120.00"), ZERO, 1400),
+    (1800, Decimal("300.00"), Decimal("0.30"), 1600),
+    (2000, Decimal("360.00"), Decimal("0.40"), 1800),
+    (2500, Decimal("440.00"), Decimal("0.80"), 2000),
+    (3000, Decimal("840.00"), Decimal("1.60"), 2500),
+    (INF, Decimal("1640.00"), Decimal("1.60"), 3000),
 )
 
 _WEST_MY_PRIVATE_MOTORCYCLE_RATES = (
-    (150, 2.00),
-    (200, 30.00),
-    (250, 50.00),
-    (500, 100.00),
-    (800, 250.00),
-    (float("inf"), 350.00),
+    (150, Decimal("2.00")),
+    (200, Decimal("30.00")),
+    (250, Decimal("50.00")),
+    (500, Decimal("100.00")),
+    (800, Decimal("250.00")),
+    (INF, Decimal("350.00")),
 )
 
 _WEST_MY_COMPANY_MOTORCYCLE_RATES = (
-    (150, 2.00),
-    (200, 30.00),
-    (250, 50.00),
-    (500, 180.00),
-    (800, 250.00),
-    (float("inf"), 350.00),
+    (150, Decimal("2.00")),
+    (200, Decimal("30.00")),
+    (250, Decimal("50.00")),
+    (500, Decimal("180.00")),
+    (800, Decimal("250.00")),
+    (INF, Decimal("350.00")),
 )
 
 # Backward-compat aliases for internal tests
@@ -148,106 +148,106 @@ _COMPANY_MOTORCYCLE_RATES = _WEST_MY_COMPANY_MOTORCYCLE_RATES
 # ── 2. East Malaysia (Sabah & Sarawak) Rate Tables ───────────────────────────
 
 _EAST_MY_PRIVATE_CAR_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 44.00, 0.0, 0),
-    (1400, 56.00, 0.0, 0),
-    (1600, 72.00, 0.0, 0),
-    (1800, 160.00, 0.32, 1600),
-    (2000, 224.00, 0.25, 1800),
-    (2500, 304.00, 0.50, 2000),
-    (3000, 554.00, 1.00, 2500),
-    (float("inf"), 1054.00, 1.35, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("44.00"), ZERO, 0),
+    (1400, Decimal("56.00"), ZERO, 0),
+    (1600, Decimal("72.00"), ZERO, 0),
+    (1800, Decimal("160.00"), Decimal("0.32"), 1600),
+    (2000, Decimal("224.00"), Decimal("0.25"), 1800),
+    (2500, Decimal("304.00"), Decimal("0.50"), 2000),
+    (3000, Decimal("554.00"), Decimal("1.00"), 2500),
+    (INF, Decimal("1054.00"), Decimal("1.35"), 3000),
 )
 
 _EAST_MY_COMPANY_CAR_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 88.00, 0.0, 0),
-    (1400, 112.00, 0.0, 0),
-    (1600, 144.00, 0.0, 0),
-    (1800, 320.00, 0.64, 1600),
-    (2000, 448.00, 0.80, 1800),
-    (2500, 608.00, 1.60, 2000),
-    (3000, 1408.00, 3.00, 2500),
-    (float("inf"), 2908.00, 4.00, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("88.00"), ZERO, 0),
+    (1400, Decimal("112.00"), ZERO, 0),
+    (1600, Decimal("144.00"), ZERO, 0),
+    (1800, Decimal("320.00"), Decimal("0.64"), 1600),
+    (2000, Decimal("448.00"), Decimal("0.80"), 1800),
+    (2500, Decimal("608.00"), Decimal("1.60"), 2000),
+    (3000, Decimal("1408.00"), Decimal("3.00"), 2500),
+    (INF, Decimal("2908.00"), Decimal("4.00"), 3000),
 )
 
 _EAST_MY_NON_SALOON_RATES = (
-    (1000, 20.00, 0.0, 0),
-    (1200, 68.00, 0.0, 1000),
-    (1400, 80.00, 0.0, 1200),
-    (1600, 96.00, 0.0, 1400),
-    (1800, 240.00, 0.24, 1600),
-    (2000, 288.00, 0.32, 1800),
-    (2500, 352.00, 0.64, 2000),
-    (3000, 672.00, 1.28, 2500),
-    (float("inf"), 1312.00, 1.28, 3000),
+    (1000, Decimal("20.00"), ZERO, 0),
+    (1200, Decimal("68.00"), ZERO, 1000),
+    (1400, Decimal("80.00"), ZERO, 1200),
+    (1600, Decimal("96.00"), ZERO, 1400),
+    (1800, Decimal("240.00"), Decimal("0.24"), 1600),
+    (2000, Decimal("288.00"), Decimal("0.32"), 1800),
+    (2500, Decimal("352.00"), Decimal("0.64"), 2000),
+    (3000, Decimal("672.00"), Decimal("1.28"), 2500),
+    (INF, Decimal("1312.00"), Decimal("1.28"), 3000),
 )
 
 _EAST_MY_MOTORCYCLE_RATES = (
-    (150, 2.00),
-    (200, 9.00),
-    (250, 12.00),
-    (500, 30.00),
-    (800, 90.00),
-    (float("inf"), 140.00),
+    (150, Decimal("2.00")),
+    (200, Decimal("9.00")),
+    (250, Decimal("12.00")),
+    (500, Decimal("30.00")),
+    (800, Decimal("90.00")),
+    (INF, Decimal("140.00")),
 )
 
 
 # ── 3. FT Labuan (Duty Free 50% Concession) Rate Tables ──────────────────────
 
 _LABUAN_PRIVATE_CAR_RATES = (
-    (1000, 10.00, 0.0, 0),
-    (1200, 27.50, 0.0, 0),
-    (1400, 35.00, 0.0, 0),
-    (1600, 45.00, 0.0, 0),
-    (1800, 100.00, 0.20, 1600),
-    (2000, 140.00, 0.25, 1800),
-    (2500, 190.00, 0.50, 2000),
-    (3000, 440.00, 1.25, 2500),
-    (float("inf"), 1065.00, 2.25, 3000),
+    (1000, Decimal("10.00"), ZERO, 0),
+    (1200, Decimal("27.50"), ZERO, 0),
+    (1400, Decimal("35.00"), ZERO, 0),
+    (1600, Decimal("45.00"), ZERO, 0),
+    (1800, Decimal("100.00"), Decimal("0.20"), 1600),
+    (2000, Decimal("140.00"), Decimal("0.25"), 1800),
+    (2500, Decimal("190.00"), Decimal("0.50"), 2000),
+    (3000, Decimal("440.00"), Decimal("1.25"), 2500),
+    (INF, Decimal("1065.00"), Decimal("2.25"), 3000),
 )
 
 _LABUAN_COMPANY_CAR_RATES = (
-    (1000, 10.00, 0.0, 0),
-    (1200, 55.00, 0.0, 0),
-    (1400, 70.00, 0.0, 0),
-    (1600, 90.00, 0.0, 0),
-    (1800, 200.00, 0.40, 1600),
-    (2000, 280.00, 0.50, 1800),
-    (2500, 380.00, 1.50, 2000),
-    (3000, 1130.00, 3.75, 2500),
-    (float("inf"), 3005.00, 6.75, 3000),
+    (1000, Decimal("10.00"), ZERO, 0),
+    (1200, Decimal("55.00"), ZERO, 0),
+    (1400, Decimal("70.00"), ZERO, 0),
+    (1600, Decimal("90.00"), ZERO, 0),
+    (1800, Decimal("200.00"), Decimal("0.40"), 1600),
+    (2000, Decimal("280.00"), Decimal("0.50"), 1800),
+    (2500, Decimal("380.00"), Decimal("1.50"), 2000),
+    (3000, Decimal("1130.00"), Decimal("3.75"), 2500),
+    (INF, Decimal("3005.00"), Decimal("6.75"), 3000),
 )
 
 _LABUAN_NON_SALOON_RATES = (
-    (1000, 10.00, 0.0, 0),
-    (1200, 42.50, 0.0, 1000),
-    (1400, 50.00, 0.0, 1200),
-    (1600, 60.00, 0.0, 1400),
-    (1800, 150.00, 0.15, 1600),
-    (2000, 180.00, 0.20, 1800),
-    (2500, 220.00, 0.40, 2000),
-    (3000, 420.00, 0.80, 2500),
-    (float("inf"), 820.00, 0.80, 3000),
+    (1000, Decimal("10.00"), ZERO, 0),
+    (1200, Decimal("42.50"), ZERO, 1000),
+    (1400, Decimal("50.00"), ZERO, 1200),
+    (1600, Decimal("60.00"), ZERO, 1400),
+    (1800, Decimal("150.00"), Decimal("0.15"), 1600),
+    (2000, Decimal("180.00"), Decimal("0.20"), 1800),
+    (2500, Decimal("220.00"), Decimal("0.40"), 2000),
+    (3000, Decimal("420.00"), Decimal("0.80"), 2500),
+    (INF, Decimal("820.00"), Decimal("0.80"), 3000),
 )
 
 _LABUAN_MOTORCYCLE_RATES = (
-    (150, 2.00),
-    (200, 15.00),
-    (250, 25.00),
-    (500, 50.00),
-    (800, 125.00),
-    (float("inf"), 175.00),
+    (150, Decimal("2.00")),
+    (200, Decimal("15.00")),
+    (250, Decimal("25.00")),
+    (500, Decimal("50.00")),
+    (800, Decimal("125.00")),
+    (INF, Decimal("175.00")),
 )
 
 
 # ── 4. Commercial / Lorry Rates ──────────────────────────────────────────────
 
 _COMMERCIAL_RATES = (
-    (1600, 120.00),
-    (2500, 240.00),
-    (5000, 480.00),
-    (float("inf"), 720.00),
+    (1600, Decimal("120.00")),
+    (2500, Decimal("240.00")),
+    (5000, Decimal("480.00")),
+    (INF, Decimal("720.00")),
 )
 
 
@@ -255,88 +255,95 @@ _COMMERCIAL_RATES = (
 # Official Malaysian JPJ 2026 Rate Structure (Anthony Loke / MOT)
 
 _EV_MOTORCYCLE_RATES = (
-    (7500, 2.00),
-    (10000, 9.00),
-    (12500, 12.00),
-    (25000, 30.00),
-    (40000, 40.00),
-    (float("inf"), 42.00),
+    (7500, Decimal("2.00")),
+    (10000, Decimal("9.00")),
+    (12500, Decimal("12.00")),
+    (25000, Decimal("30.00")),
+    (40000, Decimal("40.00")),
+    (INF, Decimal("42.00")),
 )
 
 
-def calculate_ev_car_road_tax(kw: float, jurisdiction: str = "West Malaysia") -> float:
+def _ceil_blocks(kw_dec: Decimal, floor_kw: Decimal) -> int:
+    diff = (kw_dec - floor_kw) / Decimal("10")
+    return int(diff.to_integral_value(rounding=ROUND_CEILING))
+
+
+def calculate_ev_car_road_tax(kw: Decimal | float | int, jurisdiction: str = "West Malaysia") -> Decimal:
     """
     Official Malaysian JPJ 2026 EV passenger car road tax structure (announced by Anthony Loke, MOT).
     Applies equally to all electric passenger motorcars (Saloon, Non-Saloon, SUV, MPV).
     """
-    if kw <= 0:
-        return 0.0
-    if kw <= 50.0:
-        rate = 20.00
-    elif kw <= 100.0:
-        blocks = math.ceil((kw - 50.0) / 10.0)
-        rate = 20.00 + blocks * 10.00
-    elif kw <= 210.0:
-        blocks = math.ceil((kw - 100.0) / 10.0)
-        rate = 80.00 + (blocks - 1) * 20.00
-    elif kw <= 310.0:
-        blocks = math.ceil((kw - 210.0) / 10.0)
-        rate = 305.00 + (blocks - 1) * 30.00
-    elif kw <= 410.0:
-        blocks = math.ceil((kw - 310.0) / 10.0)
-        rate = 615.00 + (blocks - 1) * 50.00
-    elif kw <= 510.0:
-        blocks = math.ceil((kw - 410.0) / 10.0)
-        rate = 1140.00 + (blocks - 1) * 100.00
-    elif kw <= 610.0:
-        blocks = math.ceil((kw - 510.0) / 10.0)
-        rate = 2165.00 + (blocks - 1) * 150.00
-    elif kw <= 710.0:
-        blocks = math.ceil((kw - 610.0) / 10.0)
-        rate = 3695.00 + (blocks - 1) * 200.00
-    elif kw <= 810.0:
-        blocks = math.ceil((kw - 710.0) / 10.0)
-        rate = 5745.00 + (blocks - 1) * 250.00
-    elif kw <= 910.0:
-        blocks = math.ceil((kw - 810.0) / 10.0)
-        rate = 8295.00 + (blocks - 1) * 300.00
-    elif kw <= 1010.0:
-        blocks = math.ceil((kw - 910.0) / 10.0)
-        rate = 11345.00 + (blocks - 1) * 350.00
+    kw_dec = to_decimal(kw, ZERO)
+    if kw_dec <= ZERO:
+        return ZERO
+    if kw_dec <= Decimal("50"):
+        rate = Decimal("20.00")
+    elif kw_dec <= Decimal("100"):
+        blocks = _ceil_blocks(kw_dec, Decimal("50"))
+        rate = Decimal("20.00") + Decimal(blocks) * Decimal("10.00")
+    elif kw_dec <= Decimal("210"):
+        blocks = _ceil_blocks(kw_dec, Decimal("100"))
+        rate = Decimal("80.00") + Decimal(blocks - 1) * Decimal("20.00")
+    elif kw_dec <= Decimal("310"):
+        blocks = _ceil_blocks(kw_dec, Decimal("210"))
+        rate = Decimal("305.00") + Decimal(blocks - 1) * Decimal("30.00")
+    elif kw_dec <= Decimal("410"):
+        blocks = _ceil_blocks(kw_dec, Decimal("310"))
+        rate = Decimal("615.00") + Decimal(blocks - 1) * Decimal("50.00")
+    elif kw_dec <= Decimal("510"):
+        blocks = _ceil_blocks(kw_dec, Decimal("410"))
+        rate = Decimal("1140.00") + Decimal(blocks - 1) * Decimal("100.00")
+    elif kw_dec <= Decimal("610"):
+        blocks = _ceil_blocks(kw_dec, Decimal("510"))
+        rate = Decimal("2165.00") + Decimal(blocks - 1) * Decimal("150.00")
+    elif kw_dec <= Decimal("710"):
+        blocks = _ceil_blocks(kw_dec, Decimal("610"))
+        rate = Decimal("3695.00") + Decimal(blocks - 1) * Decimal("200.00")
+    elif kw_dec <= Decimal("810"):
+        blocks = _ceil_blocks(kw_dec, Decimal("710"))
+        rate = Decimal("5745.00") + Decimal(blocks - 1) * Decimal("250.00")
+    elif kw_dec <= Decimal("910"):
+        blocks = _ceil_blocks(kw_dec, Decimal("810"))
+        rate = Decimal("8295.00") + Decimal(blocks - 1) * Decimal("300.00")
+    elif kw_dec <= Decimal("1010"):
+        blocks = _ceil_blocks(kw_dec, Decimal("910"))
+        rate = Decimal("11345.00") + Decimal(blocks - 1) * Decimal("350.00")
     else:
-        blocks = math.ceil((kw - 1010.0) / 10.0)
-        rate = 14895.00 + (blocks - 1) * 400.00
+        blocks = _ceil_blocks(kw_dec, Decimal("1010"))
+        rate = Decimal("14895.00") + Decimal(blocks - 1) * Decimal("400.00")
 
-    if jurisdiction == "Labuan" and kw > 100.0:
-        rate = rate * 0.5
+    if jurisdiction == "Labuan" and kw_dec > Decimal("100"):
+        rate = rate * Decimal("0.5")
     elif jurisdiction in ("Sabah", "Sarawak"):
-        rate = rate * 0.5
-    return round(rate, 2)
+        rate = rate * Decimal("0.5")
+    return rate.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def calculate_ev_motorcycle_road_tax(kw: float, jurisdiction: str = "West Malaysia") -> float:
+def calculate_ev_motorcycle_road_tax(kw: Decimal | float | int, jurisdiction: str = "West Malaysia") -> Decimal:
     """Official Malaysian JPJ 2026 EV motorcycle road tax structure."""
-    if kw <= 0:
-        return 0.0
-    if kw <= 7.5:
-        rate = 2.00
-    elif kw <= 10.0:
-        rate = 9.00
-    elif kw <= 12.5:
-        rate = 12.00
-    elif kw <= 25.0:
-        rate = 30.00
-    elif kw <= 40.0:
-        rate = 40.00
+    kw_dec = to_decimal(kw, ZERO)
+    if kw_dec <= ZERO:
+        return ZERO
+    if kw_dec <= Decimal("7.5"):
+        rate = Decimal("2.00")
+    elif kw_dec <= Decimal("10.0"):
+        rate = Decimal("9.00")
+    elif kw_dec <= Decimal("12.5"):
+        rate = Decimal("12.00")
+    elif kw_dec <= Decimal("25.0"):
+        rate = Decimal("30.00")
+    elif kw_dec <= Decimal("40.0"):
+        rate = Decimal("40.00")
     else:
-        rate = 42.00
+        rate = Decimal("42.00")
 
     if jurisdiction in ("Sabah", "Sarawak", "Labuan"):
-        rate = max(2.00, round(rate * 0.5, 2))
-    return round(rate, 2)
+        rate = max(Decimal("2.00"), (rate * Decimal("0.5")).quantize(CENT, rounding=ROUND_HALF_UP))
+    return rate.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def normalize_power_to_watts(power_val: float | int | str | None) -> float:
+def normalize_power_to_watts(power_val: Decimal | float | int | str | None) -> Decimal:
     """
     Normalize vehicle power into Watts (W).
     - If string has explicit 'kw' -> multiply by 1000.
@@ -346,22 +353,21 @@ def normalize_power_to_watts(power_val: float | int | str | None) -> float:
       - >= 1000 -> considered Watts (e.g. 7500, 50000, 150000) -> keep unchanged.
     """
     if power_val is None:
-        return 0.0
+        return ZERO
     val_str = str(power_val).strip().lower()
     num_match = re.search(r"[\d.]+", val_str)
     if not num_match:
-        return 0.0
-    try:
-        num = float(num_match.group(0))
-    except ValueError:
-        return 0.0
+        return ZERO
+    num = to_decimal(num_match.group(0), ZERO)
+    if num <= ZERO:
+        return ZERO
 
     if "kw" in val_str:
-        return num * 1000.0
+        return num * Decimal("1000")
     if "w" in val_str:
         return num
-    if num < 1000.0:
-        return num * 1000.0
+    if num < Decimal("1000"):
+        return num * Decimal("1000")
     return num
 
 
@@ -379,32 +385,29 @@ def _normalize_jurisdiction(j: str | None) -> str:
 
 
 def calculate_road_tax(
-    cc: int | float | str | None,
+    cc: Decimal | int | float | str | None,
     vehicle_type: str = "Car",
     owner_type: str = "Individual",
     jurisdiction: str = "West Malaysia",
     db: Session | None = None,
-) -> float:
+) -> Decimal:
     """Calculate Malaysian road tax dynamically using active DB rules or standard JPJ schedules."""
     if cc is None:
-        return 0.0
+        return ZERO
 
-    numeric_cc = 0.0
-    if isinstance(cc, (int, float)):
-        numeric_cc = float(cc)
+    numeric_cc = ZERO
+    if isinstance(cc, (Decimal, int, float)) and not isinstance(cc, bool):
+        numeric_cc = to_decimal(cc, ZERO)
     else:
         m_num = re.search(r"[\d.]+", str(cc).strip())
         if m_num:
-            try:
-                numeric_cc = float(m_num.group(0))
-            except ValueError:
-                return 0.0
+            numeric_cc = to_decimal(m_num.group(0), ZERO)
         else:
-            return 0.0
+            return ZERO
 
-    if numeric_cc <= 0.0:
-        return 0.0
-    engine_cc = round(numeric_cc)
+    if numeric_cc <= ZERO:
+        return ZERO
+    engine_cc = int(numeric_cc.to_integral_value(rounding=ROUND_HALF_UP))
     raw_vtype = (vehicle_type or "Car").strip()
     low_vtype = raw_vtype.lower()
     norm_owner = (owner_type or "Individual").strip().capitalize()
@@ -436,11 +439,11 @@ def calculate_road_tax(
     has_weight_token = has_ton_token or has_kg_token
     if has_weight_token and norm_vtype not in {"Lorry", "Truck", "Commercial", "EVCommercial"}:
         norm_vtype = "Lorry"
-    if has_ton_token and numeric_cc < 200.0:
-        engine_cc = round(numeric_cc * 1000.0)
-    elif norm_vtype == "Lorry" and numeric_cc < 200.0:
+    if has_ton_token and numeric_cc < Decimal("200"):
+        engine_cc = int((numeric_cc * Decimal("1000")).to_integral_value(rounding=ROUND_HALF_UP))
+    elif norm_vtype == "Lorry" and numeric_cc < Decimal("200"):
         # Commercial tonnage bare value (e.g. 11 for 11 TON) maps consistently to KG brackets
-        engine_cc = round(numeric_cc * 1000.0)
+        engine_cc = int((numeric_cc * Decimal("1000")).to_integral_value(rounding=ROUND_HALF_UP))
 
     is_commercial_vtype = norm_vtype in {"Lorry", "Truck", "Commercial", "EVCommercial", "Others"}
 
@@ -448,7 +451,7 @@ def calculate_road_tax(
     is_ev_capacity = False
     if isinstance(cc, str) and bool(re.search(r"(?<![a-z])(?:k?w|kilowatt|watt(?:s)?)(?![a-z])", cc.lower())) and not has_weight_token:
         is_ev_capacity = True
-    elif not is_commercial_vtype and isinstance(cc, (int, float)) and 0 < float(cc) <= 35.0:
+    elif not is_commercial_vtype and isinstance(cc, (Decimal, int, float)) and not isinstance(cc, bool) and ZERO < to_decimal(cc, ZERO) <= Decimal("35"):
         is_ev_capacity = True
 
     if is_ev_capacity and not is_commercial_vtype and norm_vtype not in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
@@ -469,12 +472,12 @@ def calculate_road_tax(
             jurisdiction=norm_jur,
         )
         if matched_rule is not None:
-            return round(compute_rate(matched_rule, engine_cc), 2)
+            return q2(compute_rate(matched_rule, engine_cc))
 
     # 2. Electric Vehicles (ZEV - 2026 JPJ Guideline)
     if norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
         watts = normalize_power_to_watts(cc)
-        kw = watts / 1000.0
+        kw = watts / Decimal("1000")
         if norm_vtype == "EVMotorcycle":
             return calculate_ev_motorcycle_road_tax(kw, norm_jur)
         return calculate_ev_car_road_tax(kw, norm_jur)
@@ -489,10 +492,10 @@ def calculate_road_tax(
             rates = _WEST_MY_NON_SALOON_RATES
 
         for max_cc, base, per_cc, threshold in rates:
-            if engine_cc <= max_cc:
-                if per_cc == 0.0:
-                    return round(base, 2)
-                return round(base + ((engine_cc - threshold) * per_cc), 2)
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                if per_cc == ZERO:
+                    return q2(base)
+                return q2(base + (Decimal(engine_cc - threshold) * per_cc))
 
     # 3. Motorcycle
     if norm_vtype in {"Motorcycle", "Bike", "Motor"}:
@@ -504,14 +507,14 @@ def calculate_road_tax(
             rates = _WEST_MY_COMPANY_MOTORCYCLE_RATES if is_company else _WEST_MY_PRIVATE_MOTORCYCLE_RATES
 
         for max_cc, rate in rates:
-            if engine_cc <= max_cc:
-                return rate
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                return q2(rate)
 
     # 4. Lorry / Commercial vehicle
     if norm_vtype in {"Lorry", "Truck", "Commercial", "Others"}:
         for max_cc, rate in _COMMERCIAL_RATES:
-            if engine_cc <= max_cc:
-                return rate
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                return q2(rate)
 
     # 5. Car (Private vs Company across Jurisdictions)
     if norm_jur in {"Sabah", "Sarawak"}:
@@ -522,38 +525,39 @@ def calculate_road_tax(
         car_rates = _WEST_MY_COMPANY_CAR_RATES if is_company else _WEST_MY_PRIVATE_CAR_RATES
 
     for max_cc, base, per_cc, threshold in car_rates:
-        if engine_cc <= max_cc:
-            if per_cc == 0.0:
-                return round(base, 2)
-            return round(base + ((engine_cc - threshold) * per_cc), 2)
+        if Decimal(engine_cc) <= Decimal(max_cc):
+            if per_cc == ZERO:
+                return q2(base)
+            return q2(base + (Decimal(engine_cc - threshold) * per_cc))
 
-    return 0.0
+    return ZERO
 
 
 def calculate_breakdown(
-    cc: int | float | None,
+    cc: Decimal | int | float | None,
     vehicle_type: str = "Car",
     owner_type: str = "Individual",
     jurisdiction: str = "West Malaysia",
     db: Session | None = None,
 ) -> dict[str, Any]:
     """Calculate road tax with detailed progressive breakdown for live UI testers."""
-    if cc is None or cc <= 0:
+    cc_dec = to_decimal(cc, ZERO)
+    if cc is None or cc_dec <= ZERO:
         return {
             "engine_cc": 0,
             "vehicle_type": vehicle_type,
             "owner_type": owner_type,
             "jurisdiction": jurisdiction,
-            "base_rate": 0.0,
-            "progressive_rate": 0.0,
+            "base_rate": ZERO,
+            "progressive_rate": ZERO,
             "excess_cc": 0,
-            "progressive_amount": 0.0,
-            "total_road_tax": 0.0,
+            "progressive_amount": ZERO,
+            "total_road_tax": ZERO,
             "formula_text": "Invalid engine CC",
             "matched_tier": "N/A",
         }
 
-    engine_cc = round(cc)
+    engine_cc = int(cc_dec.to_integral_value(rounding=ROUND_HALF_UP))
     raw_vtype = (vehicle_type or "Car").strip()
     low_vtype = raw_vtype.lower()
     norm_owner = (owner_type or "Individual").strip().capitalize()
@@ -579,22 +583,26 @@ def calculate_breakdown(
     # Electric Vehicles (ZEV - 2026 JPJ Guideline)
     if norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
         watts = normalize_power_to_watts(cc)
-        kw = watts / 1000.0
+        kw = watts / Decimal("1000")
         if norm_vtype == "EVMotorcycle":
             rates = _EV_MOTORCYCLE_RATES
             for max_w, rate in rates:
-                if watts <= max_w:
-                    tier_label = f"≤ {max_w} W ({max_w/1000:g} kW)" if max_w != float("inf") else "> 40,000 W (40 kW)"
+                if watts <= Decimal(max_w):
+                    tier_label = (
+                        f"≤ {max_w} W ({(Decimal(max_w) / Decimal('1000')).normalize():f} kW)"
+                        if max_w != INF
+                        else "> 40,000 W (40 kW)"
+                    )
                     return {
                         "engine_cc": int(watts),
                         "vehicle_type": "EVMotorcycle",
                         "owner_type": "Company" if is_company else "Individual",
                         "jurisdiction": norm_jur,
-                        "base_rate": rate,
-                        "progressive_rate": 0.0,
+                        "base_rate": q2(rate),
+                        "progressive_rate": ZERO,
                         "excess_cc": 0,
-                        "progressive_amount": 0.0,
-                        "total_road_tax": rate,
+                        "progressive_amount": ZERO,
+                        "total_road_tax": q2(rate),
                         "formula_text": f"Fixed JPJ 2026 EV rate for {tier_label}",
                         "matched_tier": tier_label,
                     }
@@ -603,46 +611,45 @@ def calculate_breakdown(
                 "vehicle_type": "EVMotorcycle",
                 "owner_type": "Company" if is_company else "Individual",
                 "jurisdiction": norm_jur,
-                "base_rate": 42.0,
-                "progressive_rate": 0.0,
+                "base_rate": Decimal("42.00"),
+                "progressive_rate": ZERO,
                 "excess_cc": 0,
-                "progressive_amount": 0.0,
-                "total_road_tax": 42.0,
+                "progressive_amount": ZERO,
+                "total_road_tax": Decimal("42.00"),
                 "formula_text": "Fixed JPJ 2026 EV rate for > 40,000 W",
                 "matched_tier": "> 40,000 W",
             }
         else:
             total = calculate_ev_car_road_tax(kw, norm_jur)
-            vname = "Saloon EV" if norm_vtype == "EVSaloonCar" else "Non-Saloon EV"
-            if kw <= 50.0:
+            if kw <= Decimal("50"):
                 tier_label = "≤ 50 kW"
                 formula_text = "Official JPJ 2026 rate: RM 20.00 flat"
-            elif kw <= 100.0:
-                blocks = math.ceil((kw - 50.0) / 10.0)
+            elif kw <= Decimal("100"):
+                blocks = _ceil_blocks(kw, Decimal("50"))
                 tier_label = "50.1 – 100 kW"
                 formula_text = f"RM 20.00 + ({blocks} blocks × RM 10.00) = RM {total:.2f}"
-            elif kw <= 210.0:
-                blocks = math.ceil((kw - 100.0) / 10.0)
+            elif kw <= Decimal("210"):
+                blocks = _ceil_blocks(kw, Decimal("100"))
                 tier_label = "100.1 – 210 kW"
                 formula_text = f"RM 80.00 + ({blocks - 1} blocks × RM 20.00) = RM {total:.2f}"
-            elif kw <= 310.0:
-                blocks = math.ceil((kw - 210.0) / 10.0)
+            elif kw <= Decimal("310"):
+                blocks = _ceil_blocks(kw, Decimal("210"))
                 tier_label = "210.1 – 310 kW"
                 formula_text = f"RM 305.00 + ({blocks - 1} blocks × RM 30.00) = RM {total:.2f}"
-            elif kw <= 410.0:
-                blocks = math.ceil((kw - 310.0) / 10.0)
+            elif kw <= Decimal("410"):
+                blocks = _ceil_blocks(kw, Decimal("310"))
                 tier_label = "310.1 – 410 kW"
                 formula_text = f"RM 615.00 + ({blocks - 1} blocks × RM 50.00) = RM {total:.2f}"
-            elif kw <= 510.0:
-                blocks = math.ceil((kw - 410.0) / 10.0)
+            elif kw <= Decimal("510"):
+                blocks = _ceil_blocks(kw, Decimal("410"))
                 tier_label = "410.1 – 510 kW"
                 formula_text = f"RM 1,140.00 + ({blocks - 1} blocks × RM 100.00) = RM {total:.2f}"
-            elif kw <= 610.0:
-                blocks = math.ceil((kw - 510.0) / 10.0)
+            elif kw <= Decimal("610"):
+                blocks = _ceil_blocks(kw, Decimal("510"))
                 tier_label = "510.1 – 610 kW"
                 formula_text = f"RM 2,165.00 + ({blocks - 1} blocks × RM 150.00) = RM {total:.2f}"
             else:
-                blocks = math.ceil((kw - 610.0) / 10.0)
+                blocks = _ceil_blocks(kw, Decimal("610"))
                 tier_label = "> 610 kW"
                 formula_text = f"RM 3,695.00 + ({blocks - 1} blocks × RM 200.00) = RM {total:.2f}"
 
@@ -652,9 +659,9 @@ def calculate_breakdown(
                 "owner_type": "Company" if is_company else "Individual",
                 "jurisdiction": norm_jur,
                 "base_rate": total,
-                "progressive_rate": 0.0,
+                "progressive_rate": ZERO,
                 "excess_cc": int(kw),
-                "progressive_amount": 0.0,
+                "progressive_amount": ZERO,
                 "total_road_tax": total,
                 "formula_text": formula_text,
                 "matched_tier": tier_label,
@@ -670,13 +677,13 @@ def calculate_breakdown(
             rates = _WEST_MY_NON_SALOON_RATES
 
         for max_cc, base, per_cc, threshold in rates:
-            if engine_cc <= max_cc:
-                excess_cc = max(0, engine_cc - threshold) if per_cc > 0 else 0
-                prog_amount = round(excess_cc * per_cc, 2)
-                total = round(base + prog_amount, 2)
-                tier_label = f"{threshold + 1} – {max_cc} cc" if max_cc != float("inf") else f"Over {threshold} cc"
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                excess_cc = max(0, engine_cc - threshold) if per_cc > ZERO else 0
+                prog_amount = q2(Decimal(excess_cc) * per_cc)
+                total = q2(base + prog_amount)
+                tier_label = f"{threshold + 1} – {max_cc} cc" if max_cc != INF else f"Over {threshold} cc"
 
-                if per_cc == 0.0:
+                if per_cc == ZERO:
                     formula_text = f"Flat base rate for {tier_label}"
                 else:
                     formula_text = f"RM {base:.2f} + ({excess_cc} cc × RM {per_cc:.2f})"
@@ -686,8 +693,8 @@ def calculate_breakdown(
                     "vehicle_type": "NonSaloonCar",
                     "owner_type": "Company" if is_company else "Individual",
                     "jurisdiction": norm_jur,
-                    "base_rate": base,
-                    "progressive_rate": per_cc,
+                    "base_rate": q2(base),
+                    "progressive_rate": q2(per_cc),
                     "excess_cc": excess_cc,
                     "progressive_amount": prog_amount,
                     "total_road_tax": total,
@@ -705,18 +712,18 @@ def calculate_breakdown(
             rates = _WEST_MY_COMPANY_MOTORCYCLE_RATES if is_company else _WEST_MY_PRIVATE_MOTORCYCLE_RATES
 
         for max_cc, rate in rates:
-            if engine_cc <= max_cc:
-                tier_label = f"Up to {max_cc} cc" if max_cc != float("inf") else "Over 800 cc"
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                tier_label = f"Up to {max_cc} cc" if max_cc != INF else "Over 800 cc"
                 return {
                     "engine_cc": engine_cc,
                     "vehicle_type": "Motorcycle",
                     "owner_type": "Company" if is_company else "Individual",
                     "jurisdiction": norm_jur,
-                    "base_rate": rate,
-                    "progressive_rate": 0.0,
+                    "base_rate": q2(rate),
+                    "progressive_rate": ZERO,
                     "excess_cc": 0,
-                    "progressive_amount": 0.0,
-                    "total_road_tax": rate,
+                    "progressive_amount": ZERO,
+                    "total_road_tax": q2(rate),
                     "formula_text": f"Flat rate for {tier_label}",
                     "matched_tier": tier_label,
                 }
@@ -724,18 +731,18 @@ def calculate_breakdown(
     # Lorry / Commercial
     if norm_vtype in {"Lorry", "Truck", "Commercial", "Others"}:
         for max_cc, rate in _COMMERCIAL_RATES:
-            if engine_cc <= max_cc:
-                tier_label = f"Up to {max_cc} cc" if max_cc != float("inf") else "Over 5,000 cc"
+            if Decimal(engine_cc) <= Decimal(max_cc):
+                tier_label = f"Up to {max_cc} cc" if max_cc != INF else "Over 5,000 cc"
                 return {
                     "engine_cc": engine_cc,
                     "vehicle_type": "Lorry",
                     "owner_type": "Company" if is_company else "Individual",
                     "jurisdiction": norm_jur,
-                    "base_rate": rate,
-                    "progressive_rate": 0.0,
+                    "base_rate": q2(rate),
+                    "progressive_rate": ZERO,
                     "excess_cc": 0,
-                    "progressive_amount": 0.0,
-                    "total_road_tax": rate,
+                    "progressive_amount": ZERO,
+                    "total_road_tax": q2(rate),
                     "formula_text": f"Commercial tariff for {tier_label}",
                     "matched_tier": tier_label,
                 }
@@ -749,13 +756,13 @@ def calculate_breakdown(
         car_rates = _WEST_MY_COMPANY_CAR_RATES if is_company else _WEST_MY_PRIVATE_CAR_RATES
 
     for max_cc, base, per_cc, threshold in car_rates:
-        if engine_cc <= max_cc:
-            excess_cc = max(0, engine_cc - threshold) if per_cc > 0 else 0
-            prog_amount = round(excess_cc * per_cc, 2)
-            total = round(base + prog_amount, 2)
-            tier_label = f"{threshold + 1} – {max_cc} cc" if max_cc != float("inf") else f"Over {threshold} cc"
+        if Decimal(engine_cc) <= Decimal(max_cc):
+            excess_cc = max(0, engine_cc - threshold) if per_cc > ZERO else 0
+            prog_amount = q2(Decimal(excess_cc) * per_cc)
+            total = q2(base + prog_amount)
+            tier_label = f"{threshold + 1} – {max_cc} cc" if max_cc != INF else f"Over {threshold} cc"
 
-            if per_cc == 0.0:
+            if per_cc == ZERO:
                 formula_text = f"Flat base rate for {tier_label}"
             else:
                 formula_text = f"RM {base:.2f} + ({excess_cc} cc × RM {per_cc:.2f})"
@@ -765,8 +772,8 @@ def calculate_breakdown(
                 "vehicle_type": "Car",
                 "owner_type": "Company" if is_company else "Individual",
                 "jurisdiction": norm_jur,
-                "base_rate": base,
-                "progressive_rate": per_cc,
+                "base_rate": q2(base),
+                "progressive_rate": q2(per_cc),
                 "excess_cc": excess_cc,
                 "progressive_amount": prog_amount,
                 "total_road_tax": total,
@@ -779,11 +786,11 @@ def calculate_breakdown(
         "vehicle_type": norm_vtype,
         "owner_type": norm_owner,
         "jurisdiction": norm_jur,
-        "base_rate": 0.0,
-        "progressive_rate": 0.0,
+        "base_rate": ZERO,
+        "progressive_rate": ZERO,
         "excess_cc": 0,
-        "progressive_amount": 0.0,
-        "total_road_tax": 0.0,
+        "progressive_amount": ZERO,
+        "total_road_tax": ZERO,
         "formula_text": "No matching rate tier found",
         "matched_tier": "N/A",
     }
@@ -817,55 +824,62 @@ def find_matching_rule(
     return None
 
 
-def compute_rate(rule: RoadTaxRule, cc: int) -> float:
+def compute_rate(rule: RoadTaxRule, cc: int) -> Decimal:
     if rule.formula:
         result = _eval_formula(rule.formula, cc)
         if result is not None:
             return result
-    return float(str(rule.base_rate)) if rule.base_rate is not None else 0.0
+    return q2(rule.base_rate) if rule.base_rate is not None else ZERO
 
 
 def parse_engine_capacity(
-    capacity: str | int | float | None,
+    capacity: str | Decimal | int | float | None,
     vehicle_type: str | None = None,
-) -> tuple[float, str]:
+) -> tuple[Decimal, str]:
     """Parse raw capacity input into (numeric_value, unit). Unit is 'cc', 'kw', or 'kg'."""
     if capacity is None:
-        return 0.0, "cc"
-    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+        return ZERO, "cc"
+    from app.domain.motor.vehicle_capacity import CapacityUnit, VehicleCapacityParser
 
     parsed = VehicleCapacityParser.parse(capacity, vehicle_type=vehicle_type, allow_bare_number=True)
     if parsed is not None:
-        return parsed.to_road_tax_tuple()
+        if parsed.unit == CapacityUnit.TON:
+            return parsed.value * Decimal("1000"), "kg"
+        if parsed.unit == CapacityUnit.KG:
+            return parsed.value, "kg"
+        if parsed.unit == CapacityUnit.W:
+            return parsed.value / Decimal("1000"), "kw"
+        if parsed.unit == CapacityUnit.KW:
+            return parsed.value, "kw"
+        return parsed.value, "cc"
 
     val_str = str(capacity).strip().lower()
     m = re.search(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", val_str)
     if not m:
-        return 0.0, "cc"
-    try:
-        num = float(m.group(0).replace(",", ""))
-    except ValueError:
-        return 0.0, "cc"
+        return ZERO, "cc"
+    num = to_decimal(m.group(0).replace(",", ""), ZERO)
+    if num <= ZERO and m.group(0).replace(",", "") not in {"0", "0.0"}:
+        return ZERO, "cc"
     if re.search(r"\b(?:ton(?:s|nes?)?|mt|tan)\b", val_str):
-        return (num * 1000.0 if num < 200 else num), "kg"
+        return (num * Decimal("1000") if num < Decimal("200") else num), "kg"
     if re.search(r"\b(?:kg|kilograms?|kgm)\b", val_str) or "kg" in val_str:
         return num, "kg"
     if re.search(r"(?<![a-z])(?:k?w|kilowatt|watt(?:s)?)(?![a-z])", val_str):
         if "kw" in val_str or "kilowatt" in val_str:
             return num, "kw"
-        return (num / 1000.0 if num >= 1000.0 else num), "kw"
+        return (num / Decimal("1000") if num >= Decimal("1000") else num), "kw"
     if "cc" in val_str:
         return num, "cc"
     vt_low = (vehicle_type or "").strip().lower()
     if vt_low in {"lorry", "truck", "commercial", "evcommercial"}:
-        return (num * 1000.0 if num < 200 else num), "kg"
-    if 0 < num <= 35.0:
+        return (num * Decimal("1000") if num < Decimal("200") else num), "kg"
+    if ZERO < num <= Decimal("35"):
         return num, "kw"
     return num, "cc"
 
 
 def calculate_road_tax_unified(
-    capacity: str | int | float | None,
+    capacity: str | Decimal | int | float | None,
     unit: str | None = None,
     vehicle_type: str = "Car",
     owner_type: str = "Individual",
@@ -876,10 +890,10 @@ def calculate_road_tax_unified(
     raw_num, detected_unit = parse_engine_capacity(capacity, vehicle_type=vehicle_type)
     final_unit = (unit or detected_unit or "cc").lower().strip()
     if final_unit == "ton":
-        raw_num = raw_num * 1000.0 if raw_num < 200 else raw_num
+        raw_num = raw_num * Decimal("1000") if raw_num < Decimal("200") else raw_num
         final_unit = "kg"
     elif final_unit == "w":
-        raw_num = raw_num / 1000.0 if raw_num >= 1000.0 else raw_num
+        raw_num = raw_num / Decimal("1000") if raw_num >= Decimal("1000") else raw_num
         final_unit = "kw"
 
     if vehicle_type and vehicle_type.lower() in {"lorry", "truck", "commercial", "evcommercial"} and final_unit == "kw":
@@ -902,6 +916,11 @@ def calculate_road_tax_unified(
         jurisdiction=jurisdiction,
         db=db,
     )
+    kw_display = (
+        f"{raw_num:.1f}"
+        if raw_num == raw_num.to_integral_value()
+        else f"{raw_num.normalize():f}"
+    )
     return {
         "road_tax": tax,
         "capacity": raw_num,
@@ -909,7 +928,7 @@ def calculate_road_tax_unified(
         "vehicle_type": vtype,
         "formatted_capacity": (
             f"{raw_num:,.0f} KG" if final_unit == "kg"
-            else (f"{raw_num} kW" if final_unit == "kw" else f"{raw_num:,.0f} CC")
+            else (f"{kw_display} kW" if final_unit == "kw" else f"{raw_num:,.0f} CC")
         ),
     }
 

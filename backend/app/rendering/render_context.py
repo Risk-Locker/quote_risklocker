@@ -11,6 +11,7 @@ from app.domain.benefit_pricing import (
     parse_money_decimal,
     unapplied_selection_amount,
 )
+from app.domain.motor.money import ZERO, q2, to_decimal
 from hashlib import sha256
 from typing import Any, Iterable
 
@@ -177,15 +178,14 @@ def build_extras(selections: Iterable[Any], concepts: Iterable[Any], offerings: 
         if not show_cov:
             label = re.sub(r"\s*\(RM\s*[\d,.]+\)", "", label, flags=re.I).strip()
 
-        price_num = None
+        price_num: Decimal | None = None
         if isinstance(price, dict):
             p_val = price.get("amount") or price.get("value")
-            try:
-                price_num = float(re.sub(r"[^0-9.]", "", str(p_val)))
-            except Exception:
-                price_num = None
-        elif isinstance(price, (int, float)):
-            price_num = float(price)
+            p_cleaned = re.sub(r"[^0-9.]", "", str(p_val))
+            if p_cleaned:
+                price_num = to_decimal(p_cleaned, ZERO)
+        elif isinstance(price, (Decimal, int, float)) and not isinstance(price, bool):
+            price_num = to_decimal(price, ZERO)
 
         limit_val = getattr(sel, "coverage_limit", None)
         if not limit_val:
@@ -207,14 +207,13 @@ def build_extras(selections: Iterable[Any], concepts: Iterable[Any], offerings: 
             if not is_plan_name and not any(w in s.lower() for w in ("included", "foc", "n/a", "none", "standard", "covered")):
                 clean_num_str = re.sub(r"[^0-9.]", "", s)
                 if clean_num_str:
-                    try:
-                        num = float(clean_num_str)
-                        # Only show coverage limit if it is positive, >= 100 (or explicitly RM), and distinct from the add-on price
-                        if (num >= 100 or (s.upper().startswith("RM") and num > 0)) and (price_num is None or abs(num - price_num) > 0.01):
-                            limit_formatted = f"RM {int(num):,}" if num == int(num) else f"RM {num:,.2f}"
-                            limit_str = f"({limit_formatted})"
-                    except Exception:
-                        pass
+                    num = to_decimal(clean_num_str, ZERO)
+                    # Only show coverage limit if it is positive, >= 100 (or explicitly RM), and distinct from the add-on price
+                    if (num >= Decimal("100") or (s.upper().startswith("RM") and num > ZERO)) and (
+                        price_num is None or abs(num - price_num) > Decimal("0.01")
+                    ):
+                        limit_formatted = f"RM {int(num):,}" if num == int(num) else f"RM {num:,.2f}"
+                        limit_str = f"({limit_formatted})"
 
         unapplied_dec = unapplied_selection_amount(sel, offering=offering)
         extras.append({
@@ -296,8 +295,9 @@ def adjusted_total_text(
         cc_val = cc_raw.get("value") if isinstance(cc_raw, dict) else cc_raw
         if cc_val:
             try:
-                clean_cc = float(re.sub(r"[^\d.]", "", str(cc_val)))
-                if clean_cc > 0:
+                cc_digits = re.sub(r"[^\d.]", "", str(cc_val))
+                clean_cc = to_decimal(cc_digits, ZERO) if cc_digits else ZERO
+                if clean_cc > ZERO:
                     vtype_raw = (fields or {}).get("vehicle_type")
                     vtype_val = vtype_raw.get("value") if isinstance(vtype_raw, dict) else vtype_raw
                     ctype_raw = (fields or {}).get("client_type")
@@ -321,7 +321,7 @@ def adjusted_total_text(
                         vtype_to_use,
                         owner_type="Company" if is_corp else "Individual",
                     )
-                    if rt_calc > 0:
+                    if rt_calc > ZERO:
                         rt_num = Decimal(f"{rt_calc:.2f}")
             except Exception:
                 pass
@@ -420,11 +420,10 @@ def _is_valid_price(price: Any) -> bool:
             return False
         if "%" in s:
             return True
-        try:
-            num = float(re.sub(r"[^0-9.]", "", clean))
-            return num > 0
-        except Exception:
+        cleaned_price = re.sub(r"[^0-9.]", "", clean)
+        if not cleaned_price:
             return False
+        return to_decimal(cleaned_price, ZERO) > ZERO
     if isinstance(price, dict):
         disp = str(price.get("display_text") or "").strip().lower()
         if disp:
@@ -438,11 +437,9 @@ def _is_valid_price(price: Any) -> bool:
             val_str = str(val).strip()
             if "%" in val_str or any(w in val_str.lower() for w in ("sum insured", "sum covered", "accessory")):
                 return False
-            try:
-                num = float(re.sub(r"[^0-9.]", "", val_str))
-                return num > 0
-            except Exception:
-                pass
+            cleaned_val = re.sub(r"[^0-9.]", "", val_str)
+            if cleaned_val:
+                return to_decimal(cleaned_val, ZERO) > ZERO
         return False
     return False
 
@@ -509,38 +506,35 @@ def _card(
                 s_cost = raw_b_cost.strip()
                 if "%" in s_cost:
                     # Formula rate, e.g. "15% of Sum Covered" or "0.30% of Sum Insured"
-                    try:
-                        windscreen_val = (eval_context or {}).get("windscreen_sum_covered") or (eval_context or {}).get("windscreen") or (eval_context or {}).get("windscreen_sum_insured")
-                        if windscreen_val and ("15%" in s_cost or "windscreen" in s_cost.lower()):
-                            clean_w = re.sub(r"[^0-9.]", "", str(windscreen_val))
-                            if clean_w and float(clean_w) > 0:
-                                calc_val = round(float(clean_w) * 0.15, 2)
+                    windscreen_val = (eval_context or {}).get("windscreen_sum_covered") or (eval_context or {}).get("windscreen") or (eval_context or {}).get("windscreen_sum_insured")
+                    if windscreen_val and ("15%" in s_cost or "windscreen" in s_cost.lower()):
+                        clean_w = re.sub(r"[^0-9.]", "", str(windscreen_val))
+                        w_dec = to_decimal(clean_w, ZERO) if clean_w else ZERO
+                        if w_dec > ZERO:
+                            calc_val = q2(w_dec * Decimal("0.15"))
+                            price = {"type": "money", "amount": calc_val, "value": calc_val, "currency": "MYR"}
+                        else:
+                            price = None
+                    else:
+                        pct_match = re.search(r"([0-9.]+)\s*%", s_cost)
+                        vsi_val = (eval_context or {}).get("vehicle_sum_insured") or (eval_context or {}).get("sum_insured")
+                        vsi_dec = to_decimal(vsi_val, ZERO)
+                        if pct_match and vsi_dec > ZERO:
+                            rate = to_decimal(pct_match.group(1), ZERO)
+                            calc_val = q2(vsi_dec * (rate / Decimal("100")))
+                            if calc_val > ZERO:
                                 price = {"type": "money", "amount": calc_val, "value": calc_val, "currency": "MYR"}
                             else:
                                 price = None
                         else:
-                            pct_match = re.search(r"([0-9.]+)\s*%", s_cost)
-                            vsi_val = (eval_context or {}).get("vehicle_sum_insured") or (eval_context or {}).get("sum_insured")
-                            if pct_match and vsi_val and float(vsi_val) > 0:
-                                rate = float(pct_match.group(1))
-                                calc_val = round(float(vsi_val) * (rate / 100.0), 2)
-                                if calc_val > 0:
-                                    price = {"type": "money", "amount": calc_val, "value": calc_val, "currency": "MYR"}
-                                else:
-                                    price = None
-                            else:
-                                # Cannot reliably calculate cost: suppress price badge to avoid wrong numbers (e.g. MYR 0.30)
-                                price = None
-                    except Exception:
-                        price = None
-                else:
-                    try:
-                        num_val = float(re.sub(r"[^0-9.]", "", s_cost))
-                        if num_val > 0:
-                            price = {"type": "money", "amount": num_val, "value": num_val, "currency": "MYR"}
-                        else:
+                            # Cannot reliably calculate cost: suppress price badge to avoid wrong numbers (e.g. MYR 0.30)
                             price = None
-                    except Exception:
+                else:
+                    cleaned_b = re.sub(r"[^0-9.]", "", s_cost)
+                    num_val = q2(cleaned_b) if cleaned_b else ZERO
+                    if num_val > ZERO:
+                        price = {"type": "money", "amount": num_val, "value": num_val, "currency": "MYR"}
+                    else:
                         price = None
 
     if not _is_valid_price(price):
@@ -567,9 +561,9 @@ def _card(
             try:
                 cost_res = evaluate_formula(catalog_def["cost_formula"], eval_context)
                 if cost_res is not None:
-                    cost_res = round(float(cost_res), 2)
-                    price = {"amount": cost_res, "currency": "MYR"}
-                    if cost_res == 0.0:
+                    cost_dec = q2(cost_res)
+                    price = {"amount": cost_dec, "currency": "MYR"}
+                    if cost_dec == ZERO:
                         cost_status = "foc"
                     else:
                         cost_status = "paid"
@@ -595,14 +589,13 @@ def _card(
                 continue
             p_val = (cand_p.get("amount") if cand_p.get("amount") is not None else cand_p.get("value")) if isinstance(cand_p, dict) else cand_p
             if p_val is not None and t_val is not None:
-                try:
-                    p_num = float(re.sub(r"[^0-9.]", "", str(p_val)) or "nan")
-                    t_num = float(re.sub(r"[^0-9.]", "", str(t_val)) or "nan")
-                    if p_num > 0 and abs(p_num - t_num) < 0.01:
-                        matched_price = True
-                        break
-                except Exception:
-                    pass
+                p_clean = re.sub(r"[^0-9.]", "", str(p_val))
+                t_clean = re.sub(r"[^0-9.]", "", str(t_val))
+                p_num = to_decimal(p_clean, ZERO) if p_clean else None
+                t_num = to_decimal(t_clean, ZERO) if t_clean else None
+                if p_num is not None and t_num is not None and p_num > ZERO and abs(p_num - t_num) < Decimal("0.01"):
+                    matched_price = True
+                    break
         if matched_price:
             ev_lim = (getattr(selection, "evidence_snapshot", None) or {}).get("coverage_limit")
             disp = getattr(offering, "display_value", None)
@@ -896,7 +889,7 @@ def _card(
             or (bundle_meta and bundle_meta.get("force_box2"))
             or cost_status in {"paid", "bundle_included"}
             or getattr(selection, "item_kind", None) == "extra"
-            or (isinstance(price, dict) and float(price.get("amount") or price.get("value") or 0) > 0)
+            or (isinstance(price, dict) and to_decimal(price.get("amount") or price.get("value") or 0, ZERO) > ZERO)
         ),
         "group_id": getattr(selection, "package_plan_id", None),
         "display_overrides": getattr(concept, "display_overrides", {}) or {},
@@ -1518,17 +1511,31 @@ def resolve_benefit_cards(
             sel_obj = sel_by_id.get(sid)
             if sel_obj is None:
                 return False
-            if getattr(sel_obj, "item_kind", None) == "custom":
+            if str(getattr(sel_obj, "selection_key", "") or "").startswith("custom:"):
                 return True
             ev = getattr(sel_obj, "evidence_snapshot", None)
             if isinstance(ev, dict):
                 src = str(ev.get("source") or "").strip().lower()
-                if src in {"manual", "extraction", "extracted", "comparison_sync", "gemini_multimodal"} or ev.get("manually_edited"):
+                if ev.get("manually_edited") is True or src == "manual":
                     return True
-            if getattr(sel_obj, "selected_by", None):
+            return False
+
+        def _is_purchased_or_active_bet_card(card_dict: dict) -> bool:
+            if _is_explicit_bet_card(card_dict):
                 return True
-            if getattr(sel_obj, "source_line_id", None) and getattr(sel_obj, "state", None) == "current":
+            sid = str(card_dict.get("selection_id") or "")
+            sel_obj = sel_by_id.get(sid)
+            if sel_obj is None:
+                return False
+            if getattr(sel_obj, "state", None) != "current":
+                return False
+            if getattr(sel_obj, "cost_status", None) == "paid" or getattr(sel_obj, "source_line_id", None):
                 return True
+            ev = getattr(sel_obj, "evidence_snapshot", None)
+            if isinstance(ev, dict):
+                src = str(ev.get("source") or "").strip().lower()
+                if src in {"extracted_addon", "extracted_upgrade", "extraction", "extracted", "comparison_sync", "gemini_multimodal"}:
+                    return True
             return False
 
         bet_concept = next(
@@ -1624,11 +1631,99 @@ def resolve_benefit_cards(
                 if pol_desc:
                     bet_card["description"] = pol_desc
                 current_cards.append(bet_card)
-        elif placement == "box2_optional" and pol_val:
-            for c in [*current_cards, *available_cards]:
-                if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")) and not c.get("has_manual_value_override"):
-                    if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
-                        c["value"] = pol_val
+        elif placement == "box2_optional":
+            kept_current: list[dict] = []
+            demoted_to_addon: list[dict] = []
+            for c in current_cards:
+                if not _is_bet_card_or_concept(c.get("concept_key"), c.get("label")):
+                    kept_current.append(c)
+                    continue
+                sel_obj = sel_by_id.get(str(c.get("selection_id") or ""))
+                if sel_obj is not None and str(getattr(sel_obj, "selection_key", "") or "").startswith("custom:"):
+                    kept_current.append(c)
+                    continue
+                if _is_purchased_or_active_bet_card(c):
+                    c["cost_status"] = "paid"
+                    c["is_addon"] = True
+                    c["is_extra"] = True
+                    c["is_pure_default"] = False
+                    if pol_val and not c.get("has_manual_value_override"):
+                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
+                            c["value"] = pol_val
+                    kept_current.append(c)
+                else:
+                    c["cost_status"] = "paid"
+                    c["is_addon"] = True
+                    c["is_extra"] = False
+                    c["is_pure_default"] = False
+                    if pol_val and not c.get("has_manual_value_override"):
+                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
+                            c["value"] = pol_val
+                    demoted_to_addon.append(c)
+            current_cards = kept_current
+
+            has_bet_in_current = any(_is_bet_card_or_concept(c.get("concept_key"), c.get("label")) for c in current_cards)
+            if not has_bet_in_current:
+                for dc in demoted_to_addon:
+                    if not any(_is_bet_card_or_concept(c.get("concept_key"), c.get("label")) for c in available_cards):
+                        available_cards.append(dc)
+                has_bet_in_avail = any(_is_bet_card_or_concept(c.get("concept_key"), c.get("label")) for c in available_cards)
+                if not has_bet_in_avail and bet_concept is not None and not bet_removed and not bet_disabled:
+                    bet_offering = next(
+                        (
+                            o for o in offerings
+                            if str(o.concept_id) == bet_cid
+                            and getattr(o, "status", "active") in {"active", "compatibility"}
+                            and (getattr(o, "offering_kind", None) in {"optional", "upgrade"} or getattr(o, "role", None) in {"addon_option", "bundle_component"})
+                        ),
+                        None,
+                    ) or next(
+                        (
+                            o for o in offerings
+                            if str(o.concept_id) == bet_cid and getattr(o, "status", "active") in {"active", "compatibility"}
+                        ),
+                        None,
+                    )
+                    synth_offering = bet_offering or type(
+                        "PolicyBettermentOffering",
+                        (),
+                        {
+                            "id": f"policy:{bet_cid}",
+                            "offering_key": "betterment-protection",
+                            "concept_id": bet_concept.id,
+                            "role": "addon_option",
+                            "offering_kind": "optional",
+                            "label_override": None,
+                            "description_override": pol_desc or None,
+                            "typed_value": {"type": "text", "display_text": pol_val} if pol_val else None,
+                            "display_value": pol_val or None,
+                            "optional_price": None,
+                            "sort_order": int(getattr(bet_concept, "sort_order", 40) or 40),
+                            "presentation_facet_ids": [],
+                        },
+                    )()
+                    bet_card = _card(
+                        selection=None,
+                        offering=synth_offering,
+                        concept=bet_concept,
+                        typed_value={"type": "text", "display_text": pol_val} if pol_val else None,
+                        visual_profile_assets=visual_profile_assets,
+                    )
+                    bet_card["cost_status"] = "paid"
+                    bet_card["is_addon"] = True
+                    bet_card["is_extra"] = False
+                    bet_card["is_pure_default"] = False
+                    if pol_val:
+                        bet_card["value"] = pol_val
+                    if pol_desc:
+                        bet_card["description"] = pol_desc
+                    available_cards.append(bet_card)
+
+            if pol_val:
+                for c in available_cards:
+                    if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")) and not c.get("has_manual_value_override"):
+                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
+                            c["value"] = pol_val
 
     # Strictly guarantee no duplicate benefits between current_benefits and available_addons
     current_concept_ids = {str(card.get("concept_id")) for card in current_cards if card.get("concept_id")}

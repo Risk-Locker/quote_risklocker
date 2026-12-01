@@ -29,7 +29,7 @@ import type {
 } from "../types";
 import { DynamicAddonsControl } from "./DynamicAddonsControl";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
-import { PerilsChecklistEditor } from "./PerilsChecklistEditor";
+import { CANONICAL_PERIL_CATALOG, PerilsChecklistEditor } from "./PerilsChecklistEditor";
 
 export interface PolicyTimelineCardProps {
   card: PolicyTimelineCardData;
@@ -140,7 +140,10 @@ export function PolicyTimelineCard({
   const cardAddonKeys = Object.entries(card.extra_addons || {})
     .filter(([, val]) => String(val).trim().toLowerCase() === "yes")
     .map(([k]) => k);
-  const visibleAddons = dynamicAddonCatalog.filter((def) => cardAddonKeys.includes(def.key));
+  const checklistLabels = new Set(CANONICAL_PERIL_CATALOG.map((c) => c.label.toLowerCase()));
+  const visibleAddons = dynamicAddonCatalog.filter(
+    (def) => cardAddonKeys.includes(def.key) && !checklistLabels.has(def.label.toLowerCase())
+  );
 
   const betDisp =
     card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "");

@@ -4,6 +4,21 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
+
+_ALLOWED_FONT_HOSTS = frozenset({"fonts.googleapis.com", "fonts.gstatic.com"})
+
+
+def _block_outbound_requests(route) -> None:
+    """Block arbitrary outbound/local Playwright requests while permitting inline assets and Google Fonts."""
+    url = str(getattr(route.request, "url", "") or "")
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme in {"data", "blob", "about"} or (scheme == "https" and host in _ALLOWED_FONT_HOSTS):
+        route.continue_()
+    else:
+        route.abort()
 
 
 class PdfRendererUnavailable(RuntimeError):
@@ -47,6 +62,7 @@ def html_to_pdf(
                 device_scale_factor=4,
             )
             page.set_default_timeout(timeout_ms)
+            page.route("**/*", _block_outbound_requests)
             try:
                 page.set_content(html, wait_until="networkidle", timeout=min(5000, timeout_ms))
             except Exception:

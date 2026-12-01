@@ -55,6 +55,8 @@ export interface ReviewHeaderCardProps {
   copiedSummary?: boolean;
   redetecting?: boolean;
   onStartRedetect?: () => void;
+  onResetLayout?: () => void;
+  hasCustomLayout?: boolean;
   subagentHighlighted?: boolean;
   onOpenSubagentModal?: () => void;
 }
@@ -87,6 +89,8 @@ export function ReviewHeaderCard({
   copiedSummary,
   redetecting: externalRedetecting = false,
   onStartRedetect,
+  onResetLayout,
+  hasCustomLayout = false,
   subagentHighlighted = false,
   onOpenSubagentModal,
 }: ReviewHeaderCardProps) {
@@ -371,6 +375,16 @@ export function ReviewHeaderCard({
               <ListChecks size={12} weight={!benefitsColCollapsed ? "fill" : "bold"} className={!benefitsColCollapsed ? "text-[var(--rl-red)]" : ""} />
               <span>Benefit Edit</span>
             </button>
+            {onResetLayout && hasCustomLayout && (
+              <button
+                type="button"
+                onClick={onResetLayout}
+                className="hidden lg:flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] hover:bg-white transition-all cursor-pointer"
+                title="Reset column widths to default"
+              >
+                <span>Reset</span>
+              </button>
+            )}
           </div>
 
           <Button

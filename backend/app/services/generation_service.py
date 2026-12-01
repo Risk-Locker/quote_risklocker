@@ -17,6 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.errors import AppError
+from app.domain.motor.money import ZERO, to_decimal
 from app.models.tables import (
     AuditEvent,
     BenefitConcept,
@@ -41,6 +42,7 @@ from app.models.tables import (
     TemplateAsset,
     TemplatePageProfile,
     TemplateRevision,
+    UploadedFile,
     new_id,
 )
 from app.rendering.render_context import (
@@ -114,6 +116,17 @@ def _existing_request(db, user, draft: QuotationDraft, key: str, revision: int) 
     return None
 
 
+def _to_jsonb_safe(obj: Any) -> Any:
+    """Recursively convert Decimal leaves into JSONB-safe numbers."""
+    if isinstance(obj, Decimal):
+        return json.loads(str(obj))
+    if isinstance(obj, dict):
+        return {k: _to_jsonb_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_jsonb_safe(v) for v in obj]
+    return obj
+
+
 def _template_config(draft: QuotationDraft, revision: TemplateRevision, page: TemplatePageProfile) -> dict:
     exact_override = (
         draft.layout_override is not None
@@ -124,8 +137,10 @@ def _template_config(draft: QuotationDraft, revision: TemplateRevision, page: Te
     raw_config = draft.layout_override if exact_override else revision.config
     config: dict = deepcopy(raw_config) if raw_config is not None else {}
     config.setdefault("version", 7 if revision.state == "published" else 2)
-    page_w = float(str(page.width)) if page.width is not None else 595.28
-    page_h = float(str(page.height)) if page.height is not None else 841.89
+    page_w_dec = to_decimal(page.width, Decimal("595.28")) if page.width is not None else Decimal("595.28")
+    page_h_dec = to_decimal(page.height, Decimal("841.89")) if page.height is not None else Decimal("841.89")
+    page_w = json.loads(str(page_w_dec))
+    page_h = json.loads(str(page_h_dec))
     config.setdefault("page_profile", {
         "profile_key": page.profile_key,
         "name": page.name,
@@ -379,7 +394,7 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
     template = db.get(OutputTemplateConfig, revision.template_id)
     if not page or not template:
         raise AppError("The selected template revision is incomplete.", 409)
-    uploaded = db.get(__import__("app.models.tables", fromlist=["UploadedFile"]).UploadedFile, draft.uploaded_file_id)
+    uploaded = db.get(UploadedFile, draft.uploaded_file_id)
     if not uploaded:
         raise AppError("The quotation source record is unavailable.", 409)
     selections = _for_draft(db, DraftBenefitSelection, draft.id)
@@ -545,15 +560,15 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
         "extras": extras,
     }
     balanced = _balance_benefit_grid_elements(raw_elements, render_ctx)
-    max_element_y = max((float(e.get("y") or 0) + float(e.get("h") or 0) for e in balanced), default=0.0)
-    base_height = float(config.get("page_profile", {}).get("height") or 1123.0)
-    if max_element_y + 30.0 > base_height:
-        new_h = float(int(max_element_y + 30.0))
+    max_element_y = max((to_decimal(e.get("y"), ZERO) + to_decimal(e.get("h"), ZERO) for e in balanced), default=ZERO)
+    base_height = to_decimal(config.get("page_profile", {}).get("height"), Decimal("1123"))
+    if max_element_y + Decimal("30") > base_height:
+        new_h = int(max_element_y + Decimal("30"))
         config["page_profile"]["height"] = new_h
         if "canvas" in config and isinstance(config["canvas"], dict):
             config["canvas"]["height"] = new_h
 
-    context = {
+    context = _to_jsonb_safe({
         "schema_version": 1,
         "renderer_version": RENDERER_VERSION,
         "draft_id": draft.id,
@@ -575,7 +590,7 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
             **(config.get("display_options") or {}),
             **(draft.display_options or {}),
         },
-    }
+    })
     return context, asset_hashes
 
 

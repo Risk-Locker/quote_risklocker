@@ -379,11 +379,11 @@ from app.services.benefit_template_preset_service import (
 )
 
 
-from app.api.routers.common import _pdf_response
+from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 def load_pdf_bytes(record: Any, settings: Settings) -> bytes:
     import app.api.routes as routes
@@ -401,6 +401,7 @@ async def upload_batch(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     # RL-DISABLED new batch upload — disabled 2026-08-13; legacy batch records remain readable.
     raise AppError("Multi-file upload is no longer available. Upload one PDF from the Upload page.", 410)
 
@@ -712,7 +713,8 @@ def upload_run_delete(
 
 
 @router.post("/jobs/{job_id}/cancel")
-def job_cancel(job_id: str, db: Session = Depends(get_db), _user: User = Depends(current_user)) -> dict:
+def job_cancel(job_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     job = db.get(Job, job_id)
     if not job:
         raise AppError("Job not found.", 404)
@@ -771,20 +773,21 @@ def draft_update(
 
 @router.post("/drafts/{draft_id}/generate")
 def draft_generate(draft_id: str, payload: DraftGenerateRequest | None = None, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     # RL-DISABLED legacy direct generation — disabled 2026-08-13; use the exact-revision session endpoint.
     raise AppError("Generate PDFs only from the final session Preview step.", 410)
 
 
-
 @router.post("/drafts/{draft_id}/preview-png")
 def draft_preview_png(draft_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     # RL-DISABLED request-local Chromium preview — disabled 2026-08-13; canonical queued preview is a later endpoint.
     raise AppError("This legacy preview endpoint is no longer available.", 410)
 
 
-
 @router.post("/drafts/generate-selected")
 def generate_selected(payload: GenerateSelectedRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     # RL-DISABLED batch generation — disabled 2026-08-13; generation belongs only to the final session step.
     raise AppError("Batch generation is no longer available. Review and generate each quotation from its final step.", 410)
 
@@ -898,6 +901,7 @@ def sessions_bulk_status(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.quotation_activity_service import bulk_update_quotation_status
 
     res = bulk_update_quotation_status(
@@ -923,6 +927,7 @@ def sessions_bulk_download_zip(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> Response:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     import io
     import re
     import zipfile
@@ -1615,6 +1620,7 @@ def post_resolve_session_ownership(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     from app.services.vehicle_tracking_service import resolve_vehicle_ownership
     return resolve_vehicle_ownership(
         db=db,

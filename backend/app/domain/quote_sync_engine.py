@@ -618,38 +618,92 @@ def sync_comparison_from_workspace(
                 ce.extra_addons = dict(b_sync.get("extra_addons") or {})
                 flag_modified(ce, "extra_addons")
 
-                has_bet_active = any(s.state == "current" and selection_is_betterment(s, concepts_by_id) for s in selections)
-                has_bet_inactive = any(s.state != "current" and selection_is_betterment(s, concepts_by_id) for s in selections)
-                bet_exceeds_cap = False
-                if has_bet_active or has_bet_inactive:
-                    tv = getattr(tenure, "tracked_vehicle", None)
-                    veh_yom = getattr(tv, "manufacture_year", None) if tv else None
-                    reg_date = _extract_field_raw(f, "registration_date") or _extract_field_raw(f, "reg_date")
-                    quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year
-                    comp_obj = db.get(InsuranceCompany, ce.company_id) if ce.company_id else None
-                    from app.domain.betterment_engine import resolve_vehicle_age_years
-                    from app.services.marketing_comparison.company_rules import resolve_company_betterment_policy
-
-                    eff_age = resolve_vehicle_age_years(
-                        registration_date=reg_date,
-                        yom=veh_yom,
-                        inception_date=tenure.coverage_start_date,
-                        quote_year=quote_year,
+                bet_sels = [s for s in selections if selection_is_betterment(s, concepts_by_id)]
+                has_bet_active = any(s.state == "current" for s in bet_sels)
+                has_bet_removed = any(s.state == "removed" for s in bet_sels)
+                has_bet_manual_active = any(
+                    s.state == "current"
+                    and isinstance(getattr(s, "evidence_snapshot", None), dict)
+                    and (
+                        s.evidence_snapshot.get("manually_edited") is True
+                        or str(s.evidence_snapshot.get("source") or "").strip().lower() == "manual"
                     )
-                    bet_pol = resolve_company_betterment_policy(
+                    for s in bet_sels
+                )
+                bet_exceeds_cap = False
+                tv = getattr(tenure, "tracked_vehicle", None)
+                veh_yom = getattr(tv, "manufacture_year", None) if tv else None
+                reg_date = _extract_field_raw(f, "registration_date") or _extract_field_raw(f, "reg_date")
+                quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year
+                comp_obj = db.get(InsuranceCompany, ce.company_id) if ce.company_id else None
+                cov_type_sync = getattr(tenure, "coverage_type", None) or _extract_field_raw(f, "coverage_type")
+                vtype_sync = str(_extract_field_raw(f, "vehicle_type") or getattr(tv, "vehicle_type", "") or "").lower()
+                prod_sync = str(_extract_field_raw(f, "product_name") or "").lower()
+                is_comm_moto_sync = any(
+                    tok in f"{prod_sync} {vtype_sync}"
+                    for tok in (
+                        "motorcycle", "motor cycle", "motosikal", "bike", "lorry", "truck",
+                        "commercial", "goods vehicle", "haulage", "trailer", "concrete mixer",
+                        "bus", "c permit", "a permit", "evcommercial", "evmotorcycle", "companymotorcycle",
+                    )
+                )
+
+                from app.domain.betterment_engine import (
+                    evaluate_betterment_catalog_eligibility,
+                    resolve_vehicle_age_years,
+                )
+                from app.services.marketing_comparison.company_rules import resolve_company_betterment_policy
+
+                eff_age = resolve_vehicle_age_years(
+                    registration_date=reg_date,
+                    yom=veh_yom,
+                    inception_date=tenure.coverage_start_date,
+                    quote_year=quote_year,
+                )
+                bet_pol = resolve_company_betterment_policy(
+                    company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
+                    company_obj=comp_obj,
+                )
+                max_waive_y = int(bet_pol.get("max_waiver_years", 10))
+                bet_exceeds_cap = bool(eff_age is not None and max_waive_y > 0 and eff_age > max_waive_y)
+                bet_ctx = evaluate_betterment_catalog_eligibility(
+                    eff_age,
+                    company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
+                    company_obj=comp_obj,
+                    coverage_type=cov_type_sync,
+                    is_commercial_or_moto=is_comm_moto_sync,
+                )
+                placement_sync = str(bet_ctx.get("placement") or "")
+
+                if placement_sync == "box1_free" and not has_bet_removed:
+                    ce.waiver_betterment = True
+                    ce.betterment_rate = _ZERO
+                    ce.betterment_display = "Yes (0%)"
+                elif placement_sync == "hidden" and not has_bet_manual_active:
+                    w_hid, b_rate, b_disp = evaluate_betterment_rules(
+                        yom=veh_yom,
+                        quote_year=quote_year,
                         company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
+                        has_betterment_peril=False,
+                        is_comprehensive_private=not is_comm_moto_sync,
+                        registration_date=reg_date,
+                        coverage_start_date=tenure.coverage_start_date,
+                        coverage_type=cov_type_sync,
                         company_obj=comp_obj,
                     )
-                    max_waive_y = int(bet_pol.get("max_waiver_years", 10))
-                    bet_exceeds_cap = bool(eff_age is not None and max_waive_y > 0 and eff_age > max_waive_y)
+                    ce.waiver_betterment = w_hid
+                    ce.betterment_rate = to_decimal_clean(b_rate) if b_rate is not None else None
+                    ce.betterment_display = b_disp
+                elif bet_sels or placement_sync == "box2_optional":
                     _, b_rate, b_disp = evaluate_betterment_rules(
                         yom=veh_yom,
                         quote_year=quote_year,
                         company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
                         has_betterment_peril=has_bet_active,
+                        is_comprehensive_private=not is_comm_moto_sync,
                         registration_date=reg_date,
                         coverage_start_date=tenure.coverage_start_date,
-                        coverage_type=getattr(tenure, "coverage_type", None) or _extract_field_raw(f, "coverage_type"),
+                        coverage_type=cov_type_sync,
                         company_obj=comp_obj,
                     )
                     ce.waiver_betterment = has_bet_active

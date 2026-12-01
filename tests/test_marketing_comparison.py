@@ -1,6 +1,7 @@
 """Hermetic unit tests for marketing_comparison_service."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -168,26 +169,26 @@ def test_get_marketing_comparison_auto_hydration(db_session: Session):
     assert len(entries) == 2
 
     etiqa = next(e for e in entries if "Etiqa" in e["company_name"])
-    assert etiqa["sum_insured"] == 56000.0
-    assert etiqa["motor_premium"] == 1110.40
-    assert etiqa["total_payable"] == 1110.40 + 120.0  # 1230.40
+    assert etiqa["sum_insured"] == Decimal("56000.00")
+    assert etiqa["motor_premium"] == Decimal("1110.40")
+    assert etiqa["total_payable"] == Decimal("1110.40") + Decimal("120.00")  # 1230.40
     assert etiqa["agreed_value"] is False
     assert etiqa["waiver_betterment"] is False
-    assert round(etiqa["rate_percentage"], 2) == 1.98
+    assert round(etiqa["rate_percentage"], 2) == Decimal("1.98")
 
     stmb = next(e for e in entries if "STMB" in e["company_name"])
-    assert stmb["sum_insured"] == 57000.0
-    assert stmb["motor_premium"] == 1064.10
-    assert stmb["total_payable"] == 1064.10 + 120.0  # 1184.10
+    assert stmb["sum_insured"] == Decimal("57000.00")
+    assert stmb["motor_premium"] == Decimal("1064.10")
+    assert stmb["total_payable"] == Decimal("1064.10") + Decimal("120.00")  # 1184.10
     assert stmb["agreed_value"] is True
     assert stmb["waiver_betterment"] is True
-    assert round(stmb["rate_percentage"], 2) == 1.87
+    assert round(stmb["rate_percentage"], 2) == Decimal("1.87")
 
     # Check previous policy linkage (2025 tenure)
     prev = res["previous_policy"]
     assert prev is not None
     assert prev["year"] == 2025
-    assert prev["insurance_premium"] == 943.87
+    assert prev["insurance_premium"] == Decimal("943.87")
     assert prev["insurer"] == "QBE Insurance"
 
 
@@ -200,13 +201,13 @@ def test_update_tenure_fixed_costs(db_session: Session):
     # Update road tax to 100, runner fee to 60 (total fixed = 160)
     res = update_tenure_fixed_costs(db_session, tenure.id, road_tax=100.0, runner_fee=60.0)
 
-    assert res["tenure"]["road_tax"] == 100.0
-    assert res["tenure"]["runner_fee"] == 60.0
-    assert res["tenure"]["fixed_costs_total"] == 160.0
+    assert res["tenure"]["road_tax"] == Decimal("100.00")
+    assert res["tenure"]["runner_fee"] == Decimal("60.00")
+    assert res["tenure"]["fixed_costs_total"] == Decimal("160.00")
 
     # Ensure all entries have updated total payable
     for e in res["entries"]:
-        assert e["total_payable"] == e["motor_premium"] + 160.0
+        assert e["total_payable"] == e["motor_premium"] + Decimal("160.00")
 
 
 def test_update_tenure_coverage_dates(db_session: Session):
@@ -260,8 +261,8 @@ def test_save_and_delete_comparison_entry(db_session: Session):
     assert len(res["entries"]) == 3
 
     qbe = next(e for e in res["entries"] if "QBE" in e["company_name"])
-    assert qbe["sum_insured"] == 57000.0
-    assert qbe["total_payable"] == 1104.75 + 120.0  # 1224.75 matching Excel!
+    assert qbe["sum_insured"] == Decimal("57000.00")
+    assert qbe["total_payable"] == Decimal("1104.75") + Decimal("120.00")  # 1224.75 matching Excel!
     assert qbe["is_recommended"] is True
 
     # Delete the QBE entry
@@ -280,7 +281,7 @@ def test_select_winner_and_generate_draft(db_session: Session):
 
     assert win_res["status"] == "success"
     assert win_res["winning_company"] == "STMB Insurance"
-    assert win_res["total_payable"] == 1184.10
+    assert win_res["total_payable"] == Decimal("1184.10")
     assert win_res["session_id"] == s2.id
     assert win_res["quotation_ref"].startswith("RL-")
 
@@ -438,13 +439,13 @@ def test_dict_wrapped_extraction_fields_and_auto_healing(db_session: Session):
     entries = res["entries"]
     assert len(entries) == 1
     healed = entries[0]
-    assert healed["sum_insured"] == 115000.0  # Chose car sum insured over 4k windscreen
-    assert healed["motor_premium"] == 2881.70  # Chose total_amount
-    assert healed["road_tax"] == 4812.0
-    assert healed["total_payable"] == 2881.70 + 4862.0
+    assert healed["sum_insured"] == Decimal("115000.00")  # Chose car sum insured over 4k windscreen
+    assert healed["motor_premium"] == Decimal("2881.70")  # Chose total_amount
+    assert healed["road_tax"] == Decimal("4812.00")
+    assert healed["total_payable"] == Decimal("2881.70") + Decimal("4862.00")
     assert healed["agreed_value"] is True
-    assert healed["excess"] == 0.0  # Statutory compulsory excess (RM 400) excluded per Task A2.3
-    assert healed["windscreen_sum_insured"] == 4000.0
+    assert healed["excess"] == Decimal("0.00")  # Statutory compulsory excess (RM 400) excluded per Task A2.3
+    assert healed["windscreen_sum_insured"] == Decimal("4000.00")
 
     # Verify recommended sum insured is non-zero
     assert res["recommended_sum_insured"]["Berjaya"] == 115000.0
@@ -533,14 +534,14 @@ def test_runner_fee_auto_assignment_in_tenure(db_session: Session):
     res = get_marketing_comparison(db_session, tenure.id)
 
     # Runner fee should have been auto-assigned to 20.00 (Passport)
-    assert res["tenure"]["runner_fee"] == 20.0
+    assert res["tenure"]["runner_fee"] == Decimal("20.00")
     assert res["tenure"]["runner_fee_type"] == "passport"
-    assert res["tenure"]["fixed_costs_total"] == 4812.0 + 20.0
+    assert res["tenure"]["fixed_costs_total"] == Decimal("4812.00") + Decimal("20.00")
 
     # Entry should have runner fee 20.00
     entry = res["entries"][0]
-    assert entry["runner_fee"] == 20.0
-    assert entry["total_payable"] == entry["motor_premium"] + 4812.0 + 20.0
+    assert entry["runner_fee"] == Decimal("20.00")
+    assert entry["total_payable"] == entry["motor_premium"] + Decimal("4812.00") + Decimal("20.00")
 
 
 def test_manual_quote_winner_selection_creates_session_and_uploaded_file(db_session: Session):
@@ -858,17 +859,17 @@ def test_marketing_comparison_overhaul_features(db_session: Session):
     etiqa_fields = {"basic_contribution": {"value": 2450.50}}
     amt, label = _extract_exact_basic_figure(etiqa_fields, "Etiqa General Takaful")
     assert label == "Basic Contribution"
-    assert amt == 2450.50
+    assert amt == Decimal("2450.50")
 
     sompo_fields = {"basic_premium": {"value": 3120.00}}
     amt2, label2 = _extract_exact_basic_figure(sompo_fields, "Berjaya Sompo")
     assert label2 == "Basic Premium"
-    assert amt2 == 3120.00
+    assert amt2 == Decimal("3120.00")
 
     # 2. Rate Formula = Basic Figure / Sum Insured (6 decimal places)
     rate_str, rate_val = calculate_exact_rate(2450.50, 96000.0)
     assert rate_str == "0.025526"
-    assert round(rate_val, 6) == 0.025526
+    assert round(rate_val, 6) == Decimal("0.025526")
 
     # 3. Canonical Short Perils
     raw_text = "Includes legal liability to passengers (LLP) and towing assistance plus flood"
@@ -1151,9 +1152,9 @@ def test_save_comparison_entry_dynamic_rating_and_quotation_sync(db_session: Ses
     updated_entries = res["entries"]
     assert len(updated_entries) == 1
     e = updated_entries[0]
-    assert e["basic_figure_amount"] == 5436.88
+    assert e["basic_figure_amount"] == Decimal("5436.88")
     # 5436.88 / 199000 = 0.027321
-    assert round(e["rate_factor"], 6) == 0.027321
+    assert round(e["rate_factor"], 6) == Decimal("0.027321")
     assert e["source_quotation_no"] == "QM12390133"
     assert e["quotation_ref"] == "QM12390133"
 
@@ -1331,19 +1332,19 @@ def test_malaysian_piam_ncd_progression_scale():
     from app.services.marketing_comparison_service import calculate_ncd_pair
 
     # Private Car: 0% -> 25% -> 30% -> 38.33% -> 45% -> 55% (max cap)
-    assert calculate_ncd_pair(0.0) == (0.0, 25.0)
-    assert calculate_ncd_pair(25.0) == (25.0, 30.0)
-    assert calculate_ncd_pair(30.0) == (30.0, 38.33)
-    assert calculate_ncd_pair(38.33) == (38.33, 45.0)
-    assert calculate_ncd_pair(45.0) == (45.0, 55.0)
+    assert calculate_ncd_pair(0.0) == (Decimal("0"), Decimal("25"))
+    assert calculate_ncd_pair(25.0) == (Decimal("25"), Decimal("30"))
+    assert calculate_ncd_pair(30.0) == (Decimal("30"), Decimal("38.33"))
+    assert calculate_ncd_pair(38.33) == (Decimal("38.33"), Decimal("45"))
+    assert calculate_ncd_pair(45.0) == (Decimal("45"), Decimal("55"))
     # At 55% max cap, future also becomes 55%
-    assert calculate_ncd_pair(55.0) == (55.0, 55.0)
+    assert calculate_ncd_pair(55.0) == (Decimal("55"), Decimal("55"))
 
     # Commercial / Motorcycle: 0% -> 15% -> 20% -> 25% (max cap)
-    assert calculate_ncd_pair(0.0, is_commercial=True) == (0.0, 15.0)
-    assert calculate_ncd_pair(15.0, is_commercial=True) == (15.0, 20.0)
-    assert calculate_ncd_pair(20.0, is_commercial=True) == (20.0, 25.0)
-    assert calculate_ncd_pair(25.0, is_commercial=True) == (25.0, 25.0)
+    assert calculate_ncd_pair(0.0, is_commercial=True) == (Decimal("0"), Decimal("15"))
+    assert calculate_ncd_pair(15.0, is_commercial=True) == (Decimal("15"), Decimal("20"))
+    assert calculate_ncd_pair(20.0, is_commercial=True) == (Decimal("20"), Decimal("25"))
+    assert calculate_ncd_pair(25.0, is_commercial=True) == (Decimal("25"), Decimal("25"))
 
 
 def test_underwriter_towing_evaluator_rm_and_conditional_upgrades():
@@ -1652,18 +1653,18 @@ def test_marketing_comparison_rounds_motor_premium_and_total_payable(db_session)
     e = res["entries"][0]
 
     # Exact cents preserved for tooltips/auditing
-    assert e["exact_motor_premium"] == 510.47
-    assert e["exact_total_payable"] == 610.47
+    assert e["exact_motor_premium"] == Decimal("510.47")
+    assert e["exact_total_payable"] == Decimal("610.47")
 
     # Rounded whole numbers for display with 0 cents (.00)
-    assert e["rounded_motor_premium"] == 510.0
+    assert e["rounded_motor_premium"] == Decimal("510.00")
     # Rounded total payable is rounded motor premium + fixed costs: 510.0 + 100.0 = 610.0
-    assert e["rounded_total_payable"] == 610.0
+    assert e["rounded_total_payable"] == Decimal("610.00")
 
     # BNM 5-cent cash rounding: 510.47 ending in 7 rounds down to 510.45; 610.47 -> 610.45
-    assert e["bnm_5cent_motor_premium"] == 510.45
-    assert e["bnm_5cent_total_payable"] == 610.45
-    assert e["bnm_5cent_net_total_payable"] == 610.45
+    assert e["bnm_5cent_motor_premium"] == Decimal("510.45")
+    assert e["bnm_5cent_total_payable"] == Decimal("610.45")
+    assert e["bnm_5cent_net_total_payable"] == Decimal("610.45")
 
 
 @pytest.fixture
@@ -2216,9 +2217,9 @@ def test_session_timeline_excludes_superseded_sessions_and_supports_whole_ringgi
     # Whole ringgit rounding assertions
     entries = comp_data.get("entries", [])
     amgen_entry = next(e for e in entries if "AmAssurance" in e["company_name"])
-    assert amgen_entry["motor_premium"] == 1300.29
-    assert amgen_entry["whole_motor_premium"] == 1301.0
-    assert amgen_entry["whole_total_payable"] == 1451.0
+    assert amgen_entry["motor_premium"] == Decimal("1300.29")
+    assert amgen_entry["whole_motor_premium"] == Decimal("1301.00")
+    assert amgen_entry["whole_total_payable"] == Decimal("1451.00")
 
 
 def test_engine_capacity_3_way_units_and_unified_calculator(db_session: Session):
@@ -2278,10 +2279,10 @@ def test_toggle_fees_and_recalculation(db_session: Session):
 
     # All entries under tenure should now exclude road tax from total_payable
     for entry in updated["entries"]:
-        assert entry["road_tax"] == 0.0
+        assert entry["road_tax"] == Decimal("0.00")
         assert entry["include_road_tax"] is False
-        assert entry["runner_fee"] == 10.0
-        assert entry["total_payable"] == round(entry["motor_premium"] + 10.0, 2)
+        assert entry["runner_fee"] == Decimal("10.00")
+        assert entry["total_payable"] == round(entry["motor_premium"] + Decimal("10.00"), 2)
 
 
 

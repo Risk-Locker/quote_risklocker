@@ -741,15 +741,16 @@ def test_pdf_and_snapshot_isolation_excludes_subagent(client: TestClient, db_ses
 
 
 def test_subagent_workflow_policy_get_put_rbac_and_persistence(client: TestClient, db_session: Session, test_user: User):
-    """Workflow policy defaults OFF via read-only GET, enforces admin RBAC on PUT, and persists across fresh DB queries."""
+    """Workflow policy defaults OFF via read-only operational GET, enforces admin RBAC on /settings/*, and persists across fresh DB queries."""
     from app.models.tables import AppSetting
 
-    # 1. Read-only GET defaults to False and writes zero AppSetting rows
-    res_staff_get = client.get("/api/settings/workflow-policy")
+    # 1. Read-only operational GET defaults to False and writes zero AppSetting rows; /settings/* rejects staff (403)
+    res_staff_get = client.get("/api/workflow-policy")
     assert res_staff_get.status_code == 200
     assert res_staff_get.json()["require_subagent_before_workspace"] is False
     assert res_staff_get.json()["can_edit"] is False
     assert db_session.get(AppSetting, "subagent_workflow_policy") is None
+    assert client.get("/api/settings/workflow-policy").status_code == 403
 
     # 2. Staff user cannot toggle workflow policy (403)
     res_staff_put = client.put(

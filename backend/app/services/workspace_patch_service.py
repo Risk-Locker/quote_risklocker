@@ -921,9 +921,150 @@ def _apply_bundle_tier_fields(
     return changed
 
 
+def _apply_select_policy_betterment(db, draft: QuotationDraft, user, operation: dict, target_cid: str) -> str:
+    """Persist a synthetic `policy:<concept_id>` betterment card selection onto DraftBenefitSelection."""
+    concept = db.get(BenefitConcept, target_cid) if target_cid else None
+    if not concept:
+        raise AppError("Choose a valid benefit concept for this policy card.", 422)
+
+    selections = _draft_selections_with_pending(db, draft.id)
+    desired_state = ReviewedBenefitState.CURRENT.value
+    if "state" in operation and operation.get("state"):
+        try:
+            desired_state = ReviewedBenefitState(str(operation.get("state"))).value
+        except ValueError as exc:
+            raise AppError("Quotation benefit state is invalid.", 422) from exc
+
+    default_cost = CostStatus.INCLUDED if desired_state == ReviewedBenefitState.CURRENT.value else CostStatus.PAID
+    cost_status = normalize_cost_status(operation.get("cost_status"), default=default_cost).value
+    expected_key = f"policy:{concept.concept_key}"[:160]
+
+    selected = next(
+        (item for item in selections if item.concept_id == concept.id or item.selection_key == expected_key),
+        None,
+    )
+    if selected is not None and "state" not in operation:
+        desired_state = selected.state
+
+    current_conflicts = [
+        item for item in selections
+        if item.concept_id == concept.id
+        and item.state == ReviewedBenefitState.CURRENT.value
+        and (selected is None or item.id != selected.id)
+    ]
+    if desired_state == ReviewedBenefitState.CURRENT.value and current_conflicts:
+        for conflict in current_conflicts:
+            conflict.state = ReviewedBenefitState.SUPERSEDED.value
+        if hasattr(db, "flush"):
+            db.flush()
+
+    created_new = selected is None
+    if selected is None:
+        selected = DraftBenefitSelection(
+            id=new_id(),
+            draft_id=draft.id,
+            selection_key=expected_key,
+            catalog_offering_id=None,
+            concept_id=concept.id,
+            item_kind="custom",
+            label_override=concept.label,
+            evidence_snapshot={"source": "manual", "manually_edited": True},
+            sort_order=int(getattr(concept, "sort_order", 40) or 40),
+        )
+        db.add(selected)
+        if hasattr(db, "flush"):
+            db.flush()
+
+    selected.state = desired_state
+    if desired_state != ReviewedBenefitState.SUPERSEDED.value:
+        selected.superseded_by_id = None
+    selected.cost_status = cost_status
+
+    has_typed_op = "typed_value" in operation or "typed_value_override" in operation
+    if has_typed_op:
+        raw_op_typed = operation.get("typed_value") if "typed_value" in operation else operation.get("typed_value_override")
+        if raw_op_typed is None:
+            typed_override: dict | None = {"type": "text", "display_text": "", "hide_limit": True}
+        else:
+            try:
+                typed_override = _validate_benefit_typed_value(raw_op_typed)
+            except ValidationError as exc:
+                raise AppError("The quotation-specific benefit value is invalid.", 422) from exc
+        prev_typed = dict(selected.typed_value_override or {})
+        if isinstance(typed_override, dict):
+            if "description" in prev_typed and "description" not in typed_override:
+                typed_override["description"] = prev_typed["description"]
+            if "icon_hint" in prev_typed and "icon_hint" not in typed_override:
+                typed_override["icon_hint"] = prev_typed["icon_hint"]
+        selected.typed_value_override = typed_override
+        flag_modified(selected, "typed_value_override")
+
+    if "price" in operation:
+        raw_price = operation.get("price")
+        if raw_price is None:
+            selected.price = None
+        else:
+            try:
+                selected.price = MoneyAmount.model_validate(raw_price).model_dump(mode="json", exclude_none=True)
+            except Exception:
+                selected.price = None
+
+    if "label" in operation or "label_override" in operation:
+        raw_lbl = operation.get("label") if "label" in operation else operation.get("label_override")
+        if raw_lbl:
+            selected.label_override = str(raw_lbl).strip()[:255]
+
+    if "description" in operation or "description_override" in operation:
+        raw_desc = operation.get("description") if "description" in operation else operation.get("description_override")
+        curr_typed = dict(selected.typed_value_override or {})
+        clean_desc = str(raw_desc).strip() if raw_desc is not None else ""
+        if clean_desc:
+            curr_typed["description"] = clean_desc
+            if "type" not in curr_typed:
+                curr_typed["type"] = "text"
+            selected.typed_value_override = curr_typed
+        else:
+            curr_typed.pop("description", None)
+            selected.typed_value_override = curr_typed or None
+        flag_modified(selected, "typed_value_override")
+
+    ev_snap = dict(selected.evidence_snapshot or {})
+    ev_snap["source"] = "manual"
+    ev_snap["manually_edited"] = True
+    selected.evidence_snapshot = ev_snap
+    flag_modified(selected, "evidence_snapshot")
+    selected.selected_by = user.id
+    _ensure_selection_row_invariants(selected)
+
+    if desired_state == ReviewedBenefitState.CURRENT.value and current_conflicts:
+        if created_new and hasattr(db, "flush"):
+            db.flush()
+        for conflict in current_conflicts:
+            conflict.state = ReviewedBenefitState.SUPERSEDED.value
+            conflict.superseded_by_id = selected.id
+    elif desired_state == ReviewedBenefitState.REMOVED.value and current_conflicts:
+        for conflict in current_conflicts:
+            conflict.state = ReviewedBenefitState.REMOVED.value
+    return f"benefits.{selected.id}"
+
+
 def _apply_select_catalog_offering(db, draft: QuotationDraft, user, operation: dict) -> str:
     offering_id = str(operation.get("offering_id") or "")
-    offering = db.get(CatalogOffering, offering_id)
+    offering: CatalogOffering | None = None
+    if offering_id.startswith("policy:"):
+        target_cid = offering_id.split(":", 1)[1].strip()
+        if draft.catalog_revision_id and target_cid:
+            offering = db.scalar(
+                select(CatalogOffering).where(
+                    CatalogOffering.catalog_revision_id == draft.catalog_revision_id,
+                    CatalogOffering.concept_id == target_cid,
+                    CatalogOffering.status.in_(["active", "compatibility"]),
+                )
+            )
+        if offering is None:
+            return _apply_select_policy_betterment(db, draft, user, operation, target_cid)
+    else:
+        offering = db.get(CatalogOffering, offering_id)
     if not offering or offering.catalog_revision_id != draft.catalog_revision_id or offering.status not in {"active", "compatibility"}:
         raise AppError("Choose an available offering from this quotation's pinned catalog.", 422)
     selections = _draft_selections_with_pending(db, draft.id)

@@ -7,12 +7,18 @@ and winner handoff to the Risk-Locker Quotation Builder.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
 from datetime import date, datetime, timezone, timedelta
-from decimal import Decimal
+from dateutil.relativedelta import relativedelta
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+
+from app.domain.motor.money import INF, ZERO, q2, q_rate, to_decimal
+
+from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
 
 from collections import defaultdict
 
@@ -187,6 +193,11 @@ def _resolve_tenure_coverage_label(
     )
 
 
+def _json_num(val: Any) -> int | Any:
+    """Convert numeric/Decimal values into JSONB-safe JSON numbers via string parsing."""
+    return json.loads(str(q2(val)))
+
+
 def _clone_entry_for_readonly(e: Any) -> Any:
     """Shallow non-ORM copy of a TenureComparisonEntry so read-only GET never dirties SQLAlchemy state."""
     from types import SimpleNamespace
@@ -197,19 +208,19 @@ def _clone_entry_for_readonly(e: Any) -> Any:
         session_id=getattr(e, "session_id", None),
         company_name=getattr(e, "company_name", "") or "",
         company_id=getattr(e, "company_id", None),
-        sum_insured=getattr(e, "sum_insured", 0.0),
+        sum_insured=getattr(e, "sum_insured", ZERO),
         valuation_type=getattr(e, "valuation_type", "market_value"),
-        motor_premium=getattr(e, "motor_premium", 0.0),
-        road_tax=getattr(e, "road_tax", 0.0),
-        runner_fee=getattr(e, "runner_fee", 0.0),
+        motor_premium=getattr(e, "motor_premium", ZERO),
+        road_tax=getattr(e, "road_tax", ZERO),
+        runner_fee=getattr(e, "runner_fee", ZERO),
         include_road_tax=getattr(e, "include_road_tax", True),
         include_runner_fee=getattr(e, "include_runner_fee", True),
-        total_payable=getattr(e, "total_payable", 0.0),
+        total_payable=getattr(e, "total_payable", ZERO),
         discount=getattr(e, "discount", None),
         towing_limit=getattr(e, "towing_limit", None),
         agreed_value=getattr(e, "agreed_value", False),
         waiver_betterment=getattr(e, "waiver_betterment", False),
-        excess=getattr(e, "excess", 0.0),
+        excess=getattr(e, "excess", ZERO),
         rate_percentage=getattr(e, "rate_percentage", None),
         windscreen_sum_insured=getattr(e, "windscreen_sum_insured", None),
         special_perils=getattr(e, "special_perils", None),
@@ -238,17 +249,75 @@ def _clone_entry_for_readonly(e: Any) -> Any:
     )
 
 
-def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = True) -> dict[str, Any]:
-    """Retrieve or auto-hydrate the full marketing comparison matrix for an insurance tenure.
-    
-    Returns:
-        Structured comparison payload containing:
-        - tenure metadata & fixed costs (road tax + runner fee)
-        - side-by-side underwriter comparison columns
-        - previous policy year reference card (Year - 1)
-        - recommended sum insured / valuation matrix
-        - NCD status
-    """
+def _score_session_identity_completeness(
+    s: SessionModel,
+    effective_covernote_session_id: str | None = None,
+) -> int:
+    """Score how complete and authoritative a session's customer/vehicle identity fields are."""
+    from app.extraction.candidate_finder import (
+        is_blocked_vehicle_field_value,
+        is_placeholder_customer_name,
+    )
+    from app.services.identity_normalization_service import normalize_government_id
+    from app.services.insurance_tenure_service import normalize_chassis
+    from app.services.vehicle_tracking_service import (
+        is_valid_malaysian_plate,
+        normalize_engine_strict,
+    )
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    draft = getattr(s, "draft", None)
+    if not draft or not isinstance(getattr(draft, "fields", None), dict):
+        return 0
+    opts = getattr(draft, "display_options", None) or {}
+    if isinstance(opts, dict) and opts.get("ledger_plate_mismatch"):
+        return -10
+
+    f = draft.fields
+    score = 0
+    cust_nm = _safe_str(f.get("customer_name") or f.get("insured_name") or f.get("client_name"))
+    if cust_nm and not is_placeholder_customer_name(cust_nm):
+        score += 3
+    ic_val = _safe_str(f.get("ic_no") or f.get("nric") or f.get("ic_or_brn") or f.get("passport_no"))
+    if ic_val and not ic_val.upper().startswith("PENDING-") and not is_blocked_vehicle_field_value(ic_val):
+        _, id_t = normalize_government_id(ic_val)
+        if id_t in ("nric", "brn_new", "brn_old", "passport"):
+            score += 2
+    raw_p = _safe_str(f.get("vehicle_no") or f.get("vehicle_number") or f.get("reg_no"))
+    if raw_p and not is_blocked_vehicle_field_value(raw_p) and is_valid_malaysian_plate(raw_p):
+        score += 3
+    mod_v = _safe_str(f.get("car_model") or f.get("vehicle_model"))
+    if mod_v and not is_blocked_vehicle_field_value(mod_v):
+        score += 2
+    ch_v = _safe_str(f.get("chassis_number") or f.get("chassis_no") or f.get("vin"))
+    if ch_v and normalize_chassis(ch_v) and not is_blocked_vehicle_field_value(ch_v):
+        score += 2
+    en_v = _safe_str(f.get("engine_number") or f.get("engine_no"))
+    if en_v and normalize_engine_strict(en_v):
+        score += 1
+    raw_yom = f.get("manufacture_year") or f.get("year_of_manufacture") or f.get("yom") or f.get("vehicle_year")
+    if raw_yom:
+        try:
+            y_int = int(re.sub(r"[^\d]", "", str(_extract_val(raw_yom) or ""))[:4])
+            if 1980 <= y_int <= 2035:
+                score += 1
+        except (ValueError, TypeError):
+            pass
+    ecc = _safe_str(f.get("engine_cc") or f.get("capacity"))
+    if ecc and VehicleCapacityParser.sanitize_for_storage(ecc):
+        score += 1
+    if effective_covernote_session_id and s.id == effective_covernote_session_id:
+        score += 5
+    return score
+
+
+def _build_marketing_comparison_payload(
+    db: Session,
+    tenure_id: str,
+    allow_commit: bool = False,
+    force_refresh: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Compute full marketing comparison matrix payload without committing inside the builder."""
     tenure = db.scalars(
         select(InsuranceTenure)
         .options(
@@ -395,25 +464,44 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         key=lambda s: s.created_at or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
     )
+    sessions_by_completeness = sorted(
+        sessions_desc,
+        key=lambda s: (
+            _score_session_identity_completeness(s, effective_covernote_session_id),
+            s.created_at or datetime.min.replace(tzinfo=timezone.utc),
+        ),
+        reverse=True,
+    )
 
     # Gather candidate customer name and IC / passport for runner fee detection
-    cand_cust = tenure.customer_name or ""
+    from app.extraction.candidate_finder import (
+        is_blocked_vehicle_field_value,
+        is_placeholder_customer_name,
+    )
+
+    cand_cust = "" if is_placeholder_customer_name(tenure.customer_name) else (tenure.customer_name or "")
     cand_ic = ""
-    for s in sessions_desc:
+    for s in sessions_by_completeness:
         if s.draft and isinstance(s.draft.fields, dict):
+            if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
+                continue
             f = s.draft.fields
             if not cand_ic:
-                cand_ic = _safe_str(f.get("ic_no") or f.get("nric") or f.get("ic_or_brn") or f.get("passport_no"))
+                cand_ic_raw = _safe_str(f.get("ic_no") or f.get("nric") or f.get("ic_or_brn") or f.get("passport_no"))
+                if cand_ic_raw and not is_blocked_vehicle_field_value(cand_ic_raw):
+                    cand_ic = cand_ic_raw
             if not cand_cust:
-                cand_cust = _safe_str(f.get("customer_name") or f.get("insured_name"))
+                cand_cust_raw = _safe_str(f.get("customer_name") or f.get("insured_name") or f.get("client_name"))
+                if cand_cust_raw and not is_placeholder_customer_name(cand_cust_raw):
+                    cand_cust = cand_cust_raw
 
     # Detect road tax and runner fee with JPJ Mathematical Engine integration
     from app.services.road_tax_service import calculate_road_tax
     from app.services.vehicle_catalog_service import infer_vehicle_cc_and_type
     from app.extraction.entity_classifier import classify_client_entity
 
-    road_tax_val = float(tenure.road_tax)
-    runner_fee_val = float(tenure.runner_fee)
+    road_tax_val = q2(tenure.road_tax)
+    runner_fee_val = q2(tenure.runner_fee)
 
     detected_cc = None
     detected_model = None
@@ -435,13 +523,19 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 is_manual_clear_cc = True
                 break
 
-    for s in sessions_desc:
+    for s in sessions_by_completeness:
         if s.draft and isinstance(s.draft.fields, dict):
+            if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
+                continue
             f = s.draft.fields
             if not detected_model:
-                detected_model = _safe_str(f.get("car_model") or f.get("vehicle_model"))
+                cand_mod = _safe_str(f.get("car_model") or f.get("vehicle_model"))
+                if cand_mod and not is_blocked_vehicle_field_value(cand_mod):
+                    detected_model = cand_mod
             if not detected_brand:
-                detected_brand = _safe_str(f.get("car_brand") or f.get("make"))
+                cand_brand = _safe_str(f.get("car_brand") or f.get("make"))
+                if cand_brand and not is_blocked_vehicle_field_value(cand_brand):
+                    detected_brand = cand_brand
             if not detected_cc and not is_manual_clear_cc:
                 raw_cc = _safe_str(f.get("engine_cc") or f.get("capacity"))
                 if not raw_cc and tenure.tracked_vehicle:
@@ -496,7 +590,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     )
     inc_rt_state = tenure.include_road_tax
     inc_rf_state = tenure.include_runner_fee
-    if is_comm_heavy and float(tenure.road_tax or 0.0) == 0.0 and float(tenure.runner_fee or 0.0) == 0.0:
+    if is_comm_heavy and q2(tenure.road_tax) == ZERO and q2(tenure.runner_fee) == ZERO:
         inc_rt_def, inc_rf_def = default_fee_inclusions(
             vehicle_type=resolved_vtype,
             car_model=detected_model,
@@ -518,46 +612,46 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     is_comp_private = (resolved_vtype in ("Car", "NonSaloonCar", "EVSaloonCar", "EVNonSaloonCar") and entity_type == "Private")
 
-    calculated_jpj_road_tax = 0.0
+    calculated_jpj_road_tax = ZERO
     if final_cc and not is_comm_heavy:
-        calculated_jpj_road_tax = calculate_road_tax(
+        calculated_jpj_road_tax = q2(calculate_road_tax(
             cc=f"{final_cc} kW" if is_detected_ev else final_cc,
             vehicle_type=resolved_vtype,
             owner_type=entity_type,
             jurisdiction="West Malaysia",
-        )
+        ))
 
-    raw_rt_val = float(tenure.road_tax)
-    if inc_rt_state is False or (is_comm_heavy and float(tenure.road_tax or 0.0) == 0.0):
-        road_tax_val = 0.0
-    elif float(tenure.road_tax) > 0.0:
-        road_tax_val = float(tenure.road_tax)
-    elif calculated_jpj_road_tax > 0.0:
+    raw_rt_val = q2(tenure.road_tax)
+    if inc_rt_state is False or (is_comm_heavy and raw_rt_val == ZERO):
+        road_tax_val = ZERO
+    elif raw_rt_val > ZERO:
+        road_tax_val = raw_rt_val
+    elif calculated_jpj_road_tax > ZERO:
         road_tax_val = calculated_jpj_road_tax
         raw_rt_val = calculated_jpj_road_tax
         if allow_commit:
             tenure.road_tax = calculated_jpj_road_tax
         needs_commit = True
     else:
-        road_tax_val = 0.0
+        road_tax_val = ZERO
 
-    raw_rf_val = float(tenure.runner_fee)
-    if inc_rf_state is False or (is_comm_heavy and float(tenure.runner_fee or 0.0) == 0.0):
-        runner_fee_val = 0.0
-    elif float(tenure.runner_fee) > 0.0:
-        runner_fee_val = float(tenure.runner_fee)
+    raw_rf_val = q2(tenure.runner_fee)
+    if inc_rf_state is False or (is_comm_heavy and raw_rf_val == ZERO):
+        runner_fee_val = ZERO
+    elif raw_rf_val > ZERO:
+        runner_fee_val = raw_rf_val
     else:
         from app.services.admin_service import get_runner_fee_default
 
-        calc_runner = get_runner_fee_default(db)
-        if calc_runner > 0.0:
+        calc_runner = q2(get_runner_fee_default(db))
+        if calc_runner > ZERO:
             runner_fee_val = calc_runner
             raw_rf_val = calc_runner
             if allow_commit:
                 tenure.runner_fee = calc_runner
             needs_commit = True
         else:
-            runner_fee_val = 0.0
+            runner_fee_val = ZERO
 
     # 3. Resolve Vehicle Year of Manufacture (YOM) and Age
     veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
@@ -583,12 +677,12 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             motor_prem = _extract_vehicle_motor_premium(f)
             val_type, agreed = _extract_valuation_type(f, s_obj=s)
             excess_val = _extract_excess(f, s_obj=s)
-            rate_val = round((motor_prem / sum_ins) * 100, 4) if sum_ins > 0 else None
-            tot_pay = motor_prem + road_tax_val + runner_fee_val
+            rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
+            tot_pay = q2(motor_prem + road_tax_val + runner_fee_val)
             s_cid = resolve_session_company_id(s)
 
             b_res = _resolve_comparison_benefits(
-                db, s, s_cid, f, float(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+                db, s, s_cid, f, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
             )
             raw_w = _extract_val(f.get("waiver_of_betterment"))
             has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
@@ -678,12 +772,12 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 motor_prem = _extract_vehicle_motor_premium(f)
                 val_type, agreed = _extract_valuation_type(f, s_obj=s)
                 excess_val = _extract_excess(f, s_obj=s)
-                rate_val = round((motor_prem / sum_ins) * 100, 4) if sum_ins > 0 else None
-                tot_pay = motor_prem + road_tax_val + runner_fee_val
+                rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
+                tot_pay = q2(motor_prem + road_tax_val + runner_fee_val)
                 s_cid = resolve_session_company_id(s)
 
                 b_res = _resolve_comparison_benefits(
-                    db, s, s_cid, f, float(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+                    db, s, s_cid, f, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
                 )
                 raw_w = _extract_val(f.get("waiver_of_betterment"))
                 has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
@@ -816,18 +910,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                     existing_comp_entries[c_name_key] = new_entry
             needs_commit = True
 
-        eff_tenure_rt = road_tax_val if eff_inc_rt else 0.0
-        eff_tenure_rf = runner_fee_val if eff_inc_rf else 0.0
+        eff_tenure_rt = road_tax_val if eff_inc_rt else ZERO
+        eff_tenure_rf = runner_fee_val if eff_inc_rf else ZERO
 
         # Parity check: synchronize fixed costs (road tax, runner fee) and fallback betterment rates without clobbering user edits
         for e in entries:
             # Sync road tax & runner fee from tenure if changed
-            if abs(float(e.road_tax) - eff_tenure_rt) > 0.01 or abs(float(e.runner_fee) - eff_tenure_rf) > 0.01:
+            if abs(q2(e.road_tax) - eff_tenure_rt) > Decimal("0.01") or abs(q2(e.runner_fee) - eff_tenure_rf) > Decimal("0.01"):
                 e.road_tax = eff_tenure_rt
                 e.runner_fee = eff_tenure_rf
                 e.include_road_tax = eff_inc_rt
                 e.include_runner_fee = eff_inc_rf
-                e.total_payable = float(e.motor_premium) + eff_tenure_rt + eff_tenure_rf
+                e.total_payable = q2(q2(e.motor_premium) + eff_tenure_rt + eff_tenure_rf)
                 needs_commit = True
 
             quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
@@ -867,7 +961,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                             s_cand,
                             resolve_session_company_id(s_cand, e),
                             s_cand_fields,
-                            float(tenure.windscreen_target) if tenure.windscreen_target else None,
+                            q2(tenure.windscreen_target) if tenure.windscreen_target else None,
                             prefetched=benefit_prefetch,
                         )
                         cand_tow = b_cand.get("towing_km")
@@ -902,7 +996,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                         s_sp,
                         resolve_session_company_id(s_sp, e),
                         s_sp_fields,
-                        float(tenure.windscreen_target) if tenure.windscreen_target else None,
+                        q2(tenure.windscreen_target) if tenure.windscreen_target else None,
                         prefetched=benefit_prefetch,
                     )
                     if not b_sp.get("special_perils"):
@@ -919,27 +1013,27 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                     val_type, is_agr = _extract_valuation_type(f, s_obj=s)
                     excess_val = _extract_excess(f, s_obj=s)
 
-                    if float(e.sum_insured or 0.0) == 0.0 and not is_field_overridden(e, "sum_insured"):
-                        if h_sum > 0.0:
+                    if q2(e.sum_insured) == ZERO and not is_field_overridden(e, "sum_insured"):
+                        if h_sum > ZERO:
                             e.sum_insured = h_sum
-                        if h_prem > 0.0 and not is_field_overridden(e, "motor_premium"):
+                        if h_prem > ZERO and not is_field_overridden(e, "motor_premium"):
                             e.motor_premium = h_prem
                         if not is_field_overridden(e, "valuation_type"):
                             e.valuation_type = val_type
                             e.agreed_value = is_agr
                         if not is_field_overridden(e, "excess"):
                             e.excess = excess_val
-                        e.total_payable = float(e.motor_premium) + float(e.road_tax) + float(e.runner_fee)
+                        e.total_payable = q2(q2(e.motor_premium) + q2(e.road_tax) + q2(e.runner_fee))
                         ws_val = _extract_windscreen_from_draft(f)
                         if ws_val and _is_valid_windscreen_amt(ws_val) and not is_field_overridden(e, "windscreen_sum_insured"):
                             e.windscreen_sum_insured = ws_val
                         needs_commit = True
 
                     # Heal invalid windscreen (corrupt reference numbers like 283233.0)
-                    ws_invalid = e.windscreen_sum_insured is not None and not _is_valid_windscreen_amt(float(e.windscreen_sum_insured))
+                    ws_invalid = e.windscreen_sum_insured is not None and not _is_valid_windscreen_amt(q2(e.windscreen_sum_insured))
                     if ws_invalid and not is_field_overridden(e, "windscreen_sum_insured"):
                         b_cand = _resolve_comparison_benefits(
-                            db, s, resolve_session_company_id(s, e), f, float(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+                            db, s, resolve_session_company_id(s, e), f, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
                         )
                         cand_ws = b_cand.get("windscreen_sum_insured")
                         if cand_ws and _is_valid_windscreen_amt(cand_ws):
@@ -1010,15 +1104,23 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     # 4. Formulate Recommended Sum Insured matrix
     # 4. Formulate Recommended Sum Insured matrix (genuine underwriter figures only)
     rec_sum_insured = tenure.recommended_sum_insured_json or {}
-    if (not rec_sum_insured or all(v == 0.0 for v in rec_sum_insured.values())) and entries:
+    if (not rec_sum_insured or all(v == 0 for v in rec_sum_insured.values())) and entries:
         rec_sum_insured = {}
         for e in entries:
             clean_c = e.company_name.split()[0]
-            if float(e.sum_insured) > 0.0:
-                rec_sum_insured[clean_c] = float(e.sum_insured)
+            if q2(e.sum_insured) > ZERO:
+                rec_sum_insured[clean_c] = _json_num(e.sum_insured)
 
     # Aggregate customer & vehicle metadata from linked sessions and master records
-    # Strict Waterfall re-extraction: newest PDF first (sessions_desc)
+    # Completeness-first extraction (Cover Note / Complete Quotation before partial screenshots) + non-destructive merge
+    from app.services.insurance_tenure_service import is_valid_chassis, normalize_chassis
+    from app.services.vehicle_tracking_service import (
+        is_provisional_plate_value,
+        is_valid_malaysian_plate,
+        is_valid_manual_plate,
+        normalize_plate,
+    )
+
     waterfall_cust_name = ""
     waterfall_ic = ""
     waterfall_phone = ""
@@ -1032,53 +1134,82 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     waterfall_engine_cc = ""
     waterfall_yom = None
 
+    plate_mismatch_warnings: list[dict[str, Any]] = []
+    manual_ledger_override_detected = False
     for s in sessions_desc:
         if s.draft and isinstance(s.draft.fields, dict):
+            opts_s = s.draft.display_options or {}
+            if isinstance(opts_s, dict) and isinstance(opts_s.get("ledger_plate_mismatch"), dict):
+                mm = opts_s["ledger_plate_mismatch"]
+                plate_mismatch_warnings.append({
+                    "session_id": s.id,
+                    "company_name": mm.get("detected_company") or s.detected_company or "Quotation",
+                    "filename": mm.get("filename") or (s.uploaded_file.original_filename if s.uploaded_file else None),
+                    "extracted_plate": mm.get("extracted_plate"),
+                    "extracted_chassis": mm.get("extracted_chassis"),
+                    "ledger_plate": mm.get("ledger_plate") or tenure.vehicle_no,
+                    "ledger_chassis": mm.get("ledger_chassis"),
+                })
+            for mk in ("customer_name", "vehicle_no", "car_model", "car_brand"):
+                f_mk = s.draft.fields.get(mk)
+                if isinstance(f_mk, dict) and f_mk.get("status") == "manual_override":
+                    manual_ledger_override_detected = True
+
+    for s in sessions_by_completeness:
+        if s.draft and isinstance(s.draft.fields, dict):
+            if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
+                continue
             f = s.draft.fields
             if not waterfall_cust_name:
                 cand_nm = _safe_str(f.get("customer_name") or f.get("insured_name") or f.get("client_name"))
-                if cand_nm and not cand_nm.upper().startswith("UNSPECIFIED"):
+                if cand_nm and not is_placeholder_customer_name(cand_nm):
                     waterfall_cust_name = cand_nm
             if not waterfall_ic or waterfall_ic.upper().startswith("PENDING-"):
                 cand_id = _safe_str(f.get("ic_no") or f.get("nric") or f.get("ic_or_brn") or f.get("passport_no"))
-                if cand_id and not cand_id.upper().startswith("PENDING-"):
+                if cand_id and not cand_id.upper().startswith("PENDING-") and not is_blocked_vehicle_field_value(cand_id):
                     from app.services.identity_normalization_service import normalize_government_id
                     norm_id, id_t = normalize_government_id(cand_id)
                     if id_t in ("nric", "brn_new", "brn_old", "passport"):
                         waterfall_ic = norm_id
             if not waterfall_phone:
                 p = _safe_str(f.get("phone_number") or f.get("contact_no") or f.get("mobile"))
-                if p:
+                if p and not is_blocked_vehicle_field_value(p):
                     waterfall_phone = p
             if not waterfall_email:
                 em = _safe_str(f.get("email"))
-                if em:
+                if em and not is_blocked_vehicle_field_value(em):
                     waterfall_email = em
             if not waterfall_address:
                 addr = _safe_str(f.get("address") or f.get("location"))
-                if addr:
+                if addr and not is_blocked_vehicle_field_value(addr):
                     waterfall_address = addr
             if not waterfall_plate:
                 raw_p = _safe_str(f.get("vehicle_no") or f.get("vehicle_number") or f.get("reg_no"))
                 clean_p = re.sub(r"\s+", "", raw_p.upper())
-                if clean_p and clean_p not in ("UNREGISTERED", "NEW", "UNKNOWN", "N/A", "PENDING", "-", "--"):
-                    if not clean_p.startswith("RM") and not re.fullmatch(r"20\d{2}|19\d{2}", clean_p):
-                        waterfall_plate = raw_p.strip().upper()
+                if (
+                    clean_p
+                    and not is_blocked_vehicle_field_value(raw_p)
+                    and not is_provisional_plate_value(clean_p)
+                    and not clean_p.startswith(("RM", "CHASSIS", "ENGINE"))
+                    and not re.fullmatch(r"20\d{2}|19\d{2}", clean_p)
+                    and is_valid_malaysian_plate(clean_p)
+                ):
+                    waterfall_plate = clean_p
             if not waterfall_model:
                 m = _safe_str(f.get("car_model") or f.get("vehicle_model"))
-                if m:
+                if m and not is_blocked_vehicle_field_value(m):
                     waterfall_model = m
             if not waterfall_brand:
                 b = _safe_str(f.get("car_brand") or f.get("make"))
-                if b:
+                if b and not is_blocked_vehicle_field_value(b):
                     waterfall_brand = b
             if not waterfall_engine_no:
                 eno = _safe_str(f.get("engine_number") or f.get("engine_no"))
-                if eno:
+                if eno and not is_blocked_vehicle_field_value(eno):
                     waterfall_engine_no = eno
             if not waterfall_chassis_no:
                 chn = _safe_str(f.get("chassis_number") or f.get("chassis_no") or f.get("vin"))
-                if chn:
+                if chn and not is_blocked_vehicle_field_value(chn):
                     waterfall_chassis_no = chn
             if not waterfall_engine_cc and not is_manual_clear_cc:
                 ecc = _safe_str(f.get("engine_cc") or f.get("capacity"))
@@ -1089,44 +1220,150 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 raw_yom = f.get("manufacture_year") or f.get("year_of_manufacture") or f.get("yom") or f.get("vehicle_year")
                 if raw_yom:
                     try:
-                        y_int = int(re.sub(r"[^\d]", "", str(raw_yom))[:4])
+                        y_int = int(re.sub(r"[^\d]", "", str(_extract_val(raw_yom) or ""))[:4])
                         if 1980 <= y_int <= 2035:
                             waterfall_yom = y_int
                     except (ValueError, TypeError):
                         pass
 
-    # Fallback to existing tenure records only if missing across ALL uploaded sessions
-    cust_name = waterfall_cust_name or tenure.customer_name or (tenure.customer.canonical_name if tenure.customer else "")
-    cust_ic = waterfall_ic or (tenure.customer.id_number if tenure.customer else "")
-    cust_phone = waterfall_phone or (tenure.customer.phone if tenure.customer else "")
-    cust_email = waterfall_email or (tenure.customer.email if tenure.customer else "")
-    cust_address = waterfall_address or (tenure.customer.address if tenure.customer else "")
+    # Non-destructive saved ledger baseline: preserve valid existing values; only fill blanks/placeholders (unless force_refresh=True)
+    existing_cust_name = (
+        ""
+        if is_placeholder_customer_name(tenure.customer_name)
+        else (tenure.customer_name or "").strip()
+    )
+    existing_cust_canon = (
+        ""
+        if (not tenure.customer or is_placeholder_customer_name(tenure.customer.canonical_name))
+        else (tenure.customer.canonical_name or "").strip()
+    )
+    existing_cust_ic = (
+        ""
+        if (
+            not tenure.customer
+            or not tenure.customer.id_number
+            or str(tenure.customer.id_number).upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+        )
+        else str(tenure.customer.id_number).strip()
+    )
+    existing_plate = (
+        ""
+        if (is_blocked_vehicle_field_value(tenure.vehicle_no) or is_provisional_plate_value(tenure.vehicle_no))
+        else (tenure.vehicle_no or "").strip()
+    )
+    existing_tv_plate = (
+        ""
+        if (
+            not tenure.tracked_vehicle
+            or is_blocked_vehicle_field_value(tenure.tracked_vehicle.vehicle_no)
+            or is_provisional_plate_value(tenure.tracked_vehicle.vehicle_no)
+        )
+        else (tenure.tracked_vehicle.vehicle_no or "").strip()
+    )
+    existing_tv_model = (
+        ""
+        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.car_model))
+        else (tenure.tracked_vehicle.car_model or "").strip()
+    )
+    existing_tv_brand = (
+        ""
+        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.car_brand))
+        else (tenure.tracked_vehicle.car_brand or "").strip()
+    )
+    existing_tv_engine = (
+        ""
+        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.engine_no))
+        else (tenure.tracked_vehicle.engine_no or "").strip()
+    )
+    existing_tv_chassis = (
+        ""
+        if (not tenure.tracked_vehicle or is_blocked_vehicle_field_value(tenure.tracked_vehicle.chassis_no))
+        else (tenure.tracked_vehicle.chassis_no or "").strip()
+    )
+    existing_tv_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
 
-    veh_plate = waterfall_plate or tenure.vehicle_no or (tenure.tracked_vehicle.vehicle_no if tenure.tracked_vehicle else "")
-    veh_model = waterfall_model or (tenure.tracked_vehicle.car_model if tenure.tracked_vehicle else "")
-    veh_engine_no = waterfall_engine_no or (tenure.tracked_vehicle.engine_no if tenure.tracked_vehicle else "")
-    veh_chassis_no = waterfall_chassis_no or (tenure.tracked_vehicle.chassis_no if tenure.tracked_vehicle else "")
+    if force_refresh:
+        cust_name = waterfall_cust_name or existing_cust_name or existing_cust_canon
+        cust_ic = waterfall_ic or existing_cust_ic or (tenure.customer.id_number if tenure.customer else "")
+        veh_plate = waterfall_plate or existing_plate or existing_tv_plate
+        veh_model = waterfall_model or existing_tv_model
+        veh_brand = waterfall_brand or existing_tv_brand
+        veh_engine_no = waterfall_engine_no or existing_tv_engine
+        veh_chassis_no = waterfall_chassis_no or existing_tv_chassis
+        veh_yom = waterfall_yom or existing_tv_yom
+    else:
+        cust_name = existing_cust_name or existing_cust_canon or waterfall_cust_name
+        cust_ic = existing_cust_ic or waterfall_ic or (tenure.customer.id_number if tenure.customer else "")
+        veh_plate = existing_plate or existing_tv_plate or waterfall_plate
+        veh_model = existing_tv_model or waterfall_model
+        veh_brand = existing_tv_brand or waterfall_brand
+        veh_engine_no = existing_tv_engine or waterfall_engine_no
+        veh_chassis_no = existing_tv_chassis or waterfall_chassis_no
+        veh_yom = existing_tv_yom or waterfall_yom
+
+    cust_phone = (tenure.customer.phone if tenure.customer else "") or waterfall_phone
+    cust_email = (tenure.customer.email if tenure.customer else "") or waterfall_email
+    cust_address = (tenure.customer.address if tenure.customer else "") or waterfall_address
+
     # Source-preserving capacity resolution: keep tracked vehicle / first uploaded PDF unit, ignore invalid legacy garbage
     first_uploaded_cc = ""
     if not is_manual_clear_cc:
         for s in reversed(sessions_desc):
             if s.draft and isinstance(s.draft.fields, dict):
+                if (s.draft.display_options or {}).get("ledger_plate_mismatch"):
+                    continue
                 ecc = _safe_str(s.draft.fields.get("engine_cc") or s.draft.fields.get("capacity"))
                 clean_ecc = VehicleCapacityParser.sanitize_for_storage(ecc)
                 if clean_ecc:
                     first_uploaded_cc = clean_ecc
                     break
     veh_engine_cc = "" if is_manual_clear_cc else (tv_sanitized_cc or first_uploaded_cc or waterfall_engine_cc)
-    veh_yom = waterfall_yom or (getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None)
     veh_seating = "5"
 
-    from app.extraction.candidate_finder import is_blocked_vehicle_field_value
-    from app.services.insurance_tenure_service import is_valid_chassis, normalize_chassis
-    from app.services.vehicle_tracking_service import (
-        is_valid_malaysian_plate,
-        is_valid_manual_plate,
-        normalize_plate,
+    # Determine primary provenance source for the Customer & Vehicle Ledger
+    top_source_sess = next(
+        (
+            s
+            for s in sessions_by_completeness
+            if _score_session_identity_completeness(s, effective_covernote_session_id) > 0
+            and not (isinstance(getattr(s.draft, "display_options", None), dict) and s.draft.display_options.get("ledger_plate_mismatch"))
+        ),
+        None,
     )
+    if manual_ledger_override_detected:
+        ledger_source: dict[str, Any] | None = {
+            "kind": "manual",
+            "label": "Manual Edit",
+            "company_name": top_source_sess.detected_company if top_source_sess else None,
+            "session_id": top_source_sess.id if top_source_sess else None,
+            "uploaded_file_id": top_source_sess.uploaded_file_id if top_source_sess else None,
+            "filename": (top_source_sess.uploaded_file.original_filename if (top_source_sess and top_source_sess.uploaded_file) else None),
+            "completeness_score": _score_session_identity_completeness(top_source_sess, effective_covernote_session_id) if top_source_sess else None,
+        }
+    elif top_source_sess is not None:
+        src_is_cn = bool(effective_covernote_session_id and top_source_sess.id == effective_covernote_session_id)
+        src_comp = top_source_sess.detected_company or "Quotation"
+        ledger_source = {
+            "kind": "covernote" if src_is_cn else "quotation",
+            "label": f"{src_comp} {'Cover Note' if src_is_cn else 'Quotation'}",
+            "company_name": top_source_sess.detected_company,
+            "session_id": top_source_sess.id,
+            "uploaded_file_id": top_source_sess.uploaded_file_id,
+            "filename": top_source_sess.uploaded_file.original_filename if top_source_sess.uploaded_file else None,
+            "completeness_score": _score_session_identity_completeness(top_source_sess, effective_covernote_session_id),
+        }
+    elif existing_cust_name or existing_plate or existing_tv_model:
+        ledger_source = {
+            "kind": "manual",
+            "label": "Manual / Saved Ledger",
+            "company_name": None,
+            "session_id": None,
+            "uploaded_file_id": None,
+            "filename": None,
+            "completeness_score": None,
+        }
+    else:
+        ledger_source = None
 
     if veh_engine_no and is_blocked_vehicle_field_value(veh_engine_no):
         veh_engine_no = ""
@@ -1147,7 +1384,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     is_plate_undetected = (
         not veh_plate
         or is_blocked_vehicle_field_value(veh_plate)
-        or clean_final_plate in ("UNREGISTERED", "NEW", "UNKNOWN", "N/A", "PENDING", "-", "--", "", "NOTSTATED", "CUBICCAPACITY")
+        or clean_final_plate in ("UNREGISTERED", "NEW", "UNKNOWN", "N/A", "PENDING", "-", "--", "", "NOTSTATED", "NONSTATED", "CUBICCAPACITY")
         or clean_final_plate.startswith("RM")
         or clean_final_plate.startswith("CHASSIS")
         or clean_final_plate.startswith("ENGINE")
@@ -1161,22 +1398,24 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         final_plate_display = "N/A" if is_plate_undetected else clean_final_plate
         tracking_by_chassis = bool(is_plate_undetected and clean_chassis_display)
 
-    effective_cust_name = cust_name or tenure.customer_name
-    effective_veh_no = final_plate_display if final_plate_display != "N/A" else (clean_chassis_display or tenure.vehicle_no)
+    effective_cust_name = cust_name or existing_cust_name
+    effective_veh_no = final_plate_display if final_plate_display != "N/A" else (clean_chassis_display or existing_plate or tenure.vehicle_no)
 
-    if cust_name and tenure.customer_name != cust_name:
+    if cust_name and not is_placeholder_customer_name(cust_name) and tenure.customer_name != cust_name:
         if allow_commit:
             tenure.customer_name = cust_name
-            if tenure.customer:
+            if tenure.customer and is_placeholder_customer_name(tenure.customer.canonical_name):
+                tenure.customer.canonical_name = cust_name
+            elif tenure.customer and force_refresh:
                 tenure.customer.canonical_name = cust_name
         needs_commit = True
-    if cust_ic and tenure.customer and tenure.customer.id_number != cust_ic:
+    if cust_ic and tenure.customer and tenure.customer.id_number != cust_ic and not str(cust_ic).upper().startswith("PENDING-"):
         if allow_commit:
             existing_cust = db.query(CustomerAccount).filter(CustomerAccount.id_number == cust_ic).first()
             if existing_cust:
                 if existing_cust.id != tenure.customer_id:
                     tenure.customer_id = existing_cust.id
-            else:
+            elif str(tenure.customer.id_number or "").upper().startswith("PENDING-") or force_refresh:
                 tenure.customer.id_number = cust_ic
         needs_commit = True
     if cust_phone and tenure.customer and not tenure.customer.phone:
@@ -1202,9 +1441,9 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             if allow_commit:
                 tenure.tracked_vehicle.car_model = veh_model
             needs_commit = True
-        if waterfall_brand and tenure.tracked_vehicle.car_brand != waterfall_brand:
+        if veh_brand and tenure.tracked_vehicle.car_brand != veh_brand:
             if allow_commit:
-                tenure.tracked_vehicle.car_brand = waterfall_brand
+                tenure.tracked_vehicle.car_brand = veh_brand
             needs_commit = True
         if veh_engine_no and tenure.tracked_vehicle.engine_no != veh_engine_no:
             if allow_commit:
@@ -1248,7 +1487,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     if veh_model:
         from app.services.vehicle_simplifier_service import clean_vehicle_tokens_deterministic, CANONICAL_BRANDS
-        tb = waterfall_brand or (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None)
+        tb = veh_brand or (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None)
         if tb and any(veh_model.upper().startswith(k) for k in CANONICAL_BRANDS.keys()):
             pass_brand = None
         else:
@@ -1258,9 +1497,9 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             veh_model = simp_combined
     # 4. Resolve NCD and In-Flight Jobs
     is_commercial_veh = resolved_vtype in ("CommercialVehicle", "Motorcycle", "EVMotorcycle") or "commercial" in (resolved_vtype or "").lower()
-    cand_ncd: float | None = None
+    cand_ncd: Decimal | None = None
     if tenure.ncd_percentage is not None:
-        cand_ncd = float(tenure.ncd_percentage)
+        cand_ncd = to_decimal(tenure.ncd_percentage)
     else:
         for s in sessions:
             if s.draft and isinstance(s.draft.fields, dict):
@@ -1273,10 +1512,10 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                     break
         if cand_ncd is None:
             prev_ncd_src = (
-                float(prev_tenure.ncd_percentage)
+                to_decimal(prev_tenure.ncd_percentage)
                 if (prev_tenure and prev_tenure.ncd_percentage is not None)
                 else (
-                    float(prev_policy_data["ncd_percentage"])
+                    to_decimal(prev_policy_data["ncd_percentage"])
                     if (prev_policy_data and prev_policy_data.get("ncd_percentage") is not None)
                     else None
                 )
@@ -1291,20 +1530,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     saved_current_ncd = (tenure.recommended_sum_insured_json or {}).get("current_ncd") if isinstance(tenure.recommended_sum_insured_json, dict) else None
 
     if saved_current_ncd is not None:
-        try:
-            current_ncd = float(saved_current_ncd)
-        except (ValueError, TypeError):
-            current_ncd = None
+        cleaned_cur_ncd = re.sub(r"[^\d.-]", "", str(saved_current_ncd).strip())
+        current_ncd = to_decimal(cleaned_cur_ncd) if cleaned_cur_ncd else None
     elif prev_policy_data and prev_policy_data.get("ncd_percentage") is not None:
-        current_ncd = float(prev_policy_data["ncd_percentage"])
+        current_ncd = to_decimal(prev_policy_data["ncd_percentage"])
     elif prev_tenure and prev_tenure.ncd_percentage is not None:
-        current_ncd = float(prev_tenure.ncd_percentage)
+        current_ncd = to_decimal(prev_tenure.ncd_percentage)
     else:
         # Fallback to predecessor on Malaysian PIAM scale
         scale = COMMERCIAL_NCD_SCALE if is_commercial_veh else NCD_RATE_SCALE
         if next_ncd is not None:
             best_idx = 0
-            min_diff = float("inf")
+            min_diff = INF
             for idx, tier in enumerate(scale):
                 diff = abs(tier - next_ncd)
                 if diff < min_diff:
@@ -1365,7 +1602,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         if s.quotation_ref and s.quotation_ref.startswith("RL"):
             pdf_ver = latest_pdf_by_draft.get(s.draft_id) if s.draft_id else None
 
-            tot_p = 0.0
+            tot_p = ZERO
             if s.draft and isinstance(s.draft.fields, dict):
                 tot_p = _to_float(s.draft.fields.get("total_payable") or s.draft.fields.get("total_amount"))
 
@@ -1391,17 +1628,18 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         s_obj = session_map.get(e.session_id) if e.session_id else None
         f_obj = s_obj.draft.fields if s_obj and s_obj.draft and s_obj.draft.fields else {}
         basic_prem, basic_term_label = _extract_exact_basic_figure(f_obj, e.company_name, s_obj=s_obj)
-        if basic_prem <= 0.0:
+        if basic_prem <= ZERO:
             basic_prem = _extract_vehicle_basic_premium(f_obj, e.company_name, s_obj=s_obj)
         
         # Fallback to saved rate_percentage for manual portal entries
-        if basic_prem <= 0.0 and e.rate_percentage and float(e.rate_percentage) > 0 and e.sum_insured:
-            basic_prem = round(float(e.sum_insured) * (float(e.rate_percentage) / 100.0), 2)
+        e_si_dec = q2(e.sum_insured)
+        if basic_prem <= ZERO and e.rate_percentage and to_decimal(e.rate_percentage, ZERO) > ZERO and e_si_dec > ZERO:
+            basic_prem = q2(e_si_dec * (to_decimal(e.rate_percentage, ZERO) / Decimal("100")))
             
         rate_str, rate_num = calculate_exact_rate(
-            basic_prem if basic_prem > 0 else float(e.motor_premium),
-            float(e.sum_insured)
-        ) if (e.sum_insured and float(e.sum_insured) > 0) else ("0.000000", 0.0)
+            basic_prem if basic_prem > ZERO else q2(e.motor_premium),
+            e_si_dec
+        ) if e_si_dec > ZERO else ("0.000000", Decimal("0.000000"))
 
         # Resolve canonical short perils and detailed perils with prices for this entry
         entry_perils = []
@@ -1410,7 +1648,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         entry_extra_addons = dict(getattr(e, "extra_addons", None) or {})
         if s_obj:
             entry_b_res = _resolve_comparison_benefits(
-                db, s_obj, resolve_session_company_id(s_obj, e), f_obj, float(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+                db, s_obj, resolve_session_company_id(s_obj, e), f_obj, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
             )
             entry_perils = entry_b_res.get("canonical_perils") or []
             entry_detailed_perils = entry_b_res.get("detailed_perils") or []
@@ -1430,8 +1668,8 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             towing_uncertain=bool(entry_b_res.get("towing_uncertain")) if s_obj else False,
             towing_reason=entry_b_res.get("towing_uncertain_reason") if s_obj else None,
             selection_flags=entry_b_res.get("selection_review_flags") if s_obj else None,
-            sum_insured=float(e.sum_insured or 0.0),
-            motor_premium=float(e.motor_premium or 0.0),
+            sum_insured=q2(e.sum_insured),
+            motor_premium=q2(e.motor_premium),
             coverage_type=_extract_val(f_obj.get("coverage_type")) if isinstance(f_obj, dict) else None,
             manual_overrides=entry_overrides,
             confirmed_fields=entry_confirmed,
@@ -1448,7 +1686,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         dt_start_obj = s_obj.coverage_start_date if (s_obj and s_obj.coverage_start_date) else parse_date_safe(cand_start_str)
         dt_end_obj = s_obj.coverage_end_date if (s_obj and s_obj.coverage_end_date) else parse_date_safe(cand_end_str)
         if dt_start_obj and not dt_end_obj:
-            dt_end_obj = dt_start_obj + timedelta(days=364)
+            dt_end_obj = dt_start_obj + relativedelta(years=1) - timedelta(days=1)
         entry_period_fmt = (
             f"{dt_start_obj.strftime('%d/%m/%Y')} - {dt_end_obj.strftime('%d/%m/%Y')}"
             if (dt_start_obj and dt_end_obj)
@@ -1457,31 +1695,31 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
         from app.domain.motor.discount_calculator import calculate_motor_discount
 
-        raw_motor_prem = float(e.motor_premium)
-        rounded_motor_prem = float(round(raw_motor_prem))
-        bnm_5c_motor_prem = float(apply_bnm_cash_rounding(raw_motor_prem))
-        rt = float(e.road_tax)
-        rf = float(e.runner_fee)
-        exact_tot = float(e.total_payable) if e.total_payable is not None else (raw_motor_prem + rt + rf)
-        rounded_tot = rounded_motor_prem + rt + rf
-        bnm_5c_tot = float(apply_bnm_cash_rounding(exact_tot))
-        whole_tot = float(apply_whole_ringgit_rounding(exact_tot))
-        whole_motor_prem = float(apply_whole_ringgit_rounding(raw_motor_prem))
+        raw_motor_prem = q2(e.motor_premium)
+        rounded_motor_prem = q2(raw_motor_prem.to_integral_value(rounding=ROUND_HALF_UP))
+        bnm_5c_motor_prem = apply_bnm_cash_rounding(raw_motor_prem)
+        rt = q2(e.road_tax)
+        rf = q2(e.runner_fee)
+        exact_tot = q2(e.total_payable) if e.total_payable is not None else q2(raw_motor_prem + rt + rf)
+        rounded_tot = q2(rounded_motor_prem + rt + rf)
+        bnm_5c_tot = apply_bnm_cash_rounding(exact_tot)
+        whole_tot = apply_whole_ringgit_rounding(exact_tot)
+        whole_motor_prem = apply_whole_ringgit_rounding(raw_motor_prem)
 
         # Effective discount: percentage discount applied strictly to Motor Insurance + optional flat RM discount
-        motor_disc_pct = float(getattr(tenure, "motor_discount_pct", 0.0) or 0.0)
-        flat_disc = float(e.discount) if e.discount is not None else float(getattr(tenure, "quotation_discount", 0.0) or 0.0)
+        motor_disc_pct = q2(getattr(tenure, "motor_discount_pct", ZERO) or ZERO)
+        flat_disc = q2(e.discount) if e.discount is not None else q2(getattr(tenure, "quotation_discount", ZERO) or ZERO)
         disc_bd = calculate_motor_discount(raw_motor_prem, motor_disc_pct, flat_disc)
-        effective_discount = float(disc_bd.effective_discount)
-        net_motor_prem = float(disc_bd.net_motor_premium)
-        rounded_net_motor_prem = float(round(net_motor_prem))
-        bnm_5c_net_motor_prem = float(apply_bnm_cash_rounding(net_motor_prem))
-        whole_net_motor_prem = float(apply_whole_ringgit_rounding(net_motor_prem))
+        effective_discount = q2(disc_bd.effective_discount)
+        net_motor_prem = q2(disc_bd.net_motor_premium)
+        rounded_net_motor_prem = q2(net_motor_prem.to_integral_value(rounding=ROUND_HALF_UP))
+        bnm_5c_net_motor_prem = apply_bnm_cash_rounding(net_motor_prem)
+        whole_net_motor_prem = apply_whole_ringgit_rounding(net_motor_prem)
 
-        net_exact_tot = float(disc_bd.net_total_payable(rt, rf))
-        net_rounded_tot = max(0.0, rounded_net_motor_prem + rt + rf)
-        bnm_5c_net_tot = float(apply_bnm_cash_rounding(net_exact_tot))
-        whole_net_tot = float(apply_whole_ringgit_rounding(net_exact_tot))
+        net_exact_tot = q2(disc_bd.net_total_payable(rt, rf))
+        net_rounded_tot = max(ZERO, q2(rounded_net_motor_prem + rt + rf))
+        bnm_5c_net_tot = apply_bnm_cash_rounding(net_exact_tot)
+        whole_net_tot = apply_whole_ringgit_rounding(net_exact_tot)
 
         resp_llp = getattr(e, "llp", None)
         resp_llop = getattr(e, "llop", None)
@@ -1500,9 +1738,9 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "session_id": e.session_id,
             "company_name": e.company_name,
             "company_id": e.company_id,
-            "sum_insured": float(e.sum_insured),
+            "sum_insured": q2(e.sum_insured),
             "valuation_type": e.valuation_type,
-            "motor_premium": float(e.motor_premium),
+            "motor_premium": q2(e.motor_premium),
             "rounded_motor_premium": rounded_motor_prem,
             "bnm_5cent_motor_premium": bnm_5c_motor_prem,
             "whole_motor_premium": whole_motor_prem,
@@ -1511,15 +1749,15 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "runner_fee": rf,
             "include_road_tax": getattr(e, "include_road_tax", True) if getattr(e, "include_road_tax", None) is not None else (tenure.include_road_tax if tenure.include_road_tax is not None else True),
             "include_runner_fee": getattr(e, "include_runner_fee", True) if getattr(e, "include_runner_fee", None) is not None else (tenure.include_runner_fee if tenure.include_runner_fee is not None else True),
-            "discount": float(e.discount) if e.discount is not None else None,
-            "motor_discount_pct": float(disc_bd.motor_discount_pct),
-            "motor_discount_amount": float(disc_bd.pct_discount_amount),
+            "discount": q2(e.discount) if e.discount is not None else None,
+            "motor_discount_pct": q2(disc_bd.motor_discount_pct),
+            "motor_discount_amount": q2(disc_bd.pct_discount_amount),
             "effective_discount": effective_discount,
             "net_motor_premium": net_motor_prem,
             "rounded_net_motor_premium": rounded_net_motor_prem,
             "bnm_5cent_net_motor_premium": bnm_5c_net_motor_prem,
             "whole_net_motor_premium": whole_net_motor_prem,
-            "total_payable": float(e.total_payable) if e.total_payable is not None else exact_tot,
+            "total_payable": q2(e.total_payable) if e.total_payable is not None else exact_tot,
             "rounded_total_payable": rounded_tot,
             "bnm_5cent_total_payable": bnm_5c_tot,
             "whole_total_payable": whole_tot,
@@ -1532,17 +1770,17 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "towing_km": (e.towing_limit if is_field_overridden(e, "towing_limit") else (e.towing_km or e.towing_limit)),
             "agreed_value": e.agreed_value,
             "waiver_betterment": e.waiver_betterment,
-            "betterment_rate": float(e.betterment_rate) if e.betterment_rate is not None else None,
+            "betterment_rate": q2(e.betterment_rate) if e.betterment_rate is not None else None,
             "betterment_display": normalize_betterment_display(e.betterment_display, e.waiver_betterment, e.betterment_rate),
             "betterment_is_auto": not any(k in entry_overrides for k in ("waiver_betterment", "betterment_rate")),
-            "excess": float(e.excess),
+            "excess": q2(e.excess),
             "basic_figure_name": basic_term_label,
             "basic_figure_amount": basic_prem,
-            "rate_factor": rate_num if rate_num > 0 else None,
-            "rate_factor_formatted": rate_str if rate_num > 0 else None,
-            "rate_percentage": float(e.rate_percentage) if e.rate_percentage is not None else None,
-            "ncd_percentage": float(entry_ncd) if entry_ncd is not None else (float(cand_ncd) if cand_ncd is not None else None),
-            "windscreen_sum_insured": float(e.windscreen_sum_insured) if e.windscreen_sum_insured else None,
+            "rate_factor": rate_num if rate_num > ZERO else None,
+            "rate_factor_formatted": rate_str if rate_num > ZERO else None,
+            "rate_percentage": q_rate(e.rate_percentage, 4) if e.rate_percentage is not None else None,
+            "ncd_percentage": to_decimal(entry_ncd) if entry_ncd is not None else (to_decimal(cand_ncd) if cand_ncd is not None else None),
+            "windscreen_sum_insured": q2(e.windscreen_sum_insured) if e.windscreen_sum_insured else None,
             "special_perils": e.special_perils,
             "llp": resp_llp,
             "llop": resp_llop,
@@ -1654,13 +1892,11 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             orig_s = session_map.get(s.duplicate_of_session_id) or db.get(SessionModel, s.duplicate_of_session_id)
             d = s.draft
             f = d.fields if d else {}
-            tot = 0.0
+            tot = ZERO
             if "total_payable" in f:
                 val = f["total_payable"].get("value") if isinstance(f["total_payable"], dict) else f["total_payable"]
-                try:
-                    tot = float(str(val).replace(",", ""))
-                except Exception:
-                    tot = 0.0
+                cleaned_tot = str(val).replace(",", "").strip()
+                tot = to_decimal(cleaned_tot, ZERO)
             q_date = f.get("quotation_date", {}).get("value") if isinstance(f.get("quotation_date"), dict) else f.get("quotation_date")
             f_name = s.uploaded_file.original_filename if s.uploaded_file else "Quotation.pdf"
             duplicate_alerts.append({
@@ -1771,7 +2007,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             if covernote_policy.get("coverage_end_date"):
                 active_end_date = datetime.fromisoformat(str(covernote_policy["coverage_end_date"]))
             else:
-                active_end_date = active_start_date + timedelta(days=364)
+                active_end_date = active_start_date + relativedelta(years=1) - timedelta(days=1)
         except Exception:
             pass
     elif winner_entry and winner_entry.get("coverage_start_date"):
@@ -1780,7 +2016,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             if winner_entry.get("coverage_end_date"):
                 active_end_date = datetime.fromisoformat(str(winner_entry["coverage_end_date"]))
             else:
-                active_end_date = active_start_date + timedelta(days=364)
+                active_end_date = active_start_date + relativedelta(years=1) - timedelta(days=1)
         except Exception:
             pass
 
@@ -1804,11 +2040,11 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     if prev_tenure and prev_tenure.coverage_start_date and prev_tenure.coverage_end_date:
         current_ncd_period = f"{prev_tenure.coverage_start_date.strftime('%d/%m/%Y')} to {prev_tenure.coverage_end_date.strftime('%d/%m/%Y')}"
     elif active_start_date:
-        prev_st = active_start_date - timedelta(days=365)
+        prev_st = active_start_date - relativedelta(years=1)
         prev_en = active_start_date - timedelta(days=1)
         current_ncd_period = f"{prev_st.strftime('%d/%m/%Y')} to {prev_en.strftime('%d/%m/%Y')}"
     elif tenure.coverage_start_date:
-        prev_st = tenure.coverage_start_date - timedelta(days=365)
+        prev_st = tenure.coverage_start_date - relativedelta(years=1)
         prev_en = tenure.coverage_start_date - timedelta(days=1)
         current_ncd_period = f"{prev_st.strftime('%d/%m/%Y')} to {prev_en.strftime('%d/%m/%Y')}"
     else:
@@ -1825,10 +2061,6 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             if vt_val and str(vt_val).strip() and "综合" not in str(vt_val):
                 resolved_vtype = str(vt_val).strip()
                 break
-
-    if allow_commit and needs_commit:
-        db.commit()
-        needs_commit = False
 
     from app.services.subagent_service import serialize_subagent_assignment
 
@@ -1857,7 +2089,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         company_vehicles_count=comp_veh_cnt,
     )
 
-    return {
+    payload = {
         "tenure": {
             "id": tenure.id,
             "tracked_vehicle_id": tenure.tracked_vehicle_id,
@@ -1914,13 +2146,14 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "runner_fee": raw_rf_val,
             "include_road_tax": eff_inc_rt,
             "include_runner_fee": eff_inc_rf,
-            "runner_fee_type": "passport" if (raw_rf_val >= 20.0 or (cust_ic and cust_ic[0].isalpha() and not cust_ic.upper().startswith("PENDING-"))) else "mykad",
-            "fixed_costs_total": (road_tax_val if eff_inc_rt else 0.0) + (runner_fee_val if eff_inc_rf else 0.0),
-            "quotation_discount": float(getattr(tenure, "quotation_discount", 0.0) or 0.0),
-            "motor_discount_pct": float(getattr(tenure, "motor_discount_pct", 0.0) or 0.0),
-            "windscreen_target": float(tenure.windscreen_target) if tenure.windscreen_target else None,
+            "runner_fee_type": "passport" if (raw_rf_val >= Decimal("20") or (cust_ic and cust_ic[0].isalpha() and not cust_ic.upper().startswith("PENDING-"))) else "mykad",
+            "fixed_costs_total": q2((road_tax_val if eff_inc_rt else ZERO) + (runner_fee_val if eff_inc_rf else ZERO)),
+            "quotation_discount": q2(getattr(tenure, "quotation_discount", ZERO) or ZERO),
+            "motor_discount_pct": q2(getattr(tenure, "motor_discount_pct", ZERO) or ZERO),
+            "comparison_remarks": getattr(tenure, "comparison_remarks", None) or "",
+            "windscreen_target": q2(tenure.windscreen_target) if tenure.windscreen_target else None,
             "ncd_percentage": cand_ncd,
-            "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or waterfall_brand,
+            "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand,
             "vehicle_model": veh_model or "Motor Vehicle",
             "vehicle_type": resolved_vtype,
             "coverage_type": _resolve_tenure_coverage_label(
@@ -1928,14 +2161,27 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                 sessions,
                 is_commercial=bool(is_commercial_veh or resolved_vtype == "Lorry"),
             ),
-            "review_flags": extract_tenure_review_flags(tenure, sessions),
+            "ledger_source": ledger_source,
+            "plate_mismatch_warnings": plate_mismatch_warnings,
+            "review_flags": extract_tenure_review_flags(
+                tenure,
+                sessions,
+                resolved_fields={
+                    "vehicle_no": final_plate_display,
+                    "customer_name": effective_cust_name,
+                    "vehicle_model": veh_model,
+                    "engine_cc": veh_engine_cc or final_cc,
+                    "manufacture_year": veh_yom,
+                    "is_plate_undetected": is_plate_undetected,
+                },
+            ),
         },
         "covernote_policy": covernote_policy,
         "unlinked_covernotes": unlinked_covernotes,
         "entries": entry_dicts,
         "active_dynamic_addons": [
             {"key": d["key"], "label": d["label"]}
-            for d in __import__("app.services.marketing_comparison.dynamic_addons", fromlist=["DYNAMIC_ADDON_DEFINITIONS"]).DYNAMIC_ADDON_DEFINITIONS
+            for d in DYNAMIC_ADDON_DEFINITIONS
             if any(
                 (ed.get("extra_addons") or {}).get(d["key"]) == "Yes"
                 for ed in entry_dicts
@@ -1945,7 +2191,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         ],
         "dynamic_addon_catalog": [
             {"key": d["key"], "label": d["label"]}
-            for d in __import__("app.services.marketing_comparison.dynamic_addons", fromlist=["DYNAMIC_ADDON_DEFINITIONS"]).DYNAMIC_ADDON_DEFINITIONS
+            for d in DYNAMIC_ADDON_DEFINITIONS
         ],
         "needs_materialize": bool(needs_commit),
         "upload_sessions": upload_sessions,
@@ -2006,7 +2252,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                         (
                             f"{p.get('name')}: "
                             + (f"Cover: {p.get('coverage_limit')} | " if p.get('coverage_limit') else "")
-                            + (f"Price: RM {float(p.get('premium_cost', 0.0)):,.2f}" if p.get('has_cost') else "Included / Free (RM 0.00)")
+                            + (f"Price: RM {q2(p.get('premium_cost', ZERO)):,.2f}" if p.get('has_cost') else "Included / Free (RM 0.00)")
                         )
                         for p in ed.get("detailed_perils", [])
                     ],
@@ -2017,6 +2263,37 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             "pipeline_traces": _build_pipeline_traces(db, entry_dicts, session_map),
         },
     }
+    return payload, needs_commit
+
+
+def read_marketing_comparison(db: Session, tenure_id: str) -> dict[str, Any]:
+    """Strictly read-only marketing comparison matrix fetch for HTTP GET routes."""
+    payload, _ = _build_marketing_comparison_payload(
+        db,
+        tenure_id,
+        allow_commit=False,
+        force_refresh=False,
+    )
+    return payload
+
+
+def get_marketing_comparison(
+    db: Session,
+    tenure_id: str,
+    allow_commit: bool = True,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Retrieve or auto-hydrate the full marketing comparison matrix for an insurance tenure."""
+    payload, needs_commit = _build_marketing_comparison_payload(
+        db,
+        tenure_id,
+        allow_commit=allow_commit,
+        force_refresh=force_refresh,
+    )
+    if allow_commit and needs_commit:
+        db.commit()
+        payload["needs_materialize"] = False
+    return payload
 
 
 def _build_pipeline_traces(
@@ -2154,7 +2431,7 @@ def _build_pipeline_traces(
                 "stage": "comparison_rendered",
                 "message": (
                     f"Loaded into Comparison Matrix ({ed.get('company_name')} v{ed.get('version')}, "
-                    f"Net Payable RM {float(ed.get('total_payable', 0.0) or 0.0):,.2f})."
+                    f"Net Payable RM {q2(ed.get('total_payable', ZERO)):,.2f})."
                 ),
             }
         )
@@ -2261,7 +2538,7 @@ def refresh_tenure_ledger(db: Session, tenure_id: str) -> dict[str, Any]:
     tenure.runner_fee = 0.0
     db.commit()
 
-    return get_marketing_comparison(db, tenure_id, allow_commit=True)
+    return get_marketing_comparison(db, tenure_id, allow_commit=True, force_refresh=True)
 
 
 
@@ -2324,7 +2601,7 @@ def save_comparison_entry(
             new_v = payload.get(k)
             old_v = getattr(entry, k, None)
             if isinstance(old_v, (int, float, Decimal)) or k in ("sum_insured", "motor_premium", "excess", "windscreen_sum_insured"):
-                if abs(_to_float(new_v) - _to_float(old_v)) > 0.005:
+                if abs(_to_float(new_v) - _to_float(old_v)) > Decimal("0.005"):
                     edited_override_fields.append(k)
             elif isinstance(old_v, bool) or k in ("agreed_value", "waiver_betterment", "is_recommended", "is_hidden"):
                 if bool(new_v) != bool(old_v):
@@ -2350,10 +2627,11 @@ def save_comparison_entry(
         entry.motor_premium = _to_float(payload["motor_premium"])
     if "basic_figure_amount" in payload or "basic_premium" in payload:
         new_bf = _to_float(payload.get("basic_figure_amount") or payload.get("basic_premium"))
-        if new_bf > 0:
-            if entry.sum_insured > 0:
-                setattr(entry, "rate_factor", round(new_bf / entry.sum_insured, 6))
-                entry.rate_percentage = round((new_bf / entry.sum_insured) * 100, 4)
+        if new_bf > ZERO:
+            si_dec = q2(entry.sum_insured)
+            if si_dec > ZERO:
+                setattr(entry, "rate_factor", q_rate(new_bf / si_dec, 6))
+                entry.rate_percentage = q_rate((new_bf / si_dec) * Decimal("100"), 4)
             if entry.session_id:
                 s_obj = db.get(SessionModel, entry.session_id)
                 if s_obj and s_obj.draft:
@@ -2413,18 +2691,18 @@ def save_comparison_entry(
         record_manual_overrides(entry, edited_fields=["waiver_betterment", "betterment_rate"])
     elif b_mode == "waived":
         entry.waiver_betterment = True
-        entry.betterment_rate = 0.0
+        entry.betterment_rate = ZERO
         entry.betterment_display = "Yes (0%)"
         record_manual_overrides(entry, edited_fields=["waiver_betterment", "betterment_rate"])
     elif "betterment_rate" in payload and payload["betterment_rate"] is not None:
-        b_rate_val = round(float(payload["betterment_rate"]), 2)
-        entry.waiver_betterment = b_rate_val == 0.0
+        b_rate_val = q2(payload["betterment_rate"])
+        entry.waiver_betterment = b_rate_val == ZERO
         entry.betterment_rate = b_rate_val
         entry.betterment_display = format_betterment_waiver_display(entry.waiver_betterment, b_rate_val)
     elif "waiver_betterment" in payload or b_mode == "copay":
         entry.waiver_betterment = False if b_mode == "copay" else bool(payload["waiver_betterment"])
         if entry.waiver_betterment:
-            entry.betterment_rate = 0.0
+            entry.betterment_rate = ZERO
             entry.betterment_display = "Yes (0%)"
         else:
             veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
@@ -2461,17 +2739,19 @@ def save_comparison_entry(
         entry.is_recommended = bool(payload["is_recommended"])
 
     # Recompute fixed costs and total payable
-    eff_rt = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-    eff_rf = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
+    eff_rt = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+    eff_rf = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
     entry.road_tax = eff_rt
     entry.runner_fee = eff_rf
     entry.include_road_tax = (tenure.include_road_tax is not False)
     entry.include_runner_fee = (tenure.include_runner_fee is not False)
-    entry.total_payable = float(entry.motor_premium) + eff_rt + eff_rf
+    mp_dec = q2(entry.motor_premium)
+    si_dec = q2(entry.sum_insured)
+    entry.total_payable = q2(mp_dec + eff_rt + eff_rf)
 
-    if float(entry.sum_insured) > 0:
-        if not entry.is_manual or entry.rate_percentage is None or float(entry.rate_percentage) == 0.0 or ("basic_figure_amount" not in payload and "basic_premium" not in payload and "motor_premium" in payload):
-            entry.rate_percentage = round((float(entry.motor_premium) / float(entry.sum_insured)) * 100, 4)
+    if si_dec > ZERO:
+        if not entry.is_manual or entry.rate_percentage is None or to_decimal(entry.rate_percentage, ZERO) == ZERO or ("basic_figure_amount" not in payload and "basic_premium" not in payload and "motor_premium" in payload):
+            entry.rate_percentage = q_rate((mp_dec / si_dec) * Decimal("100"), 4)
 
     # Sync to linked QuotationDraft & DraftBenefitSelections (Task 1.1: Canonical Key Alignment)
     if entry.session_id:
@@ -2490,7 +2770,7 @@ def save_comparison_entry(
                 "motor_premium": entry.motor_premium,
                 "towing_limit": entry.towing_limit,
                 "waiver_betterment": entry.waiver_betterment,
-                "betterment_rate": float(entry.betterment_rate) if entry.betterment_rate is not None else None,
+                "betterment_rate": q2(entry.betterment_rate) if entry.betterment_rate is not None else None,
                 "betterment_mode": b_mode,
                 "betterment_display": entry.betterment_display,
                 "excess": entry.excess,
@@ -2503,11 +2783,12 @@ def save_comparison_entry(
             },
             explicit_motor_premium=("motor_premium" in payload),
         )
-        if prem_delta_dec != Decimal("0.00") and "motor_premium" not in payload:
-            entry.motor_premium = round(max(0.0, float(entry.motor_premium or 0.0) + float(prem_delta_dec)), 2)
-            entry.total_payable = round(float(entry.motor_premium) + eff_rt + eff_rf, 2)
-            if float(entry.sum_insured or 0.0) > 0:
-                entry.rate_percentage = round((float(entry.motor_premium) / float(entry.sum_insured)) * 100, 4)
+        if prem_delta_dec != ZERO and "motor_premium" not in payload:
+            new_mp_dec = max(ZERO, q2(to_decimal(entry.motor_premium, ZERO) + prem_delta_dec))
+            entry.motor_premium = new_mp_dec
+            entry.total_payable = q2(new_mp_dec + eff_rt + eff_rf)
+            if si_dec > ZERO:
+                entry.rate_percentage = q_rate((new_mp_dec / si_dec) * Decimal("100"), 4)
 
     db.commit()
     return get_marketing_comparison(db, tenure_id, allow_commit=True)
@@ -2633,7 +2914,7 @@ def select_winner_and_generate_draft(
                 original_filename=f"Manual Quote - {entry.company_name}.pdf",
                 content_type="application/pdf",
                 storage_path=f"manual_quotes/{uploaded_file_id}.pdf",
-                storage_provider="local_ephemeral",
+                storage_provider="manual_entry",
                 storage_status=StorageStatus.AVAILABLE.value,
                 size_bytes=0,
                 status=RecordStatus.READY.value,
@@ -2645,11 +2926,11 @@ def select_winner_and_generate_draft(
 
             from app.domain.motor.discount_calculator import calculate_motor_discount
 
-            eff_rt_s = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-            eff_rf_s = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
-            flat_d_s = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", 0.0) or 0.0)
-            bd_s = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", 0.0) or 0.0, flat_d_s)
-            net_tot_s = float(bd_s.net_total_payable(eff_rt_s, eff_rf_s))
+            eff_rt_s = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+            eff_rf_s = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
+            flat_d_s = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", ZERO) or ZERO)
+            bd_s = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", ZERO) or ZERO, flat_d_s)
+            net_tot_s = q2(bd_s.net_total_payable(eff_rt_s, eff_rf_s))
 
             # Create QuotationDraft with valid uploaded_file_id
             new_draft = QuotationDraft(
@@ -2662,35 +2943,35 @@ def select_winner_and_generate_draft(
                     "vehicle_no": tenure.vehicle_no,
                     "customer_name": tenure.customer_name,
                     "insurance_company": entry.company_name,
-                    "sum_insured": float(entry.sum_insured),
-                    "coverage_amount": float(entry.sum_insured),
-                    "basic_premium": float(entry.motor_premium),
-                    "premium": float(entry.motor_premium),
-                    "motor_premium": float(entry.motor_premium),
-                    "motor_discount_pct": float(bd_s.motor_discount_pct),
-                    "motor_discount_amount": float(bd_s.pct_discount_amount),
-                    "quotation_discount": float(bd_s.flat_discount_amount),
-                    "road_tax": eff_rt_s,
-                    "roadtax": eff_rt_s,
-                    "runner_fee": eff_rf_s,
-                    "service_fee": eff_rf_s,
+                    "sum_insured": _json_num(entry.sum_insured),
+                    "coverage_amount": _json_num(entry.sum_insured),
+                    "basic_premium": _json_num(entry.motor_premium),
+                    "premium": _json_num(entry.motor_premium),
+                    "motor_premium": _json_num(entry.motor_premium),
+                    "motor_discount_pct": _json_num(bd_s.motor_discount_pct),
+                    "motor_discount_amount": _json_num(bd_s.pct_discount_amount),
+                    "quotation_discount": _json_num(bd_s.flat_discount_amount),
+                    "road_tax": _json_num(eff_rt_s),
+                    "roadtax": _json_num(eff_rt_s),
+                    "runner_fee": _json_num(eff_rf_s),
+                    "service_fee": _json_num(eff_rf_s),
                     "include_road_tax": (tenure.include_road_tax is not False),
                     "include_runner_fee": (tenure.include_runner_fee is not False),
-                    "total_payable": float(entry.motor_premium),
-                    "net_motor_premium": float(bd_s.net_motor_premium),
-                    "total_amount": net_tot_s,
+                    "total_payable": _json_num(entry.motor_premium),
+                    "net_motor_premium": _json_num(bd_s.net_motor_premium),
+                    "total_amount": _json_num(net_tot_s),
                     "towing_limit": entry.towing_limit,
                     "agreed_value": entry.agreed_value,
                     "waiver_of_betterment": entry.waiver_betterment,
-                    "windscreen_sum_insured": float(entry.windscreen_sum_insured) if entry.windscreen_sum_insured else None,
+                    "windscreen_sum_insured": _json_num(entry.windscreen_sum_insured) if entry.windscreen_sum_insured else None,
                     "special_perils": entry.special_perils,
                     "llp": entry.llp,
                     "llop": entry.llop,
                     "llp_llop": entry.llp_llop,
-                    "excess": float(entry.excess),
+                    "excess": _json_num(entry.excess),
                     "coverage_start_date": tenure.coverage_start_date.isoformat(),
                     "coverage_end_date": tenure.coverage_end_date.isoformat(),
-                    "ncd_percentage": float(tenure.ncd_percentage) if tenure.ncd_percentage is not None else 0.0,
+                    "ncd_percentage": _json_num(tenure.ncd_percentage) if tenure.ncd_percentage is not None else 0,
                     "quotation_reference": ref_num,
                 },
             )
@@ -2769,11 +3050,11 @@ def select_winner_and_generate_draft(
         primary = entry if entry.is_recommended else rec_entries[0]
         tenure.status = "quoted"
         tenure.winning_company_id = primary.company_id
-        eff_rt_w = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-        eff_rf_w = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
-        flat_w = primary.discount if primary.discount is not None else (getattr(tenure, "quotation_discount", 0.0) or 0.0)
-        bd_w = calculate_motor_discount(primary.motor_premium, getattr(tenure, "motor_discount_pct", 0.0) or 0.0, flat_w)
-        tenure.won_premium = float(bd_w.net_total_payable(eff_rt_w, eff_rf_w))
+        eff_rt_w = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+        eff_rf_w = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
+        flat_w = primary.discount if primary.discount is not None else (getattr(tenure, "quotation_discount", ZERO) or ZERO)
+        bd_w = calculate_motor_discount(primary.motor_premium, getattr(tenure, "motor_discount_pct", ZERO) or ZERO, flat_w)
+        tenure.won_premium = bd_w.net_total_payable(eff_rt_w, eff_rf_w)
         if primary.session_id:
             s_primary = db.get(SessionModel, primary.session_id)
             if s_primary:
@@ -2819,7 +3100,7 @@ def select_winner_and_generate_draft(
         "is_recommended": entry.is_recommended,
         "selected_count": len(rec_entries),
         "winning_company": entry.company_name if entry.is_recommended else None,
-        "total_payable": float(entry.total_payable),
+        "total_payable": q2(entry.total_payable),
         "session_id": session_id,
         "draft_id": draft_id,
         "quotation_ref": tenure.winning_quotation_ref,
@@ -2869,11 +3150,11 @@ def generate_quotation_for_entry(
             draft_id = sess.draft.id
             fields = dict(sess.draft.fields or {})
             fields["quotation_reference"] = {"value": ref_num, "status": "ready", "message": ""}
-            eff_rt_g = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-            eff_rf_g = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
-            flat_g = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", 0.0) or 0.0)
-            bd_g = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", 0.0) or 0.0, flat_g)
-            net_tot_g = float(bd_g.net_total_payable(eff_rt_g, eff_rf_g))
+            eff_rt_g = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+            eff_rf_g = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
+            flat_g = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", ZERO) or ZERO)
+            bd_g = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", ZERO) or ZERO, flat_g)
+            net_tot_g = bd_g.net_total_payable(eff_rt_g, eff_rf_g)
             fields["motor_discount_pct"] = {"value": f"{bd_g.motor_discount_pct:.2f}", "status": "ready", "message": ""}
             fields["motor_discount_amount"] = {"value": f"{bd_g.pct_discount_amount:.2f}", "status": "ready", "message": ""}
             fields["quotation_discount"] = {"value": f"{bd_g.flat_discount_amount:.2f}", "status": "ready", "message": ""}
@@ -2911,7 +3192,7 @@ def generate_quotation_for_entry(
             original_filename=f"Quotation - {entry.company_name}.pdf",
             content_type="application/pdf",
             storage_path=f"manual_quotes/{uploaded_file_id}.pdf",
-            storage_provider="local_ephemeral",
+            storage_provider="manual_entry",
             storage_status=StorageStatus.AVAILABLE.value,
             size_bytes=0,
             status=RecordStatus.READY.value,
@@ -2923,11 +3204,11 @@ def generate_quotation_for_entry(
 
         from app.domain.motor.discount_calculator import calculate_motor_discount
 
-        eff_rt_g2 = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-        eff_rf_g2 = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
-        flat_g2 = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", 0.0) or 0.0)
-        bd_g2 = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", 0.0) or 0.0, flat_g2)
-        net_tot_g2 = float(bd_g2.net_total_payable(eff_rt_g2, eff_rf_g2))
+        eff_rt_g2 = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+        eff_rf_g2 = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
+        flat_g2 = entry.discount if entry.discount is not None else (getattr(tenure, "quotation_discount", ZERO) or ZERO)
+        bd_g2 = calculate_motor_discount(entry.motor_premium, getattr(tenure, "motor_discount_pct", ZERO) or ZERO, flat_g2)
+        net_tot_g2 = q2(bd_g2.net_total_payable(eff_rt_g2, eff_rf_g2))
 
         new_draft = QuotationDraft(
             id=new_id(),
@@ -2939,29 +3220,29 @@ def generate_quotation_for_entry(
                 "vehicle_no": tenure.vehicle_no,
                 "customer_name": tenure.customer_name,
                 "insurance_company": entry.company_name,
-                "sum_insured": float(entry.sum_insured),
-                "coverage_amount": float(entry.sum_insured),
-                "basic_premium": float(entry.motor_premium),
-                "premium": float(entry.motor_premium),
-                "motor_premium": float(entry.motor_premium),
-                "motor_discount_pct": float(bd_g2.motor_discount_pct),
-                "motor_discount_amount": float(bd_g2.pct_discount_amount),
-                "quotation_discount": float(bd_g2.flat_discount_amount),
-                "road_tax": eff_rt_g2,
-                "roadtax": eff_rt_g2,
-                "runner_fee": eff_rf_g2,
-                "service_fee": eff_rf_g2,
+                "sum_insured": _json_num(entry.sum_insured),
+                "coverage_amount": _json_num(entry.sum_insured),
+                "basic_premium": _json_num(entry.motor_premium),
+                "premium": _json_num(entry.motor_premium),
+                "motor_premium": _json_num(entry.motor_premium),
+                "motor_discount_pct": _json_num(bd_g2.motor_discount_pct),
+                "motor_discount_amount": _json_num(bd_g2.pct_discount_amount),
+                "quotation_discount": _json_num(bd_g2.flat_discount_amount),
+                "road_tax": _json_num(eff_rt_g2),
+                "roadtax": _json_num(eff_rt_g2),
+                "runner_fee": _json_num(eff_rf_g2),
+                "service_fee": _json_num(eff_rf_g2),
                 "include_road_tax": (tenure.include_road_tax is not False),
                 "include_runner_fee": (tenure.include_runner_fee is not False),
-                "total_payable": net_tot_g2,
-                "total_amount": net_tot_g2,
+                "total_payable": _json_num(net_tot_g2),
+                "total_amount": _json_num(net_tot_g2),
                 "towing_limit": entry.towing_limit,
                 "agreed_value": entry.agreed_value,
                 "waiver_of_betterment": entry.waiver_betterment,
-                "excess": float(entry.excess),
+                "excess": _json_num(entry.excess),
                 "coverage_start_date": tenure.coverage_start_date.isoformat(),
                 "coverage_end_date": tenure.coverage_end_date.isoformat(),
-                "ncd_percentage": float(tenure.ncd_percentage) if tenure.ncd_percentage is not None else 0.0,
+                "ncd_percentage": _json_num(tenure.ncd_percentage) if tenure.ncd_percentage is not None else 0,
                 "quotation_reference": ref_num,
             },
         )
@@ -3179,10 +3460,10 @@ def rescan_comparison_tenure(
     for s in sessions:
         f = s.draft.fields if s.draft and isinstance(s.draft.fields, dict) else {}
         b_res = _resolve_comparison_benefits(
-            db, s, getattr(s, "company_id", None), f, float(tenure.windscreen_target) if tenure.windscreen_target else None
+            db, s, getattr(s, "company_id", None), f, q2(tenure.windscreen_target) if tenure.windscreen_target else None
         )
-        if b_res.get("windscreen_sum_insured") and float(b_res["windscreen_sum_insured"]) > 0:
-            detected_ws = float(b_res["windscreen_sum_insured"])
+        if b_res.get("windscreen_sum_insured") and to_decimal(b_res["windscreen_sum_insured"], ZERO) > ZERO:
+            detected_ws = q2(b_res["windscreen_sum_insured"])
 
         entry = entry_by_session.get(s.id)
         if entry:
@@ -3238,15 +3519,17 @@ def rescan_comparison_tenure(
                 entry.betterment_display = live_bet_disp
                 entry.waiver_betterment = live_waiver
 
-            eff_rt = float(tenure.road_tax) if (tenure.include_road_tax is not False) else 0.0
-            eff_rf = float(tenure.runner_fee) if (tenure.include_runner_fee is not False) else 0.0
+            eff_rt = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
+            eff_rf = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO
             entry.road_tax = eff_rt
             entry.runner_fee = eff_rf
             entry.include_road_tax = (tenure.include_road_tax is not False)
             entry.include_runner_fee = (tenure.include_runner_fee is not False)
-            entry.total_payable = float(entry.motor_premium) + eff_rt + eff_rf
-            if entry.sum_insured > 0:
-                entry.rate_percentage = round((float(entry.motor_premium) / float(entry.sum_insured)) * 100, 4)
+            mp_e = q2(entry.motor_premium)
+            si_e = q2(entry.sum_insured)
+            entry.total_payable = q2(mp_e + eff_rt + eff_rf)
+            if si_e > ZERO:
+                entry.rate_percentage = q_rate((mp_e / si_e) * Decimal("100"), 4)
 
     if detected_ws and tenure.windscreen_target is None:
         tenure.windscreen_target = detected_ws
@@ -3290,7 +3573,7 @@ def rescan_comparison_tenure(
 def format_whatsapp_teaser(db: Session, tenure_id: str) -> str:
     """Format a clean, executive WhatsApp teaser message comparing all underwriters for client messaging."""
     from app.services.marketing_comparison.whatsapp_formatter import format_whatsapp_teaser_from_data
-    data = get_marketing_comparison(db, tenure_id, allow_commit=False)
+    data = read_marketing_comparison(db, tenure_id)
     return format_whatsapp_teaser_from_data(data)
 
 def reset_comparison_entry_to_detected(db: Session, tenure_id: str, entry_id: str) -> dict[str, Any]:

@@ -228,6 +228,8 @@ def _execute_single_session_redetect(
         db.add(rec)
         db.flush()
 
+    orig_doc_type = getattr(session, "document_type", None)
+
     apply_gemini_result(
         db=db,
         settings=settings,
@@ -242,6 +244,8 @@ def _execute_single_session_redetect(
         raw_text=result.native_raw_text or "",
         brand_verdict=result.brand_verdict,
     )
+    if orig_doc_type == "covernote":
+        session.document_type = "covernote"
     session.last_edited_by_id = user.id
     session.last_edited_at = now
 
@@ -506,30 +510,50 @@ def start_comparison_redetect_job(
     run_sync: bool = False,
 ) -> dict[str, Any]:
     from app.services.marketing_comparison.covernote_classifier import is_covernote_document
+    from app.services.marketing_comparison.policy_timeline import resolve_vehicle_tenure_chain
 
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise AppError("Comparison tenure not found.", 404)
-    sessions = list(
-        db.scalars(
-            select(QuotationSession).where(
-                or_(
-                    QuotationSession.tenure_id == tenure.id,
-                    QuotationSession.tracked_vehicle_id == tenure.tracked_vehicle_id,
+
+    if session_id is not None:
+        prev_tenures, future_tenures = resolve_vehicle_tenure_chain(db, tenure)
+        allowed_tenure_ids = {tenure.id, *(t.id for t in prev_tenures), *(t.id for t in future_tenures)}
+        target_sess = db.get(QuotationSession, session_id)
+        if (
+            not target_sess
+            or target_sess.status == "trash"
+            or not getattr(target_sess, "uploaded_file_id", None)
+            or (
+                target_sess.tenure_id not in allowed_tenure_ids
+                and (
+                    not tenure.tracked_vehicle_id
+                    or target_sess.tracked_vehicle_id != tenure.tracked_vehicle_id
                 )
             )
-        ).all()
-    )
-    targets = [
-        s for s in sessions
-        if s.status != "trash"
-        and not is_covernote_document(s, db)
-        and s.is_tenure_active is not False
-        and getattr(s, "uploaded_file_id", None)
-        and (session_id is None or s.id == session_id)
-    ]
-    if not targets:
-        raise AppError("No active quotation PDFs available to re-detect under this comparison.", 400)
+        ):
+            raise AppError("Target quotation or cover note PDF was not found for this vehicle.", 404)
+        targets = [target_sess]
+    else:
+        sessions = list(
+            db.scalars(
+                select(QuotationSession).where(
+                    or_(
+                        QuotationSession.tenure_id == tenure.id,
+                        QuotationSession.tracked_vehicle_id == tenure.tracked_vehicle_id,
+                    )
+                )
+            ).all()
+        )
+        targets = [
+            s for s in sessions
+            if s.status != "trash"
+            and not is_covernote_document(s, db)
+            and s.is_tenure_active is not False
+            and getattr(s, "uploaded_file_id", None)
+        ]
+        if not targets:
+            raise AppError("No active quotation PDFs available to re-detect under this comparison.", 400)
 
     session_ids = [s.id for s in targets]
     quote_names = {s.id: (s.detected_company or s.quotation_ref or "Quotation") for s in targets}

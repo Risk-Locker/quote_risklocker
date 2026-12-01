@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import json
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 from typing import Any
 
+from app.domain.motor.money import ZERO, q2, to_decimal
 from app.rendering.grid_layout import GridBounds, GridSpec, pack_fixed_grid
 from app.rendering.render_context import adjusted_total_text, format_money_amount
 from app.services.template_assets import asset_data_uri, find_asset_by_hint
 from app.services.template_config import default_template_config, normalize_template_config
+
+
+def _css_num(val: Any, default: Decimal = ZERO) -> str:
+    d = to_decimal(val, default)
+    if d == d.to_integral_value():
+        return f"{d:.1f}"
+    return f"{d.normalize():f}"
 
 
 FIELD_LABELS = {
@@ -132,18 +140,15 @@ def _variable_value(fields: dict, config: dict[str, Any], variable_id: str | Non
 def _format_value(value: Any, prefix: str = "", suffix: str = "") -> str:
     if value is None:
         return ""
-    if isinstance(value, (int, float)):
-        value = f"{float(value):,.2f}"
+    if isinstance(value, (Decimal, int, float)) and not isinstance(value, bool):
+        value = f"{q2(value):,.2f}"
     else:
         value = str(value).strip()
     if not value:
         return ""
     if prefix and prefix.strip().upper() == "RM" and re.match(r"^\d+(?:\.\d+)?$", value):
-        try:
-            num = float(value)
-            value = f"{num:,.2f}"
-        except Exception:
-            pass
+        num = q2(value)
+        value = f"{num:,.2f}"
     if prefix and not value.upper().startswith(prefix.upper()):
         value = f"{prefix}{value}" if prefix.endswith(" ") else f"{prefix} {value}"
     if suffix and not value.endswith(suffix):
@@ -156,12 +161,12 @@ def _style(element: dict[str, Any]) -> str:
     border_width = int(style.get("borderWidth") or 0)
     css = [
         "position:absolute",
-        f"left:{float(element.get('x', 0))}px",
-        f"top:{float(element.get('y', 0))}px",
-        f"width:{float(element.get('w', 0))}px",
-        f"height:{float(element.get('h', 0))}px",
+        f"left:{_css_num(element.get('x', 0))}px",
+        f"top:{_css_num(element.get('y', 0))}px",
+        f"width:{_css_num(element.get('w', 0))}px",
+        f"height:{_css_num(element.get('h', 0))}px",
         f"z-index:{int(element.get('z', 1))}",
-        f"font-size:{float(style.get('fontSize') or 14)}px",
+        f"font-size:{_css_num(style.get('fontSize'), Decimal('14'))}px",
         f"font-weight:{escape(str(style.get('fontWeight') or '400'))}",
         f"font-family:{escape(str(style.get('fontFamily') or 'inherit'))}",
         f"font-style:{escape(str(style.get('fontStyle') or 'normal'))}",
@@ -184,20 +189,20 @@ def _style(element: dict[str, Any]) -> str:
             f"border:{border_width}px {escape(str(style.get('borderStyle') or 'solid'))} {escape(str(style.get('borderColor') or '#111'))}"
         )
     if style.get("borderRadius"):
-        css.append(f"border-radius:{float(style['borderRadius'])}px")
+        css.append(f"border-radius:{_css_num(style['borderRadius'])}px")
     if style.get("letterSpacing"):
-        css.append(f"letter-spacing:{float(style['letterSpacing'])}px")
+        css.append(f"letter-spacing:{_css_num(style['letterSpacing'])}px")
     if style.get("lineHeight"):
         css.append(f"line-height:{escape(str(style['lineHeight']))}")
     if style.get("padding"):
-        css.append(f"padding:{float(style['padding'])}px")
+        css.append(f"padding:{_css_num(style['padding'])}px")
     if style.get("boxShadow"):
         css.append(f"box-shadow:{escape(str(style['boxShadow']))}")
     if style.get("rotation"):
-        css.append(f"transform:rotate({float(style['rotation'])}deg)")
+        css.append(f"transform:rotate({_css_num(style['rotation'])}deg)")
     op_val = element.get("opacity")
     if op_val is not None:
-        css.append(f"opacity:{float(op_val)}")
+        css.append(f"opacity:{_css_num(op_val)}")
     return ";".join(css)
 
 
@@ -318,29 +323,17 @@ def _is_paid_extra(card: dict[str, Any]) -> bool:
     if price is not None:
         if isinstance(price, dict):
             amt = price.get("amount") if price.get("amount") is not None else price.get("value")
-            try:
-                clean = re.sub(r"[^0-9.]", "", str(amt or 0))
-                return bool(clean and float(clean) > 0)
-            except Exception:
-                return False
-        try:
-            clean = re.sub(r"[^0-9.]", "", str(price))
-            return bool(clean and float(clean) > 0)
-        except Exception:
-            return False
+            clean = re.sub(r"[^0-9.]", "", str(amt or 0))
+            return bool(clean and to_decimal(clean, ZERO) > ZERO)
+        clean = re.sub(r"[^0-9.]", "", str(price))
+        return bool(clean and to_decimal(clean, ZERO) > ZERO)
     tv = card.get("typed_value")
     if isinstance(tv, dict) and tv.get("semantic_role") == "premium":
-        try:
-            clean = re.sub(r"[^0-9.]", "", str(tv.get("value") or 0))
-            return bool(clean and float(clean) > 0)
-        except Exception:
-            pass
+        clean = re.sub(r"[^0-9.]", "", str(tv.get("value") or 0))
+        return bool(clean and to_decimal(clean, ZERO) > ZERO)
     if card.get("detected_cost"):
-        try:
-            clean = re.sub(r"[^0-9.]", "", str(card.get("detected_cost") or 0))
-            return bool(clean and float(clean) > 0)
-        except Exception:
-            pass
+        clean = re.sub(r"[^0-9.]", "", str(card.get("detected_cost") or 0))
+        return bool(clean and to_decimal(clean, ZERO) > ZERO)
     return False
 
 
@@ -356,10 +349,10 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
 
     Positioned deterministically in the canvas, bound to calculated draft values.
     """
-    x = float(element.get("x") or 0)
-    y = float(element.get("y") or 0)
-    width = float(element.get("w") or 0)
-    row_height = float(element.get("rowHeight") or 14)
+    x = to_decimal(element.get("x"), ZERO)
+    y = to_decimal(element.get("y"), ZERO)
+    width = to_decimal(element.get("w"), ZERO)
+    row_height = to_decimal(element.get("rowHeight"), Decimal("14")) or Decimal("14")
     labels = element.get("labels") or {}
     extras = list((render_context or {}).get("extras") or [])
     extras_mode = str(
@@ -380,8 +373,9 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
         cc_val = cc_raw.get("value") if isinstance(cc_raw, dict) else cc_raw
         if cc_val:
             try:
-                clean_cc = float(re.sub(r"[^\d.]", "", str(cc_val)))
-                if clean_cc > 0:
+                cc_digits = re.sub(r"[^\d.]", "", str(cc_val))
+                clean_cc = to_decimal(cc_digits, ZERO) if cc_digits else ZERO
+                if clean_cc > ZERO:
                     vtype_raw = (fields or {}).get("vehicle_type")
                     vtype_val = vtype_raw.get("value") if isinstance(vtype_raw, dict) else vtype_raw
                     ctype_raw = (fields or {}).get("client_type")
@@ -405,20 +399,14 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
                         vtype_to_use,
                         owner_type="Company" if is_corp else "Individual",
                     )
-                    if calc_rt > 0:
+                    if calc_rt > ZERO:
                         rt_display = f"{calc_rt:.2f}"
             except Exception:
                 pass
-    try:
-        clean_rt_num = float((rt_display or "0").replace(",", "").strip())
-    except (ValueError, TypeError):
-        clean_rt_num = 0.0
-    try:
-        clean_sf_num = float((_value(fields, "service_fee") or "0").replace(",", "").strip())
-    except (ValueError, TypeError):
-        clean_sf_num = 0.0
+    clean_rt_num = q2((rt_display or "0").replace(",", "").strip())
+    clean_sf_num = q2((_value(fields, "service_fee") or "0").replace(",", "").strip())
     combined_rt_val = clean_rt_num + clean_sf_num
-    combined_rt_display = f"{combined_rt_val:.2f}" if combined_rt_val > 0 else (rt_display or "")
+    combined_rt_display = f"{combined_rt_val:.2f}" if combined_rt_val > ZERO else (rt_display or "")
     rt_label = str(labels.get("roadtax") or "Roadtax and Runner Fee / 路税及服务费")
 
     disp_opts = (render_context or {}).get("display_options") or ((render_context or {}).get("draft") or {}).get("display_options") or {}
@@ -431,27 +419,27 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
         total = _value(fields, "total_amount")
 
     if total and round_tot:
-        try:
-            clean_num = float(re.sub(r"[^\d.]", "", str(total)))
-            total = f"{round(clean_num):,.2f}"
-        except Exception:
-            pass
+        cleaned_tot = re.sub(r"[^\d.]", "", str(total))
+        if cleaned_tot:
+            clean_num = to_decimal(cleaned_tot, ZERO)
+            rounded_tot = q2(clean_num.to_integral_value(rounding=ROUND_HALF_UP))
+            total = f"{rounded_tot:,.2f}"
 
     def _round_prem_str(val_str: str) -> str:
         if val_str and round_tot:
-            try:
-                num = float(re.sub(r"[^\d.]", "", val_str))
-                return f"{round(num):,.2f}"
-            except Exception:
-                pass
+            cleaned_v = re.sub(r"[^\d.]", "", val_str)
+            if cleaned_v:
+                num = to_decimal(cleaned_v, ZERO)
+                rounded_num = q2(num.to_integral_value(rounding=ROUND_HALF_UP))
+                return f"{rounded_num:,.2f}"
         return val_str
 
     def _get_v4_premium():
-        try:
-            total_num = float(re.sub(r"[^\d.]", "", str(total or "0")))
+        cleaned_v4 = re.sub(r"[^\d.]", "", str(total or "0"))
+        if cleaned_v4:
+            total_num = q2(cleaned_v4)
             return f"{total_num - combined_rt_val:,.2f}"
-        except Exception:
-            return _round_prem_str(_value(fields, "premium"))
+        return _round_prem_str(_value(fields, "premium"))
 
     if extras_mode == "none":
         # Template 1: Remove extras completely; fold extras prices into Insurance Premium so left side adds up properly
@@ -538,21 +526,21 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
                 cov_limit = str(extra.get("coverage_limit") or "") if show_cov else ""
                 if cov_limit and is_plan:
                     clean_cov = re.sub(r"[()]", "", cov_limit).replace("RM", "").strip()
-                    try:
-                        num_cov = float(clean_cov.replace(",", ""))
-                        if num_cov < 100:
+                    digits_cov = clean_cov.replace(",", "")
+                    if re.match(r"^\d+(?:\.\d+)?$", digits_cov):
+                        num_cov = to_decimal(digits_cov, ZERO)
+                        if num_cov < Decimal("100"):
                             cov_limit = ""
-                    except Exception:
-                        pass
                 if cov_limit:
                     clean_cov = re.sub(r"[()]", "", cov_limit).replace("RM", "").strip()
-                    try:
-                        num_cov = float(clean_cov.replace(",", ""))
-                        if num_cov >= 100 or "RM" in str(extra.get("coverage_limit") or ""):
+                    digits_cov = clean_cov.replace(",", "")
+                    if re.match(r"^\d+(?:\.\d+)?$", digits_cov):
+                        num_cov = to_decimal(digits_cov, ZERO)
+                        if num_cov >= Decimal("100") or "RM" in str(extra.get("coverage_limit") or ""):
                             cov_limit = f"(RM {int(num_cov):,})" if num_cov == int(num_cov) else f"(RM {num_cov:,.2f})"
                         else:
                             cov_limit = ""
-                    except Exception:
+                    else:
                         cov_limit = f"({cov_limit.strip()})" if not cov_limit.startswith("(") else cov_limit
                 label = str(extra.get("label") or "")
                 if not show_cov:
@@ -710,7 +698,7 @@ def _special_html(element: dict[str, Any], config: dict[str, Any]) -> str:
     if not icon:
         icon = f'<span style="display:block;text-align:center;font-weight:900;font-size:9px;line-height:1;color:{escape(fg)}">IC</span>'
 
-    font_size = float(style.get("fontSize") or 12)
+    font_size = _css_num(style.get("fontSize"), Decimal("12"))
     card_style = (
         f"{_style(element)};"
         "display:flex;align-items:center;gap:8px;padding:6px 8px;"
@@ -753,8 +741,8 @@ def _element_html(
         return _image_html(element, config, fields, resolved_assets, db)
     if element_type == "line":
         style = element.get("style") or {}
-        thickness = max(2.0, float(element.get("h") or 2))
-        line_style = f"{_style(element)};height:{thickness}px"
+        thickness = max(Decimal("2"), to_decimal(element.get("h"), Decimal("2")))
+        line_style = f"{_style(element)};height:{f'{thickness.normalize():f}'}px"
         if style.get("borderStyle") in {"dashed", "dotted"}:
             dash = 2.0 if style.get("borderStyle") == "dotted" else 6.0
             color = escape(str(style.get("color") or "#111"))
@@ -800,7 +788,7 @@ def _element_html(
             )
         value = _format_value(_variable_value(fields, config, var_id), str(element.get("prefix") or ""), str(element.get("suffix") or ""))
         base_style = _style(element)
-        if var_id in {"car_model", "customer_name", "insured_name"} and float(element.get("h", 0) or 0) <= 18.0:
+        if var_id in {"car_model", "customer_name", "insured_name"} and to_decimal(element.get("h"), ZERO) <= Decimal("18"):
             val_len = len(value)
             fs_override = ""
             if val_len > 42:
@@ -890,11 +878,11 @@ def render_quotation_html(
                 elem["v4_mode"] = True
     balanced = _balance_benefit_grid_elements(raw_elements, render_context)
     
-    max_element_y = 0
+    max_element_y = ZERO
     for elem in balanced:
-        if elem.get("type") == "rectangle" and float(elem.get("w") or 0) >= width and float(elem.get("h") or 0) >= height:
+        if elem.get("type") == "rectangle" and to_decimal(elem.get("w"), ZERO) >= to_decimal(width, ZERO) and to_decimal(elem.get("h"), ZERO) >= to_decimal(height, ZERO):
             continue
-        elem_bottom = float(elem.get("y") or 0) + float(elem.get("h") or 0)
+        elem_bottom = to_decimal(elem.get("y"), ZERO) + to_decimal(elem.get("h"), ZERO)
         if elem_bottom > max_element_y:
             max_element_y = elem_bottom
             
