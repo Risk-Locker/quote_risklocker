@@ -261,7 +261,7 @@ export function ExecutiveSnapshotTemplate({
       {/* Insurer Comparison Cards Grid */}
       <div
         className={`px-10 ${showMetadataBand ? "pt-5" : "pt-2"} ${
-          !visibility.tagline && !visibility.footer_banner ? "pb-8" : "pb-2"
+          !visibility.tagline && !visibility.footer_banner ? "pb-8" : "pb-4"
         }`}
       >
         <div className="grid" style={gridStyle}>

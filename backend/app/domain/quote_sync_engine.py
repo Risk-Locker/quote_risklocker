@@ -530,6 +530,10 @@ def sync_comparison_from_workspace(
             stale_keys.extend(["llp", "llop", "llp_llop"])
         if not any("fields.special_perils" in p for p in changed_paths):
             stale_keys.append("special_perils")
+        if not any("fields.extra_addons" in p for p in changed_paths):
+            stale_keys.append("extra_addons")
+        if not any("fields.included_perils" in p for p in changed_paths):
+            stale_keys.append("included_perils")
         stale_changed = False
         for sk in stale_keys:
             node = f.get(sk)
@@ -685,6 +689,18 @@ def sync_comparison_from_workspace(
         ce.total_payable = (_q2(ce.motor_premium) + eff_rt + eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP)
         if tenure.covernote_session_id and ce.session_id == tenure.covernote_session_id:
             tenure.won_premium = ce.total_payable
+
+    if tenure.covernote_session_id and session and session.id == tenure.covernote_session_id:
+        cn_mp = resolve_canonical_motor_premium_decimal(f)
+        if cn_mp > _ZERO:
+            from app.domain.motor.discount_calculator import calculate_motor_discount
+
+            cn_disc_bd = calculate_motor_discount(
+                cn_mp,
+                getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO,
+                getattr(tenure, "quotation_discount", _ZERO) or _ZERO,
+            )
+            tenure.won_premium = float(cn_disc_bd.net_total_payable(eff_rt, eff_rf))
 
     rank_comparison_entries(
         all_tenure_entries,

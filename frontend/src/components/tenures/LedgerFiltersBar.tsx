@@ -6,6 +6,7 @@ import {
   CaretLeft,
   CaretRight,
   ArrowsClockwise,
+  ArrowsLeftRight,
   CheckCircle,
   Archive,
   Columns,
@@ -69,6 +70,7 @@ export interface LedgerFiltersBarProps {
   showHidden: boolean;
   onToggleShowHidden: () => void;
   onOpenAddVehicleModal: () => void;
+  onOpenAmendPlateModal?: () => void;
 
   // Density & Column compression
   density?: "comfortable" | "compact";
@@ -129,6 +131,7 @@ export function LedgerFiltersBar({
   showHidden,
   onToggleShowHidden,
   onOpenAddVehicleModal,
+  onOpenAmendPlateModal,
 
   density = "comfortable",
   onSelectDensity,
@@ -640,6 +643,18 @@ export function LedgerFiltersBar({
             <Archive size={14} weight={showHidden ? "fill" : "regular"} />
             <span>{showHidden ? "Hide Superseded" : "Show Superseded"}</span>
           </button>
+
+          {onOpenAmendPlateModal && (
+            <button
+              type="button"
+              onClick={onOpenAmendPlateModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-white hover:border-neutral-900 text-neutral-800 text-xs font-bold transition-all shadow-2xs cursor-pointer"
+              title="Amend a vehicle's car plate number anchored by Chassis No."
+            >
+              <ArrowsLeftRight size={14} weight="bold" />
+              <span>Amend Plate</span>
+            </button>
+          )}
 
           <button
             type="button"

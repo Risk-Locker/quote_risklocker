@@ -87,6 +87,7 @@ def _update_existing_aliases(fields: dict[str, Any], aliases: tuple[str, ...], v
 
 
 def _apply_tenure_fees_and_ncd(
+    db: Session,
     tenure: InsuranceTenure,
     *,
     road_tax: float | Decimal | None,
@@ -131,8 +132,29 @@ def _apply_tenure_fees_and_ncd(
 
     if current_ncd is not None:
         c_ncd_val = _to_decimal(current_ncd)
-        if tenure.previous_tenure:
-            tenure.previous_tenure.ncd_percentage = float(c_ncd_val)
+        prev_t = tenure.previous_tenure
+        if prev_t is None and tenure.coverage_start_date is not None:
+            from sqlalchemy import or_ as _or
+
+            prev_clauses = [InsuranceTenure.vehicle_no == tenure.vehicle_no]
+            if tenure.tracked_vehicle_id:
+                prev_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
+            prev_t = db.scalar(
+                select(InsuranceTenure)
+                .where(
+                    _or(*prev_clauses),
+                    InsuranceTenure.id != tenure.id,
+                    InsuranceTenure.coverage_start_date < tenure.coverage_start_date,
+                    InsuranceTenure.is_discarded.is_(False),
+                    InsuranceTenure.deleted_at.is_(None),
+                )
+                .order_by(InsuranceTenure.coverage_start_date.desc())
+                .limit(1)
+            )
+            if prev_t is not None and not tenure.previous_tenure_id:
+                tenure.previous_tenure_id = prev_t.id
+        if prev_t is not None:
+            prev_t.ncd_percentage = float(c_ncd_val)
         cur_json = dict(tenure.recommended_sum_insured_json or {})
         cur_json["current_ncd"] = float(c_ncd_val)
         tenure.recommended_sum_insured_json = cur_json
@@ -209,11 +231,24 @@ def _sync_tenure_vehicle(
         normalize_chassis,
         record_vehicle_plate_history,
     )
-    from app.services.vehicle_tracking_service import is_valid_malaysian_plate
+    from app.services.vehicle_tracking_service import (
+        _close_open_plate_history,
+        _find_vehicles_by_plate,
+        is_provisional_plate_value,
+        is_valid_malaysian_plate,
+        is_valid_manual_plate,
+        merge_tracked_vehicles,
+    )
 
     clean_chassis = normalize_chassis(chassis_no)
     norm_plate = normalize_plate(vehicle_no.strip()) if (vehicle_no and vehicle_no.strip()) else None
-    has_valid_plate = bool(norm_plate and is_valid_malaysian_plate(norm_plate))
+    has_valid_plate = bool(
+        norm_plate
+        and (
+            is_valid_malaysian_plate(norm_plate)
+            or is_valid_manual_plate(norm_plate, chassis_no=clean_chassis)[0]
+        )
+    )
     if not has_valid_plate and is_valid_chassis(clean_chassis):
         norm_plate = clean_chassis
 
@@ -294,13 +329,27 @@ def _sync_tenure_vehicle(
         setattr(tv, "powertrain", powertrain.strip().upper())
 
     if has_valid_plate and norm_plate:
-        if normalize_plate(tv.vehicle_no) != norm_plate:
+        if normalize_plate(tv.vehicle_no) != norm_plate or getattr(tv, "is_provisional", False):
+            tv_chassis_norm = normalize_chassis(tv.chassis_no)
+            for other in _find_vehicles_by_plate(db, norm_plate):
+                if other.id == tv.id:
+                    continue
+                other_chassis = normalize_chassis(other.chassis_no)
+                if other_chassis and tv_chassis_norm and other_chassis != tv_chassis_norm:
+                    _close_open_plate_history(db, other.id)
+                    other.vehicle_no = other_chassis
+                    other.is_provisional = is_provisional_plate_value(other_chassis)
+                    db.flush()
+                else:
+                    tv = merge_tracked_vehicles(db, tv, other)
             tv.vehicle_no = norm_plate
+            tv.is_provisional = False
         record_vehicle_plate_history(
             db,
             tracked_vehicle=tv,
             new_plate=norm_plate,
             source_tenure_id=tenure.id,
+            allow_manual=True,
         )
     elif is_valid_chassis(clean_chassis) and not is_valid_malaysian_plate(tv.vehicle_no):
         tv.vehicle_no = clean_chassis
@@ -660,6 +709,7 @@ def sync_tenure_identity_transaction(
         raise ValueError(f"Tenure {tenure_id} not found")
 
     _apply_tenure_fees_and_ncd(
+        db,
         tenure,
         road_tax=road_tax,
         runner_fee=runner_fee,

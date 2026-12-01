@@ -1703,9 +1703,20 @@ def find_candidates(
                             pass
                 _add(results, field, value, "label_nearby", 0.78, text, match.start(), match.end(), page_text)
 
+    _special_plate_re = (
+        r"\b(?:MALAYSIA|PUTRAJAYA|PATRIOT|PERFECT|CHANCELLOR|RIMAU|GOLD|EMADANI|MADANI|"
+        r"MERDEKA|SARAWAK|NBOS|VIP|BAMBEE|SUKOM|WAWASAN|PETRA|LOTUS|SATRIA|TIARA|PERDANA|"
+        r"JAGUH|KRISS|PROTON|PERODUA|NAZA|VISIT|G1M|1M4U|IM4U|T1M|K1M|M1M|NAAM|UNIMAS|"
+        r"UNISZA|UNIMAP|IIUM|UIAM|UITM|USIM|UTEM|UTHM|UPSI|USM|UTM|UKM|UPM|UUM|UMS|UMP|"
+        r"UMT|UMK|UPNM|MMU)\s*\d{1,4}\b"
+    )
+
     # Filename vehicle number extraction hint (e.g., 20250604_JJC9250_Quotation_STMB.pdf -> JJC9250)
     if source_filename:
         clean_fn = source_filename.upper().replace("_", " ").replace("-", " ")
+        for sp_cand in re.findall(_special_plate_re, clean_fn):
+            compact_sp = re.sub(r"\s+", "", sp_cand)
+            _add_static(results, "vehicle_no", compact_sp, "filename_vehicle_no", 0.95, source_filename, text, page_text)
         for fn_candidate in re.findall(r"\b[A-Z]{1,3}\d{1,4}[A-Z]?\b", clean_fn):
             if not re.fullmatch(r"20\d{2}|19\d{2}|PDF|REF|STMB|AMGEN|QBE|PDS", fn_candidate):
                 _add_static(results, "vehicle_no", fn_candidate, "filename_vehicle_no", 0.95, source_filename, text, page_text)
@@ -1719,6 +1730,9 @@ def find_candidates(
         "ON", "TO", "OF", "OR", "SO", "AS", "HE", "WE", "DO", "GO", "UP", "MY", "AN", "AM",
         "ME", "US",
     }
+    for match in re.finditer(_special_plate_re, text.upper()):
+        compact_sp = re.sub(r"\s+", "", match.group(0))
+        _add(results, "vehicle_no", compact_sp, "pattern_vehicle_no", 0.78, text, match.start(), match.end(), page_text)
     for match in re.finditer(r"\b[A-Z]{1,3}\s?\d{1,4}[A-Z]?\b", text.upper()):
         value = match.group(0)
         norm_val = re.sub(r"\s+", "", value)

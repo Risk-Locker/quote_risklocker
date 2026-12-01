@@ -121,13 +121,36 @@ def parse_date_safe(date_str: str | None) -> datetime | None:
     return None
 
 
+SPECIAL_MALAYSIAN_PLATE_PREFIXES: frozenset[str] = frozenset({
+    "MALAYSIA", "PUTRAJAYA", "PATRIOT", "PERFECT", "CHANCELLOR", "RIMAU",
+    "GOLD", "EMADANI", "MADANI", "MERDEKA", "SARAWAK", "NBOS", "VIP",
+    "BAMBEE", "SUKOM", "WAWASAN", "PETRA", "LOTUS", "SATRIA", "TIARA",
+    "PERDANA", "JAGUH", "KRISS", "PROTON", "PERODUA", "NAZA", "VISIT",
+    "SEMANGAT", "KELANTAN", "PERLIS", "PERAK", "SELANGOR", "JOHOR",
+    "PAHANG", "PENANG", "MELAKA", "SABAH", "KEDAH", "TERENGGANU",
+    "G1M", "1M4U", "IM4U", "T1M", "K1M", "M1M", "U1M", "X1M",
+    "NAAM", "UNIMAS", "UNISZA", "UNIMAP", "IIUM", "UIAM", "UITM",
+    "USIM", "UTEM", "UTHM", "UPSI", "USM", "UTM", "UKM", "UPM",
+    "UUM", "UMS", "UMP", "UMT", "UMK", "UPNM", "MMU", "SAS", "SMS",
+    "EV", "FFF", "MMM", "AAA", "TIGER",
+})
+
+_NOISE_LONG_PLATE_PREFIXES: frozenset[str] = frozenset({
+    "APRIL", "MARCH", "JUNE", "JULY", "AUGUST", "MONTH", "QUOTE",
+    "BASIC", "GROSS", "MOTOR", "VALUE", "PRICE", "LIMIT", "EXCESS",
+    "STAMP", "AGENT", "OWNER", "CLASS", "USAGE", "BRAND", "HONDA",
+    "TOYOTA", "ALLIANZ", "ETIQA", "KURNIA", "AMGEN", "ZURICH",
+    "TAKAFUL", "LIBERTY", "GENERALI", "CHUBB", "SOMPO",
+})
+
+
 def is_valid_malaysian_plate(plate: str | None) -> bool:
-    """Validate whether plate follows standard Malaysian vehicle registration format.
+    """Validate whether plate follows standard or commemorative Malaysian registration format.
     Rejects OCR table headers, placeholder words, and currency leaks."""
     if not plate:
         return False
     norm = normalize_plate(plate)
-    if not norm:
+    if not norm or norm in PROVISIONAL_PLATE_TOKENS or norm.startswith("UNPLATED"):
         return False
     bad_keywords = (
         "RM", "TRAILER", "VEHICLE", "MAKE", "UNREGISTERED",
@@ -141,9 +164,41 @@ def is_valid_malaysian_plate(plate: str | None) -> bool:
     has_digit = bool(re.search(r"\d", norm))
     if not (has_letter and has_digit):
         return False
-    if len(norm) < 3 or len(norm) > 10:
+    if len(norm) < 2 or len(norm) > 15:
         return False
-    return bool(re.match(r"^[A-Z]{1,3}\d{1,4}[A-Z]?$", norm)) or bool(re.match(r"^[A-Z]+\d{1,4}$", norm))
+    if re.match(r"^[A-Z]{1,3}\d{1,4}[A-Z]?$", norm):
+        return True
+    m = re.match(r"^([A-Z0-9]+?)(\d{1,4}[A-Z]?)$", norm)
+    if m and m.group(1) in SPECIAL_MALAYSIAN_PLATE_PREFIXES:
+        return True
+    if len(norm) <= 10:
+        m_short = re.match(r"^([A-Z]{4,6})(\d{1,4})$", norm)
+        if m_short and m_short.group(1) not in _NOISE_LONG_PLATE_PREFIXES:
+            return True
+    return False
+
+
+def is_valid_manual_plate(
+    plate: str | None,
+    *,
+    chassis_no: str | None = None,
+) -> tuple[bool, str | None]:
+    """Validate an agent-entered manual/amended plate against DB CHECK & identity constraints."""
+    norm = normalize_plate(plate)
+    if not norm or len(norm) < 2 or len(norm) > 20:
+        return False, "Vehicle plate must be between 2 and 20 alphanumeric characters."
+    if not re.fullmatch(r"[A-Z0-9]+", norm):
+        return False, "Vehicle plate may only contain letters and numbers."
+    if norm in PROVISIONAL_PLATE_TOKENS or norm.startswith(("UNPLATED", "CHASSIS", "ENGINE")):
+        return False, "Provisional or placeholder tokens cannot be saved as a vehicle plate."
+    if norm.isdigit() and len(norm) >= 6:
+        return False, "Numeric-only numbers of 6 or more digits are not valid registration plates."
+    if not re.search(r"[A-Z]", norm):
+        return False, "Vehicle plate must contain at least one letter."
+    norm_chassis = normalize_chassis_strict(chassis_no)
+    if norm_chassis and norm == norm_chassis:
+        return False, "Vehicle plate cannot be the same as the chassis number."
+    return True, None
 
 
 def is_same_customer(name1: str | None, name2: str | None) -> bool:
@@ -742,17 +797,40 @@ def _sequence_label(seq: int) -> str:
 
 
 def get_vehicle_history(db: Session, vehicle_no: str) -> dict[str, Any]:
-    """Retrieve full vehicle history with all past and current owners and linked sessions."""
+    """Retrieve full vehicle history with all past and current owners, plate history, and linked sessions."""
     norm_plate = normalize_plate(vehicle_no)
-    veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
+    norm_chassis = normalize_chassis_strict(vehicle_no)
+    veh = (
+        db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
+        if norm_plate
+        else None
+    )
+    if not veh and norm_chassis:
+        veh = _find_vehicle_by_chassis(db, norm_chassis)
+    if not veh and norm_plate:
+        ph_row = db.scalar(
+            select(VehiclePlateHistory)
+            .where(VehiclePlateHistory.plate_no == norm_plate)
+            .order_by(VehiclePlateHistory.effective_from.desc())
+        )
+        if ph_row:
+            veh = db.get(TrackedVehicle, ph_row.tracked_vehicle_id)
     if not veh:
-        return {"found": False, "vehicle": None, "ownerships": [], "sessions_count": 0}
+        return {"found": False, "vehicle": None, "ownerships": [], "plate_history": [], "sessions_count": 0}
 
     ownerships = list(
         db.scalars(
             select(VehicleOwnership)
             .where(VehicleOwnership.vehicle_id == veh.id)
             .order_by(VehicleOwnership.sequence_order.asc(), VehicleOwnership.created_at.asc())
+        ).all()
+    )
+
+    plate_history = list(
+        db.scalars(
+            select(VehiclePlateHistory)
+            .where(VehiclePlateHistory.tracked_vehicle_id == veh.id)
+            .order_by(VehiclePlateHistory.effective_from.desc())
         ).all()
     )
 
@@ -769,12 +847,24 @@ def get_vehicle_history(db: Session, vehicle_no: str) -> dict[str, Any]:
         "vehicle": {
             "id": veh.id,
             "vehicle_no": veh.vehicle_no,
+            "chassis_no": veh.chassis_no,
             "car_brand": veh.car_brand,
             "car_model": veh.car_model,
             "engine_cc": veh.engine_cc,
             "current_owner_name": veh.current_owner_name,
             "created_at": veh.created_at.isoformat() if veh.created_at else None,
         },
+        "plate_history": [
+            {
+                "id": ph.id,
+                "plate_no": ph.plate_no,
+                "chassis_no": ph.chassis_no,
+                "effective_from": ph.effective_from.isoformat() if ph.effective_from else None,
+                "effective_to": ph.effective_to.isoformat() if ph.effective_to else None,
+                "source_tenure_id": ph.source_tenure_id,
+            }
+            for ph in plate_history
+        ],
         "ownerships": [
             {
                 "id": o.id,

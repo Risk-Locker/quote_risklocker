@@ -60,6 +60,8 @@ export interface UnderwriterQuoteCardProps {
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  isReadOnly?: boolean;
+  remoteFocus?: string | null;
 }
 
 export function UnderwriterQuoteCard({
@@ -91,7 +93,10 @@ export function UnderwriterQuoteCard({
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
+  isReadOnly = false,
+  remoteFocus = null,
 }: UnderwriterQuoteCardProps) {
+  const isRemoteFocused = remoteFocus === `entry:${entry.id}`;
   const isWinner = entry.is_recommended;
   const overrides = entry.manual_overrides || [];
   const isFieldOverridden = (field: string) =>
@@ -111,7 +116,7 @@ export function UnderwriterQuoteCard({
         title={reason}
       >
         <span>⚠</span>
-        {onPatchEntryField ? (
+        {!isReadOnly && onPatchEntryField ? (
           <button
             type="button"
             onClick={(e) => {
@@ -132,7 +137,10 @@ export function UnderwriterQuoteCard({
     <div
       id={`comparison-entry-${entry.id}`}
       key={entry.id}
-      className={`w-[286px] shrink-0 rounded-2xl bg-white flex flex-col justify-between transition-all duration-300 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${isSpotlighted
+      className={`w-[286px] shrink-0 rounded-2xl bg-white flex flex-col justify-between transition-all duration-300 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${
+        isRemoteFocused
+          ? "border-2 border-amber-400 ring-4 ring-amber-300/35 shadow-lg"
+          : isSpotlighted
           ? "border-2 border-emerald-600 ring-4 ring-emerald-500/30 shadow-xl scale-[1.01]"
           : isViewingPdf
           ? "border-2 border-[#1b1717] ring-4 ring-[#1b1717]/15 shadow-xl scale-[1.01]"
@@ -184,10 +192,10 @@ export function UnderwriterQuoteCard({
               )}
               <button
                 type="button"
-                disabled={rescanningQuoteId === entry.id || isRescanning}
+                disabled={isReadOnly || rescanningQuoteId === entry.id || isRescanning}
                 onClick={() => onRescanQuote(entry)}
-                className="p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40"
-                title={rescanningQuoteId === entry.id ? "Re-analyzing quotation..." : "Re-extract & re-analyze quote from source PDF"}
+                className="p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title={isReadOnly ? "Read-only: active editor holds control" : rescanningQuoteId === entry.id ? "Re-analyzing quotation..." : "Re-extract & re-analyze quote from source PDF"}
               >
                 <ArrowsClockwise
                   size={15}
@@ -197,10 +205,11 @@ export function UnderwriterQuoteCard({
               </button>
               <button
                 type="button"
+                disabled={isReadOnly}
                 onClick={() => onToggleHideEntry(entry)}
-                className={`p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer ${entry.is_hidden ? "text-neutral-400 bg-neutral-100" : ""
+                className={`p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${entry.is_hidden ? "text-neutral-400 bg-neutral-100" : ""
                   }`}
-                title={entry.is_hidden ? "Unhide this quotation card" : "Hide this card from comparison & snapshot"}
+                title={isReadOnly ? "Read-only: active editor holds control" : entry.is_hidden ? "Unhide this quotation card" : "Hide this card from comparison & snapshot"}
               >
                 {entry.is_hidden ? <EyeSlash size={15} weight="bold" /> : <Eye size={15} />}
               </button>
@@ -244,7 +253,7 @@ export function UnderwriterQuoteCard({
               <div className="flex items-center gap-1.5">
                 {(() => {
                   const r = visibleRanksMap[entry.id] ?? 1;
-                  const canEdit = visibleDisplayEntriesCount > 1;
+                  const canEdit = !isReadOnly && visibleDisplayEntriesCount > 1;
                   return (
                     <button
                       type="button"
@@ -254,7 +263,7 @@ export function UnderwriterQuoteCard({
                           ? "bg-amber-100 text-amber-950 border border-amber-300"
                           : "bg-neutral-100 text-neutral-800 border border-neutral-300"
                         } ${canEdit ? "hover:bg-amber-200 cursor-pointer" : "cursor-default"}`}
-                      title={canEdit ? "Click to change rank" : "Only 1 quotation visible"}
+                      title={isReadOnly ? "Read-only mode" : canEdit ? "Click to change rank" : "Only 1 quotation visible"}
                     >
                       Rank #{r}
                     </button>
@@ -906,6 +915,7 @@ export function UnderwriterQuoteCard({
         <Button
           variant={isWinner ? "primary" : "secondary"}
           size="sm"
+          disabled={isReadOnly}
           className={`w-full text-xs group ${isWinner
               ? "bg-[#1b1717] hover:bg-black text-white"
               : "bg-white hover:border-[#1b1717] text-[#1b1717]"
@@ -913,7 +923,7 @@ export function UnderwriterQuoteCard({
           loading={selectingWinnerId === entry.id}
           icon={<Star weight={isWinner ? "fill" : "bold"} size={14} className={isWinner ? "text-amber-400" : ""} />}
           onClick={() => onSelectWinner(entry.id)}
-          title={isWinner ? "Click to deselect / unpick this underwriter" : "Pick as recommended winner"}
+          title={isReadOnly ? "Read-only mode" : isWinner ? "Click to deselect / unpick this underwriter" : "Pick as recommended winner"}
         >
           {isWinner ? (
             <>
@@ -949,20 +959,22 @@ export function UnderwriterQuoteCard({
         ) : null}
 
         {/* Edit Quote Details Button */}
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          onClick={() => onEditEntry(entry)}
-          icon={<PencilSimple size={13} weight="bold" />}
-          className="w-full text-xs"
-          title="Edit underwriter quotation details, sums insured, motor premium, excess, and perils"
-        >
-          <span>Edit Quote Details</span>
-        </Button>
+        {!isReadOnly && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onEditEntry(entry)}
+            icon={<PencilSimple size={13} weight="bold" />}
+            className="w-full text-xs"
+            title="Edit underwriter quotation details, sums insured, motor premium, excess, and perils"
+          >
+            <span>Edit Quote Details</span>
+          </Button>
+        )}
 
         {/* Promote to Official Issued Cover Note */}
-        {entry.session_id && (
+        {!isReadOnly && entry.session_id && (
           <Button
             type="button"
             variant="secondary"
@@ -977,7 +989,8 @@ export function UnderwriterQuoteCard({
           </Button>
         )}
 
-        <div className="flex items-center justify-between px-1 pt-1 border-t border-neutral-100 mt-1">
+        {!isReadOnly && (
+          <div className="flex items-center justify-between px-1 pt-1 border-t border-neutral-100 mt-1">
           {group.entries.length > 1 ? (
             <>
               <button
@@ -1011,6 +1024,7 @@ export function UnderwriterQuoteCard({
             </button>
           )}
         </div>
+        )}
       </div>
     </div>
   );

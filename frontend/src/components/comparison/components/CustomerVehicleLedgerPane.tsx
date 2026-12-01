@@ -72,6 +72,9 @@ interface CustomerVehicleLedgerPaneProps {
   setMotorDiscountPctInput: (v: string) => void;
   entries?: ComparisonEntry[];
   onOpenSubagentModal?: () => void;
+  onOpenAmendPlate?: () => void;
+  isReadOnly?: boolean;
+  remoteFocus?: string | null;
 }
 
 export function CustomerVehicleLedgerPane({
@@ -125,6 +128,9 @@ export function CustomerVehicleLedgerPane({
   setMotorDiscountPctInput,
   entries,
   onOpenSubagentModal,
+  onOpenAmendPlate,
+  isReadOnly = false,
+  remoteFocus = null,
 }: CustomerVehicleLedgerPaneProps) {
   const activeDiscountEntries = (entries || []).filter(
     (e) => !e.is_hidden && Number(e.motor_discount_amount ?? e.effective_discount ?? 0) > 0
@@ -151,38 +157,51 @@ export function CustomerVehicleLedgerPane({
     <>
       <div
         id="tour-customer-ledger"
-        className="rounded-2xl border border-[#e5e5ea] bg-white shadow-sm overflow-hidden sticky top-6 print:static print:shadow-none break-inside-avoid"
+        className={`rounded-2xl border bg-white shadow-sm overflow-hidden sticky top-6 print:static print:shadow-none break-inside-avoid transition-all ${
+          remoteFocus === "fixed_costs"
+            ? "border-amber-400 ring-2 ring-amber-300/60"
+            : "border-[#e5e5ea]"
+        }`}
       >
         <div className="bg-[#f5f5f7] px-4 py-3 border-b border-[#e5e5ea] flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-[#1b1717]">
-            Customer &amp; Vehicle Ledger
-          </span>
-          <div className="flex items-center gap-1.5 no-print print:hidden">
-            <button
-              type="button"
-              onClick={onRefreshLedger}
-              disabled={refreshingLedger}
-              className="rounded p-1 text-[#454545] hover:text-[#1b1717] hover:bg-neutral-200 transition-colors disabled:opacity-50 cursor-pointer"
-              title="Re-extract customer & vehicle data from latest uploaded quotes and recalculate road tax"
-            >
-              <ArrowsClockwise
-                size={15}
-                weight="bold"
-                className={refreshingLedger ? "animate-spin text-[#1b1717]" : ""}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onPopulateEditInputs();
-                setEditingFixedCosts(true);
-              }}
-              className="rounded p-1 text-[#454545] hover:text-[#1b1717] hover:bg-neutral-200 transition-colors cursor-pointer"
-              title="Edit customer, vehicle & fixed charges"
-            >
-              <PencilSimple size={15} weight="bold" />
-            </button>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#1b1717]">
+              Customer &amp; Vehicle Ledger
+            </span>
+            {remoteFocus === "fixed_costs" && (
+              <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded no-print print:hidden">
+                Editing
+              </span>
+            )}
           </div>
+          {!isReadOnly && (
+            <div className="flex items-center gap-1.5 no-print print:hidden">
+              <button
+                type="button"
+                onClick={onRefreshLedger}
+                disabled={refreshingLedger}
+                className="rounded p-1 text-[#454545] hover:text-[#1b1717] hover:bg-neutral-200 transition-colors disabled:opacity-50 cursor-pointer"
+                title="Re-extract customer & vehicle data from latest uploaded quotes and recalculate road tax"
+              >
+                <ArrowsClockwise
+                  size={15}
+                  weight="bold"
+                  className={refreshingLedger ? "animate-spin text-[#1b1717]" : ""}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onPopulateEditInputs();
+                  setEditingFixedCosts(true);
+                }}
+                className="rounded p-1 text-[#454545] hover:text-[#1b1717] hover:bg-neutral-200 transition-colors cursor-pointer"
+                title="Edit customer, vehicle & fixed charges"
+              >
+                <PencilSimple size={15} weight="bold" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="p-4 space-y-4 text-xs divide-y divide-[#e5e5ea]">
@@ -283,20 +302,52 @@ export function CustomerVehicleLedgerPane({
               Vehicle Specifications
             </span>
             <div className="space-y-1.5">
-              <div className="flex justify-between items-center gap-1">
-                <span className="text-[#6e6e73] flex items-center gap-1">
-                  <span>Registration No:</span>
-                  {tenure.review_flags?.vehicle_no && (
-                    <span className="text-[10px] text-amber-700 font-bold" title={tenure.review_flags.vehicle_no}>⚠</span>
-                  )}
-                </span>
-                {tenure.is_plate_undetected || tenure.vehicle_no === "N/A" ? (
-                  <span className="font-mono font-bold text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                    N/A (Undetected)
+              <div className="space-y-1">
+                <div className="flex justify-between items-center gap-1">
+                  <span className="text-[#6e6e73] flex items-center gap-1">
+                    <span>Registration No:</span>
+                    {tenure.review_flags?.vehicle_no && (
+                      <span className="text-[10px] text-amber-700 font-bold" title={tenure.review_flags.vehicle_no}>⚠</span>
+                    )}
                   </span>
-                ) : (
-                  <span className="font-mono font-bold text-[#1b1717]">{tenure.vehicle_no}</span>
-                )}
+                  <div className="flex items-center gap-1.5">
+                    {tenure.is_plate_undetected || tenure.vehicle_no === "N/A" ? (
+                      <span className="font-mono font-bold text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        N/A (Undetected)
+                      </span>
+                    ) : (
+                      <span className="font-mono font-bold text-[#1b1717]">{tenure.vehicle_no}</span>
+                    )}
+                    {!isReadOnly && onOpenAmendPlate && (
+                      <button
+                        type="button"
+                        onClick={onOpenAmendPlate}
+                        className="rounded border border-[#e5e5ea] bg-[#f5f5f7] hover:bg-neutral-200 px-1.5 py-0.5 text-[10px] font-bold text-[#1b1717] transition-colors cursor-pointer no-print print:hidden"
+                        title="Amend car plate number by chassis"
+                      >
+                        Amend
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {(() => {
+                  const curNorm = (tenure.vehicle_no || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                  const prevPlates = Array.from(
+                    new Set(
+                      (tenure.plate_history || [])
+                        .filter((ph) => ph.effective_to != null || ph.plate_no !== curNorm)
+                        .map((ph) => ph.plate_no)
+                    )
+                  );
+                  if (prevPlates.length === 0) return null;
+                  return (
+                    <div className="flex justify-end">
+                      <span className="font-mono text-[10px] text-[#6e6e73] bg-[#f5f5f7] px-1.5 py-0.5 rounded border border-[#e5e5ea]">
+                        Prev: {prevPlates.join(", ")}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex justify-between items-center gap-1">
                 <span className="text-[#6e6e73] flex items-center gap-1">
@@ -457,7 +508,7 @@ export function CustomerVehicleLedgerPane({
                     : "Not Detected"}
                 </span>
               </div>
-              <div className="no-print print:hidden flex items-center justify-between pt-2 mt-2 border-t border-[#e5e5ea]">
+              <div className={`no-print print:hidden flex items-center justify-between pt-2 mt-2 border-t border-[#e5e5ea] ${isReadOnly ? "opacity-65 pointer-events-none" : ""}`}>
                 <span className="text-[#6e6e73]">Subagent (Internal):</span>
                 <SubagentBadgeButton
                   compact
@@ -466,7 +517,7 @@ export function CustomerVehicleLedgerPane({
                   whatsappNumber={tenure.subagent?.whatsapp_number}
                   scope={tenure.subagent?.scope}
                   isBusinessAccount={tenure.subagent?.is_business_account}
-                  onClick={onOpenSubagentModal}
+                  onClick={isReadOnly ? undefined : onOpenSubagentModal}
                 />
               </div>
             </div>

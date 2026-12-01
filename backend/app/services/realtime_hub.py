@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-PRESENCE_TTL_SECONDS = 45.0
+PRESENCE_TTL_SECONDS = 30.0
 SUBSCRIBER_QUEUE_MAXSIZE = 256
 
 
@@ -66,6 +66,8 @@ class RealtimeHub:
         self._presence_ttl = presence_ttl
         self._max_queue_size = max_queue_size
         self._presence: dict[tuple[str, str, str], PresenceEntry] = {}
+        self._lock_owners: dict[tuple[str, str], str] = {}
+        self._lock_requests: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._resource_versions: dict[tuple[str, str], int] = {}
         self._resource_meta: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -113,8 +115,34 @@ class RealtimeHub:
         affected_scopes: list[tuple[str, str]] = []
         for key in expired_keys:
             self._presence.pop(key, None)
-            affected_scopes.append((key[0], key[1]))
+            if (key[0], key[1]) not in affected_scopes:
+                affected_scopes.append((key[0], key[1]))
+        for sc, rid in affected_scopes:
+            self._reconcile_lock_owner_locked(sc, rid)
         return affected_scopes
+
+    def _reconcile_lock_owner_locked(self, scope: str, resource_id: str) -> str | None:
+        rkey = (scope, resource_id)
+        matched = [
+            entry
+            for (s, r, _uid), entry in self._presence.items()
+            if s == scope and r == resource_id
+        ]
+        if not matched:
+            self._lock_owners.pop(rkey, None)
+            self._lock_requests.pop(rkey, None)
+            return None
+        matched.sort(key=lambda item: (item.entered_at_mono, item.entered_at_iso))
+        active_ids = {item.user_id for item in matched}
+        cur_owner = self._lock_owners.get(rkey)
+        if cur_owner and cur_owner in active_ids:
+            return cur_owner
+        promoted = matched[0].user_id
+        self._lock_owners[rkey] = promoted
+        reqs = self._lock_requests.get(rkey)
+        if reqs:
+            self._lock_requests[rkey] = [req for req in reqs if req.get("requester_id") != promoted]
+        return promoted
 
     def _snapshot_presence_locked(self, scope: str, resource_id: str) -> list[dict[str, Any]]:
         matched = [
@@ -122,15 +150,156 @@ class RealtimeHub:
             for (s, r, _uid), entry in self._presence.items()
             if s == scope and r == resource_id
         ]
-        # Earliest person in workspace is Priority #1 (Primary Editor)
-        matched.sort(key=lambda item: (item.entered_at_mono, item.entered_at_iso))
+        owner_id = self._reconcile_lock_owner_locked(scope, resource_id)
+        # Current lock owner is always index 0, followed by earliest entry time
+        matched.sort(key=lambda item: (0 if item.user_id == owner_id else 1, item.entered_at_mono, item.entered_at_iso))
         return [item.to_dict() for item in matched]
+
+    def _lock_state_locked(self, scope: str, resource_id: str) -> dict[str, Any]:
+        editors = self._snapshot_presence_locked(scope, resource_id)
+        owner_id = self._lock_owners.get((scope, resource_id))
+        owner_entry = self._presence.get((scope, resource_id, owner_id)) if owner_id else None
+        reqs = list(self._lock_requests.get((scope, resource_id), ()))
+        return {
+            "lock_owner_id": owner_id,
+            "lock_owner_name": (owner_entry.user_name if owner_entry else None),
+            "lock_owner_email": (owner_entry.user_email if owner_entry else None),
+            "pending_requests": reqs,
+            "active_editors": editors,
+        }
+
+    def _broadcast_presence_locked(self, scope: str, resource_id: str, timestamp: str | None = None) -> dict[str, Any]:
+        lock_state = self._lock_state_locked(scope, resource_id)
+        self._broadcast_locked(
+            {
+                "event": "presence",
+                "data": {
+                    "scope": scope,
+                    "resource_id": resource_id,
+                    "active_editors": lock_state["active_editors"],
+                    "lock_owner_id": lock_state["lock_owner_id"],
+                    "lock_owner_name": lock_state["lock_owner_name"],
+                    "lock_owner_email": lock_state["lock_owner_email"],
+                    "pending_requests": lock_state["pending_requests"],
+                    "timestamp": timestamp or _utc_iso(),
+                },
+            }
+        )
+        return lock_state
 
     def get_presence(self, scope: str, resource_id: str) -> list[dict[str, Any]]:
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now_mono)
             return self._snapshot_presence_locked(scope, resource_id)
+
+    def get_lock_state(self, scope: str, resource_id: str) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            return self._lock_state_locked(scope, resource_id)
+
+    def assert_can_edit(self, scope: str, resource_id: str, user_id: str) -> tuple[bool, dict[str, Any] | None]:
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            owner_id = self._reconcile_lock_owner_locked(scope, resource_id)
+            if owner_id is None or owner_id == user_id:
+                return True, None
+            owner_entry = self._presence.get((scope, resource_id, owner_id))
+            return False, {
+                "lock_owner_id": owner_id,
+                "lock_owner_name": (owner_entry.user_name if owner_entry else "Another user"),
+                "lock_owner_email": (owner_entry.user_email if owner_entry else None),
+                "entered_at": (owner_entry.entered_at_iso if owner_entry else None),
+            }
+
+    def transfer_lock(
+        self,
+        *,
+        scope: str,
+        resource_id: str,
+        from_user_id: str,
+        to_user_id: str,
+        to_user_email: str | None = None,
+        to_user_name: str | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        now_iso = _utc_iso()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            cur_owner = self._reconcile_lock_owner_locked(scope, resource_id)
+            if not force and cur_owner is not None and cur_owner != from_user_id:
+                raise PermissionError("Only the current edit control holder can hand over control.")
+            target_key = (scope, resource_id, to_user_id)
+            if target_key not in self._presence:
+                if not force:
+                    raise ValueError("Target teammate is no longer viewing this workspace.")
+                self._presence[target_key] = PresenceEntry(
+                    scope=scope,
+                    resource_id=resource_id,
+                    user_id=to_user_id,
+                    user_email=to_user_email or "",
+                    user_name=to_user_name or to_user_email or "Admin",
+                    field=None,
+                    updated_at_mono=now_mono,
+                    updated_at_iso=now_iso,
+                    entered_at_mono=now_mono,
+                    entered_at_iso=now_iso,
+                )
+            rkey = (scope, resource_id)
+            self._lock_owners[rkey] = to_user_id
+            reqs = self._lock_requests.get(rkey)
+            if reqs:
+                self._lock_requests[rkey] = [req for req in reqs if req.get("requester_id") != to_user_id]
+            return self._broadcast_presence_locked(scope, resource_id, timestamp=now_iso)
+
+    def request_lock(
+        self,
+        *,
+        scope: str,
+        resource_id: str,
+        requester_id: str,
+        requester_name: str,
+        requester_email: str,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        now_iso = _utc_iso()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            owner_id = self._reconcile_lock_owner_locked(scope, resource_id)
+            if owner_id is None or owner_id == requester_id:
+                self._lock_owners[(scope, resource_id)] = requester_id
+                return self._broadcast_presence_locked(scope, resource_id, timestamp=now_iso)
+            rkey = (scope, resource_id)
+            reqs = [r for r in self._lock_requests.get(rkey, ()) if r.get("requester_id") != requester_id]
+            reqs.append({
+                "requester_id": requester_id,
+                "requester_name": requester_name,
+                "requester_email": requester_email,
+                "requested_at": now_iso,
+            })
+            self._lock_requests[rkey] = reqs
+            return self._broadcast_presence_locked(scope, resource_id, timestamp=now_iso)
+
+    def dismiss_lock_request(
+        self,
+        *,
+        scope: str,
+        resource_id: str,
+        requester_id: str,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            rkey = (scope, resource_id)
+            reqs = [r for r in self._lock_requests.get(rkey, ()) if r.get("requester_id") != requester_id]
+            if reqs:
+                self._lock_requests[rkey] = reqs
+            else:
+                self._lock_requests.pop(rkey, None)
+            return self._broadcast_presence_locked(scope, resource_id)
 
     def get_resource_state(self, scope: str, resource_id: str) -> dict[str, Any]:
         key = (str(scope or "").strip(), str(resource_id or "all").strip() or "all")
@@ -180,38 +349,24 @@ class RealtimeHub:
                 tab_id=tab_id or (existing.tab_id if existing else None),
             )
             self._presence[key] = entry
-            editors = self._snapshot_presence_locked(scope, resource_id)
-            self._broadcast_locked(
-                {
-                    "event": "presence",
-                    "data": {
-                        "scope": scope,
-                        "resource_id": resource_id,
-                        "active_editors": editors,
-                        "timestamp": entry.updated_at_iso,
-                    },
-                }
-            )
-            return editors
+            lock_state = self._broadcast_presence_locked(scope, resource_id, timestamp=entry.updated_at_iso)
+            return lock_state["active_editors"]
 
     def clear_presence(self, *, scope: str, resource_id: str, user_id: str) -> list[dict[str, Any]]:
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now_mono)
             removed = self._presence.pop((scope, resource_id, user_id), None)
+            rkey = (scope, resource_id)
+            if self._lock_owners.get(rkey) == user_id:
+                self._lock_owners.pop(rkey, None)
+            reqs = self._lock_requests.get(rkey)
+            if reqs:
+                self._lock_requests[rkey] = [r for r in reqs if r.get("requester_id") != user_id]
+            self._reconcile_lock_owner_locked(scope, resource_id)
             editors = self._snapshot_presence_locked(scope, resource_id)
             if removed is not None:
-                self._broadcast_locked(
-                    {
-                        "event": "presence",
-                        "data": {
-                            "scope": scope,
-                            "resource_id": resource_id,
-                            "active_editors": editors,
-                            "timestamp": _utc_iso(),
-                        },
-                    }
-                )
+                self._broadcast_presence_locked(scope, resource_id)
             return editors
 
     def publish_update(
@@ -321,6 +476,8 @@ class RealtimeHub:
         with self._lock:
             self._subscribers.clear()
             self._presence.clear()
+            self._lock_owners.clear()
+            self._lock_requests.clear()
             self._resource_versions.clear()
             self._resource_meta.clear()
             self._version = 0

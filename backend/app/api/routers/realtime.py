@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -17,7 +18,7 @@ from app.services.realtime_hub import format_sse_message, realtime_hub
 
 router = APIRouter(prefix="/realtime", tags=["realtime"])
 
-RealtimeScope = Literal["ledger", "comparison", "workspace", "sessions", "clients", "upload_runs"]
+RealtimeScope = Literal["ledger", "comparison", "workspace", "sessions", "clients", "upload_runs", "subagents"]
 
 
 class PresenceUpdateRequest(BaseModel):
@@ -30,6 +31,19 @@ class PresenceUpdateRequest(BaseModel):
 class PresenceClearRequest(BaseModel):
     scope: RealtimeScope
     resource_id: str = Field(default="all", min_length=1, max_length=120)
+
+
+class LockTransferRequest(BaseModel):
+    scope: RealtimeScope
+    resource_id: str = Field(default="all", min_length=1, max_length=120)
+    target_user_id: str = Field(min_length=1, max_length=120)
+    force: bool = False
+
+
+class LockActionRequest(BaseModel):
+    scope: RealtimeScope
+    resource_id: str = Field(default="all", min_length=1, max_length=120)
+    requester_id: str | None = Field(default=None, max_length=120)
 
 
 @router.get("/events")
@@ -81,18 +95,24 @@ def get_realtime_presence(
     resource_id: str = Query(default="all", min_length=1, max_length=120),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Read-only snapshot of active editors + per-resource realtime revision."""
+    """Read-only snapshot of active editors, edit lock owner, and per-resource realtime revision."""
     _ = user
-    state = realtime_hub.get_resource_state(scope, resource_id)
+    rid = resource_id.strip() or "all"
+    state = realtime_hub.get_resource_state(scope, rid)
+    lock_state = realtime_hub.get_lock_state(scope, rid)
     return {
         "scope": scope,
-        "resource_id": resource_id,
+        "resource_id": rid,
         "version": state["version"],
         "last_origin_tab_id": state["last_origin_tab_id"],
         "last_actor_id": state["last_actor_id"],
         "last_actor_name": state["last_actor_name"],
         "last_summary": state["last_summary"],
-        "active_editors": realtime_hub.get_presence(scope, resource_id),
+        "active_editors": lock_state["active_editors"],
+        "lock_owner_id": lock_state["lock_owner_id"],
+        "lock_owner_name": lock_state["lock_owner_name"],
+        "lock_owner_email": lock_state["lock_owner_email"],
+        "pending_requests": lock_state["pending_requests"],
     }
 
 
@@ -103,20 +123,26 @@ def update_realtime_presence(
 ) -> dict[str, Any]:
     """Heartbeat active editor presence for a given scope/resource/field."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
-    editors = realtime_hub.set_presence(
+    rid = payload.resource_id.strip() or "all"
+    realtime_hub.set_presence(
         scope=payload.scope,
-        resource_id=payload.resource_id.strip() or "all",
+        resource_id=rid,
         user_id=user.id,
         user_email=user.email,
         user_name=user.name or user.email,
         field=payload.field.strip() if payload.field else None,
         tab_id=payload.tab_id.strip() if payload.tab_id else None,
     )
+    lock_state = realtime_hub.get_lock_state(payload.scope, rid)
     return {
         "ok": True,
         "scope": payload.scope,
-        "resource_id": payload.resource_id,
-        "active_editors": editors,
+        "resource_id": rid,
+        "active_editors": lock_state["active_editors"],
+        "lock_owner_id": lock_state["lock_owner_id"],
+        "lock_owner_name": lock_state["lock_owner_name"],
+        "lock_owner_email": lock_state["lock_owner_email"],
+        "pending_requests": lock_state["pending_requests"],
     }
 
 
@@ -133,14 +159,106 @@ def clear_realtime_presence(
     target_resource = (payload.resource_id if payload else resource_id).strip() or "all"
     if not target_scope:
         return {"ok": True, "active_editors": []}
-    editors = realtime_hub.clear_presence(
+    realtime_hub.clear_presence(
         scope=target_scope,
         resource_id=target_resource,
         user_id=user.id,
     )
+    lock_state = realtime_hub.get_lock_state(target_scope, target_resource)
     return {
         "ok": True,
         "scope": target_scope,
         "resource_id": target_resource,
-        "active_editors": editors,
+        "active_editors": lock_state["active_editors"],
+        "lock_owner_id": lock_state["lock_owner_id"],
+        "lock_owner_name": lock_state["lock_owner_name"],
+        "pending_requests": lock_state["pending_requests"],
     }
+
+
+@router.post("/lock/transfer")
+def transfer_realtime_lock(
+    payload: LockTransferRequest,
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Hand over workspace edit control to another teammate (or force takeover for SUPER_ADMIN)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    rid = payload.resource_id.strip() or "all"
+    can_force = bool(payload.force and getattr(user, "role", None) == Role.SUPER_ADMIN)
+    try:
+        lock_state = realtime_hub.transfer_lock(
+            scope=payload.scope,
+            resource_id=rid,
+            from_user_id=user.id,
+            to_user_id=payload.target_user_id.strip(),
+            to_user_email=user.email if payload.target_user_id.strip() == user.id else None,
+            to_user_name=(user.name or user.email) if payload.target_user_id.strip() == user.id else None,
+            force=can_force,
+        )
+        return {"ok": True, "scope": payload.scope, "resource_id": rid, **lock_state}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/lock/request")
+def request_realtime_lock(
+    payload: LockActionRequest,
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Request edit control from the current workspace lock owner."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    rid = payload.resource_id.strip() or "all"
+    lock_state = realtime_hub.request_lock(
+        scope=payload.scope,
+        resource_id=rid,
+        requester_id=user.id,
+        requester_name=user.name or user.email,
+        requester_email=user.email,
+    )
+    return {"ok": True, "scope": payload.scope, "resource_id": rid, **lock_state}
+
+
+@router.post("/lock/dismiss")
+def dismiss_realtime_lock_request(
+    payload: LockActionRequest,
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Dismiss a pending edit control request."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    rid = payload.resource_id.strip() or "all"
+    req_id = (payload.requester_id or user.id).strip()
+    lock_state = realtime_hub.dismiss_lock_request(
+        scope=payload.scope,
+        resource_id=rid,
+        requester_id=req_id,
+    )
+    return {"ok": True, "scope": payload.scope, "resource_id": rid, **lock_state}
+
+
+@router.post("/lock/release")
+async def release_realtime_lock_beacon(
+    request: Request,
+    scope: RealtimeScope | None = Query(default=None),
+    resource_id: str = Query(default="all", min_length=1, max_length=120),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Release presence & edit lock via navigator.sendBeacon (supports JSON or text/plain) or normal POST."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    target_scope = scope
+    target_rid = resource_id.strip() or "all"
+    try:
+        raw_body = await request.body()
+        if raw_body:
+            data = json.loads(raw_body.decode("utf-8"))
+            if isinstance(data, dict):
+                target_scope = data.get("scope") or target_scope
+                target_rid = str(data.get("resource_id") or target_rid).strip() or "all"
+    except Exception:
+        pass
+    if not target_scope:
+        return {"ok": True, "active_editors": []}
+    realtime_hub.clear_presence(scope=target_scope, resource_id=target_rid, user_id=user.id)
+    lock_state = realtime_hub.get_lock_state(target_scope, target_rid)
+    return {"ok": True, "scope": target_scope, "resource_id": target_rid, **lock_state}

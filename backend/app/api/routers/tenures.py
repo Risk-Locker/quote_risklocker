@@ -19,7 +19,7 @@ from app.auth.rbac import require_role
 from app.core.config import Settings
 from app.db.session import get_db
 from app.models.enums import Role
-from app.services.realtime_hub import publish_realtime_update
+from app.services.realtime_hub import publish_realtime_update, realtime_hub
 from app.models.tables import (
     CustomerAccount,
     InsuranceTenure,
@@ -183,6 +183,15 @@ class AssignTenureSubagentRequest(BaseModel):
     mode: str = Field(..., description="unassigned | subagent | individual")
     subagent_id: str | None = None
     scope: str = Field("auto", description="auto | company | vehicle | tenure")
+
+
+class AmendVehiclePlateRequest(BaseModel):
+    new_plate: str = Field(..., min_length=2, description="New or corrected vehicle registration plate")
+    chassis_no: str | None = Field(None, description="Physical vehicle chassis / VIN anchor")
+    tracked_vehicle_id: str | None = Field(None, description="Optional TrackedVehicle UUID")
+    tenure_id: str | None = Field(None, description="Optional anchor InsuranceTenure UUID")
+    mode: str = Field("correction", description="correction | interchange")
+    notes: str | None = Field(None, description="Optional audit note for plate amendment")
 
 
 @router.post("")
@@ -474,6 +483,87 @@ def list_tenure_months(
     return compute_months_summary(db, spec)
 
 
+@router.get("/vehicles/lookup-by-chassis")
+def lookup_vehicle_by_chassis_route(
+    chassis_no: str | None = Query(None),
+    query: str | None = Query(None),
+    tenure_id: str | None = Query(None),
+    tracked_vehicle_id: str | None = Query(None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Look up a physical vehicle, its plate history, and linked tenures anchored by chassis number."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.vehicle_plate_amendment_service import lookup_vehicle_by_chassis
+
+    return lookup_vehicle_by_chassis(
+        db,
+        chassis_no=chassis_no,
+        query=query,
+        tenure_id=tenure_id,
+        tracked_vehicle_id=tracked_vehicle_id,
+    )
+
+
+@router.post("/vehicles/amend-plate")
+def amend_vehicle_plate_route(
+    payload: AmendVehiclePlateRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Amend a vehicle's car plate number anchored strictly on its chassis number."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    if payload.tenure_id:
+        allowed, lock_info = realtime_hub.assert_can_edit("comparison", payload.tenure_id, user.id)
+        if not allowed:
+            owner_name = (lock_info or {}).get("lock_owner_name") or "another user"
+            raise HTTPException(
+                status_code=423,
+                detail={
+                    "code": "COMPARISON_LOCKED",
+                    "message": f"Comparison workspace is currently locked for editing by {owner_name}. Request control before saving.",
+                    **(lock_info or {}),
+                },
+            )
+
+    from app.services.vehicle_plate_amendment_service import amend_vehicle_plate_by_chassis
+
+    mode_val = "interchange" if payload.mode == "interchange" else "correction"
+    if payload.mode not in ("correction", "interchange"):
+        raise HTTPException(status_code=422, detail="Invalid mode. Use 'correction' or 'interchange'.")
+
+    try:
+        res = amend_vehicle_plate_by_chassis(
+            db,
+            new_plate=payload.new_plate,
+            chassis_no=payload.chassis_no,
+            tracked_vehicle_id=payload.tracked_vehicle_id,
+            tenure_id=payload.tenure_id,
+            mode=mode_val,
+            notes=payload.notes,
+            user_id=user.id,
+        )
+    except ValueError as e:
+        msg = str(e)
+        status_code = 404 if "not found" in msg.lower() else 422
+        raise HTTPException(status_code=status_code, detail=msg)
+
+    db.commit()
+    origin_tab = x_client_tab_id if isinstance(x_client_tab_id, str) else None
+    targets = [("comparison", tid) for tid in (res.get("updated_tenure_ids") or [])]
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=payload.tenure_id or "all",
+        actor=user,
+        summary=f"Plate amended to {res['new_plate']}",
+        extra_scopes=("comparison",),
+        targets=targets,
+        origin_tab_id=origin_tab,
+    )
+    return res
+
+
 @router.get("")
 def list_tenures(
     month: str | None = None,
@@ -620,6 +710,7 @@ def list_tenures(
             selectinload(InsuranceTenure.winning_company),
             selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
             selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
+            selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.plate_history),
             selectinload(InsuranceTenure.created_by),
         )
         .offset(offset)
@@ -906,9 +997,14 @@ def list_tenures(
 
         items.append({
             "id": t.id,
+            "tracked_vehicle_id": t.tracked_vehicle_id,
             "vehicle_no": t.vehicle_no,
             "customer_name": t.customer_name,
             "chassis_no": t.tracked_vehicle.chassis_no if t.tracked_vehicle else None,
+            "plate_history": [
+                ph.plate_no
+                for ph in (t.tracked_vehicle.plate_history or [])
+            ] if t.tracked_vehicle else [],
             "engine_no": t.tracked_vehicle.engine_no if t.tracked_vehicle else None,
             "car_brand": t.tracked_vehicle.car_brand if t.tracked_vehicle else None,
             "car_model": t.tracked_vehicle.car_model if t.tracked_vehicle else None,
@@ -1130,27 +1226,6 @@ def update_tenure_ledger_fields(
         tenure.road_tax = payload.road_tax
     if payload.runner_fee is not None:
         tenure.runner_fee = payload.runner_fee
-    if payload.vehicle_no is not None and payload.vehicle_no.strip():
-        clean_v = payload.vehicle_no.replace(" ", "").upper()
-        tenure.vehicle_no = clean_v
-        if tenure.tracked_vehicle:
-            tv_clean = (tenure.tracked_vehicle.vehicle_no or "").replace(" ", "").upper()
-            if tv_clean != clean_v:
-                existing_veh = db.scalar(
-                    select(TrackedVehicle).where(
-                        or_(
-                            TrackedVehicle.vehicle_no == clean_v,
-                            func.replace(TrackedVehicle.vehicle_no, " ", "") == clean_v,
-                        ),
-                        TrackedVehicle.id != tenure.tracked_vehicle.id,
-                    )
-                )
-                if existing_veh:
-                    tenure.tracked_vehicle = existing_veh
-                    tenure.tracked_vehicle_id = existing_veh.id
-                else:
-                    tenure.tracked_vehicle.vehicle_no = clean_v
-
     if tenure.tracked_vehicle:
         if payload.chassis_no is not None:
             tenure.tracked_vehicle.chassis_no = payload.chassis_no.strip() or None
@@ -1178,6 +1253,32 @@ def update_tenure_ledger_fields(
                         detail="Invalid engine capacity. Enter a valid number with CC, kW, W, KG, or TON, or leave blank.",
                     )
                 tenure.tracked_vehicle.engine_cc = parsed_cc.format_canonical()
+
+    if payload.vehicle_no is not None and payload.vehicle_no.strip():
+        from app.services.vehicle_plate_amendment_service import amend_vehicle_plate_by_chassis
+        from app.services.vehicle_tracking_service import normalize_plate
+
+        clean_v = normalize_plate(payload.vehicle_no)
+        cur_v = normalize_plate(tenure.vehicle_no)
+        cur_tv_v = normalize_plate(tenure.tracked_vehicle.vehicle_no) if tenure.tracked_vehicle else ""
+        if clean_v and (clean_v != cur_v or clean_v != cur_tv_v):
+            anchor_chassis = (
+                payload.chassis_no.strip()
+                if (payload.chassis_no and payload.chassis_no.strip())
+                else (tenure.tracked_vehicle.chassis_no if tenure.tracked_vehicle else None)
+            )
+            try:
+                amend_vehicle_plate_by_chassis(
+                    db,
+                    new_plate=clean_v,
+                    chassis_no=anchor_chassis,
+                    tracked_vehicle_id=tenure.tracked_vehicle_id,
+                    tenure_id=tenure.id,
+                    mode="correction",
+                    user_id=user.id,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e))
 
     # Customer Name / IC updates with full propagation across all tenures and drafts
     if (payload.customer_name and payload.customer_name.strip()) or (payload.customer_ic_no and payload.customer_ic_no.strip()):

@@ -19,6 +19,7 @@ interface EditVehicleDealModalProps {
   onClose: () => void;
   tenure: TenureRow | null;
   subagents?: SubagentItem[];
+  onOpenAmendPlate?: (tenure: TenureRow) => void;
   onSave: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
 }
 
@@ -27,6 +28,7 @@ export function EditVehicleDealModal({
   onClose,
   tenure,
   subagents = [],
+  onOpenAmendPlate,
   onSave,
 }: EditVehicleDealModalProps) {
   const { toast } = useToast();
@@ -206,9 +208,21 @@ export function EditVehicleDealModal({
           {/* Vehicle & Deal Attributes */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                Vehicle Plate No *
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-xs font-semibold text-neutral-700">
+                  Vehicle Plate No *
+                </label>
+                {onOpenAmendPlate && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAmendPlate(tenure)}
+                    className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                    title="Amend plate number anchored by Chassis No."
+                  >
+                    Amend Plate (by Chassis)
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 required

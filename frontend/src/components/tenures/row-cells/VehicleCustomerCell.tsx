@@ -47,7 +47,10 @@ function VehicleSpecLine({ group, search, isCompact }: { group: VehicleGroup; se
 
 export function VehicleCustomerCell({ group, mainTenure, isCompact, search }: VehicleCustomerCellProps) {
   const displayName = getVehicleDisplayName(group.vehicle_no, group.chassis_no, group.engine_no);
-  const identifierKind = resolveIdentifierKind(displayName);
+  const normVno = (group.vehicle_no || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const normChassis = (group.chassis_no || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const isChassisAsPlate = Boolean(normChassis && normVno && normVno === normChassis);
+  const identifierKind = isChassisAsPlate ? "chassis" : resolveIdentifierKind(displayName);
   const badge = identifierKind ? IDENTIFIER_BADGES[identifierKind] : null;
 
   return (

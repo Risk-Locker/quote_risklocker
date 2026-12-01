@@ -8,7 +8,13 @@ export interface ComparisonMatrixProps {
 
 export interface TenureSpec {
   id: string;
+  tracked_vehicle_id?: string | null;
   vehicle_no: string;
+  plate_history?: Array<{
+    plate_no: string;
+    effective_from?: string | null;
+    effective_to?: string | null;
+  }>;
   is_test?: boolean;
   is_plate_undetected?: boolean;
   tracking_by_chassis?: boolean;
@@ -153,12 +159,123 @@ export interface ComparisonEntry {
   original_filename?: string | null;
 }
 
+export interface PolicyTimelineCardData {
+  id: string;
+  tenure_id: string;
+  role: "previous" | "current" | "future";
+  step_offset: number;
+  source_kind: "covernote" | "quotation" | "manual_ledger" | "empty_shell";
+  has_policy_data: boolean;
+  quote_count: number;
+  stage: string;
+  status: string;
+  year: number;
+  period: string;
+  coverage_start_date: string | null;
+  coverage_end_date: string | null;
+  coverage_period_formatted: string;
+  insurer: string | null;
+  company_name: string | null;
+  company_id: string | null;
+  policy_number: string | null;
+  document_type: string | null;
+  ncd_percentage: number | null;
+  sum_insured: number;
+  valuation_type: string;
+  agreed_value: boolean;
+  insurance_premium: number;
+  motor_premium: number;
+  exact_motor_premium: number;
+  rounded_motor_premium?: number | null;
+  bnm_5cent_motor_premium?: number | null;
+  whole_motor_premium?: number | null;
+  motor_discount_pct?: number;
+  motor_discount_amount?: number;
+  effective_discount?: number;
+  net_motor_premium?: number;
+  rounded_net_motor_premium?: number | null;
+  bnm_5cent_net_motor_premium?: number | null;
+  whole_net_motor_premium?: number | null;
+  road_tax: number;
+  runner_fee: number;
+  include_road_tax: boolean;
+  include_runner_fee: boolean;
+  total_payable: number;
+  exact_total_payable: number;
+  rounded_total_payable?: number | null;
+  bnm_5cent_total_payable?: number | null;
+  whole_total_payable?: number | null;
+  net_total_payable?: number;
+  rounded_net_total_payable?: number | null;
+  bnm_5cent_net_total_payable?: number | null;
+  whole_net_total_payable?: number | null;
+  excess: number | null;
+  rate_percentage: number | null;
+  waiver_betterment: boolean;
+  betterment_rate: number | null;
+  betterment_display: string;
+  betterment_is_auto?: boolean;
+  windscreen: number | null;
+  windscreen_sum_insured: number | null;
+  towing: string | null;
+  towing_limit: string | null;
+  towing_km: string | null;
+  special_perils: string | null;
+  llp: string | null;
+  llop: string | null;
+  llp_llop: string | null;
+  extra_addons?: Record<string, string>;
+  canonical_perils?: string[];
+  canonical_perils_formatted?: string;
+  perils?: string;
+  model?: string;
+  vehicle_model?: string | null;
+  yom?: number | null;
+  manufacture_year?: number | null;
+  sub_agent?: string;
+  session_id: string | null;
+  uploaded_file_id: string | null;
+  uploaded_file_name?: string | null;
+}
+
+export interface PolicyDeltaData {
+  from_tenure_id: string;
+  to_tenure_id: string;
+  from_label: string;
+  to_label: string;
+  sum_insured_diff: number | null;
+  sum_insured_pct: number | null;
+  motor_premium_diff: number | null;
+  motor_premium_pct: number | null;
+  total_payable_diff: number | null;
+  total_payable_pct: number | null;
+  ncd_from: number | null;
+  ncd_to: number | null;
+  ncd_diff: number | null;
+  insurer_from: string | null;
+  insurer_to: string | null;
+  insurer_changed: boolean;
+  addons_added: string[];
+  addons_removed: string[];
+  windscreen_diff: number | null;
+  towing_changed: boolean;
+}
+
+export interface PolicyTimelinePayload {
+  previous_policies: PolicyTimelineCardData[];
+  future_policies: PolicyTimelineCardData[];
+  deltas: PolicyDeltaData[];
+  total_previous_count: number;
+  total_future_count: number;
+}
+
 export interface ComparisonMatrixData {
   tenure: TenureSpec;
   entries: ComparisonEntry[];
   needs_materialize?: boolean;
   previous_policy: any;
   covernote_policy?: any;
+  policy_timeline?: PolicyTimelinePayload;
   active_dynamic_addons?: DynamicAddonDefinition[];
   dynamic_addon_catalog?: DynamicAddonDefinition[];
   recommended_sum_insured: Record<string, number>;

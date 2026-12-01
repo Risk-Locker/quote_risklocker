@@ -4,26 +4,40 @@ import React from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import {
-  PencilSimple,
-  UploadSimple,
+  CaretDown,
+  CaretUp,
   CheckCircle,
-  FilePdf,
   DownloadSimple,
+  FilePdf,
+  PencilSimple,
+  Plus,
   ShieldCheck,
+  UploadSimple,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { formatShortInsurerName, formatBenefitCoverage } from "@/lib/benefit-utils";
 import { fileUrl } from "@/lib/api";
 import { formatMoneyWithRounding } from "../types";
-import type { DynamicAddonDefinition, TenureSpec, RoundingMode } from "../types";
+import type {
+  DynamicAddonDefinition,
+  PolicyDeltaData,
+  PolicyTimelineCardData,
+  PolicyTimelinePayload,
+  RoundingMode,
+  TenureSpec,
+} from "../types";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { DynamicAddonsControl } from "./DynamicAddonsControl";
 import { PerilsChecklistEditor } from "./PerilsChecklistEditor";
+import { PolicyTimelineCard } from "./PolicyTimelineCard";
+import { PolicyDeltaConnector } from "./PolicyDeltaConnector";
+import { PolicyTrendChart } from "./PolicyTrendChart";
 
 export interface PreviousPolicyValuationPaneProps {
   tenure: TenureSpec;
   previous_policy?: any;
   covernote_policy?: any;
+  policy_timeline?: PolicyTimelinePayload;
   recommended_sum_insured: Record<string, number>;
   ncd?: {
     current: number | null;
@@ -37,12 +51,28 @@ export interface PreviousPolicyValuationPaneProps {
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  isReadOnly?: boolean;
+  remoteFocus?: string | null;
+  onFocusField?: (fieldKey: string | null) => void;
   onOpenNcdModal: () => void;
   onUploadPreviousPolicy?: (file: File) => Promise<void>;
+  onUploadTimelinePolicy?: (
+    file: File,
+    direction: "previous" | "future",
+    targetTenureId?: string,
+    targetYear?: number
+  ) => Promise<void>;
   isUploadingPrevPolicy?: boolean;
   onUnlinkCovernote: () => void;
+  onUnlinkTimelineCovernote?: (targetTenureId: string, periodLabel: string) => Promise<void>;
   onOpenEditCovernote?: () => void;
+  onOpenEditTimelineCard?: (card: PolicyTimelineCardData) => void;
   onPatchCovernoteField?: (patch: Record<string, any>) => Promise<void>;
+  onPatchTimelinePolicy?: (
+    targetTenureId: string,
+    patch: Record<string, any>,
+    periodLabel: string
+  ) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
 }
 
@@ -50,6 +80,7 @@ export function PreviousPolicyValuationPane({
   tenure,
   previous_policy,
   covernote_policy,
+  policy_timeline,
   recommended_sum_insured,
   ncd,
   tenureId,
@@ -57,208 +88,273 @@ export function PreviousPolicyValuationPane({
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
+  isReadOnly = false,
+  remoteFocus,
+  onFocusField,
   onOpenNcdModal,
   onUploadPreviousPolicy,
+  onUploadTimelinePolicy,
   isUploadingPrevPolicy = false,
   onUnlinkCovernote,
+  onUnlinkTimelineCovernote,
   onOpenEditCovernote,
+  onOpenEditTimelineCard,
   onPatchCovernoteField,
+  onPatchTimelinePolicy,
   onOpenWorkspace,
 }: PreviousPolicyValuationPaneProps) {
   const prevFileInputRef = React.useRef<HTMLInputElement>(null);
+  const addPrevBoxFileRef = React.useRef<HTMLInputElement>(null);
+  const addFutureBoxFileRef = React.useRef<HTMLInputElement>(null);
+  const [visiblePrevCount, setVisiblePrevCount] = React.useState(1);
+  const [visibleFutureCount, setVisibleFutureCount] = React.useState(1);
+  const [showAddPrevSlot, setShowAddPrevSlot] = React.useState(false);
+  const [showAddFutureSlot, setShowAddFutureSlot] = React.useState(false);
+
   const priorYear = tenure.coverage_start_date
     ? new Date(tenure.coverage_start_date).getFullYear() - 1
     : new Date().getFullYear() - 1;
-  const prevPeriod = previous_policy?.period || ncd?.current_period || `${priorYear}`;
-  const currentNcdVal = previous_policy?.ncd_percentage != null ? previous_policy.ncd_percentage : ncd?.current;
-
   const currentYear = tenure.coverage_start_date
     ? new Date(tenure.coverage_start_date).getFullYear()
     : new Date().getFullYear();
   const cn = covernote_policy;
 
+  const prevCardsAll: PolicyTimelineCardData[] = React.useMemo(() => {
+    if (policy_timeline?.previous_policies) return policy_timeline.previous_policies;
+    if (previous_policy && (previous_policy.insurer || previous_policy.sum_insured > 0 || previous_policy.ncd_percentage != null)) {
+      return [previous_policy as PolicyTimelineCardData];
+    }
+    return [];
+  }, [policy_timeline, previous_policy]);
+
+  const futureCardsAll: PolicyTimelineCardData[] = React.useMemo(
+    () => policy_timeline?.future_policies || [],
+    [policy_timeline]
+  );
+
+  // Closest-first -> slice -> reverse so oldest is at the top and immediate -1 is right above Current Policy
+  const visiblePrevChrono = React.useMemo(
+    () => [...prevCardsAll.slice(0, visiblePrevCount)].reverse(),
+    [prevCardsAll, visiblePrevCount]
+  );
+  const visibleFutureChrono = React.useMemo(
+    () => futureCardsAll.slice(0, visibleFutureCount),
+    [futureCardsAll, visibleFutureCount]
+  );
+
+  const deltaByPairKey = React.useMemo(() => {
+    const map = new Map<string, PolicyDeltaData>();
+    for (const d of policy_timeline?.deltas || []) {
+      map.set(`${d.from_tenure_id}->${d.to_tenure_id}`, d);
+    }
+    return map;
+  }, [policy_timeline]);
+
+  const trendChronoPolicies = React.useMemo(() => {
+    const currentAsTimeline: PolicyTimelineCardData | null = cn
+      ? ({
+          ...(cn as any),
+          id: tenureId,
+          tenure_id: tenureId,
+          role: "current",
+          step_offset: 0,
+          source_kind: "covernote",
+          has_policy_data: true,
+          year: currentYear,
+        } as PolicyTimelineCardData)
+      : null;
+    const list: PolicyTimelineCardData[] = [...prevCardsAll].reverse();
+    if (currentAsTimeline) list.push(currentAsTimeline);
+    list.push(...futureCardsAll);
+    return list;
+  }, [prevCardsAll, cn, tenureId, currentYear, futureCardsAll]);
+
+  const earliestPrevYear =
+    visiblePrevChrono.length > 0 ? visiblePrevChrono[0].year - 1 : priorYear;
+  const latestFutureYear =
+    visibleFutureChrono.length > 0
+      ? visibleFutureChrono[visibleFutureChrono.length - 1].year + 1
+      : currentYear + 1;
+
+  const isCnFocusedByTeammate = Boolean(
+    remoteFocus && remoteFocus.startsWith(`covernote:${tenureId}`)
+  );
+
+  const handleUploadPrevWrapper = async (
+    file: File,
+    direction: "previous" | "future",
+    targetTenureId?: string,
+    targetYear?: number
+  ) => {
+    if (onUploadTimelinePolicy) {
+      await onUploadTimelinePolicy(file, direction, targetTenureId, targetYear);
+    } else if (direction === "previous" && onUploadPreviousPolicy) {
+      await onUploadPreviousPolicy(file);
+    }
+  };
+
   return (
-    <div id="tour-current-policy" className="space-y-4 sticky top-6">
-      {/* Card 1: Previous Policy Card (Baseline Reference & Current NCD) */}
-      {previous_policy && (previous_policy.insurer || previous_policy.sum_insured > 0 || currentNcdVal != null) ? (
-        <div className="rounded-[var(--rl-radius)] border border-neutral-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between border-b border-neutral-200 pb-2.5 mb-3">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs font-bold uppercase tracking-wider text-neutral-900 truncate">
-                Previous Policy ({prevPeriod})
-              </span>
-              <span className="rounded-[var(--rl-radius-sm)] bg-neutral-100 text-neutral-700 font-bold px-1.5 py-0.5 text-[9px] uppercase border border-neutral-200 shrink-0">
-                Baseline
-              </span>
-            </div>
-            {previous_policy.insurer && (
-              <span
-                className="rounded bg-neutral-100 px-2 py-0.5 text-xs font-bold text-neutral-800 border border-neutral-200 uppercase whitespace-nowrap shrink-0"
-                title={previous_policy.insurer}
-              >
-                {formatShortInsurerName(previous_policy.insurer)}
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-2 text-xs text-[#454545]">
-            {/* Period of Insurance */}
-            <div className="flex justify-between items-center py-1 border-b border-neutral-100 bg-neutral-50/70 -mx-4 px-4">
-              <span className="text-[11px] font-bold text-neutral-700">Insurance Period:</span>
-              <span className="font-mono font-bold text-xs text-neutral-900">{prevPeriod}</span>
-            </div>
-
-            {/* Current NCD */}
-            <div className="flex justify-between items-center">
-              <span className="text-neutral-500">Current NCD:</span>
-              <span className="font-mono font-bold text-neutral-900">
-                {currentNcdVal != null ? `${currentNcdVal}%` : "—"}
-              </span>
-            </div>
-
-            {/* Sum Insured */}
-            <div className="flex justify-between">
-              <span className="text-neutral-500">Sum Insured:</span>
-              <span className="font-mono font-bold text-neutral-900">
-                {previous_policy.sum_insured
-                  ? `RM ${previous_policy.sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}${previous_policy.agreed_value ? " [A]" : ""}`
-                  : "—"}
-              </span>
-            </div>
-
-            {/* Motor Premium & Total Payable */}
-            <div className="flex justify-between">
-              <span className="text-neutral-500">Motor Premium:</span>
-              <span className="font-mono font-bold text-neutral-900">
-                {previous_policy.insurance_premium
-                  ? `RM ${Number(previous_policy.insurance_premium).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                  : "—"}
-              </span>
-            </div>
-            {previous_policy.total_payable ? (
-              <div className="flex justify-between">
-                <span className="text-neutral-500">Total Payable:</span>
-                <span className="font-mono font-bold text-neutral-900">
-                  RM {Number(previous_policy.total_payable).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-            ) : null}
-
-            {/* Included Perils */}
-            <div className="flex justify-between items-start gap-2">
-              <span className="text-neutral-500 shrink-0">Included Perils:</span>
-              <span
-                className="font-medium text-neutral-800 text-right truncate max-w-[170px]"
-                title={previous_policy.perils}
-              >
-                {previous_policy.perils || "Standard Policy Coverage"}
-              </span>
-            </div>
-
-            {/* Riders & Valuation Terms */}
-            <div className="mt-1 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-neutral-500">Windscreen:</span>
-                <span className="font-mono font-medium text-neutral-800">
-                  {previous_policy.windscreen
-                    ? `RM ${Number(previous_policy.windscreen).toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                    : "Not Included"}
-                </span>
-              </div>
-              <div className="flex justify-between text-[11px]">
-                <span className="text-neutral-500">Towing:</span>
-                <span className="font-mono font-medium text-neutral-800">
-                  {formatBenefitCoverage(previous_policy.towing || "Unlimited", undefined, previous_policy.insurer)}
-                </span>
-              </div>
-              {previous_policy.betterment_display ? (
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-neutral-500">Betterment Waiver:</span>
-                  <span className="font-mono font-medium text-neutral-800">{previous_policy.betterment_display}</span>
-                </div>
-              ) : null}
-              {previous_policy.excess != null ? (
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-neutral-500">Excess:</span>
-                  <span className="font-mono font-medium text-neutral-800">
-                    RM {Number(previous_policy.excess).toLocaleString("en-MY", { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-
-            {/* Bottom action: 1-click upload previous policy OR edit NCD */}
-            <div className="pt-2.5 border-t border-neutral-100 flex items-center justify-between gap-2 text-[10px]">
-              <span className="text-neutral-400 font-mono truncate">
-                {previous_policy.policy_number ? `Ref: ${previous_policy.policy_number}` : "Prior Policy Term"}
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
-                {onUploadPreviousPolicy && (
-                  <button
-                    type="button"
-                    disabled={isUploadingPrevPolicy}
-                    onClick={() => prevFileInputRef.current?.click()}
-                    className="text-neutral-700 hover:text-black font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    title="Upload Cover Note or Quotation PDF for last year's policy"
-                  >
-                    <UploadSimple size={11} weight="bold" />
-                    <span>{isUploadingPrevPolicy ? "Uploading..." : "Upload PDF"}</span>
-                  </button>
-                )}
+    <div id="tour-current-policy" className="space-y-3">
+      {/* =================================================================== */}
+      {/* ABOVE CURRENT POLICY: Stacked Previous Policy Timeline              */}
+      {/* =================================================================== */}
+      <div className="space-y-2">
+        {(prevCardsAll.length > 0 || showAddPrevSlot) && (
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+              Previous History ({prevCardsAll.length})
+            </span>
+            <div className="flex items-center gap-1 flex-wrap justify-end">
+              {prevCardsAll.length > visiblePrevCount && (
                 <button
                   type="button"
-                  onClick={onOpenNcdModal}
-                  className="text-neutral-700 hover:text-black font-bold flex items-center gap-1 cursor-pointer"
-                  title="Edit Current NCD or upload previous policy document"
+                  onClick={() => setVisiblePrevCount((c) => Math.min(prevCardsAll.length, c + 1))}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-white hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 cursor-pointer"
                 >
-                  <PencilSimple size={11} weight="bold" />
-                  <span>Edit NCD</span>
+                  <Plus size={10} weight="bold" />
+                  <span>Show {prevCardsAll[visiblePrevCount]?.year}</span>
                 </button>
-              </div>
+              )}
+              {visiblePrevCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setVisiblePrevCount(1)}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-white hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-600 cursor-pointer"
+                >
+                  <CaretUp size={10} weight="bold" />
+                  <span>Collapse</span>
+                </button>
+              )}
+              {!isReadOnly && (onUploadTimelinePolicy || onUploadPreviousPolicy) && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddPrevSlot((v) => !v)}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-dashed border-neutral-300 bg-neutral-50 hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                  title={`Add earlier policy box (${earliestPrevYear})`}
+                >
+                  <Plus size={10} weight="bold" />
+                  <span>Add Box</span>
+                </button>
+              )}
             </div>
           </div>
-        </div>
-      ) : (
-        <div className="rounded-[var(--rl-radius)] border-2 border-dashed border-neutral-300 bg-neutral-50/60 p-4 shadow-2xs">
-          <div className="flex items-center justify-between border-b border-neutral-200 pb-2 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
-              Previous Policy ({priorYear})
-            </span>
-            <span className="rounded-[var(--rl-radius-sm)] bg-neutral-200 text-neutral-600 font-bold px-1.5 py-0.5 text-[9px] uppercase">
-              No Record
-            </span>
-          </div>
-          <p className="text-[11px] text-neutral-500 leading-relaxed py-1.5 text-center">
-            Upload last year&apos;s Cover Note or Quotation PDF to auto-extract baseline &amp; create a ledger record.
-          </p>
-          <div className="pt-1 flex flex-col gap-1.5 items-center">
-            {onUploadPreviousPolicy && (
-              <Button
+        )}
+
+        {showAddPrevSlot && !isReadOnly && (
+          <div className="rounded-[var(--rl-radius)] border-2 border-dashed border-neutral-300 bg-neutral-50/80 p-3 text-center space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-neutral-700">
+                Add Earlier Policy ({earliestPrevYear})
+              </span>
+              <button
                 type="button"
-                variant="primary"
-                size="sm"
-                loading={isUploadingPrevPolicy}
-                onClick={() => prevFileInputRef.current?.click()}
-                icon={<UploadSimple size={12} weight="bold" />}
-                className="text-xs w-full bg-[#1b1717] hover:bg-black text-white"
+                onClick={() => setShowAddPrevSlot(false)}
+                className="text-[10px] font-semibold text-neutral-500 hover:text-neutral-900 cursor-pointer"
               >
-                <span>{isUploadingPrevPolicy ? "Extracting Previous Policy..." : "Upload Cover Note / Quotation PDF"}</span>
-              </Button>
-            )}
+                Close
+              </button>
+            </div>
             <Button
               type="button"
-              variant="secondary"
+              variant="primary"
               size="sm"
-              onClick={onOpenNcdModal}
-              icon={<PencilSimple size={12} weight="bold" />}
-              className="text-xs w-full"
+              loading={isUploadingPrevPolicy}
+              onClick={() => addPrevBoxFileRef.current?.click()}
+              icon={<UploadSimple size={12} weight="bold" />}
+              className="text-xs w-full bg-[#1b1717] hover:bg-black text-white"
             >
-              <span>Edit NCD / Paste Snippet</span>
+              <span>{isUploadingPrevPolicy ? "Extracting..." : `Upload ${earliestPrevYear} Policy PDF`}</span>
             </Button>
+            <input
+              ref={addPrevBoxFileRef}
+              type="file"
+              accept="application/pdf,image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) {
+                  await handleUploadPrevWrapper(file, "previous", undefined, earliestPrevYear);
+                  setShowAddPrevSlot(false);
+                  setVisiblePrevCount((c) => c + 1);
+                }
+              }}
+            />
           </div>
-        </div>
-      )}
-      {onUploadPreviousPolicy && (
+        )}
+
+        {visiblePrevChrono.length > 0 ? (
+          visiblePrevChrono.map((card, idx) => {
+            const nextCard = visiblePrevChrono[idx + 1];
+            const pairDelta = nextCard
+              ? deltaByPairKey.get(`${card.tenure_id}->${nextCard.tenure_id}`)
+              : deltaByPairKey.get(`${card.tenure_id}->${tenureId}`);
+            return (
+              <React.Fragment key={card.tenure_id}>
+                <PolicyTimelineCard
+                  card={card}
+                  roundingMode={roundingMode}
+                  defaultExpanded={true}
+                  dynamicAddonCatalog={dynamicAddonCatalog}
+                  isReadOnly={isReadOnly}
+                  isUploading={isUploadingPrevPolicy}
+                  remoteFocus={remoteFocus}
+                  onPatchTimelinePolicy={onPatchTimelinePolicy}
+                  onOpenEditModal={onOpenEditTimelineCard}
+                  onUploadPolicyPdf={handleUploadPrevWrapper}
+                  onUnlinkTimelineCovernote={onUnlinkTimelineCovernote}
+                  onOpenWorkspace={onOpenWorkspace}
+                  onFocusField={onFocusField}
+                />
+                {pairDelta && <PolicyDeltaConnector delta={pairDelta} />}
+              </React.Fragment>
+            );
+          })
+        ) : (
+          <div className="rounded-[var(--rl-radius)] border-2 border-dashed border-neutral-300 bg-neutral-50/60 p-4 shadow-2xs">
+            <div className="flex items-center justify-between border-b border-neutral-200 pb-2 mb-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                Previous Policy ({priorYear})
+              </span>
+              <span className="rounded-[var(--rl-radius-sm)] bg-neutral-200 text-neutral-600 font-bold px-1.5 py-0.5 text-[9px] uppercase">
+                No Record
+              </span>
+            </div>
+            <p className="text-[11px] text-neutral-500 leading-relaxed py-1.5 text-center">
+              Upload last year&apos;s Cover Note or Quotation PDF to auto-extract baseline &amp; create a ledger record.
+            </p>
+            {!isReadOnly && (
+              <div className="pt-1 flex flex-col gap-1.5 items-center">
+                {(onUploadTimelinePolicy || onUploadPreviousPolicy) && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={isUploadingPrevPolicy}
+                    onClick={() => prevFileInputRef.current?.click()}
+                    icon={<UploadSimple size={12} weight="bold" />}
+                    className="text-xs w-full bg-[#1b1717] hover:bg-black text-white"
+                  >
+                    <span>{isUploadingPrevPolicy ? "Extracting Previous Policy..." : "Upload Cover Note / Quotation PDF"}</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={onOpenNcdModal}
+                  icon={<PencilSimple size={12} weight="bold" />}
+                  className="text-xs w-full"
+                >
+                  <span>Edit NCD / Paste Snippet</span>
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {(onUploadTimelinePolicy || onUploadPreviousPolicy) && !isReadOnly && (
         <input
           ref={prevFileInputRef}
           type="file"
@@ -268,7 +364,7 @@ export function PreviousPolicyValuationPane({
             const file = e.target.files?.[0];
             e.target.value = "";
             if (file) {
-              await onUploadPreviousPolicy(file);
+              await handleUploadPrevWrapper(file, "previous");
             }
           }}
         />
@@ -276,18 +372,25 @@ export function PreviousPolicyValuationPane({
 
       {/* Card 2: Current Policy Card (Official Cover Note OR Leading Option) */}
       {cn ? (
-        <div className="rounded-[var(--rl-radius)] border-2 border-emerald-600 bg-gradient-to-b from-emerald-50/30 to-white p-4 shadow-md ring-2 ring-emerald-500/15">
+        <div
+          className={`rounded-[var(--rl-radius)] border-2 border-emerald-600 bg-gradient-to-b from-emerald-50/30 to-white p-4 shadow-md ring-2 ${
+            isCnFocusedByTeammate ? "ring-amber-400 border-amber-500" : "ring-emerald-500/15"
+          }`}
+        >
           <div className="flex flex-col gap-1.5 border-b border-emerald-200 pb-2.5 mb-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-950 truncate">
                 Current Policy ({currentYear})
               </span>
-              {onOpenEditCovernote && (
+              {onOpenEditCovernote && !isReadOnly && (
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={onOpenEditCovernote}
+                  onClick={() => {
+                    onFocusField?.(`covernote:${tenureId}:modal`);
+                    onOpenEditCovernote();
+                  }}
                   title="Edit all Cover Note details (Policy #, Insurer, Dates, Financials, Perils)"
                   icon={<PencilSimple size={11} weight="bold" />}
                   className="min-h-[26px] px-2.5 py-0.5 text-[11px] border-emerald-300 text-emerald-900 hover:bg-emerald-100 shrink-0"
@@ -300,7 +403,7 @@ export function PreviousPolicyValuationPane({
               <span className="rounded-[var(--rl-radius-sm)] bg-emerald-700 text-white font-bold px-2 py-0.5 text-[9px] uppercase inline-flex items-center gap-1 shrink-0">
                 <CheckCircle size={10} weight="fill" /> Issued Cover Note
               </span>
-              {onPatchCovernoteField ? (
+              {onPatchCovernoteField && !isReadOnly ? (
                 <InlineComparisonFieldEditor
                   field="company_name"
                   label="Underwriter / Insurer"
@@ -419,14 +522,18 @@ export function PreviousPolicyValuationPane({
                   cn.net_motor_premium < (cn.exact_motor_premium ?? cn.motor_premium);
                 const grossDisp = formatMoneyWithRounding(
                   roundingMode === "whole"
-                    ? (cn.rounded_motor_premium ?? cn.exact_motor_premium ?? cn.motor_premium)
-                    : (cn.exact_motor_premium ?? cn.motor_premium),
+                    ? (cn.whole_motor_premium ?? cn.rounded_motor_premium ?? cn.exact_motor_premium ?? cn.motor_premium)
+                    : (roundingMode === "5cent" || roundingMode === "bnm5")
+                      ? (cn.bnm_5cent_motor_premium ?? cn.exact_motor_premium ?? cn.motor_premium)
+                      : (cn.exact_motor_premium ?? cn.motor_premium),
                   roundingMode
                 );
                 const netDisp = formatMoneyWithRounding(
                   roundingMode === "whole"
-                    ? (cn.rounded_net_motor_premium ?? cn.net_motor_premium ?? cn.motor_premium)
-                    : (cn.net_motor_premium ?? cn.motor_premium),
+                    ? (cn.whole_net_motor_premium ?? cn.rounded_net_motor_premium ?? cn.net_motor_premium ?? cn.motor_premium)
+                    : (roundingMode === "5cent" || roundingMode === "bnm5")
+                      ? (cn.bnm_5cent_net_motor_premium ?? cn.net_motor_premium ?? cn.motor_premium)
+                      : (cn.net_motor_premium ?? cn.motor_premium),
                   roundingMode
                 );
                 const cnPct = Number(cn.motor_discount_pct || 0);
@@ -465,14 +572,18 @@ export function PreviousPolicyValuationPane({
                 const hasCnPayDisc = Number(cn.effective_discount || 0) > 0 && cn.net_total_payable != null;
                 const grossPayDisp = formatMoneyWithRounding(
                   roundingMode === "whole"
-                    ? (cn.rounded_total_payable ?? Math.round(cn.total_payable))
-                    : (cn.exact_total_payable ?? cn.total_payable),
+                    ? (cn.whole_total_payable ?? cn.rounded_total_payable ?? Math.round(cn.total_payable))
+                    : (roundingMode === "5cent" || roundingMode === "bnm5")
+                      ? (cn.bnm_5cent_total_payable ?? cn.exact_total_payable ?? cn.total_payable)
+                      : (cn.exact_total_payable ?? cn.total_payable),
                   roundingMode
                 );
                 const netPayDisp = formatMoneyWithRounding(
                   roundingMode === "whole"
-                    ? (cn.rounded_net_total_payable ?? Math.round(cn.net_total_payable))
-                    : (cn.net_total_payable ?? cn.total_payable),
+                    ? (cn.whole_net_total_payable ?? cn.rounded_net_total_payable ?? Math.round(cn.net_total_payable))
+                    : (roundingMode === "5cent" || roundingMode === "bnm5")
+                      ? (cn.bnm_5cent_net_total_payable ?? cn.net_total_payable ?? cn.total_payable)
+                      : (cn.net_total_payable ?? cn.total_payable),
                   roundingMode
                 );
                 const payNode = hasCnPayDisc ? (
@@ -587,20 +698,24 @@ export function PreviousPolicyValuationPane({
               </div>
                 <div className="flex justify-between items-center text-[11px]">
                   <span className="text-neutral-500">Towing:</span>
-                  {onPatchCovernoteField ? (
+                  {onPatchCovernoteField && !isReadOnly ? (
                     <InlineComparisonFieldEditor
                       field="towing_limit"
                       label="Towing Limit"
-                      currentValue={cn.towing_limit || cn.towing_km || "Unlimited"}
+                      currentValue={cn.towing_limit || cn.towing_km || ""}
                       onSave={onPatchCovernoteField}
                     >
                       <span className="font-mono font-medium text-neutral-800">
-                        {formatBenefitCoverage(cn.towing_limit || cn.towing_km || "Unlimited", undefined, cn.company_name)}
+                        {cn.towing_limit || cn.towing_km
+                          ? formatBenefitCoverage(cn.towing_limit || cn.towing_km, undefined, cn.company_name)
+                          : "—"}
                       </span>
                     </InlineComparisonFieldEditor>
                   ) : (
                     <span className="font-mono font-medium text-neutral-800">
-                      {formatBenefitCoverage(cn.towing_limit || cn.towing_km || "Unlimited", undefined, cn.company_name)}
+                      {cn.towing_limit || cn.towing_km
+                        ? formatBenefitCoverage(cn.towing_limit || cn.towing_km, undefined, cn.company_name)
+                        : "—"}
                     </span>
                   )}
                 </div>
@@ -799,7 +914,7 @@ export function PreviousPolicyValuationPane({
                     </a>
                     <a
                       href={fileUrl(`/uploaded-files/${cn.uploaded_file_id}/content`)}
-                      download={(cn as any).file_name || `${cn.company_name || "policy"}_covernote.pdf`}
+                      download={cn.uploaded_file_name || (cn as any).file_name || `${cn.company_name || "policy"}_covernote.pdf`}
                       className="min-h-[32px] flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-[var(--rl-radius-sm)] text-xs font-semibold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 transition-colors cursor-pointer"
                       title="Download official Cover Note PDF to your device"
                     >
@@ -808,17 +923,19 @@ export function PreviousPolicyValuationPane({
                     </a>
                   </>
                 )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  loading={isUnlinkingCovernote}
-                  onClick={onUnlinkCovernote}
-                  className="text-xs text-rose-700 hover:text-rose-900 hover:bg-rose-50 border-rose-200"
-                  title="Unlink this cover note and revert policy stage"
-                >
-                  {isUnlinkingCovernote ? "Unlinking..." : "Unlink"}
-                </Button>
+                {!isReadOnly && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={isUnlinkingCovernote}
+                    onClick={onUnlinkCovernote}
+                    className="text-xs text-rose-700 hover:text-rose-900 hover:bg-rose-50 border-rose-200"
+                    title="Unlink this cover note and revert policy stage"
+                  >
+                    {isUnlinkingCovernote ? "Unlinking..." : "Unlink"}
+                  </Button>
+                )}
               </div>
               {cn.session_id && (
                 <Link
@@ -886,6 +1003,123 @@ export function PreviousPolicyValuationPane({
         </div>
       )}
 
+      {/* =================================================================== */}
+      {/* BELOW CURRENT POLICY: Stacked Future / Renewal Policy Timeline      */}
+      {/* =================================================================== */}
+      <div className="space-y-2">
+        {(futureCardsAll.length > 0 || showAddFutureSlot || (!isReadOnly && onUploadTimelinePolicy)) && (
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+              Future / Renewals ({futureCardsAll.length})
+            </span>
+            <div className="flex items-center gap-1 flex-wrap justify-end">
+              {futureCardsAll.length > visibleFutureCount && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleFutureCount((c) => Math.min(futureCardsAll.length, c + 1))}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-white hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                >
+                  <Plus size={10} weight="bold" />
+                  <span>Show {futureCardsAll[visibleFutureCount]?.year}</span>
+                </button>
+              )}
+              {visibleFutureCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleFutureCount(1)}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-white hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-600 cursor-pointer"
+                >
+                  <CaretDown size={10} weight="bold" />
+                  <span>Collapse</span>
+                </button>
+              )}
+              {!isReadOnly && onUploadTimelinePolicy && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddFutureSlot((v) => !v)}
+                  className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-dashed border-neutral-300 bg-neutral-50 hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                  title={`Add future policy box (${latestFutureYear})`}
+                >
+                  <Plus size={10} weight="bold" />
+                  <span>Add Box</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {visibleFutureChrono.map((card, idx) => {
+          const prevCardId = idx === 0 ? tenureId : visibleFutureChrono[idx - 1].tenure_id;
+          const pairDelta = deltaByPairKey.get(`${prevCardId}->${card.tenure_id}`);
+          return (
+            <React.Fragment key={card.tenure_id}>
+              {pairDelta && <PolicyDeltaConnector delta={pairDelta} />}
+              <PolicyTimelineCard
+                card={card}
+                roundingMode={roundingMode}
+                defaultExpanded={false}
+                dynamicAddonCatalog={dynamicAddonCatalog}
+                isReadOnly={isReadOnly}
+                isUploading={isUploadingPrevPolicy}
+                remoteFocus={remoteFocus}
+                onPatchTimelinePolicy={onPatchTimelinePolicy}
+                onOpenEditModal={onOpenEditTimelineCard}
+                onUploadPolicyPdf={handleUploadPrevWrapper}
+                onUnlinkTimelineCovernote={onUnlinkTimelineCovernote}
+                onOpenWorkspace={onOpenWorkspace}
+                onFocusField={onFocusField}
+              />
+            </React.Fragment>
+          );
+        })}
+
+        {showAddFutureSlot && !isReadOnly && onUploadTimelinePolicy && (
+          <div className="rounded-[var(--rl-radius)] border-2 border-dashed border-neutral-300 bg-neutral-50/80 p-3 text-center space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-neutral-700">
+                Add Future Policy ({latestFutureYear})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAddFutureSlot(false)}
+                className="text-[10px] font-semibold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={isUploadingPrevPolicy}
+              onClick={() => addFutureBoxFileRef.current?.click()}
+              icon={<UploadSimple size={12} weight="bold" />}
+              className="text-xs w-full bg-[#1b1717] hover:bg-black text-white"
+            >
+              <span>{isUploadingPrevPolicy ? "Extracting..." : `Upload ${latestFutureYear} Policy PDF`}</span>
+            </Button>
+            <input
+              ref={addFutureBoxFileRef}
+              type="file"
+              accept="application/pdf,image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) {
+                  await handleUploadPrevWrapper(file, "future", undefined, latestFutureYear);
+                  setShowAddFutureSlot(false);
+                  setVisibleFutureCount((c) => c + 1);
+                }
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Year Value & Premium Trend Chart */}
+      <PolicyTrendChart chronologicalPolicies={trendChronoPolicies} />
+
       {/* Recommended Sum Insured / Valuation Matrix */}
       <div className="rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-white p-4 shadow-sm">
         <span className="block text-xs font-bold uppercase tracking-wider text-[#1b1717] border-b border-[#e5e5ea] pb-2 mb-3">
@@ -914,24 +1148,30 @@ export function PreviousPolicyValuationPane({
           <span className="block text-xs font-bold uppercase tracking-wider text-[#1b1717]">
             NCD Entitlement
           </span>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onOpenNcdModal}
-            icon={<PencilSimple size={12} weight="bold" />}
-            className="min-h-[26px] text-[11px] px-2.5 py-0.5"
-            title="Edit Current or Next NCD / Upload last year policy"
-          >
-            <span>Edit / Upload</span>
-          </Button>
+          {!isReadOnly && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={onOpenNcdModal}
+              icon={<PencilSimple size={12} weight="bold" />}
+              className="min-h-[26px] text-[11px] px-2.5 py-0.5"
+              title="Edit Current or Next NCD / Upload last year policy"
+            >
+              <span>Edit / Upload</span>
+            </Button>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2 text-center text-xs">
           <div
-            onClick={onOpenNcdModal}
-            className="rounded-[var(--rl-radius)] bg-[#f5f5f7] p-3 border border-[#e5e5ea] flex flex-col justify-between cursor-pointer hover:border-neutral-400 transition-colors shadow-2xs group"
-            title="Click to edit Current NCD or upload previous policy"
+            onClick={() => {
+              if (!isReadOnly) onOpenNcdModal();
+            }}
+            className={`rounded-[var(--rl-radius)] bg-[#f5f5f7] p-3 border border-[#e5e5ea] flex flex-col justify-between transition-colors shadow-2xs group ${
+              isReadOnly ? "cursor-default" : "cursor-pointer hover:border-neutral-400"
+            }`}
+            title={isReadOnly ? "View-Only Mode" : "Click to edit Current NCD or upload previous policy"}
           >
             <div>
               <span className="text-xs text-[#6e6e73] block font-semibold uppercase tracking-wider">Current NCD</span>
@@ -951,9 +1191,13 @@ export function PreviousPolicyValuationPane({
           </div>
 
           <div
-            onClick={onOpenNcdModal}
-            className="rounded-[var(--rl-radius)] bg-emerald-50/80 p-3 border border-emerald-200 flex flex-col justify-between cursor-pointer hover:border-emerald-400 transition-colors shadow-2xs group"
-            title="Click to edit Next NCD"
+            onClick={() => {
+              if (!isReadOnly) onOpenNcdModal();
+            }}
+            className={`rounded-[var(--rl-radius)] bg-emerald-50/80 p-3 border border-emerald-200 flex flex-col justify-between transition-colors shadow-2xs group ${
+              isReadOnly ? "cursor-default" : "cursor-pointer hover:border-emerald-400"
+            }`}
+            title={isReadOnly ? "View-Only Mode" : "Click to edit Next NCD"}
           >
             <div>
               <span className="text-xs text-emerald-800 block font-semibold uppercase tracking-wider">Next NCD</span>
