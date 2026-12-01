@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Camera, Copy, DownloadSimple, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { ComparisonEntry, DynamicAddonDefinition, RoundingMode, TenureSpec } from "../types";
@@ -46,6 +46,7 @@ export function SnapshotPreviewModal({
 }: SnapshotPreviewModalProps) {
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
   const [showControls, setShowControls] = useState(true);
+  const [highlightedCardIds, setHighlightedCardIds] = useState<string[]>([]);
 
   const {
     current,
@@ -79,12 +80,31 @@ export function SnapshotPreviewModal({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    setHighlightedCardIds([]);
+  }, [tenure.id]);
+
+  const activeHighlightedCardIds = useMemo(() => {
+    const validIds = new Set(snapshotVisibleCards.map((card) => card.id));
+    return new Set(highlightedCardIds.filter((id) => validIds.has(id)));
+  }, [highlightedCardIds, snapshotVisibleCards]);
+
   if (!isOpen) return null;
 
   const cardCount = snapshotVisibleCards.length;
 
   const handleLogoError = (logoKey: string) => {
     setFailedLogos((prev) => ({ ...prev, [logoKey]: true }));
+  };
+
+  const handleToggleHighlightCard = (cardId: string) => {
+    setHighlightedCardIds((prev) =>
+      prev.includes(cardId) ? prev.filter((id) => id !== cardId) : [...prev, cardId]
+    );
+  };
+
+  const handleClearHighlights = () => {
+    setHighlightedCardIds([]);
   };
 
   return (
@@ -117,9 +137,13 @@ export function SnapshotPreviewModal({
               )}
             </div>
             <p className="text-xs text-[#6e6e73] mt-0.5">
-              High-resolution landscape snapshot of {cardCount} ranked underwriter option
+              High-resolution landscape snapshot of {cardCount}{" "}
+              {current.visibility.rank_badge ? "ranked " : ""}underwriter option
               {cardCount !== 1 ? "s" : ""}
               {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
+              {activeHighlightedCardIds.size > 0
+                ? ` · ${activeHighlightedCardIds.size} highlighted`
+                : ""}
             </p>
           </div>
 
@@ -136,7 +160,9 @@ export function SnapshotPreviewModal({
               }
             >
               <span>Customize</span>
-              {(hiddenCount > 0 || hasUnsavedDefaultChanges) && (
+              {(hiddenCount > 0 ||
+                hasUnsavedDefaultChanges ||
+                activeHighlightedCardIds.size > 0) && (
                 <span
                   className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
                     showControls
@@ -193,6 +219,11 @@ export function SnapshotPreviewModal({
               selectedProfile={selectedProfile}
               isProfileModified={isProfileModified}
               activeDynamicAddons={activeDynamicAddons}
+              snapshotVisibleCards={snapshotVisibleCards}
+              visibleRanksMap={visibleRanksMap}
+              tenure={tenure}
+              roundingMode={roundingMode}
+              highlightedCardIds={activeHighlightedCardIds}
               loading={loading}
               saving={saving}
               profileBusy={profileBusy}
@@ -205,6 +236,8 @@ export function SnapshotPreviewModal({
                 updateProfile(profileId, { useCurrentSettings: true })
               }
               onDeleteProfile={deleteProfile}
+              onToggleHighlightCard={handleToggleHighlightCard}
+              onClearHighlights={handleClearHighlights}
               onToggleSection={toggleSection}
               onToggleAddon={toggleAddon}
               onSetGroupVisibility={setGroupVisibility}
@@ -230,6 +263,7 @@ export function SnapshotPreviewModal({
                       activeDynamicAddons={activeDynamicAddons}
                       visibility={current.visibility}
                       hiddenAddons={current.hidden_addons}
+                      highlightedCardIds={activeHighlightedCardIds}
                       failedLogos={failedLogos}
                       onLogoError={handleLogoError}
                     />

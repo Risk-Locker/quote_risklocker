@@ -29,6 +29,7 @@ export interface ExecutiveSnapshotTemplateProps {
   activeDynamicAddons?: DynamicAddonDefinition[];
   visibility: SnapshotVisibilityMap;
   hiddenAddons: Record<string, boolean>;
+  highlightedCardIds?: ReadonlySet<string>;
   failedLogos: Record<string, boolean>;
   onLogoError: (logoKey: string) => void;
 }
@@ -43,6 +44,7 @@ export function ExecutiveSnapshotTemplate({
   activeDynamicAddons = [],
   visibility,
   hiddenAddons,
+  highlightedCardIds,
   failedLogos,
   onLogoError,
 }: ExecutiveSnapshotTemplateProps) {
@@ -284,6 +286,7 @@ export function ExecutiveSnapshotTemplate({
               payableSublabel={payableSublabel}
               visibleDynamicAddons={visibleDynamicAddons}
               visibility={visibility}
+              isManuallyHighlighted={Boolean(highlightedCardIds?.has(card.id))}
               isCompact={isCompact}
               isDense={isDense}
               isWideMulti={isWideMulti}

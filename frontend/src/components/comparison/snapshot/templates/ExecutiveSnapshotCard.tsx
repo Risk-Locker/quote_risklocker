@@ -14,7 +14,11 @@ import type {
   RoundingMode,
   TenureSpec,
 } from "../../types";
-import { buildCardSpecRows, resolveCardRef } from "../formatters";
+import {
+  buildCardSpecRows,
+  resolveCardRef,
+  resolveSnapshotCardPayable,
+} from "../formatters";
 import type { SnapshotVisibilityMap } from "../types";
 
 interface ExecutiveSnapshotCardProps {
@@ -29,6 +33,7 @@ interface ExecutiveSnapshotCardProps {
   payableSublabel: string;
   visibleDynamicAddons: DynamicAddonDefinition[];
   visibility: SnapshotVisibilityMap;
+  isManuallyHighlighted?: boolean;
   isCompact: boolean;
   isDense: boolean;
   isWideMulti: boolean;
@@ -45,6 +50,7 @@ export function ExecutiveSnapshotCard({
   payableSublabel,
   visibleDynamicAddons,
   visibility,
+  isManuallyHighlighted = false,
   isCompact,
   isDense,
   isWideMulti,
@@ -57,24 +63,9 @@ export function ExecutiveSnapshotCard({
   const showLogo = Boolean(logoPath && !failedLogos[logoKey]);
   const displayInsurer = formatTitleCaseInsurerName(card.company_name);
 
-  const grossTotal =
-    roundingMode === "whole"
-      ? (card.whole_total_payable ?? card.exact_total_payable ?? card.total_payable)
-      : roundingMode === "5cent" || roundingMode === "bnm5"
-        ? (card.bnm_5cent_total_payable ?? card.exact_total_payable ?? card.total_payable)
-        : (card.exact_total_payable ?? card.total_payable);
-
-  const effectiveDiscount = card.effective_discount ?? tenure.quotation_discount ?? 0;
-
-  const netTotal =
-    roundingMode === "whole"
-      ? (card.whole_net_total_payable ?? card.net_total_payable ?? grossTotal)
-      : roundingMode === "5cent" || roundingMode === "bnm5"
-        ? (card.bnm_5cent_net_total_payable ?? card.net_total_payable ?? grossTotal)
-        : (card.net_total_payable ?? grossTotal);
-
-  const formattedPayable = formatMoneyWithRounding(
-    effectiveDiscount > 0 ? netTotal : grossTotal,
+  const { grossTotal, effectiveDiscount, formattedPayable } = resolveSnapshotCardPayable(
+    card,
+    tenure,
     roundingMode
   );
   const isLongPayableAmount = formattedPayable.length >= 10;
@@ -87,6 +78,7 @@ export function ExecutiveSnapshotCard({
 
   const showTopRibbon = isTopRank && visibility.rank_badge;
   const showInlineRankBadge = !isTopRank && visibility.rank_badge;
+  const isHighlighted = showTopRibbon || isManuallyHighlighted;
   const showCardHeaderBand =
     visibility.insurer_logo ||
     showInlineRankBadge ||
@@ -119,13 +111,15 @@ export function ExecutiveSnapshotCard({
 
   return (
     <div
+      data-card-id={card.id}
+      data-highlighted={isHighlighted ? "true" : "false"}
       className={
-        isTopRank
+        isHighlighted
           ? "min-w-0 flex flex-col justify-between overflow-hidden rounded-[8px]"
           : "min-w-0 bg-[#F6F7F9] border border-[#E2E4E9] flex flex-col justify-between overflow-hidden rounded-[8px]"
       }
       style={
-        isTopRank
+        isHighlighted
           ? {
               background: "linear-gradient(180deg, #FFFFFF 0%, #FFFDFD 100%)",
               border: "2px solid #ED1C24",
@@ -219,7 +213,7 @@ export function ExecutiveSnapshotCard({
                   ) : (
                     <div
                       className={
-                        isTopRank
+                        isHighlighted
                           ? "rounded-xl bg-[#1B1717] border border-[#1B1717] flex items-center justify-center font-extrabold tracking-tight text-white shadow-sm"
                           : "rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center font-extrabold tracking-tight text-[#1B1717]"
                       }
@@ -282,11 +276,11 @@ export function ExecutiveSnapshotCard({
 
           {/* White Price Highlight Box */}
           <div
-            className={`${isTopRank ? "rounded-[12px]" : "bg-white rounded-[12px]"} ${
+            className={`${isHighlighted ? "rounded-[12px]" : "bg-white rounded-[12px]"} ${
               isCompact ? "px-3.5 py-2.5" : "px-4 py-3"
             } ${hasVisibleSpecs ? (isCompact ? "mb-5" : "mb-6") : "mb-0"}`}
             style={
-              isTopRank
+              isHighlighted
                 ? {
                     background: "linear-gradient(180deg, #FFFFFF 0%, #FFF8F8 100%)",
                     border: "1px solid rgba(237, 28, 36, 0.28)",
@@ -301,9 +295,9 @@ export function ExecutiveSnapshotCard({
             {visibility.sum_insured && (
               <div
                 className={`flex items-start justify-between gap-2 pb-2 border-b ${
-                  isTopRank ? "" : "border-[#E5E7EB]"
+                  isHighlighted ? "" : "border-[#E5E7EB]"
                 }`}
-                style={isTopRank ? { borderColor: "rgba(237, 28, 36, 0.18)" } : undefined}
+                style={isHighlighted ? { borderColor: "rgba(237, 28, 36, 0.18)" } : undefined}
               >
                 <span
                   className={`font-bold shrink-0 ${isCompact ? "text-[12px]" : "text-[13px]"}`}
@@ -378,9 +372,9 @@ export function ExecutiveSnapshotCard({
 
                 <div
                   className={`pt-1.5 border-t ${
-                    isTopRank ? "" : "border-[#E5E7EB]"
+                    isHighlighted ? "" : "border-[#E5E7EB]"
                   }`}
-                  style={isTopRank ? { borderColor: "rgba(237, 28, 36, 0.18)" } : undefined}
+                  style={isHighlighted ? { borderColor: "rgba(237, 28, 36, 0.18)" } : undefined}
                 >
                   <div className="flex items-baseline justify-between gap-2">
                     <span
@@ -399,7 +393,7 @@ export function ExecutiveSnapshotCard({
                     </span>
                     <span
                       className={`font-extrabold tabular-nums whitespace-nowrap shrink-0 text-right ${payableValueSizeClass}`}
-                      style={{ color: isTopRank ? "#ED1C24" : "#1B1717" }}
+                      style={{ color: isHighlighted ? "#ED1C24" : "#1B1717" }}
                     >
                       MYR {formattedPayable}
                     </span>
@@ -433,7 +427,7 @@ export function ExecutiveSnapshotCard({
                   </span>
                   <span
                     className={`font-extrabold tabular-nums whitespace-nowrap shrink-0 text-right ${payableValueSizeClass}`}
-                    style={{ color: isTopRank ? "#ED1C24" : "#1B1717" }}
+                    style={{ color: isHighlighted ? "#ED1C24" : "#1B1717" }}
                   >
                     MYR {formattedPayable}
                   </span>
@@ -454,14 +448,14 @@ export function ExecutiveSnapshotCard({
           {hasVisibleSpecs && (
             <div
               className={`px-1.5 ${
-                isTopRank ? "divide-y divide-[#ECEEF2]" : "space-y-2.5"
+                isHighlighted ? "divide-y divide-[#ECEEF2]" : "space-y-2.5"
               } ${isDense ? "text-[12px]" : isCompact ? "text-[12.5px]" : "text-[14px]"}`}
             >
               {specRows.map((row) => (
                 <div
                   key={row.key}
                   className={`flex items-baseline justify-between gap-3 ${
-                    isTopRank ? "py-2 first:pt-0 last:pb-0" : ""
+                    isHighlighted ? "py-2 first:pt-0 last:pb-0" : ""
                   }`}
                 >
                   <span className="shrink-0 font-medium" style={{ color: "#374151" }}>
