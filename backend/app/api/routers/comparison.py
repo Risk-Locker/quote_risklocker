@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
@@ -16,7 +16,7 @@ from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.config import Settings
 from app.db.session import get_db
-from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update
+from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
 from app.models.enums import Role
 from app.models.tables import DraftBenefitSelection, InsuranceCompany, InsuranceTenure, Session as SessionModel, TenureComparisonEntry, UploadedFile, User, new_id
 from app.services.marketing_comparison_service import (
@@ -43,6 +43,20 @@ from app.services.upload_intake_service import create_queued_upload
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/comparison", tags=["marketing-comparison"])
+
+
+def _require_comparison_edit_lock(tenure_id: str, user: User) -> None:
+    """Enforce single-editor lock ('Upper Hand') across all mutating comparison routes."""
+    allowed, owner_info = realtime_hub.assert_can_edit("comparison", tenure_id, user.id)
+    if not allowed:
+        owner_name = (owner_info or {}).get("lock_owner_name") or "Another teammate"
+        raise HTTPException(
+            status_code=423,
+            detail=(
+                f"{owner_name} currently has edit control of this workspace. "
+                "Ask them to hand over control or wait until they leave."
+            ),
+        )
 
 
 from pydantic import field_validator
@@ -260,6 +274,7 @@ def refresh_ledger(
 ) -> dict[str, Any]:
     """Re-extract customer & vehicle ledger from uploaded quotations via recency waterfall, recalculating road tax dynamically."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         return refresh_tenure_ledger(db, tenure_id)
     except ValueError as e:
@@ -282,6 +297,7 @@ def update_fixed_costs(
 ) -> dict[str, Any]:
     """Update tenure-level fixed costs and coverage dates."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         res = update_tenure_fixed_costs(
             db,
@@ -339,6 +355,7 @@ def toggle_tenure_fees(
 ) -> dict[str, Any]:
     """Quickly toggle include_road_tax and/or include_runner_fee, or adjust fee amounts."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
@@ -390,6 +407,7 @@ def upsert_entry(
 ) -> dict[str, Any]:
     """Create or update an underwriter comparison column."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         res = save_comparison_entry(db, tenure_id, payload.model_dump())
         publish_realtime_update(
@@ -423,6 +441,7 @@ def delete_entry(
 ) -> dict[str, Any]:
     """Delete a comparison column."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         res = delete_comparison_entry(db, tenure_id, entry_id, delete_all_versions=all_versions)
         publish_realtime_update(
@@ -455,6 +474,7 @@ def reset_entry(
 ) -> dict[str, Any]:
     """Reset a manual override back to original AI detected values for a specific entry."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         res = reset_comparison_entry_to_detected(db, tenure_id, entry_id)
         publish_realtime_update(
@@ -487,6 +507,7 @@ def choose_winner(
 ) -> dict[str, Any]:
     """Select or toggle the winning underwriter from comparison and prepare Quotation Builder draft."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         res = select_winner_and_generate_draft(
             db,
@@ -552,6 +573,7 @@ async def upload_comparison_quote(
     to the active insurance tenure so it immediately appears as a comparison column.
     """
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tenure {tenure_id} not found")
@@ -671,6 +693,7 @@ def start_comparison_redetect(
 ) -> dict[str, Any]:
     """Start a cancellable multi-pass Deep Re-detect job for all quotes (or a single quote) under this comparison."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     from app.services.redetect_job_service import start_comparison_redetect_job
 
     return start_comparison_redetect_job(
@@ -692,6 +715,7 @@ def rescan_comparison(
 ) -> dict[str, Any]:
     """Force deep re-extract and rescan quotation session(s) under this comparison tenure."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     try:
         return rescan_comparison_tenure(
             db,
@@ -711,61 +735,109 @@ def rescan_comparison(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to rescan comparison")
 
 
-@router.post("/{tenure_id}/upload-previous-policy")
-async def upload_previous_policy(
+async def _ingest_timeline_policy_upload(
+    *,
     tenure_id: str,
-    file: UploadFile = File(...),
-    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(settings_dep),
-    user: User = Depends(current_user),
+    file: UploadFile,
+    direction: Literal["previous", "future"],
+    target_tenure_id: str | None,
+    target_year: int | None,
+    x_client_tab_id: str | None,
+    db: Session,
+    settings: Settings,
+    user: User,
 ) -> dict[str, Any]:
-    """Upload a Cover Note or Quotation PDF for the previous policy year, extract everything, and link it in the ledger."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
 
     from dateutil.relativedelta import relativedelta
+    from app.services.insurance_tenure_service import _calculate_policy_end_date
+    from app.services.marketing_comparison.policy_timeline import resolve_vehicle_tenure_chain
 
-    current_start = tenure.coverage_start_date or datetime.now(timezone.utc)
-    if current_start.tzinfo is None:
-        current_start = current_start.replace(tzinfo=timezone.utc)
-    prev_year = current_start.year - 1
-    year_start = datetime(prev_year, 1, 1, tzinfo=timezone.utc)
-    year_end = datetime(prev_year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    prev_chain, future_chain = resolve_vehicle_tenure_chain(db, tenure)
+    all_chain_ids = {t.id for t in prev_chain} | {t.id for t in future_chain}
 
-    prev_tenure = db.get(InsuranceTenure, tenure.previous_tenure_id) if tenure.previous_tenure_id else None
-    if not prev_tenure:
-        prev_tenure = db.scalar(
-            select(InsuranceTenure)
-            .where(
-                InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id,
-                InsuranceTenure.id != tenure.id,
-                InsuranceTenure.coverage_start_date >= year_start,
-                InsuranceTenure.coverage_start_date <= year_end,
-                InsuranceTenure.is_discarded == False,
-            )
-            .order_by(InsuranceTenure.coverage_start_date.desc())
-            .limit(1)
-        )
+    target_tenure: InsuranceTenure | None = None
+    created_new = False
+    if target_tenure_id:
+        cand = db.get(InsuranceTenure, target_tenure_id)
+        if not cand or cand.is_discarded or cand.deleted_at is not None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target timeline tenure not found")
+        if cand.id != tenure.id and cand.id not in all_chain_ids and cand.tracked_vehicle_id != tenure.tracked_vehicle_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target tenure belongs to a different vehicle")
+        target_tenure = cand
 
-    if not prev_tenure:
-        prev_start = current_start - relativedelta(years=1)
-        prev_end = current_start - relativedelta(days=1)
-        prev_tenure = InsuranceTenure(
+    if target_tenure is None and target_year is not None:
+        year_start = datetime(target_year, 1, 1, tzinfo=timezone.utc)
+        year_end = datetime(target_year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+        pool = prev_chain if direction == "previous" else future_chain
+        for cand in pool:
+            if cand.coverage_start_date:
+                cs = cand.coverage_start_date if cand.coverage_start_date.tzinfo else cand.coverage_start_date.replace(tzinfo=timezone.utc)
+                if year_start <= cs <= year_end:
+                    target_tenure = cand
+                    break
+
+    if target_tenure is None and direction == "previous" and not target_year and tenure.previous_tenure_id:
+        cand_prev = db.get(InsuranceTenure, tenure.previous_tenure_id)
+        if cand_prev and not cand_prev.is_discarded and cand_prev.deleted_at is None:
+            target_tenure = cand_prev
+
+    if target_tenure is None and direction == "previous" and not target_year and prev_chain:
+        target_tenure = prev_chain[0]
+
+    if target_tenure is None and direction == "future" and not target_year and future_chain:
+        target_tenure = future_chain[0]
+
+    if target_tenure is None:
+        created_new = True
+        if direction == "previous":
+            anchor = prev_chain[-1] if prev_chain else tenure
+            anchor_start = anchor.coverage_start_date or datetime.now(timezone.utc)
+            if anchor_start.tzinfo is None:
+                anchor_start = anchor_start.replace(tzinfo=timezone.utc)
+            if target_year is not None:
+                t_start = anchor_start.replace(year=target_year)
+            else:
+                t_start = anchor_start - relativedelta(years=1)
+            t_end = _calculate_policy_end_date(t_start)
+            t_status = "hit"
+            t_stage = "Close - Win"
+        else:
+            anchor = future_chain[-1] if future_chain else tenure
+            anchor_end = anchor.coverage_end_date or anchor.coverage_start_date or datetime.now(timezone.utc)
+            if anchor_end.tzinfo is None:
+                anchor_end = anchor_end.replace(tzinfo=timezone.utc)
+            if target_year is not None:
+                base_s = anchor.coverage_start_date or anchor_end
+                if base_s.tzinfo is None:
+                    base_s = base_s.replace(tzinfo=timezone.utc)
+                t_start = base_s.replace(year=target_year)
+            else:
+                t_start = anchor_end + relativedelta(days=1)
+            t_end = _calculate_policy_end_date(t_start)
+            t_status = "draft"
+            t_stage = "Quotations"
+
+        if t_start.tzinfo is None:
+            t_start = t_start.replace(tzinfo=timezone.utc)
+        if t_end.tzinfo is None:
+            t_end = t_end.replace(tzinfo=timezone.utc)
+
+        target_tenure = InsuranceTenure(
             id=new_id(),
             tracked_vehicle_id=tenure.tracked_vehicle_id,
             customer_id=tenure.customer_id,
             vehicle_no=tenure.vehicle_no,
             customer_name=tenure.customer_name,
-            coverage_start_date=prev_start,
-            coverage_end_date=prev_end,
-            status="hit",
-            stage="Close - Win",
+            coverage_start_date=t_start,
+            coverage_end_date=t_end,
+            status=t_status,
+            stage=t_stage,
             business_type="Renewal",
             tenure_chain_id=tenure.tenure_chain_id,
-            expiry_month=prev_end.strftime("%Y-%m"),
+            expiry_month=t_end.strftime("%Y-%m"),
             road_tax=float(tenure.road_tax),
             runner_fee=float(tenure.runner_fee),
             include_road_tax=tenure.include_road_tax,
@@ -776,17 +848,26 @@ async def upload_previous_policy(
             is_projected=False,
             is_discarded=False,
         )
-        db.add(prev_tenure)
+        db.add(target_tenure)
         db.flush()
 
-    if tenure.previous_tenure_id != prev_tenure.id:
-        tenure.previous_tenure_id = prev_tenure.id
-    if prev_tenure.tenure_chain_id != tenure.tenure_chain_id:
-        prev_tenure.tenure_chain_id = tenure.tenure_chain_id
-    db.commit()
-    db.refresh(prev_tenure)
+    def _as_utc(dt: datetime) -> datetime:
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
-    idempotency_key = f"prev_comp_{prev_tenure.id}_{new_id()[:12]}"
+    if (
+        direction == "previous"
+        and not tenure.previous_tenure_id
+        and target_tenure.coverage_start_date is not None
+        and tenure.coverage_start_date is not None
+        and _as_utc(target_tenure.coverage_start_date) < _as_utc(tenure.coverage_start_date)
+    ):
+        tenure.previous_tenure_id = target_tenure.id
+    if target_tenure.tenure_chain_id != tenure.tenure_chain_id:
+        target_tenure.tenure_chain_id = tenure.tenure_chain_id
+    db.commit()
+    db.refresh(target_tenure)
+
+    idempotency_key = f"tl_{direction}_{target_tenure.id}_{new_id()[:12]}"
     try:
         queued = await create_queued_upload(
             db,
@@ -796,14 +877,13 @@ async def upload_previous_policy(
             idempotency_key=idempotency_key,
             enhanced_reading=False,
             is_test=False,
-            tenure_id=prev_tenure.id,
+            tenure_id=target_tenure.id,
         )
         if queued.session:
-            queued.session.tenure_id = prev_tenure.id
+            queued.session.tenure_id = target_tenure.id
             queued.session.is_tenure_active = True
             db.commit()
 
-        # Run extraction synchronously so Cover Note or Quotation fields & ledger populate immediately
         if queued.job and queued.job.state == "queued":
             try:
                 from app.storage.supabase import SupabaseStorage
@@ -817,64 +897,150 @@ async def upload_previous_policy(
                     db,
                     settings,
                     queued.job,
-                    worker_id=f"prev_policy_{new_id()[:8]}",
+                    worker_id=f"tl_policy_{new_id()[:8]}",
                     storage=storage_inst,
                 )
             except Exception as extract_exc:
-                logger.warning("Inline extraction warning for previous policy job %s: %s", queued.job.id, extract_exc)
+                logger.warning("Inline extraction warning for timeline policy job %s: %s", queued.job.id, extract_exc)
 
-        # Materialize comparison entry on prev_tenure so Quotations and Cover Notes both populate full fields
         try:
-            get_marketing_comparison(db, prev_tenure.id)
+            get_marketing_comparison(db, target_tenure.id)
         except Exception as mat_exc:
-            logger.warning("Could not materialize comparison for prev_tenure %s: %s", prev_tenure.id, mat_exc)
+            logger.warning("Could not materialize comparison for target_tenure %s: %s", target_tenure.id, mat_exc)
 
-        db.refresh(prev_tenure)
+        db.refresh(target_tenure)
+        if queued.session:
+            db.refresh(queued.session)
+            if created_new and queued.session.coverage_start_date:
+                s_dt = queued.session.coverage_start_date
+                if s_dt.tzinfo is None:
+                    s_dt = s_dt.replace(tzinfo=timezone.utc)
+                target_tenure.coverage_start_date = s_dt
+                e_dt = queued.session.coverage_end_date or _calculate_policy_end_date(s_dt)
+                if e_dt.tzinfo is None:
+                    e_dt = e_dt.replace(tzinfo=timezone.utc)
+                target_tenure.coverage_end_date = e_dt
+                target_tenure.expiry_month = e_dt.strftime("%Y-%m")
+
+        # Re-link chronological chain links cleanly so multi-year ordering stays accurate
+        prev_after, future_after = resolve_vehicle_tenure_chain(db, tenure)
+        ordered_chain = list(reversed(prev_after)) + [tenure] + list(future_after)
+        for idx in range(1, len(ordered_chain)):
+            if not ordered_chain[idx].previous_tenure_id or ordered_chain[idx].id == target_tenure.id:
+                ordered_chain[idx].previous_tenure_id = ordered_chain[idx - 1].id
+
         prev_entries = list(
             db.scalars(
                 select(TenureComparisonEntry)
-                .where(TenureComparisonEntry.tenure_id == prev_tenure.id)
+                .where(TenureComparisonEntry.tenure_id == target_tenure.id)
                 .order_by(TenureComparisonEntry.is_recommended.desc(), TenureComparisonEntry.total_payable.asc())
             ).all()
         )
-        best_prev = prev_entries[0] if prev_entries else None
-        if best_prev:
-            if not prev_tenure.winning_company_id and best_prev.company_id:
-                prev_tenure.winning_company_id = best_prev.company_id
-            if prev_tenure.won_premium is None and float(best_prev.total_payable or 0) > 0:
-                prev_tenure.won_premium = float(best_prev.total_payable)
-            if not prev_tenure.winning_quotation_ref and getattr(best_prev, "quotation_ref", None):
-                prev_tenure.winning_quotation_ref = best_prev.quotation_ref
+        best_entry = prev_entries[0] if prev_entries else None
+        if target_tenure.covernote_session_id and queued.session and queued.session.id == target_tenure.covernote_session_id:
+            if queued.session.policy_number:
+                target_tenure.policy_number = queued.session.policy_number
+        elif best_entry:
+            if best_entry.company_id:
+                target_tenure.winning_company_id = best_entry.company_id
+            if float(best_entry.total_payable or 0) > 0:
+                target_tenure.won_premium = float(best_entry.total_payable)
+            if getattr(best_entry, "quotation_ref", None):
+                target_tenure.winning_quotation_ref = best_entry.quotation_ref
 
-        if prev_tenure.coverage_end_date:
-            prev_tenure.expiry_month = prev_tenure.coverage_end_date.strftime("%Y-%m")
-        prev_tenure.status = "hit"
-        prev_tenure.stage = "Close - Win"
-        prev_tenure.is_hidden = False
-        prev_tenure.is_projected = False
-        if tenure.ncd_percentage is None and prev_tenure.ncd_percentage is not None:
-            tenure.ncd_percentage = prev_tenure.ncd_percentage
-        record_stage_timestamp(prev_tenure, "Close - Win")
+        if target_tenure.coverage_end_date:
+            target_tenure.expiry_month = target_tenure.coverage_end_date.strftime("%Y-%m")
+        if direction == "previous" or target_tenure.covernote_session_id:
+            target_tenure.status = "hit"
+            target_tenure.stage = "Close - Win"
+            record_stage_timestamp(target_tenure, "Close - Win")
+        target_tenure.is_hidden = False
+        target_tenure.is_projected = False
+
+        if direction == "previous" and tenure.ncd_percentage is None and target_tenure.ncd_percentage is not None:
+            from app.services.marketing_comparison.ncd_evaluator import calculate_ncd_pair
+
+            _, stepped_ncd = calculate_ncd_pair(float(target_tenure.ncd_percentage))
+            if stepped_ncd is not None:
+                tenure.ncd_percentage = stepped_ncd
+
         db.commit()
-
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
             actor=user,
-            summary="Previous policy extracted and linked to ledger",
+            summary=f"{'Previous' if direction == 'previous' else 'Future'} policy extracted and linked to ledger",
             extra_scopes=("ledger",),
+            targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         )
         return {
             "status": "success",
-            "prev_tenure_id": prev_tenure.id,
+            "direction": direction,
+            "prev_tenure_id": target_tenure.id,
+            "target_tenure_id": target_tenure.id,
             "session_id": queued.session.id if queued.session else None,
             "job_id": queued.job.id if queued.job else None,
             "uploaded_file_id": queued.uploaded_file.id if queued.uploaded_file else None,
         }
     except Exception as e:
-        logger.exception("Failed to upload previous policy PDF for tenure %s: %s", tenure_id, e)
+        logger.exception("Failed to upload timeline policy PDF for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/{tenure_id}/upload-timeline-policy")
+async def upload_timeline_policy(
+    tenure_id: str,
+    file: UploadFile = File(...),
+    direction: Literal["previous", "future"] = Form("previous"),
+    target_tenure_id: str | None = Form(None),
+    target_year: int | None = Form(None),
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Upload a Cover Note or Quotation PDF for any earlier (previous) or later (future) policy box."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    if target_tenure_id:
+        _require_comparison_edit_lock(target_tenure_id, user)
+    return await _ingest_timeline_policy_upload(
+        tenure_id=tenure_id,
+        file=file,
+        direction=direction,
+        target_tenure_id=target_tenure_id,
+        target_year=target_year,
+        x_client_tab_id=x_client_tab_id,
+        db=db,
+        settings=settings,
+        user=user,
+    )
+
+
+@router.post("/{tenure_id}/upload-previous-policy")
+async def upload_previous_policy(
+    tenure_id: str,
+    file: UploadFile = File(...),
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Upload a Cover Note or Quotation PDF for the previous policy year, extract everything, and link it in the ledger."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    return await _ingest_timeline_policy_upload(
+        tenure_id=tenure_id,
+        file=file,
+        direction="previous",
+        target_tenure_id=None,
+        target_year=None,
+        x_client_tab_id=x_client_tab_id,
+        db=db,
+        settings=settings,
+        user=user,
+    )
 
 
 class UpdateComparisonEntryPatch(BaseModel):
@@ -913,6 +1079,7 @@ def patch_comparison_entry(
 ) -> dict[str, Any]:
     """Inline-edit comparison card fields, visibility, manual rank, or revert a single manual override."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     from sqlalchemy.orm.attributes import flag_modified
     from app.services.marketing_comparison.materialize import (
         clear_entry_review_flags,
@@ -1549,6 +1716,7 @@ def rerank_deal_entries(
 ) -> dict[str, Any]:
     """Re-rank visible comparison entries using Underwriter Value & Logical Risk Analysis."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     from app.domain.motor.winner_ranking_rules import evaluate_logical_value_rerank
 
     entries = list(db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure_id)).all())
@@ -1586,6 +1754,7 @@ def resolve_duplicate_session(
 ) -> dict[str, Any]:
     """Resolve duplicate quote ingestion banner: replace existing, keep as new version, or remove."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     session = db.get(SessionModel, session_id)
     if not session or session.tenure_id != tenure_id:
         raise HTTPException(status_code=404, detail="Duplicate session not found")
@@ -1642,6 +1811,7 @@ def convert_session_document_type(
 ) -> dict[str, Any]:
     """Toggle a session between Cover Note (Issued Policy) and Quotation."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -1704,6 +1874,7 @@ def unlink_tenure_covernote(
 ) -> dict[str, Any]:
     """Unlink the active Cover Note from the tenure without deleting the session/file."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -1743,6 +1914,7 @@ def link_tenure_covernote(
 ) -> dict[str, Any]:
     """Link a previously unlinked or available Cover Note session to the tenure."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -1782,6 +1954,7 @@ class CovernotePatchRequest(BaseModel):
     sum_insured: float | None = None
     motor_premium: float | None = None
     total_payable: float | None = None
+    is_net_total_payable: bool | None = None
     road_tax: float | None = None
     runner_fee: float | None = None
     include_road_tax: bool | None = None
@@ -1814,6 +1987,7 @@ def patch_tenure_covernote(
 ) -> dict[str, Any]:
     """Edit Cover Note policy number, insurer, dates, financials, perils, vehicle specs, and benefits inline or via modal."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
     if payload.sum_insured is not None and payload.sum_insured < 0:
         raise HTTPException(status_code=422, detail="Sum insured cannot be negative.")
     if payload.motor_premium is not None and payload.motor_premium < 0:

@@ -36,6 +36,7 @@ from app.models.tables import (
 )
 from app.services.vehicle_tracking_service import (
     is_valid_malaysian_plate,
+    is_valid_manual_plate,
     normalize_chassis_strict,
     normalize_engine_strict,
     normalize_plate,
@@ -63,9 +64,13 @@ def record_vehicle_plate_history(
     new_plate: str,
     source_tenure_id: str | None = None,
     effective_at: datetime | None = None,
+    allow_manual: bool = False,
 ) -> VehiclePlateHistory | None:
     """Close any open plate history row when the plate changes and append a dated VehiclePlateHistory entry."""
-    if not is_valid_malaysian_plate(new_plate):
+    valid_plate = is_valid_malaysian_plate(new_plate) or (
+        allow_manual and is_valid_manual_plate(new_plate, chassis_no=tracked_vehicle.chassis_no)[0]
+    )
+    if not valid_plate:
         return None
     norm_new = normalize_plate(new_plate)
     if not norm_new:

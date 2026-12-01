@@ -737,7 +737,15 @@ def process_extraction_job(
     clean_plate = normalize_plate(raw_plate) if raw_plate else ""
     if not is_valid_malaysian_plate(clean_plate) and uploaded.original_filename:
         clean_fn = uploaded.original_filename.upper().replace("_", " ").replace("-", " ")
-        for fn_candidate in re.findall(r"\b[A-Z]{1,3}\s*\d{1,4}\s*[A-Z]?\b", clean_fn):
+        _special_fn_re = (
+            r"\b(?:MALAYSIA|PUTRAJAYA|PATRIOT|PERFECT|CHANCELLOR|RIMAU|GOLD|EMADANI|MADANI|"
+            r"MERDEKA|SARAWAK|NBOS|VIP|BAMBEE|SUKOM|WAWASAN|PETRA|LOTUS|SATRIA|TIARA|PERDANA|"
+            r"JAGUH|KRISS|PROTON|PERODUA|NAZA|VISIT|G1M|1M4U|IM4U|T1M|K1M|M1M|NAAM|UNIMAS|"
+            r"UNISZA|UNIMAP|IIUM|UIAM|UITM|USIM|UTEM|UTHM|UPSI|USM|UTM|UKM|UPM|UUM|UMS|UMP|"
+            r"UMT|UMK|UPNM|MMU)\s*\d{1,4}\b"
+        )
+        fn_candidates = re.findall(_special_fn_re, clean_fn) + re.findall(r"\b[A-Z]{1,3}\s*\d{1,4}\s*[A-Z]?\b", clean_fn)
+        for fn_candidate in fn_candidates:
             compact_cand = re.sub(r"\s+", "", fn_candidate)
             if (
                 not re.fullmatch(r"20\d{2}|19\d{2}|PDF|REF|STMB|AMGEN|QBE|PDS|QUOTATION", compact_cand)

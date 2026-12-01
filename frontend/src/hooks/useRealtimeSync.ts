@@ -30,10 +30,21 @@ export interface RealtimeUpdateEvent {
   timestamp: string;
 }
 
+export interface LockRequestItem {
+  requester_id: string;
+  requester_name: string;
+  requester_email: string;
+  requested_at: string;
+}
+
 interface RealtimePresenceEvent {
   scope: RealtimeScope;
   resource_id: string;
   active_editors: RealtimeEditor[];
+  lock_owner_id?: string | null;
+  lock_owner_name?: string | null;
+  lock_owner_email?: string | null;
+  pending_requests?: LockRequestItem[];
   timestamp: string;
 }
 
@@ -225,6 +236,9 @@ export function useRealtimeSync({
   const [sseDegraded, setSseDegraded] = useState(false);
   const [presenceHealthy, setPresenceHealthy] = useState(false);
   const [activeEditors, setActiveEditors] = useState<RealtimeEditor[]>([]);
+  const [lockOwnerId, setLockOwnerId] = useState<string | null>(null);
+  const [lockOwnerName, setLockOwnerName] = useState<string | null>(null);
+  const [pendingLockRequests, setPendingLockRequests] = useState<LockRequestItem[]>([]);
   const [pendingUpdate, setPendingUpdate] = useState<RealtimeUpdateEvent | null>(null);
 
   const shouldRegisterPresence =
@@ -235,6 +249,8 @@ export function useRealtimeSync({
 
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
+
+  const canEditRef = useRef(true);
 
   const onRemoteUpdateRef = useRef(onRemoteUpdate);
   onRemoteUpdateRef.current = onRemoteUpdate;
@@ -251,6 +267,9 @@ export function useRealtimeSync({
   useEffect(() => {
     lastVersionRef.current = 0;
     versionInitializedRef.current = false;
+    setLockOwnerId(null);
+    setLockOwnerName(null);
+    setPendingLockRequests([]);
     setPendingUpdate(null);
   }, [scope, resourceId]);
 
@@ -276,7 +295,7 @@ export function useRealtimeSync({
         payload.origin_tab_id !== CLIENT_TAB_ID,
     );
 
-    if (isSameAccountOtherTab && !hasUnsavedRef.current && !isUserTypingInInput()) {
+    if ((isSameAccountOtherTab || !canEditRef.current) && !hasUnsavedRef.current && !isUserTypingInInput()) {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshTimerRef.current = null;
@@ -301,9 +320,19 @@ export function useRealtimeSync({
         last_actor_name?: string | null;
         last_summary?: string | null;
         active_editors: RealtimeEditor[];
+        lock_owner_id?: string | null;
+        lock_owner_name?: string | null;
+        pending_requests?: LockRequestItem[];
       }>(`/realtime/presence?scope=${encodeURIComponent(scope)}&resource_id=${encodeURIComponent(resourceId)}`);
       if (Array.isArray(res?.active_editors)) {
         setActiveEditors(res.active_editors);
+      }
+      if (res?.lock_owner_id !== undefined) {
+        setLockOwnerId(res.lock_owner_id ?? null);
+        setLockOwnerName(res.lock_owner_name ?? null);
+      }
+      if (Array.isArray(res?.pending_requests)) {
+        setPendingLockRequests(res.pending_requests);
       }
       setPresenceHealthy(true);
       if (typeof res?.version === "number") {
@@ -349,6 +378,13 @@ export function useRealtimeSync({
       onPresence: (payload) => {
         if (!matchesTarget(payload.scope, payload.resource_id)) return;
         setActiveEditors(Array.isArray(payload.active_editors) ? payload.active_editors : []);
+        if (payload.lock_owner_id !== undefined) {
+          setLockOwnerId(payload.lock_owner_id ?? null);
+          setLockOwnerName(payload.lock_owner_name ?? null);
+        }
+        if (Array.isArray(payload.pending_requests)) {
+          setPendingLockRequests(payload.pending_requests);
+        }
       },
       onUpdated: (payload) => {
         if (!matchesTarget(payload.scope, payload.resource_id)) return;
@@ -388,7 +424,12 @@ export function useRealtimeSync({
       lastPresenceFieldRef.current = cleanField;
       lastPresenceSentAtRef.current = now;
       try {
-        await api("/realtime/presence", {
+        const res = await api<{
+          active_editors?: RealtimeEditor[];
+          lock_owner_id?: string | null;
+          lock_owner_name?: string | null;
+          pending_requests?: LockRequestItem[];
+        }>("/realtime/presence", {
           method: "POST",
           body: JSON.stringify({
             scope,
@@ -397,11 +438,24 @@ export function useRealtimeSync({
             tab_id: CLIENT_TAB_ID,
           }),
         });
+        if (Array.isArray(res?.active_editors)) setActiveEditors(res.active_editors);
+        if (res?.lock_owner_id !== undefined) {
+          setLockOwnerId(res.lock_owner_id ?? null);
+          setLockOwnerName(res.lock_owner_name ?? null);
+        }
+        if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
       } catch {
         // Non-blocking
       }
     },
     [enabled, scope, resourceId],
+  );
+
+  const reportFocus = useCallback(
+    (fieldKey: string | null) => {
+      void reportEditing(fieldKey);
+    },
+    [reportEditing],
   );
 
   const clearEditing = useCallback(async () => {
@@ -420,7 +474,12 @@ export function useRealtimeSync({
   useEffect(() => {
     if (!enabled || !shouldRegisterPresence) return;
     const sendHeartbeat = () => {
-      void api("/realtime/presence", {
+      void api<{
+        active_editors?: RealtimeEditor[];
+        lock_owner_id?: string | null;
+        lock_owner_name?: string | null;
+        pending_requests?: LockRequestItem[];
+      }>("/realtime/presence", {
         method: "POST",
         body: JSON.stringify({
           scope,
@@ -428,12 +487,46 @@ export function useRealtimeSync({
           field: lastPresenceFieldRef.current,
           tab_id: CLIENT_TAB_ID,
         }),
-      }).catch(() => undefined);
+      })
+        .then((res) => {
+          if (Array.isArray(res?.active_editors)) setActiveEditors(res.active_editors);
+          if (res?.lock_owner_id !== undefined) {
+            setLockOwnerId(res.lock_owner_id ?? null);
+            setLockOwnerName(res.lock_owner_name ?? null);
+          }
+          if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
+        })
+        .catch(() => undefined);
     };
     sendHeartbeat();
-    const timer = setInterval(sendHeartbeat, 20000);
+    const timer = setInterval(sendHeartbeat, 15000);
+
+    const releaseViaBeacon = () => {
+      try {
+        const body = JSON.stringify({ scope, resource_id: resourceId });
+        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+          const blob = new Blob([body], { type: "text/plain;charset=UTF-8" });
+          navigator.sendBeacon(`${API_BASE}/realtime/lock/release`, blob);
+        } else {
+          void fetch(`${API_BASE}/realtime/lock/release`, {
+            method: "POST",
+            credentials: "include",
+            keepalive: true,
+            headers: { "Content-Type": "application/json" },
+            body,
+          });
+        }
+      } catch {
+        // Ignore beacon failures on unload
+      }
+    };
+
+    window.addEventListener("pagehide", releaseViaBeacon);
+    window.addEventListener("beforeunload", releaseViaBeacon);
     return () => {
       clearInterval(timer);
+      window.removeEventListener("pagehide", releaseViaBeacon);
+      window.removeEventListener("beforeunload", releaseViaBeacon);
       void clearEditing();
     };
   }, [enabled, shouldRegisterPresence, scope, resourceId, clearEditing]);
@@ -446,10 +539,14 @@ export function useRealtimeSync({
   }, [shouldRegisterPresence, clearEditing]);
 
   const sortedActiveEditors = useMemo(() => {
-    return [...activeEditors].sort((a, b) =>
-      (a.entered_at || a.updated_at || "").localeCompare(b.entered_at || b.updated_at || ""),
-    );
-  }, [activeEditors]);
+    return [...activeEditors].sort((a, b) => {
+      if (lockOwnerId) {
+        if (a.user_id === lockOwnerId && b.user_id !== lockOwnerId) return -1;
+        if (b.user_id === lockOwnerId && a.user_id !== lockOwnerId) return 1;
+      }
+      return (a.entered_at || a.updated_at || "").localeCompare(b.entered_at || b.updated_at || "");
+    });
+  }, [activeEditors, lockOwnerId]);
 
   const primaryEditor = useMemo(() => {
     return sortedActiveEditors[0] ?? null;
@@ -457,14 +554,89 @@ export function useRealtimeSync({
 
   const myId = user?.id || currentUserIdRef.current;
 
-  const isPrimaryEditor = useMemo(() => {
-    if (!primaryEditor || !myId) return true;
+  const canEdit = useMemo(() => {
+    if (!myId) return true;
+    if (lockOwnerId) return lockOwnerId === myId;
+    if (!primaryEditor) return true;
     return primaryEditor.user_id === myId;
-  }, [primaryEditor, myId]);
+  }, [lockOwnerId, primaryEditor, myId]);
+
+  canEditRef.current = canEdit;
+  const isPrimaryEditor = canEdit;
 
   const otherEditors = useMemo(() => {
     return sortedActiveEditors.filter((ed) => !myId || ed.user_id !== myId);
   }, [sortedActiveEditors, myId]);
+
+  const transferControl = useCallback(
+    async (targetUserId: string) => {
+      if (!enabled || !targetUserId) return;
+      const res = await api<{
+        active_editors?: RealtimeEditor[];
+        lock_owner_id?: string | null;
+        lock_owner_name?: string | null;
+        pending_requests?: LockRequestItem[];
+      }>("/realtime/lock/transfer", {
+        method: "POST",
+        body: JSON.stringify({ scope, resource_id: resourceId, target_user_id: targetUserId }),
+      });
+      if (Array.isArray(res?.active_editors)) setActiveEditors(res.active_editors);
+      setLockOwnerId(res?.lock_owner_id ?? targetUserId);
+      setLockOwnerName(res?.lock_owner_name ?? null);
+      if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
+    },
+    [enabled, scope, resourceId],
+  );
+
+  const forceTakeover = useCallback(async () => {
+    if (!enabled || !myId) return;
+    const res = await api<{
+      active_editors?: RealtimeEditor[];
+      lock_owner_id?: string | null;
+      lock_owner_name?: string | null;
+      pending_requests?: LockRequestItem[];
+    }>("/realtime/lock/transfer", {
+      method: "POST",
+      body: JSON.stringify({ scope, resource_id: resourceId, target_user_id: myId, force: true }),
+    });
+    if (Array.isArray(res?.active_editors)) setActiveEditors(res.active_editors);
+    setLockOwnerId(res?.lock_owner_id ?? myId);
+    setLockOwnerName(res?.lock_owner_name ?? null);
+    if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
+  }, [enabled, scope, resourceId, myId]);
+
+  const requestControl = useCallback(async () => {
+    if (!enabled) return;
+    const res = await api<{
+      active_editors?: RealtimeEditor[];
+      lock_owner_id?: string | null;
+      lock_owner_name?: string | null;
+      pending_requests?: LockRequestItem[];
+    }>("/realtime/lock/request", {
+      method: "POST",
+      body: JSON.stringify({ scope, resource_id: resourceId }),
+    });
+    if (Array.isArray(res?.active_editors)) setActiveEditors(res.active_editors);
+    if (res?.lock_owner_id !== undefined) {
+      setLockOwnerId(res.lock_owner_id ?? null);
+      setLockOwnerName(res.lock_owner_name ?? null);
+    }
+    if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
+  }, [enabled, scope, resourceId]);
+
+  const dismissLockRequest = useCallback(
+    async (requesterId?: string) => {
+      if (!enabled) return;
+      const res = await api<{
+        pending_requests?: LockRequestItem[];
+      }>("/realtime/lock/dismiss", {
+        method: "POST",
+        body: JSON.stringify({ scope, resource_id: resourceId, requester_id: requesterId }),
+      });
+      if (Array.isArray(res?.pending_requests)) setPendingLockRequests(res.pending_requests);
+    },
+    [enabled, scope, resourceId],
+  );
 
   const refreshNow = useCallback(async () => {
     const ev = pendingUpdate ?? {
@@ -494,10 +666,19 @@ export function useRealtimeSync({
     activeEditors: sortedActiveEditors,
     primaryEditor,
     isPrimaryEditor,
+    canEdit,
+    lockOwnerId,
+    lockOwnerName: lockOwnerName || primaryEditor?.user_name || primaryEditor?.user_email || null,
+    pendingLockRequests,
     otherEditors,
     pendingUpdate,
     reportEditing,
+    reportFocus,
     clearEditing,
+    transferControl,
+    forceTakeover,
+    requestControl,
+    dismissLockRequest,
     refreshNow,
     dismissPendingUpdate,
   };

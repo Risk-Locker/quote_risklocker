@@ -395,6 +395,7 @@ export function TenureTimelineLedger() {
         showHidden={state.showHidden}
         onToggleShowHidden={() => state.setShowHidden(!state.showHidden)}
         onOpenAddVehicleModal={() => modals.setAddVehicleModalOpen(true)}
+        onOpenAmendPlateModal={() => modals.openAmendPlateModal()}
         selectedTenureIds={state.selectedTenureIds}
         tenures={state.tenures}
         onBulkConfirmHit={state.handleBulkConfirmHit}

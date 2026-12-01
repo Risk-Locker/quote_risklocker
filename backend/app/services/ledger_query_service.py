@@ -19,6 +19,7 @@ from app.models.tables import (
     Subagent,
     TenureComparisonEntry,
     TrackedVehicle,
+    VehiclePlateHistory,
 )
 
 LedgerAnchor = Literal["all", "expiring", "starting"]
@@ -337,11 +338,19 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
             select(TrackedVehicle.id).where(
                 TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id,
                 or_(
+                    TrackedVehicle.vehicle_no.ilike(compact_term),
                     TrackedVehicle.chassis_no.ilike(term),
+                    TrackedVehicle.chassis_no.ilike(compact_term),
                     TrackedVehicle.engine_no.ilike(term),
                     TrackedVehicle.car_brand.ilike(term),
                     TrackedVehicle.car_model.ilike(term),
                 ),
+            )
+        )
+        plate_hist_match = exists(
+            select(VehiclePlateHistory.id).where(
+                VehiclePlateHistory.tracked_vehicle_id == InsuranceTenure.tracked_vehicle_id,
+                VehiclePlateHistory.plate_no.ilike(compact_term),
             )
         )
         cust_match = exists(
@@ -399,6 +408,7 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
                 InsuranceTenure.sub_agent_name.ilike(term),
                 InsuranceTenure.policy_number.ilike(term),
                 veh_match,
+                plate_hist_match,
                 cust_match,
                 comp_match,
                 sess_match,

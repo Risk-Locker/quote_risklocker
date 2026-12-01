@@ -22,6 +22,7 @@ import { DeleteConfirmModal } from "./modals/DeleteConfirmModal";
 import { CoverNoteUploadModal } from "./modals/UploadCoverNoteModal";
 import { AddCustomVehicleModal } from "./modals/NewVehicleModal";
 import { RevertHitModal } from "./modals/RevertHitModal";
+import { AmendPlateModal } from "@/components/vehicles/AmendPlateModal";
 
 // =========================================================================
 // COMPOSITE MODALS CONTAINER (<150 Lines)
@@ -61,6 +62,15 @@ export function LedgerModalsContainer({
           onClose={() => modals.setEditingTenure(null)}
           tenure={modals.editingTenure}
           subagents={state.subagents}
+          onOpenAmendPlate={(t) => {
+            modals.setEditingTenure(null);
+            modals.openAmendPlateModal({
+              chassisNo: t.chassis_no,
+              tenureId: t.id,
+              trackedVehicleId: t.tracked_vehicle_id,
+              currentPlate: t.vehicle_no,
+            });
+          }}
           onSave={async (id, updates) => {
             await state.patchTenureField(id, updates);
             state.loadTenures();
@@ -68,6 +78,19 @@ export function LedgerModalsContainer({
           }}
         />
       )}
+
+      <AmendPlateModal
+        isOpen={modals.amendPlateModalOpen}
+        onClose={modals.closeAmendPlateModal}
+        initialChassisNo={modals.amendPlateTarget?.chassisNo}
+        initialTenureId={modals.amendPlateTarget?.tenureId}
+        initialTrackedVehicleId={modals.amendPlateTarget?.trackedVehicleId}
+        initialCurrentPlate={modals.amendPlateTarget?.currentPlate}
+        onAmended={async () => {
+          state.loadTenures();
+          state.loadStageSummary();
+        }}
+      />
 
       <MissModal
         tenure={modals.missModalTenure}

@@ -2,8 +2,10 @@
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
+import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import type { Route } from "next";
 import {
@@ -15,6 +17,9 @@ import {
   Star,
   ChatCircleDots,
   ArrowRight,
+  ArrowCounterClockwise,
+  ArrowClockwise,
+  ArrowsLeftRight,
   ShieldCheck,
   FilePdf,
   X,
@@ -65,6 +70,8 @@ import type {
   ComparisonEntry,
   ComparisonMatrixProps,
   DynamicAddonDefinition,
+  PolicyTimelineCardData,
+  PolicyTimelinePayload,
   RoundingMode,
   TenureSpec,
 } from "./types";
@@ -75,8 +82,15 @@ import { DetectionLogsModal } from "./components/DetectionLogsModal";
 import { NcdEntitlementModal } from "./components/NcdEntitlementModal";
 import { AdjustFeesModal } from "./components/AdjustFeesModal";
 import { EditCoverNoteModal } from "./components/EditCoverNoteModal";
+import { AmendPlateModal } from "@/components/vehicles/AmendPlateModal";
 import { SnapshotPreviewModal } from "./components/SnapshotPreviewModal";
 import { useSnapshotExport } from "./hooks/useSnapshotExport";
+import {
+  useComparisonUndoHistory,
+  buildEntryInversePatch,
+  buildCovernoteInversePatch,
+  replayCovernotePatch,
+} from "./hooks/useComparisonUndoHistory";
 import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
@@ -143,6 +157,7 @@ export function ComparisonMatrix({
 }: ComparisonMatrixProps) {
   const router = useRouter();
   const { toast } = useToast();
+  const { user } = useAuth();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
   const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
@@ -157,6 +172,7 @@ export function ComparisonMatrix({
     tenure: TenureSpec;
     entries: ComparisonEntry[];
     previous_policy: any;
+    policy_timeline?: PolicyTimelinePayload;
     active_dynamic_addons?: DynamicAddonDefinition[];
     dynamic_addon_catalog?: DynamicAddonDefinition[];
     recommended_sum_insured: Record<string, number>;
@@ -331,6 +347,131 @@ export function ComparisonMatrix({
   const [showAdjustFeesModal, setShowAdjustFeesModal] = useState(false);
   const [togglingFee, setTogglingFee] = useState<"road_tax" | "runner_fee" | null>(null);
   const [savingDiscountPct, setSavingDiscountPct] = useState(false);
+  const [editingTimelineCard, setEditingTimelineCard] = useState<PolicyTimelineCardData | null>(null);
+  const undoHistoryRef = useRef<ReturnType<typeof useComparisonUndoHistory> | null>(null);
+
+  // Desktop xl + Print detection & Collapsible/Resizable 3-pane workspace controls
+  const leftPanelRef = usePanelRef();
+  const rightPanelRef = usePanelRef();
+  const [isDesktopXl, setIsDesktopXl] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      if (raw) return Boolean(JSON.parse(raw).leftCollapsed);
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      if (raw) return Boolean(JSON.parse(raw).rightCollapsed);
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+  const [rightExpanded, setRightExpanded] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      if (raw) return Boolean(JSON.parse(raw).rightExpanded);
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const updateMatch = () => setIsDesktopXl(mq.matches);
+    updateMatch();
+    mq.addEventListener("change", updateMatch);
+    const onBeforePrint = () => setIsPrinting(true);
+    const onAfterPrint = () => setIsPrinting(false);
+    window.addEventListener("beforeprint", onBeforePrint);
+    window.addEventListener("afterprint", onAfterPrint);
+    return () => {
+      mq.removeEventListener("change", updateMatch);
+      window.removeEventListener("beforeprint", onBeforePrint);
+      window.removeEventListener("afterprint", onAfterPrint);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(
+        "rl:comparison-layout-v1",
+        JSON.stringify({ leftCollapsed, rightCollapsed, rightExpanded })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftCollapsed, rightCollapsed, rightExpanded]);
+
+  const toggleLeftPane = () => {
+    const panel = leftPanelRef.current;
+    if (panel) {
+      if (panel.isCollapsed()) {
+        panel.expand();
+        setLeftCollapsed(false);
+      } else {
+        panel.collapse();
+        setLeftCollapsed(true);
+      }
+      return;
+    }
+    setLeftCollapsed((prev) => !prev);
+  };
+
+  const toggleRightPane = () => {
+    const panel = rightPanelRef.current;
+    if (panel) {
+      if (panel.isCollapsed()) {
+        panel.expand();
+        setRightCollapsed(false);
+      } else {
+        panel.collapse();
+        setRightCollapsed(true);
+      }
+      return;
+    }
+    setRightCollapsed((prev) => !prev);
+  };
+
+  const toggleRightExpanded = () => {
+    const nextExpanded = !rightExpanded;
+    setRightExpanded(nextExpanded);
+    setRightCollapsed(false);
+    const rPanel = rightPanelRef.current;
+    if (rPanel) {
+      if (rPanel.isCollapsed()) rPanel.expand();
+      rPanel.resize(nextExpanded ? 480 : 300);
+    }
+  };
+
+  const resetPaneLayout = () => {
+    setLeftCollapsed(false);
+    setRightCollapsed(false);
+    setRightExpanded(false);
+    leftPanelRef.current?.expand();
+    leftPanelRef.current?.resize(280);
+    rightPanelRef.current?.expand();
+    rightPanelRef.current?.resize(300);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("rl:comparison-layout-v1");
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const openSubagentAssignModal = (fromGate = false) => {
     setSubagentGatePrompted(fromGate);
@@ -374,6 +515,7 @@ export function ComparisonMatrix({
 
   const handleApplyMotorDiscountPct = async (rawPct: number) => {
     if (!data?.tenure) return;
+    const prevPct = Number(data.tenure.motor_discount_pct || 0);
     const clamped = Math.min(100, Math.max(0, Number.isFinite(rawPct) ? rawPct : 0));
     try {
       setSavingDiscountPct(true);
@@ -385,6 +527,23 @@ export function ComparisonMatrix({
       });
       setData(updated);
       populateEditInputs(updated.tenure);
+      if (Math.abs(prevPct - clamped) > 0.0001) {
+        undoHistoryRef.current?.pushCommand({
+          label: `Motor Discount ${clamped}%`,
+          undo: async () => {
+            await api(`/comparison/${tenureId}/toggle-fees`, {
+              method: "POST",
+              body: JSON.stringify({ motor_discount_pct: prevPct }),
+            });
+          },
+          redo: async () => {
+            await api(`/comparison/${tenureId}/toggle-fees`, {
+              method: "POST",
+              body: JSON.stringify({ motor_discount_pct: clamped }),
+            });
+          },
+        });
+      }
       triggerStatus(
         "success",
         clamped > 0 ? "Motor Discount Applied" : "Motor Discount Cleared",
@@ -405,6 +564,8 @@ export function ComparisonMatrix({
     const currentIncRf = data.tenure.include_runner_fee !== false;
     const nextIncRt = feeType === "road_tax" ? !currentIncRt : currentIncRt;
     const nextIncRf = feeType === "runner_fee" ? !currentIncRf : currentIncRf;
+    const rawRt = data.tenure.road_tax;
+    const rawRf = data.tenure.runner_fee;
 
     try {
       setTogglingFee(feeType);
@@ -413,18 +574,43 @@ export function ComparisonMatrix({
         body: JSON.stringify({
           include_road_tax: nextIncRt,
           include_runner_fee: nextIncRf,
-          road_tax: data.tenure.road_tax,
-          runner_fee: data.tenure.runner_fee,
+          road_tax: rawRt,
+          runner_fee: rawRf,
         }),
       });
       setData(updated);
       populateEditInputs(updated.tenure);
+      undoHistoryRef.current?.pushCommand({
+        label: feeType === "road_tax" ? "Toggle Road Tax" : "Toggle Runner Fee",
+        undo: async () => {
+          await api(`/comparison/${tenureId}/toggle-fees`, {
+            method: "POST",
+            body: JSON.stringify({
+              include_road_tax: currentIncRt,
+              include_runner_fee: currentIncRf,
+              road_tax: rawRt,
+              runner_fee: rawRf,
+            }),
+          });
+        },
+        redo: async () => {
+          await api(`/comparison/${tenureId}/toggle-fees`, {
+            method: "POST",
+            body: JSON.stringify({
+              include_road_tax: nextIncRt,
+              include_runner_fee: nextIncRf,
+              road_tax: rawRt,
+              runner_fee: rawRf,
+            }),
+          });
+        },
+      });
       triggerStatus(
         "success",
         feeType === "road_tax" ? "Road Tax Toggled" : "Runner Fee Toggled",
         feeType === "road_tax"
-          ? (nextIncRt ? `Road Tax included in totals (RM ${data.tenure.road_tax.toFixed(2)})` : "Road Tax excluded from quotation totals")
-          : (nextIncRf ? `Runner Fee included in totals (RM ${data.tenure.runner_fee.toFixed(2)})` : "Runner Fee excluded from quotation totals")
+          ? (nextIncRt ? `Road Tax included in totals (RM ${rawRt.toFixed(2)})` : "Road Tax excluded from quotation totals")
+          : (nextIncRf ? `Runner Fee included in totals (RM ${rawRf.toFixed(2)})` : "Runner Fee excluded from quotation totals")
       );
     } catch (err: any) {
       triggerStatus("error", "Failed to update fee", err.message || String(err));
@@ -447,6 +633,8 @@ export function ComparisonMatrix({
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const handlePatchCovernote = async (patch: Record<string, any>) => {
+    const prevCn = data?.covernote_policy || {};
+    const inv = buildCovernoteInversePatch(prevCn, patch);
     const res = await api<any>(`/comparison/${tenureId}/covernote`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -455,7 +643,57 @@ export function ComparisonMatrix({
     if (res?.tenure) {
       populateEditInputs(res.tenure);
     }
+    if (Object.keys(inv).length > 0) {
+      undoHistoryRef.current?.pushCommand({
+        label: "Edit Current Policy",
+        undo: () => replayCovernotePatch(tenureId, inv),
+        redo: () => replayCovernotePatch(tenureId, patch),
+      });
+    }
     triggerStatus("success", "Cover Note Updated", "Issued Cover Note details saved and synchronized cleanly.");
+  };
+
+  const handlePatchTimelinePolicy = async (
+    targetTenureId: string,
+    patch: Record<string, any>,
+    periodLabel: string,
+    sourceCard?: PolicyTimelineCardData
+  ) => {
+    const timeline = data?.policy_timeline;
+    const cardSnapshot =
+      sourceCard ||
+      timeline?.previous_policies?.find((c) => c.tenure_id === targetTenureId) ||
+      timeline?.future_policies?.find((c) => c.tenure_id === targetTenureId) ||
+      {};
+    const inv = buildCovernoteInversePatch(cardSnapshot, patch);
+    await api<any>(`/comparison/${targetTenureId}/covernote`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    toast(`Updated ${periodLabel} Policy Ledger`, "warning");
+    await fetchComparison(true);
+    if (Object.keys(inv).length > 0) {
+      undoHistoryRef.current?.pushCommand({
+        label: `Edit ${periodLabel} Policy`,
+        undo: () => replayCovernotePatch(targetTenureId, inv),
+        redo: () => replayCovernotePatch(targetTenureId, patch),
+      });
+    }
+  };
+
+  const handleUnlinkTimelineCovernote = async (targetTenureId: string, periodLabel: string) => {
+    try {
+      setIsUnlinkingCovernote(true);
+      await api(`/comparison/${targetTenureId}/covernote`, {
+        method: "DELETE",
+      });
+      toast(`Unlinked Cover Note from ${periodLabel} Policy Ledger`, "warning");
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Unlink Cover Note Failed", err.message || String(err));
+    } finally {
+      setIsUnlinkingCovernote(false);
+    }
   };
 
   const performUnlink = async () => {
@@ -695,6 +933,7 @@ export function ComparisonMatrix({
 
   // Edit state for Fixed Costs & Customer/Vehicle Specs
   const [editingFixedCosts, setEditingFixedCosts] = useState(false);
+  const [amendPlateOpen, setAmendPlateOpen] = useState(false);
   const [refreshingLedger, setRefreshingLedger] = useState(false);
   const [customerNameInput, setCustomerNameInput] = useState("");
   const [icNoInput, setIcNoInput] = useState("");
@@ -907,6 +1146,7 @@ export function ComparisonMatrix({
     isManualModalOpen ||
     isFastQuoteModalOpen ||
     showEditCovernoteModal ||
+    Boolean(editingTimelineCard) ||
     showAdjustFeesModal ||
     showNcdModal ||
     Boolean(editingBasicFigureEntryId) ||
@@ -922,6 +1162,61 @@ export function ComparisonMatrix({
       await fetchComparison(true);
     },
   });
+
+  const undoHistory = useComparisonUndoHistory({
+    tenureId,
+    canEdit: realtime.canEdit,
+    onAfterReplay: async () => {
+      await fetchComparison(true);
+    },
+    triggerStatus: (type, title, message) => triggerStatus(type, title, message),
+  });
+  undoHistoryRef.current = undoHistory;
+
+  useEffect(() => {
+    const focusKey = editingFixedCosts
+      ? "fixed_costs"
+      : showEditCovernoteModal
+        ? "covernote"
+        : editingTimelineCard
+          ? `timeline:${editingTimelineCard.tenure_id}`
+          : editingEntry
+            ? `entry:${editingEntry.id}`
+            : null;
+    realtime.reportFocus(focusKey);
+  }, [
+    editingFixedCosts,
+    showEditCovernoteModal,
+    editingTimelineCard?.tenure_id,
+    editingEntry?.id,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!realtime.canEdit) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void undoHistoryRef.current?.redo();
+        } else {
+          void undoHistoryRef.current?.undo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        void undoHistoryRef.current?.redo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [realtime.canEdit]);
 
   useEffect(() => {
     if (!tenureId) return;
@@ -963,35 +1258,77 @@ export function ComparisonMatrix({
   }, [tenureId, isFromUpload, isCompilingBatch, data?.pending_jobs_count]);
 
   const handleSaveFixedCosts = async () => {
+    const tPrev = data?.tenure;
+    const prevPayload = tPrev
+      ? {
+          road_tax: tPrev.road_tax,
+          runner_fee: tPrev.runner_fee,
+          include_road_tax: tPrev.include_road_tax !== false,
+          include_runner_fee: tPrev.include_runner_fee !== false,
+          windscreen_target: tPrev.windscreen_target ?? 0,
+          quotation_discount: 0,
+          motor_discount_pct: Number(tPrev.motor_discount_pct || 0),
+          coverage_start_date: tPrev.coverage_start_date || undefined,
+          coverage_end_date: tPrev.coverage_end_date || undefined,
+          customer_name: tPrev.customer_name || undefined,
+          ic_no: tPrev.ic_no || undefined,
+          vehicle_no: tPrev.vehicle_no || undefined,
+          car_brand: tPrev.car_brand || undefined,
+          engine_cc: String(tPrev.engine_cc ?? ""),
+          engine_no: tPrev.engine_no || undefined,
+          chassis_no: tPrev.chassis_no || undefined,
+          vehicle_model: tPrev.vehicle_model || undefined,
+          vehicle_type: tPrev.vehicle_type || undefined,
+          manufacture_year: tPrev.manufacture_year || undefined,
+        }
+      : null;
+    const nextPayload = {
+      road_tax: parseFloat(roadTaxInput) || 0,
+      runner_fee: parseFloat(runnerFeeInput) || 0,
+      include_road_tax: includeRoadTaxInput,
+      include_runner_fee: includeRunnerFeeInput,
+      windscreen_target: parseFloat(windscreenInput) || 0,
+      quotation_discount: 0,
+      motor_discount_pct: Math.min(100, Math.max(0, parseFloat(motorDiscountPctInput) || 0)),
+      coverage_start_date: startDateInput || undefined,
+      coverage_end_date: endDateInput || undefined,
+      customer_name: customerNameInput || undefined,
+      ic_no: icNoInput || undefined,
+      vehicle_no: vehicleNoInput.trim() ? vehicleNoInput.trim().toUpperCase() : undefined,
+      car_brand: carBrandInput.trim() || undefined,
+      engine_cc: engineCcInput.trim(),
+      engine_no: engineNoInput || undefined,
+      chassis_no: chassisNoInput || undefined,
+      vehicle_model: vehicleModelInput || undefined,
+      vehicle_type: vehicleTypeInput || undefined,
+      manufacture_year: parseInt(manufactureYearInput, 10) || undefined,
+    };
     try {
       setSavingFixedCosts(true);
       const updated = await api<any>(`/comparison/${tenureId}/fixed-costs`, {
         method: "POST",
-        body: JSON.stringify({
-          road_tax: parseFloat(roadTaxInput) || 0,
-          runner_fee: parseFloat(runnerFeeInput) || 0,
-          include_road_tax: includeRoadTaxInput,
-          include_runner_fee: includeRunnerFeeInput,
-          windscreen_target: parseFloat(windscreenInput) || 0,
-          quotation_discount: 0,
-          motor_discount_pct: Math.min(100, Math.max(0, parseFloat(motorDiscountPctInput) || 0)),
-          coverage_start_date: startDateInput || undefined,
-          coverage_end_date: endDateInput || undefined,
-          customer_name: customerNameInput || undefined,
-          ic_no: icNoInput || undefined,
-          vehicle_no: vehicleNoInput.trim() ? vehicleNoInput.trim().toUpperCase() : undefined,
-          car_brand: carBrandInput.trim() || undefined,
-          engine_cc: engineCcInput.trim(),
-          engine_no: engineNoInput || undefined,
-          chassis_no: chassisNoInput || undefined,
-          vehicle_model: vehicleModelInput || undefined,
-          vehicle_type: vehicleTypeInput || undefined,
-          manufacture_year: parseInt(manufactureYearInput, 10) || undefined,
-        }),
+        body: JSON.stringify(nextPayload),
       });
       setData(updated);
       populateEditInputs(updated.tenure);
       setEditingFixedCosts(false);
+      if (prevPayload) {
+        undoHistoryRef.current?.pushCommand({
+          label: "Customer & Vehicle Ledger",
+          undo: async () => {
+            await api(`/comparison/${tenureId}/fixed-costs`, {
+              method: "POST",
+              body: JSON.stringify(prevPayload),
+            });
+          },
+          redo: async () => {
+            await api(`/comparison/${tenureId}/fixed-costs`, {
+              method: "POST",
+              body: JSON.stringify(nextPayload),
+            });
+          },
+        });
+      }
     } catch (err: any) {
       triggerStatus("error", "Update Details Failed", err.message || String(err));
     } finally {
@@ -1068,6 +1405,38 @@ export function ComparisonMatrix({
       if (prevPolicyFileInputRef.current) {
         prevPolicyFileInputRef.current.value = "";
       }
+    }
+  };
+
+  const handleUploadTimelinePolicy = async (
+    file: File,
+    direction: "previous" | "future",
+    targetTenureId?: string,
+    targetYear?: number
+  ) => {
+    if (!file) return;
+    try {
+      setIsUploadingPrevPolicy(true);
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("direction", direction);
+      if (targetTenureId) formData.append("target_tenure_id", targetTenureId);
+      if (targetYear != null) formData.append("target_year", String(targetYear));
+      await api(`/comparison/${tenureId}/upload-timeline-policy`, {
+        method: "POST",
+        body: formData,
+      });
+      toast(
+        targetYear
+          ? `Uploaded ${direction === "previous" ? "Previous" : "Future"} Policy (${targetYear})`
+          : `Uploaded ${direction === "previous" ? "Earlier" : "Future"} Policy`,
+        "warning"
+      );
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Timeline Policy Upload Failed", err.message || String(err));
+    } finally {
+      setIsUploadingPrevPolicy(false);
     }
   };
 
@@ -1415,6 +1784,7 @@ export function ComparisonMatrix({
   const hasWinners = winnerEntries.length > 0;
 
   const handleInlinePatchEntry = async (entry: ComparisonEntry, patch: Record<string, any>) => {
+    const inv = buildEntryInversePatch(entry, patch);
     try {
       const res = await api<any>(`/comparison/${tenureId}/entries/${entry.id}`, {
         method: "PATCH",
@@ -1475,6 +1845,27 @@ export function ComparisonMatrix({
           active_dynamic_addons: nextActiveAddons,
         };
       });
+      if (Object.keys(inv).length > 0) {
+        const cleanRedo: Record<string, any> = {};
+        for (const k of Object.keys(patch)) {
+          if (k !== "expected_version") cleanRedo[k] = patch[k];
+        }
+        undoHistoryRef.current?.pushCommand({
+          label: `Edit ${formatShortInsurerName(entry.company_name)}`,
+          undo: async () => {
+            await api(`/comparison/${tenureId}/entries/${entry.id}`, {
+              method: "PATCH",
+              body: JSON.stringify(inv),
+            });
+          },
+          redo: async () => {
+            await api(`/comparison/${tenureId}/entries/${entry.id}`, {
+              method: "PATCH",
+              body: JSON.stringify(cleanRedo),
+            });
+          },
+        });
+      }
       if (
         patch.motor_premium !== undefined ||
         patch.sum_insured !== undefined ||
@@ -1495,6 +1886,8 @@ export function ComparisonMatrix({
       throw err;
     }
   };
+
+  const isReadOnly = !realtime.canEdit;
 
   const renderUnderwriterCard = (
     entry: ComparisonEntry,
@@ -1522,6 +1915,8 @@ export function ComparisonMatrix({
         promotingEntryId={promotingEntryId}
         rescanningQuoteId={rescanningQuoteId}
         isRescanning={isRescanning}
+        isReadOnly={isReadOnly}
+        remoteFocus={realtime.primaryEditor?.field ?? null}
         onToggleHideEntry={handleToggleHideEntry}
         onSetManualRank={handleSetManualRank}
         onSetEditingRankEntryId={setEditingRankEntryId}
@@ -1547,7 +1942,7 @@ export function ComparisonMatrix({
           setEditingEntry(quoteEntry);
           setIsManualModalOpen(true);
         }}
-        onPatchEntryField={handleInlinePatchEntry}
+        onPatchEntryField={isReadOnly ? undefined : handleInlinePatchEntry}
         onOpenWorkspace={handleOpenQuotationWorkspace}
         onPromoteToCovernote={handlePromoteToCovernote}
         onDeleteEntry={handleDeleteEntry}
@@ -1618,12 +2013,22 @@ export function ComparisonMatrix({
         {/* Live Batch Extraction Notification Banner */}
         <RealtimePresenceBanner
           connected={realtime.connected}
+          syncMode={realtime.syncMode}
           otherEditors={realtime.otherEditors}
           primaryEditor={realtime.primaryEditor}
           isPrimaryEditor={realtime.isPrimaryEditor}
+          canEdit={realtime.canEdit}
+          lockOwnerName={realtime.lockOwnerName}
+          pendingLockRequests={realtime.pendingLockRequests}
+          currentUserId={user?.id ?? null}
+          isSuperAdmin={user?.role === "super_admin"}
           pendingUpdate={realtime.pendingUpdate}
           onRefreshNow={() => void realtime.refreshNow()}
           onDismissPending={realtime.dismissPendingUpdate}
+          onTransferControl={realtime.transferControl}
+          onRequestControl={realtime.requestControl}
+          onDismissLockRequest={realtime.dismissLockRequest}
+          onForceTakeover={realtime.forceTakeover}
           className="no-print print:hidden"
         />
         {isCompilingBatch && (
@@ -2186,10 +2591,11 @@ export function ComparisonMatrix({
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={isReadOnly}
                 onClick={() => setIsFastQuoteModalOpen(true)}
                 icon={<Lightning weight="fill" size={14} className="text-amber-500" />}
                 className="border-amber-300 bg-amber-50/70 hover:bg-amber-100/80 text-amber-950 font-bold text-xs shadow-2xs"
-                title="Fast 30-second manual quote entry for unreadable scans or portal quotes"
+                title={isReadOnly ? "Read-only mode" : "Fast 30-second manual quote entry for unreadable scans or portal quotes"}
               >
                 + Fast Quote
               </Button>
@@ -2206,13 +2612,14 @@ export function ComparisonMatrix({
               <Button
                 variant="primary"
                 size="sm"
+                disabled={isReadOnly}
                 onClick={() => {
                   setEditingEntry(null);
                   setIsManualModalOpen(true);
                 }}
                 icon={<Plus weight="bold" size={14} />}
                 className="bg-[#1b1717] hover:bg-black text-white font-semibold text-xs shadow-xs"
-                title="Manually enter an insurer quotation"
+                title={isReadOnly ? "Read-only mode" : "Manually enter an insurer quotation"}
               >
                 Add Insurer Quote
               </Button>
@@ -2274,13 +2681,13 @@ export function ComparisonMatrix({
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                disabled={togglingFee !== null}
+                disabled={isReadOnly || togglingFee !== null}
                 onClick={() => handleToggleFee("road_tax")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${tenure.include_road_tax !== false
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${tenure.include_road_tax !== false
                   ? "bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100/80 shadow-2xs"
                   : "bg-[#f5f5f7] text-[#6e6e73] border-dashed border-[#e5e5ea] hover:bg-neutral-200"
                   }`}
-                title={tenure.include_road_tax !== false ? "Click to exclude Road Tax from comparison totals" : "Click to include Road Tax in comparison totals"}
+                title={isReadOnly ? "Read-only mode" : tenure.include_road_tax !== false ? "Click to exclude Road Tax from comparison totals" : "Click to include Road Tax in comparison totals"}
               >
                 {tenure.include_road_tax !== false ? (
                   <>
@@ -2297,13 +2704,13 @@ export function ComparisonMatrix({
 
               <button
                 type="button"
-                disabled={togglingFee !== null}
+                disabled={isReadOnly || togglingFee !== null}
                 onClick={() => handleToggleFee("runner_fee")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${tenure.include_runner_fee !== false
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${tenure.include_runner_fee !== false
                   ? "bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100/80 shadow-2xs"
                   : "bg-[#f5f5f7] text-[#6e6e73] border-dashed border-[#e5e5ea] hover:bg-neutral-200"
                   }`}
-                title={tenure.include_runner_fee !== false ? "Click to exclude Runner Fee from comparison totals" : "Click to include Runner Fee in comparison totals"}
+                title={isReadOnly ? "Read-only mode" : tenure.include_runner_fee !== false ? "Click to exclude Runner Fee from comparison totals" : "Click to include Runner Fee in comparison totals"}
               >
                 {tenure.include_runner_fee !== false ? (
                   <>
@@ -2321,10 +2728,11 @@ export function ComparisonMatrix({
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={isReadOnly}
                 onClick={() => setShowAdjustFeesModal(true)}
                 icon={<PencilSimple size={14} weight="bold" className="text-[#1b1717]" />}
                 className="border-[#e5e5ea] bg-white hover:border-[#1b1717] text-[#1b1717] font-semibold text-xs shadow-2xs"
-                title="Fix or adjust Road Tax and Runner Fee amounts, or recalculate JPJ tariff"
+                title={isReadOnly ? "Read-only mode" : "Fix or adjust Road Tax and Runner Fee amounts, or recalculate JPJ tariff"}
               >
                 Fix / Adjust Fees
               </Button>
@@ -2363,13 +2771,13 @@ export function ComparisonMatrix({
                     <button
                       key={pctOpt}
                       type="button"
-                      disabled={savingDiscountPct}
-                      title={activePillTitle}
+                      disabled={isReadOnly || savingDiscountPct}
+                      title={isReadOnly ? "Read-only mode" : activePillTitle}
                       onClick={() => {
                         setMotorDiscountPctInput(String(pctOpt));
                         handleApplyMotorDiscountPct(pctOpt);
                       }}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         isActive
                           ? pctOpt > 0
                             ? "bg-emerald-600 text-white shadow-2xs"
@@ -2388,23 +2796,24 @@ export function ComparisonMatrix({
                   min="0"
                   max="100"
                   step="0.5"
+                  disabled={isReadOnly}
                   value={motorDiscountPctInput}
                   onChange={(e) => setMotorDiscountPctInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !isReadOnly) {
                       e.preventDefault();
                       handleApplyMotorDiscountPct(parseFloat(motorDiscountPctInput) || 0);
                     }
                   }}
                   aria-label="Motor discount percentage"
-                  className="w-14 h-7 rounded-lg px-2 text-xs font-mono font-bold border border-[#e5e5ea] bg-white text-[#1b1717] focus:outline-none focus:ring-1 focus:ring-[#1b1717]"
+                  className="w-14 h-7 rounded-lg px-2 text-xs font-mono font-bold border border-[#e5e5ea] bg-white text-[#1b1717] focus:outline-none focus:ring-1 focus:ring-[#1b1717] disabled:bg-neutral-100 disabled:text-neutral-400"
                 />
                 <span className="text-[11px] font-bold text-[#6e6e73]">%</span>
                 <button
                   type="button"
-                  disabled={savingDiscountPct}
+                  disabled={isReadOnly || savingDiscountPct}
                   onClick={() => handleApplyMotorDiscountPct(parseFloat(motorDiscountPctInput) || 0)}
-                  className="h-7 px-2 rounded-lg text-[11px] font-bold bg-[#1b1717] hover:bg-black text-white transition-colors disabled:opacity-50 cursor-pointer"
+                  className="h-7 px-2 rounded-lg text-[11px] font-bold bg-[#1b1717] hover:bg-black text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {savingDiscountPct ? "..." : "Apply"}
                 </button>
@@ -2412,8 +2821,100 @@ export function ComparisonMatrix({
             </div>
           </div>
 
-          {/* Right: Matrix Utilities & Audit Diagnostics */}
+          {/* Right: Matrix Utilities, Undo/Redo, Layout Controls & Audit Diagnostics */}
           <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {realtime.canEdit && (
+              <div className="flex items-center gap-1 p-0.5 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7]">
+                <button
+                  type="button"
+                  disabled={!undoHistory.canUndo}
+                  onClick={() => void undoHistory.undo()}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  title={
+                    undoHistory.lastActionLabel
+                      ? `Undo: ${undoHistory.lastActionLabel} (Ctrl+Z)`
+                      : "Nothing to undo (Ctrl+Z)"
+                  }
+                >
+                  <ArrowCounterClockwise size={13} weight="bold" />
+                  <span>Undo{undoHistory.undoCount > 0 ? ` (${undoHistory.undoCount})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!undoHistory.canRedo}
+                  onClick={() => void undoHistory.redo()}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  title="Redo last undone edit (Ctrl+Shift+Z)"
+                >
+                  <ArrowClockwise size={13} weight="bold" />
+                  <span>Redo</span>
+                </button>
+                {undoHistory.undoCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={undoHistory.replaying}
+                    onClick={() => void undoHistory.resetSession()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-40 cursor-pointer"
+                    title="Revert all session edits made since opening this workspace"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="hidden xl:flex items-center gap-1 p-0.5 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7]">
+              <button
+                type="button"
+                onClick={toggleLeftPane}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  leftCollapsed
+                    ? "bg-[#1b1717] text-white"
+                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                }`}
+                title={leftCollapsed ? "Show Customer & Vehicle Ledger" : "Hide Customer & Vehicle Ledger"}
+              >
+                <SidebarSimple size={13} weight="bold" />
+                <span>{leftCollapsed ? "Show Ledger" : "Hide Ledger"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleRightExpanded}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  rightExpanded && !rightCollapsed
+                    ? "bg-[#1b1717] text-white"
+                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                }`}
+                title="Expand or shrink right Policy Timeline & Trend Analysis pane"
+              >
+                <ArrowsLeftRight size={13} weight="bold" />
+                <span>{rightExpanded && !rightCollapsed ? "Shrink Timeline" : "Expand Timeline"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleRightPane}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  rightCollapsed
+                    ? "bg-[#1b1717] text-white"
+                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                }`}
+                title={rightCollapsed ? "Show Policy Timeline" : "Hide Policy Timeline"}
+              >
+                <Columns size={13} weight="bold" />
+                <span>{rightCollapsed ? "Show Timeline" : "Hide Timeline"}</span>
+              </button>
+              {(leftCollapsed || rightCollapsed || rightExpanded) && (
+                <button
+                  type="button"
+                  onClick={resetPaneLayout}
+                  className="px-2 py-1 rounded-lg text-[11px] font-semibold text-[#6e6e73] hover:text-[#1b1717] hover:bg-white cursor-pointer"
+                  title="Reset 3-pane layout widths"
+                >
+                  Reset Layout
+                </button>
+              )}
+            </div>
+
             {hiddenCount > 0 && (
               <Button
                 variant="secondary"
@@ -2429,11 +2930,12 @@ export function ComparisonMatrix({
             <Button
               variant="secondary"
               size="sm"
+              disabled={isReadOnly}
               onClick={handleRerank}
               loading={reranking}
               icon={<ArrowsClockwise size={14} weight="bold" />}
               className="border-[#e5e5ea] bg-white hover:border-[#1b1717] text-[#1b1717] font-semibold text-xs"
-              title="Recalculate dynamic ranking order based on visible cards and manual overrides"
+              title={isReadOnly ? "Read-only mode" : "Recalculate dynamic ranking order based on visible cards and manual overrides"}
             >
               Re-Rank
             </Button>
@@ -2443,10 +2945,10 @@ export function ComparisonMatrix({
               size="sm"
               onClick={handleRescanQuotes}
               loading={deepRedetect.isRunning}
-              disabled={deepRedetect.isRunning}
+              disabled={isReadOnly || deepRedetect.isRunning}
               icon={<ArrowsClockwise size={14} weight="bold" className={deepRedetect.isRunning ? "animate-spin text-[#ed1c24]" : "text-[#ed1c24]"} />}
               className="border-[#e5e5ea] bg-white hover:border-[#1b1717] text-[#1b1717] font-semibold text-xs"
-              title="Run multi-pass visual logo & deep AI verification across all uploaded quotations"
+              title={isReadOnly ? "Read-only mode" : "Run multi-pass visual logo & deep AI verification across all uploaded quotations"}
             >
               {deepRedetect.isRunning ? "Re-detecting..." : "Re-detect"}
             </Button>
@@ -2491,178 +2993,251 @@ export function ComparisonMatrix({
         )}
 
         {/* Main 3-Pane Excel Comparison Grid */}
-        <div className="grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_280px] print:grid-cols-[240px_minmax(0,1fr)_220px] gap-4 items-start">
-          {/* ============================================================== */}
-          {/* LEFT PANE: Customer Dossier & Vehicle Fixed Costs              */}
-          {/* ============================================================== */}
-          <CustomerVehicleLedgerPane
-            tenure={tenure}
-            covernotePolicy={data.covernote_policy}
-            vehicleAge={data.vehicle_age}
-            decodedIc={decodedIc}
-            activeWinnerPeriod={activeWinnerPeriod}
-            editingFixedCosts={editingFixedCosts}
-            setEditingFixedCosts={setEditingFixedCosts}
-            refreshingLedger={refreshingLedger}
-            onRefreshLedger={handleRefreshLedger}
-            customerNameInput={customerNameInput}
-            setCustomerNameInput={setCustomerNameInput}
-            icNoInput={icNoInput}
-            setIcNoInput={setIcNoInput}
-            vehicleNoInput={vehicleNoInput}
-            setVehicleNoInput={setVehicleNoInput}
-            carBrandInput={carBrandInput}
-            setCarBrandInput={setCarBrandInput}
-            roadTaxInput={roadTaxInput}
-            setRoadTaxInput={setRoadTaxInput}
-            includeRoadTaxInput={includeRoadTaxInput}
-            setIncludeRoadTaxInput={setIncludeRoadTaxInput}
-            runnerFeeInput={runnerFeeInput}
-            setRunnerFeeInput={setRunnerFeeInput}
-            includeRunnerFeeInput={includeRunnerFeeInput}
-            setIncludeRunnerFeeInput={setIncludeRunnerFeeInput}
-            windscreenInput={windscreenInput}
-            setWindscreenInput={setWindscreenInput}
-            motorDiscountPctInput={motorDiscountPctInput}
-            setMotorDiscountPctInput={setMotorDiscountPctInput}
-            entries={data.entries}
-            engineCcInput={engineCcInput}
-            setEngineCcInput={setEngineCcInput}
-            engineNoInput={engineNoInput}
-            setEngineNoInput={setEngineNoInput}
-            chassisNoInput={chassisNoInput}
-            setChassisNoInput={setChassisNoInput}
-            vehicleModelInput={vehicleModelInput}
-            setVehicleModelInput={setVehicleModelInput}
-            vehicleTypeInput={vehicleTypeInput}
-            setVehicleTypeInput={setVehicleTypeInput}
-            manufactureYearInput={manufactureYearInput}
-            setManufactureYearInput={setManufactureYearInput}
-            startDateInput={startDateInput}
-            endDateInput={endDateInput}
-            onStartDateChange={handleStartDateChange}
-            onEndDateChange={handleEndDateChange}
-            savingFixedCosts={savingFixedCosts}
-            onSaveFixedCosts={handleSaveFixedCosts}
-            onPopulateEditInputs={() => populateEditInputs(tenure)}
-            onOpenSubagentModal={() => openSubagentAssignModal(false)}
-          />
+        {(() => {
+          const leftPane = (
+            <CustomerVehicleLedgerPane
+              tenure={tenure}
+              covernotePolicy={data.covernote_policy}
+              vehicleAge={data.vehicle_age}
+              decodedIc={decodedIc}
+              activeWinnerPeriod={activeWinnerPeriod}
+              editingFixedCosts={editingFixedCosts}
+              setEditingFixedCosts={setEditingFixedCosts}
+              refreshingLedger={refreshingLedger}
+              onRefreshLedger={handleRefreshLedger}
+              customerNameInput={customerNameInput}
+              setCustomerNameInput={setCustomerNameInput}
+              icNoInput={icNoInput}
+              setIcNoInput={setIcNoInput}
+              vehicleNoInput={vehicleNoInput}
+              setVehicleNoInput={setVehicleNoInput}
+              carBrandInput={carBrandInput}
+              setCarBrandInput={setCarBrandInput}
+              roadTaxInput={roadTaxInput}
+              setRoadTaxInput={setRoadTaxInput}
+              includeRoadTaxInput={includeRoadTaxInput}
+              setIncludeRoadTaxInput={setIncludeRoadTaxInput}
+              runnerFeeInput={runnerFeeInput}
+              setRunnerFeeInput={setRunnerFeeInput}
+              includeRunnerFeeInput={includeRunnerFeeInput}
+              setIncludeRunnerFeeInput={setIncludeRunnerFeeInput}
+              windscreenInput={windscreenInput}
+              setWindscreenInput={setWindscreenInput}
+              motorDiscountPctInput={motorDiscountPctInput}
+              setMotorDiscountPctInput={setMotorDiscountPctInput}
+              entries={data.entries}
+              engineCcInput={engineCcInput}
+              setEngineCcInput={setEngineCcInput}
+              engineNoInput={engineNoInput}
+              setEngineNoInput={setEngineNoInput}
+              chassisNoInput={chassisNoInput}
+              setChassisNoInput={setChassisNoInput}
+              vehicleModelInput={vehicleModelInput}
+              setVehicleModelInput={setVehicleModelInput}
+              vehicleTypeInput={vehicleTypeInput}
+              setVehicleTypeInput={setVehicleTypeInput}
+              manufactureYearInput={manufactureYearInput}
+              setManufactureYearInput={setManufactureYearInput}
+              startDateInput={startDateInput}
+              endDateInput={endDateInput}
+              onStartDateChange={handleStartDateChange}
+              onEndDateChange={handleEndDateChange}
+              savingFixedCosts={savingFixedCosts}
+              onSaveFixedCosts={handleSaveFixedCosts}
+              onPopulateEditInputs={() => populateEditInputs(tenure)}
+              onOpenSubagentModal={() => openSubagentAssignModal(false)}
+              onOpenAmendPlate={() => setAmendPlateOpen(true)}
+              isReadOnly={isReadOnly}
+              remoteFocus={realtime.primaryEditor?.field ?? null}
+            />
+          );
 
-          {/* ============================================================== */}
-          {/* CENTER PANE: Dynamic Side-by-Side Underwriter Columns           */}
-          {/* ============================================================== */}
-          <div id="tour-comparison-matrix" className="min-w-0 overflow-x-auto pb-4 px-1 print:overflow-visible print:w-full">
-            <div className="flex gap-5 min-w-max print:min-w-0 print:flex-wrap">
-              {companyGroups.map((group) => {
-                const activeIds = getActiveEntryIdsForGroup(group);
-                const activeEntries = group.entries.filter(
-                  (e) => activeIds.includes(e.id) && (showHiddenCards || !e.is_hidden)
-                );
-                const entriesToRender =
-                  activeEntries.length > 0
-                    ? activeEntries
-                    : group.entries.filter((e) => showHiddenCards || !e.is_hidden).slice(0, 1);
+          const centerPane = (
+            <div id="tour-comparison-matrix" className="min-w-0 overflow-x-auto pb-4 px-1 print:overflow-visible print:w-full">
+              <div className="flex gap-5 min-w-max print:min-w-0 print:flex-wrap">
+                {companyGroups.map((group) => {
+                  const activeIds = getActiveEntryIdsForGroup(group);
+                  const activeEntries = group.entries.filter(
+                    (e) => activeIds.includes(e.id) && (showHiddenCards || !e.is_hidden)
+                  );
+                  const entriesToRender =
+                    activeEntries.length > 0
+                      ? activeEntries
+                      : group.entries.filter((e) => showHiddenCards || !e.is_hidden).slice(0, 1);
 
-                return entriesToRender.map((entry) =>
-                  renderUnderwriterCard(entry, group, activeIds)
-                );
-              })}
+                  return entriesToRender.map((entry) =>
+                    renderUnderwriterCard(entry, group, activeIds)
+                  );
+                })}
 
-              {/* Empty State: Marketing Comparison Table Dropzone */}
-              {companyGroups.length === 0 && (
-                <>
-                  <div className="flex-1 min-w-[340px] max-w-[540px] p-8 rounded-2xl border-2 border-dashed border-[#e5e5ea] bg-white text-center flex flex-col items-center justify-center gap-4">
-                    <div className="size-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                      <Columns size={28} weight="duotone" />
+                {/* Empty State: Marketing Comparison Table Dropzone */}
+                {companyGroups.length === 0 && (
+                  <>
+                    <div className="flex-1 min-w-[340px] max-w-[540px] p-8 rounded-2xl border-2 border-dashed border-[#e5e5ea] bg-white text-center flex flex-col items-center justify-center gap-4">
+                      <div className="size-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                        <Columns size={28} weight="duotone" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-[#1b1717]">
+                          {isCompilingBatch || (data?.pending_jobs_count && data.pending_jobs_count > 0)
+                            ? "Extracting Quotation Documents..."
+                            : `${tenure.coverage_start_date ? new Date(tenure.coverage_start_date).getFullYear() : "2027"} Renewal Intake Workspace`}
+                        </h3>
+                        <p className="text-xs text-[#6e6e73] max-w-sm mt-1 leading-relaxed">
+                          {isCompilingBatch || (data?.pending_jobs_count && data.pending_jobs_count > 0)
+                            ? "Our extraction pipeline is reading underwriter PDFs, extracting sums insured, motor premiums, and benefit riders. This matrix will refresh automatically."
+                            : `Showing previous year policy details as baseline for ${tenure.vehicle_no}. Upload incoming underwriter quotation PDFs or enter portal quotes manually.`}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2">
+                        <Link
+                          href={`/upload?mode=comparison&tenure_id=${tenureId}` as Route}
+                          className="bg-[#1b1717] hover:bg-black text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <UploadSimple size={14} weight="bold" />
+                          <span>Upload PDF</span>
+                        </Link>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => fetchComparison()}
+                          className="text-xs font-semibold px-3 py-2 rounded-xl cursor-pointer"
+                        >
+                          <ArrowsClockwise size={14} weight="bold" className="mr-1" />
+                          Refresh
+                        </Button>
+                      </div>
                     </div>
-                    <div>
-                      <h3 className="text-base font-bold text-[#1b1717]">
-                        {isCompilingBatch || (data?.pending_jobs_count && data.pending_jobs_count > 0)
-                          ? "Extracting Quotation Documents..."
-                          : `${tenure.coverage_start_date ? new Date(tenure.coverage_start_date).getFullYear() : "2027"} Renewal Intake Workspace`}
-                      </h3>
-                      <p className="text-xs text-[#6e6e73] max-w-sm mt-1 leading-relaxed">
-                        {isCompilingBatch || (data?.pending_jobs_count && data.pending_jobs_count > 0)
-                          ? "Our extraction pipeline is reading underwriter PDFs, extracting sums insured, motor premiums, and benefit riders. This matrix will refresh automatically."
-                          : `Showing previous year policy details as baseline for ${tenure.vehicle_no}. Upload incoming underwriter quotation PDFs or enter portal quotes manually.`}
-                      </p>
-                    </div>
+                  </>
+                )}
 
-                    <div className="flex items-center gap-2 pt-2">
-                      <Link
-                        href={`/upload?mode=comparison&tenure_id=${tenureId}` as Route}
-                        className="bg-[#1b1717] hover:bg-black text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <UploadSimple size={14} weight="bold" />
-                        <span>Upload PDF</span>
-                      </Link>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => fetchComparison()}
-                        className="text-xs font-semibold px-3 py-2 rounded-xl cursor-pointer"
-                      >
-                        <ArrowsClockwise size={14} weight="bold" className="mr-1" />
-                        Refresh
-                      </Button>
-                    </div>
+                {/* "+ Add Insurer Quote" Action Card */}
+                {!isReadOnly && (
+                  <div className="w-[240px] shrink-0 rounded-2xl border-2 border-dashed border-[#e5e5ea] p-4 flex flex-col items-center justify-center text-center gap-2.5 bg-white group no-print print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setIsFastQuoteModalOpen(true)}
+                      className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-amber-300 cursor-pointer"
+                    >
+                      <Lightning size={16} weight="fill" className="text-amber-600" />
+                      <span>+ Fast Quote (30s)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingEntry(null);
+                        setIsManualModalOpen(true);
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-[#f5f5f7] hover:bg-neutral-200/70 text-[#1b1717] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors border border-[#e5e5ea] cursor-pointer"
+                    >
+                      <Plus size={15} weight="bold" />
+                      <span>Standard Entry</span>
+                    </button>
+
+                    <p className="text-[10px] text-[#8e8e93] leading-tight">
+                      Enter portal figures or unreadable scans in seconds
+                    </p>
                   </div>
-                </>
-              )}
-
-              {/* "+ Add Insurer Quote" Action Card */}
-              <div className="w-[240px] shrink-0 rounded-2xl border-2 border-dashed border-[#e5e5ea] p-4 flex flex-col items-center justify-center text-center gap-2.5 bg-white group no-print print:hidden">
-                <button
-                  type="button"
-                  onClick={() => setIsFastQuoteModalOpen(true)}
-                  className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-amber-300 cursor-pointer"
-                >
-                  <Lightning size={16} weight="fill" className="text-amber-600" />
-                  <span>+ Fast Quote (30s)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingEntry(null);
-                    setIsManualModalOpen(true);
-                  }}
-                  className="w-full py-2 px-3 rounded-xl bg-[#f5f5f7] hover:bg-neutral-200/70 text-[#1b1717] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors border border-[#e5e5ea] cursor-pointer"
-                >
-                  <Plus size={15} weight="bold" />
-                  <span>Standard Entry</span>
-                </button>
-
-                <p className="text-[10px] text-[#8e8e93] leading-tight">
-                  Enter portal figures or unreadable scans in seconds
-                </p>
+                )}
               </div>
             </div>
-          </div>
+          );
 
-          {/* ============================================================== */}
-          {/* RIGHT PANE: Previous Policy & Valuation Matrix                 */}
-          {/* ============================================================== */}
-          <PreviousPolicyValuationPane
-            tenure={tenure}
-            previous_policy={previous_policy}
-            covernote_policy={data.covernote_policy}
-            recommended_sum_insured={recommended_sum_insured}
-            ncd={ncd}
-            tenureId={tenureId}
-            isUnlinkingCovernote={isUnlinkingCovernote}
-            roundingMode={roundingMode}
-            activeDynamicAddons={data.active_dynamic_addons}
-            dynamicAddonCatalog={data.dynamic_addon_catalog}
-            onOpenNcdModal={handleOpenNcdModal}
-            onUploadPreviousPolicy={handleUploadPreviousPolicy}
-            isUploadingPrevPolicy={isUploadingPrevPolicy}
-            onUnlinkCovernote={handleUnlinkCovernote}
-            onOpenEditCovernote={() => setShowEditCovernoteModal(true)}
-            onPatchCovernoteField={handlePatchCovernote}
-            onOpenWorkspace={handleOpenQuotationWorkspace}
-          />
-        </div>
+          const rightPane = (
+            <PreviousPolicyValuationPane
+              tenure={tenure}
+              previous_policy={previous_policy}
+              covernote_policy={data.covernote_policy}
+              policy_timeline={data.policy_timeline}
+              recommended_sum_insured={recommended_sum_insured}
+              ncd={ncd}
+              tenureId={tenureId}
+              isUnlinkingCovernote={isUnlinkingCovernote}
+              roundingMode={roundingMode}
+              activeDynamicAddons={data.active_dynamic_addons}
+              dynamicAddonCatalog={data.dynamic_addon_catalog}
+              isReadOnly={isReadOnly}
+              remoteFocus={realtime.primaryEditor?.field ?? null}
+              onFocusField={realtime.reportFocus}
+              onOpenNcdModal={handleOpenNcdModal}
+              onUploadPreviousPolicy={handleUploadPreviousPolicy}
+              onUploadTimelinePolicy={handleUploadTimelinePolicy}
+              isUploadingPrevPolicy={isUploadingPrevPolicy}
+              onUnlinkCovernote={handleUnlinkCovernote}
+              onUnlinkTimelineCovernote={handleUnlinkTimelineCovernote}
+              onOpenEditCovernote={() => setShowEditCovernoteModal(true)}
+              onOpenEditTimelineCard={(card) => setEditingTimelineCard(card)}
+              onPatchCovernoteField={isReadOnly ? undefined : handlePatchCovernote}
+              onPatchTimelinePolicy={isReadOnly ? undefined : handlePatchTimelinePolicy}
+              onOpenWorkspace={handleOpenQuotationWorkspace}
+            />
+          );
+
+          if (isDesktopXl && !isPrinting) {
+            return (
+              <Group orientation="horizontal" className="items-start w-full">
+                <Panel
+                  id="left-ledger"
+                  panelRef={leftPanelRef}
+                  collapsible
+                  collapsedSize={0}
+                  defaultSize={leftCollapsed ? 0 : 280}
+                  minSize={220}
+                  maxSize={420}
+                  onResize={(panelSize) => setLeftCollapsed(panelSize.inPixels <= 1)}
+                  style={{ overflow: leftCollapsed ? "hidden" : "visible" }}
+                >
+                  {leftPane}
+                </Panel>
+                <Separator
+                  className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                  title="Drag to resize Customer Ledger"
+                >
+                  <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
+                </Separator>
+                <Panel id="center-matrix" minSize={320} style={{ overflow: "visible" }}>
+                  {centerPane}
+                </Panel>
+                <Separator
+                  className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                  title="Drag to resize Policy Timeline & Analysis"
+                >
+                  <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
+                </Separator>
+                <Panel
+                  id="right-timeline"
+                  panelRef={rightPanelRef}
+                  collapsible
+                  collapsedSize={0}
+                  defaultSize={rightCollapsed ? 0 : rightExpanded ? 480 : 300}
+                  minSize={250}
+                  maxSize={620}
+                  onResize={(panelSize) => {
+                    setRightCollapsed(panelSize.inPixels <= 1);
+                    if (panelSize.inPixels >= 380) {
+                      setRightExpanded(true);
+                    } else if (panelSize.inPixels > 10 && panelSize.inPixels <= 340) {
+                      setRightExpanded(false);
+                    }
+                  }}
+                  style={{ overflow: rightCollapsed ? "hidden" : "visible" }}
+                >
+                  {rightPane}
+                </Panel>
+              </Group>
+            );
+          }
+
+          return (
+            <div className="grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_280px] print:grid-cols-[240px_minmax(0,1fr)_220px] gap-4 items-start">
+              {!leftCollapsed && leftPane}
+              {centerPane}
+              {!rightCollapsed && rightPane}
+            </div>
+          );
+        })()}
 
         {/* ============================================================== */}
         {/* BOTTOM SECTION: Generated Risk-Locker Quotations               */}
@@ -2870,20 +3445,48 @@ export function ComparisonMatrix({
         />
       )}
 
-      {/* Full Edit Cover Note Modal */}
+      {/* Full Edit Cover Note / Timeline Policy Modal */}
       {tenure && (
         <EditCoverNoteModal
-          isOpen={showEditCovernoteModal}
-          onClose={() => setShowEditCovernoteModal(false)}
-          covernotePolicy={data?.covernote_policy}
-          roadTax={tenure.road_tax}
-          runnerFee={tenure.runner_fee}
-          includeRoadTax={tenure.include_road_tax !== false}
-          includeRunnerFee={tenure.include_runner_fee !== false}
+          isOpen={showEditCovernoteModal || Boolean(editingTimelineCard)}
+          onClose={() => {
+            setShowEditCovernoteModal(false);
+            setEditingTimelineCard(null);
+          }}
+          covernotePolicy={editingTimelineCard || data?.covernote_policy}
+          roadTax={editingTimelineCard ? (editingTimelineCard.road_tax ?? 0) : tenure.road_tax}
+          runnerFee={editingTimelineCard ? (editingTimelineCard.runner_fee ?? 0) : tenure.runner_fee}
+          includeRoadTax={
+            editingTimelineCard ? editingTimelineCard.include_road_tax !== false : tenure.include_road_tax !== false
+          }
+          includeRunnerFee={
+            editingTimelineCard ? editingTimelineCard.include_runner_fee !== false : tenure.include_runner_fee !== false
+          }
           vehicleModel={tenure.vehicle_model}
           manufactureYear={tenure.manufacture_year}
           dynamicAddonCatalog={data?.dynamic_addon_catalog}
-          onSave={handlePatchCovernote}
+          title={
+            editingTimelineCard
+              ? `Edit ${editingTimelineCard.year} Policy (${editingTimelineCard.period})`
+              : undefined
+          }
+          subtitle={
+            editingTimelineCard
+              ? `Warning: Edits here update the ${editingTimelineCard.period} policy ledger directly.`
+              : undefined
+          }
+          onSave={async (patch) => {
+            if (editingTimelineCard) {
+              await handlePatchTimelinePolicy(
+                editingTimelineCard.tenure_id,
+                patch,
+                editingTimelineCard.period,
+                editingTimelineCard
+              );
+            } else {
+              await handlePatchCovernote(patch);
+            }
+          }}
         />
       )}
 
@@ -2960,6 +3563,20 @@ export function ComparisonMatrix({
             if (pending) {
               navigateComparisonWorkspaceUrl(pending.url, pending.openInNewTab);
             }
+          }}
+        />
+      )}
+
+      {tenure && (
+        <AmendPlateModal
+          isOpen={amendPlateOpen}
+          onClose={() => setAmendPlateOpen(false)}
+          initialChassisNo={tenure.chassis_no}
+          initialTenureId={tenure.id}
+          initialTrackedVehicleId={tenure.tracked_vehicle_id}
+          initialCurrentPlate={tenure.vehicle_no}
+          onAmended={async () => {
+            await fetchComparison(true);
           }}
         />
       )}

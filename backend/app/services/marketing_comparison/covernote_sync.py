@@ -227,23 +227,32 @@ def sync_and_update_covernote(
     pct_dec = _q2(getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO)
     flat_dec = _q2(getattr(tenure, "quotation_discount", _ZERO) or _ZERO)
     sync_payload = dict(payload)
+    raw_is_net = sync_payload.get("is_net_total_payable")
+    is_net_tot = True if raw_is_net is None else bool(raw_is_net)
     if sync_payload.get("total_payable") is not None:
         tot_dec = _q2(sync_payload["total_payable"])
-        tenure.won_premium = float(tot_dec)
         if sync_payload.get("motor_premium") is None:
-            net_motor = max(_ZERO, (tot_dec - eff_rt - eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP))
-            cur_mp = (
-                resolve_canonical_motor_premium_decimal(cn_session.draft.fields)
-                if (cn_session and cn_session.draft and isinstance(cn_session.draft.fields, dict))
-                else _ZERO
-            )
-            if cur_mp > _ZERO and calculate_motor_discount(cur_mp, pct_dec, flat_dec).net_total_payable(eff_rt, eff_rf) == tot_dec:
-                gross_mp = cur_mp
-            elif pct_dec > _ZERO and pct_dec < _HUNDRED:
-                gross_mp = ((net_motor + flat_dec) / (Decimal("1") - (pct_dec / _HUNDRED))).quantize(_CENT, rounding=ROUND_HALF_UP)
+            if is_net_tot:
+                net_motor = max(_ZERO, (tot_dec - eff_rt - eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP))
+                cur_mp = (
+                    resolve_canonical_motor_premium_decimal(cn_session.draft.fields)
+                    if (cn_session and cn_session.draft and isinstance(cn_session.draft.fields, dict))
+                    else _ZERO
+                )
+                if cur_mp > _ZERO and calculate_motor_discount(cur_mp, pct_dec, flat_dec).net_total_payable(eff_rt, eff_rf) == tot_dec:
+                    gross_mp = cur_mp
+                elif pct_dec > _ZERO and pct_dec < _HUNDRED:
+                    gross_mp = ((net_motor + flat_dec) / (Decimal("1") - (pct_dec / _HUNDRED))).quantize(_CENT, rounding=ROUND_HALF_UP)
+                else:
+                    gross_mp = (net_motor + flat_dec).quantize(_CENT, rounding=ROUND_HALF_UP)
+                sync_payload["motor_premium"] = float(gross_mp)
+                tenure.won_premium = float(tot_dec)
             else:
-                gross_mp = (net_motor + flat_dec).quantize(_CENT, rounding=ROUND_HALF_UP)
-            sync_payload["motor_premium"] = float(gross_mp)
+                gross_mp = max(_ZERO, (tot_dec - eff_rt - eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP))
+                sync_payload["motor_premium"] = float(gross_mp)
+                tenure.won_premium = float(
+                    calculate_motor_discount(gross_mp, pct_dec, flat_dec).net_total_payable(eff_rt, eff_rf)
+                )
 
     # Normalize Betterment mode ('auto' | 'waived' | 'copay') & explicit betterment_rate
     b_mode = str(sync_payload.get("betterment_mode") or "").strip().lower()
@@ -289,7 +298,11 @@ def sync_and_update_covernote(
     if isinstance(sync_payload.get("extra_addons"), dict):
         sync_payload["extra_addons"] = sanitize_extra_addons_map(sync_payload["extra_addons"])
 
-    # Sync scalar peril states when Included Perils checklist is explicitly saved
+    # Sync scalar peril states when Included Perils checklist is explicitly saved,
+    # OR keep an existing manual included_perils list synced on inline scalar/add-on edits.
+    from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
+    from app.services.marketing_comparison.special_perils import is_special_perils_value_included
+
     if isinstance(sync_payload.get("included_perils"), list):
         peril_set = {str(p).strip().upper() for p in sync_payload["included_perils"] if str(p).strip()}
         if "special_perils" not in sync_payload:
@@ -310,13 +323,54 @@ def sync_and_update_covernote(
                 sync_payload["betterment_rate"] = 0.0
             else:
                 sync_payload["waiver_betterment"] = False
-        from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
-
         ea_cur = dict(sync_payload.get("extra_addons") or {})
         for defn in DYNAMIC_ADDON_DEFINITIONS:
             if defn["key"] not in ea_cur:
                 ea_cur[defn["key"]] = "Yes" if defn["peril_tag"] in peril_set else "No"
+            elif ea_cur[defn["key"]] == "Yes":
+                peril_set.add(defn["peril_tag"])
+            else:
+                peril_set.discard(defn["peril_tag"])
         sync_payload["extra_addons"] = ea_cur
+        sync_payload["included_perils"] = sorted(peril_set)
+    elif cn_session and cn_session.draft and isinstance(cn_session.draft.fields, dict):
+        cur_ip = cn_session.draft.fields.get("included_perils")
+        if isinstance(cur_ip, dict) and cur_ip.get("status") == "manual_override" and isinstance(cur_ip.get("value"), list):
+            next_perils = list(dict.fromkeys(str(p).strip().upper() for p in cur_ip["value"] if str(p).strip()))
+            def _sync_tag(tag: str, active: bool) -> None:
+                if active and tag not in next_perils:
+                    next_perils.append(tag)
+                elif not active and tag in next_perils:
+                    next_perils[:] = [p for p in next_perils if p != tag]
+
+            changed_ip = False
+            if "special_perils" in sync_payload:
+                _sync_tag("FLOOD", is_special_perils_value_included(sync_payload["special_perils"]))
+                changed_ip = True
+            if "llp" in sync_payload:
+                _sync_tag("LLP", is_special_perils_value_included(sync_payload["llp"]))
+                changed_ip = True
+            if "llop" in sync_payload:
+                _sync_tag("LLOP", is_special_perils_value_included(sync_payload["llop"]))
+                changed_ip = True
+            if "windscreen_sum_insured" in sync_payload:
+                _sync_tag("WINDSCREEN", _q2(sync_payload["windscreen_sum_insured"]) > _ZERO)
+                changed_ip = True
+            if "towing_limit" in sync_payload:
+                tl_low = str(sync_payload["towing_limit"] or "").strip().lower()
+                _sync_tag("TOWING", bool(tl_low) and tl_low not in {"no towing", "none", "-", "0", "0 km", "rm 0"})
+                changed_ip = True
+            if "waiver_betterment" in sync_payload:
+                _sync_tag("BETTERMENT", bool(sync_payload["waiver_betterment"]))
+                changed_ip = True
+            if isinstance(sync_payload.get("extra_addons"), dict):
+                ea_in = sync_payload["extra_addons"]
+                for defn in DYNAMIC_ADDON_DEFINITIONS:
+                    if defn["key"] in ea_in:
+                        _sync_tag(defn["peril_tag"], ea_in[defn["key"]] == "Yes")
+                        changed_ip = True
+            if changed_ip:
+                sync_payload["included_perils"] = next_perils
 
     # 4. Sync financial, vehicle & benefit fields ONLY into cn_session.draft + its DraftBenefitSelections
     sync_keys = [
@@ -364,7 +418,7 @@ def sync_and_update_covernote(
 
     pct_val = getattr(tenure, "motor_discount_pct", 0.0) or 0.0
     flat_val = getattr(tenure, "quotation_discount", 0.0) or 0.0
-    if sync_payload.get("total_payable") is not None:
+    if sync_payload.get("total_payable") is not None and is_net_tot:
         tenure.won_premium = float(_q2(sync_payload["total_payable"]))
     elif sync_payload.get("motor_premium") is not None:
         new_mp = _q2(sync_payload["motor_premium"])

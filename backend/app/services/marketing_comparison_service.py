@@ -371,8 +371,14 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         and not (s.draft is not None and getattr(s.draft, "status", None) == "preparing" and not s.detected_company)
     ]
 
-    # Auto-link Cover Note to tenure if not already assigned (exclude unlinked_covernote)
+    # Auto-link Cover Note to tenure if not already assigned (exclude unlinked_covernote),
+    # and self-heal dangling covernote_session_id pointers (trashed or moved sessions).
     effective_covernote_session_id = tenure.covernote_session_id
+    if effective_covernote_session_id and effective_covernote_session_id not in session_map:
+        effective_covernote_session_id = None
+        if allow_commit:
+            tenure.covernote_session_id = None
+        needs_commit = True
     if not effective_covernote_session_id:
         for s in sessions:
             if is_covernote_document(s, db) and getattr(s, "document_type", "") != "unlinked_covernote":
@@ -961,170 +967,38 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             e.version = 1
 
 
-    # 3. Retrieve Previous Policy (Strictly prior calendar year e.g. 2026 for 2027 tenure)
+    # 3. Resolve Complete Vehicle Tenure Timeline (Previous <- Current -> Future)
+    from app.services.marketing_comparison.policy_timeline import (
+        build_tenure_policy_card,
+        compute_policy_deltas,
+        resolve_vehicle_tenure_chain,
+    )
+
     current_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
-    year_start_date = datetime(current_year, 1, 1).date() if isinstance(tenure.coverage_start_date, datetime) else date(current_year, 1, 1)
+    prev_tenures_chain, future_tenures_chain = resolve_vehicle_tenure_chain(db, tenure)
+    prev_tenure = prev_tenures_chain[0] if prev_tenures_chain else None
 
-    prev_tenure = None
-    best_prev_sess = None
-    if tenure.previous_tenure_id:
-        prev_tenure = db.get(InsuranceTenure, tenure.previous_tenure_id)
-
-    if not prev_tenure:
-        prev_match_clauses = [
-            InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id,
-            InsuranceTenure.vehicle_no == tenure.vehicle_no,
-        ]
-        # Match prior tenures across plate renames using chassis number
-        curr_chassis = getattr(tenure.tracked_vehicle, "chassis_no", None) if tenure.tracked_vehicle else None
-        if curr_chassis:
-            matching_veh_ids = list(
-                db.scalars(
-                    select(TrackedVehicle.id).where(TrackedVehicle.chassis_no == curr_chassis)
-                ).all()
-            )
-            if matching_veh_ids:
-                prev_match_clauses.append(InsuranceTenure.tracked_vehicle_id.in_(matching_veh_ids))
-
-        prev_tenure = db.scalar(
-            select(InsuranceTenure)
-            .where(
-                or_(*prev_match_clauses),
-                InsuranceTenure.id != tenure.id,
-                InsuranceTenure.coverage_start_date < year_start_date,
-            )
-            .order_by(InsuranceTenure.coverage_start_date.desc())
-            .limit(1)
+    prev_cards = [
+        build_tenure_policy_card(
+            db,
+            pt,
+            role="previous",
+            step_offset=-(idx + 1),
+            is_comp_private=is_comp_private,
         )
-
-    prev_policy_data = None
-    if prev_tenure:
-        prev_entries = list(
-            db.scalars(
-                select(TenureComparisonEntry)
-                .where(TenureComparisonEntry.tenure_id == prev_tenure.id)
-                .order_by(TenureComparisonEntry.is_recommended.desc(), TenureComparisonEntry.total_payable.asc())
-            ).all()
+        for idx, pt in enumerate(prev_tenures_chain)
+    ]
+    future_cards = [
+        build_tenure_policy_card(
+            db,
+            ft,
+            role="future",
+            step_offset=idx + 1,
+            is_comp_private=is_comp_private,
         )
-        best_prev = prev_entries[0] if prev_entries else None
-
-        # Extract canonical perils from previous policy session if available (Prioritize Sacred Cover Note!)
-        prev_perils: list[str] = []
-        best_prev_sess = None
-        if prev_tenure.covernote_session_id:
-            best_prev_sess = db.get(SessionModel, prev_tenure.covernote_session_id)
-        if not best_prev_sess and best_prev and best_prev.session_id:
-            best_prev_sess = db.get(SessionModel, best_prev.session_id)
-        elif not best_prev_sess:
-            # Fallback to the latest active session under prev_tenure
-            best_prev_sess = db.scalars(
-                select(SessionModel)
-                .options(selectinload(SessionModel.draft))
-                .where(SessionModel.tenure_id == prev_tenure.id, SessionModel.status != "trash")
-                .order_by(SessionModel.created_at.desc())
-            ).first()
-
-        prev_sum_ins = float(best_prev.sum_insured) if best_prev else 0.0
-        prev_motor_prem = float(best_prev.motor_premium) if (best_prev and float(best_prev.motor_premium or 0) > 0) else 0.0
-        prev_total_pay = float(prev_tenure.won_premium) if prev_tenure.won_premium is not None else (float(best_prev.total_payable) if best_prev else 0.0)
-        if prev_motor_prem <= 0.0 and prev_total_pay > 0.0:
-            prev_motor_prem = prev_total_pay
-        prev_company = (prev_tenure.winning_company.name if prev_tenure.winning_company else None) or (best_prev.company_name if best_prev else None)
-        prev_agreed = bool(best_prev.agreed_value) if best_prev else None
-        prev_val_type = best_prev.valuation_type if best_prev else None
-        prev_waiver = bool(best_prev.waiver_betterment) if best_prev else None
-        prev_bet_rate = float(best_prev.betterment_rate) if (best_prev and best_prev.betterment_rate is not None) else None
-        prev_bet_disp = (
-            normalize_betterment_display(best_prev.betterment_display, bool(prev_waiver), prev_bet_rate)
-            if (best_prev and (best_prev.betterment_display or prev_waiver is not None))
-            else None
-        )
-        prev_excess = float(best_prev.excess) if (best_prev and best_prev.excess is not None) else None
-        prev_rate_pct = float(best_prev.rate_percentage) if (best_prev and best_prev.rate_percentage is not None) else None
-        prev_windscreen = float(best_prev.windscreen_sum_insured) if (best_prev and best_prev.windscreen_sum_insured) else None
-        prev_sp = best_prev.special_perils if best_prev else None
-        prev_llp_only = best_prev.llp if best_prev else None
-        prev_llop_only = best_prev.llop if best_prev else None
-        prev_llp = best_prev.llp_llop if best_prev else None
-        prev_ea = dict(best_prev.extra_addons or {}) if best_prev else {}
-        prev_towing = (best_prev.towing_km or best_prev.towing_limit) if best_prev else None
-        prev_doc_type = (best_prev_sess.document_type if best_prev_sess else None) or ("covernote" if prev_tenure.covernote_session_id else "quotation")
-
-        if best_prev_sess:
-            p_f = best_prev_sess.draft.fields if best_prev_sess.draft and isinstance(best_prev_sess.draft.fields, dict) else {}
-            p_res = _resolve_comparison_benefits(
-                db, best_prev_sess, getattr(best_prev_sess, "company_id", None), p_f, None
-            )
-            prev_perils = p_res.get("canonical_perils") or []
-            if not prev_company:
-                prev_company = best_prev_sess.detected_company
-            if prev_sum_ins <= 0.0:
-                prev_sum_ins = _extract_vehicle_sum_insured(p_f, s_obj=best_prev_sess)
-            if prev_motor_prem <= 0.0:
-                prev_motor_prem = _extract_vehicle_motor_premium(p_f)
-            if prev_total_pay <= 0.0:
-                prev_total_pay = round(prev_motor_prem + float(prev_tenure.road_tax or 0.0) + float(prev_tenure.runner_fee or 0.0), 2)
-            if prev_windscreen is None:
-                prev_windscreen = p_res.get("windscreen_sum_insured")
-            if prev_sp is None:
-                prev_sp = p_res.get("special_perils")
-            if prev_llp_only is None:
-                prev_llp_only = p_res.get("llp")
-            if prev_llop_only is None:
-                prev_llop_only = p_res.get("llop")
-            if prev_llp is None:
-                prev_llp = p_res.get("llp_llop")
-            if not prev_ea:
-                prev_ea = dict(p_res.get("extra_addons") or {})
-            if not prev_towing:
-                prev_towing = p_res.get("towing_km")
-            if prev_excess is None:
-                prev_excess = _extract_excess(p_f, s_obj=best_prev_sess)
-            if prev_agreed is None:
-                vtype_str = _safe_str(p_f.get("valuation_type") or p_f.get("sum_insured_type"))
-                prev_agreed = "agreed" in vtype_str.lower()
-                prev_val_type = "agreed_value" if prev_agreed else "market_value"
-
-        prev_perils_str = ", ".join(prev_perils) if prev_perils else "Standard Policy Coverage"
-
-        prev_policy_data = {
-            "id": prev_tenure.id,
-            "year": prev_tenure.coverage_start_date.year if prev_tenure.coverage_start_date else (current_year - 1),
-            "period": f"{prev_tenure.coverage_start_date.strftime('%d/%m/%Y')} - {prev_tenure.coverage_end_date.strftime('%d/%m/%Y')}" if (prev_tenure.coverage_start_date and prev_tenure.coverage_end_date) else f"{current_year - 1}",
-            "insurer": prev_company or "Previous Insurer",
-            "policy_number": prev_tenure.policy_number or (best_prev_sess.quotation_ref if best_prev_sess else None),
-            "document_type": prev_doc_type,
-            "ncd_percentage": float(prev_tenure.ncd_percentage) if prev_tenure.ncd_percentage is not None else None,
-            "sum_insured": prev_sum_ins,
-            "valuation_type": prev_val_type or ("agreed_value" if prev_agreed else "market_value"),
-            "agreed_value": prev_agreed,
-            "insurance_premium": prev_motor_prem,
-            "total_payable": prev_total_pay,
-            "road_tax": float(best_prev.road_tax) if best_prev else float(prev_tenure.road_tax or 0.0),
-            "runner_fee": float(best_prev.runner_fee) if best_prev else float(prev_tenure.runner_fee or 0.0),
-            "perils": prev_perils_str,
-            "model": (tenure.tracked_vehicle.car_model if tenure.tracked_vehicle else None) or (prev_tenure.tracked_vehicle.car_model if prev_tenure.tracked_vehicle else "Standard Model"),
-            "yom": getattr(tenure.tracked_vehicle, "manufacture_year", None) or getattr(prev_tenure.tracked_vehicle, "manufacture_year", None) or 2023,
-            "sub_agent": tenure.sub_agent_name or prev_tenure.sub_agent_name or "",
-            "windscreen": prev_windscreen,
-            "towing": prev_towing or "Unlimited",
-            "waiver_betterment": prev_waiver,
-            "betterment_rate": prev_bet_rate,
-            "betterment_display": prev_bet_disp,
-            "excess": prev_excess,
-            "rate_percentage": prev_rate_pct,
-            "special_perils": prev_sp,
-            "llp": prev_llp_only,
-            "llop": prev_llop_only,
-            "llp_llop": prev_llp,
-            "extra_addons": prev_ea,
-        }
-
-        # Carry over NCD percentage if not yet set on current tenure
-        if tenure.ncd_percentage is None and prev_tenure.ncd_percentage is not None:
-            if allow_commit:
-                tenure.ncd_percentage = prev_tenure.ncd_percentage
-            needs_commit = True
+        for idx, ft in enumerate(future_tenures_chain)
+    ]
+    prev_policy_data = prev_cards[0] if prev_cards else None
 
     visible_for_reason = [e for e in entries if not getattr(e, "is_hidden", False)]
     ranking_explanations_map: dict[str, str] = {}
@@ -1248,7 +1122,11 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value
     from app.services.insurance_tenure_service import is_valid_chassis, normalize_chassis
-    from app.services.vehicle_tracking_service import is_valid_malaysian_plate
+    from app.services.vehicle_tracking_service import (
+        is_valid_malaysian_plate,
+        is_valid_manual_plate,
+        normalize_plate,
+    )
 
     if veh_engine_no and is_blocked_vehicle_field_value(veh_engine_no):
         veh_engine_no = ""
@@ -1257,6 +1135,15 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     clean_chassis_display = normalize_chassis(veh_chassis_no)
     clean_final_plate = re.sub(r"\s+", "", (veh_plate or "").upper())
+    tv_obj = getattr(tenure, "tracked_vehicle", None)
+    is_manual_confirmed_plate = bool(
+        clean_final_plate
+        and tv_obj is not None
+        and not getattr(tv_obj, "is_provisional", False)
+        and normalize_plate(tv_obj.vehicle_no) == clean_final_plate
+        and clean_final_plate != clean_chassis_display
+        and is_valid_manual_plate(clean_final_plate, chassis_no=clean_chassis_display)[0]
+    )
     is_plate_undetected = (
         not veh_plate
         or is_blocked_vehicle_field_value(veh_plate)
@@ -1265,7 +1152,7 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         or clean_final_plate.startswith("CHASSIS")
         or clean_final_plate.startswith("ENGINE")
         or clean_final_plate.startswith("UNPLATED")
-        or not is_valid_malaysian_plate(clean_final_plate)
+        or (not is_valid_malaysian_plate(clean_final_plate) and not is_manual_confirmed_plate)
     )
     if is_plate_undetected and is_valid_chassis(clean_chassis_display):
         final_plate_display = clean_chassis_display
@@ -1370,11 +1257,10 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         if simp_combined:
             veh_model = simp_combined
     # 4. Resolve NCD and In-Flight Jobs
+    is_commercial_veh = resolved_vtype in ("CommercialVehicle", "Motorcycle", "EVMotorcycle") or "commercial" in (resolved_vtype or "").lower()
     cand_ncd: float | None = None
     if tenure.ncd_percentage is not None:
         cand_ncd = float(tenure.ncd_percentage)
-    elif prev_tenure and prev_tenure.ncd_percentage is not None:
-        cand_ncd = float(prev_tenure.ncd_percentage)
     else:
         for s in sessions:
             if s.draft and isinstance(s.draft.fields, dict):
@@ -1385,8 +1271,22 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
                         tenure.ncd_percentage = cand_ncd
                     needs_commit = True
                     break
+        if cand_ncd is None:
+            prev_ncd_src = (
+                float(prev_tenure.ncd_percentage)
+                if (prev_tenure and prev_tenure.ncd_percentage is not None)
+                else (
+                    float(prev_policy_data["ncd_percentage"])
+                    if (prev_policy_data and prev_policy_data.get("ncd_percentage") is not None)
+                    else None
+                )
+            )
+            if prev_ncd_src is not None:
+                _, cand_ncd = calculate_ncd_pair(prev_ncd_src, is_commercial=is_commercial_veh)
+                if cand_ncd is not None and allow_commit:
+                    tenure.ncd_percentage = cand_ncd
+                    needs_commit = True
 
-    is_commercial_veh = resolved_vtype in ("CommercialVehicle", "Motorcycle", "EVMotorcycle") or "commercial" in (resolved_vtype or "").lower()
     next_ncd = cand_ncd
     saved_current_ncd = (tenure.recommended_sum_insured_json or {}).get("current_ncd") if isinstance(tenure.recommended_sum_insured_json, dict) else None
 
@@ -1395,10 +1295,10 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
             current_ncd = float(saved_current_ncd)
         except (ValueError, TypeError):
             current_ncd = None
+    elif prev_policy_data and prev_policy_data.get("ncd_percentage") is not None:
+        current_ncd = float(prev_policy_data["ncd_percentage"])
     elif prev_tenure and prev_tenure.ncd_percentage is not None:
         current_ncd = float(prev_tenure.ncd_percentage)
-    elif prev_policy_data and best_prev_sess and best_prev_sess.draft and isinstance(best_prev_sess.draft.fields, dict):
-        current_ncd = _extract_ncd_from_draft(best_prev_sess.draft.fields)
     else:
         # Fallback to predecessor on Malaysian PIAM scale
         scale = COMMERCIAL_NCD_SCALE if is_commercial_veh else NCD_RATE_SCALE
@@ -1828,159 +1728,35 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     covernote_policy = None
     if cn_session:
-        cn_f = cn_session.draft.fields if cn_session.draft and cn_session.draft.fields else {}
-        cn_comp = cn_session.detected_company or (cn_session.uploaded_file.original_filename if cn_session.uploaded_file else "Issued Policy")
-        cn_sum = _extract_vehicle_sum_insured(cn_f, s_obj=cn_session)
-        cn_prem = _extract_vehicle_motor_premium(cn_f)
-        cn_val_type, cn_agreed = _extract_valuation_type(cn_f, s_obj=cn_session)
-        cn_eff_rt = road_tax_val if eff_inc_rt else 0.0
-        cn_eff_rf = runner_fee_val if eff_inc_rf else 0.0
-        cn_tot_pay = float(tenure.won_premium) if tenure.won_premium is not None else round(cn_prem + cn_eff_rt + cn_eff_rf, 2)
-        cn_cid = resolve_session_company_id(cn_session) or tenure.winning_company_id
-        cn_b_res = _resolve_comparison_benefits(
-            db, cn_session, cn_cid, cn_f, float(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
+        covernote_policy = build_tenure_policy_card(
+            db,
+            tenure,
+            role="current",
+            step_offset=0,
+            prefetched=benefit_prefetch,
+            sessions_override=sessions,
+            is_comp_private=is_comp_private,
+            raw_road_tax_override=raw_rt_val,
+            raw_runner_fee_override=raw_rf_val,
+            include_road_tax_override=eff_inc_rt,
+            include_runner_fee_override=eff_inc_rf,
         )
-        cn_excess = _extract_excess(cn_f, s_obj=cn_session)
-        cn_all_sels = benefit_prefetch.get("all_selections_by_draft", {}).get(cn_session.draft_id, []) if cn_session.draft_id else []
-        cn_concepts = benefit_prefetch.get("concepts_by_id", {})
-        cn_bet_active = any(
-            getattr(sel, "state", None) == "current"
-            and "betterment"
-            in f"{getattr(sel, 'selection_key', '') or ''} {getattr(sel, 'label_override', '') or ''} {getattr(cn_concepts.get(getattr(sel, 'concept_id', None)), 'concept_key', '') or ''} {getattr(cn_concepts.get(getattr(sel, 'concept_id', None)), 'label', '') or ''}".lower()
-            for sel in cn_all_sels
-        )
-        cn_bet_inactive = any(
-            getattr(sel, "state", None) in ("removed", "available_addon")
-            and "betterment"
-            in f"{getattr(sel, 'selection_key', '') or ''} {getattr(sel, 'label_override', '') or ''} {getattr(cn_concepts.get(getattr(sel, 'concept_id', None)), 'concept_key', '') or ''} {getattr(cn_concepts.get(getattr(sel, 'concept_id', None)), 'label', '') or ''}".lower()
-            for sel in cn_all_sels
-        )
-        cn_raw_rate = _extract_val(cn_f.get("betterment_rate"))
-        cn_rate_manual = isinstance(cn_f.get("betterment_rate"), dict) and cn_f["betterment_rate"].get("status") == "manual_override" and cn_raw_rate not in (None, "")
-        cn_raw_w = _extract_val(cn_f.get("waiver_of_betterment"))
-        cn_w_manual = isinstance(cn_f.get("waiver_of_betterment"), dict) and cn_f["waiver_of_betterment"].get("status") == "manual_override"
-        cn_comp_obj = benefit_prefetch.get("companies_by_id", {}).get(cn_cid)
-        cn_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
-        cn_q_yr = (cn_session.coverage_start_date or tenure.coverage_start_date or datetime.now(timezone.utc)).year
-        cn_reg_date = _extract_val(cn_f.get("registration_date")) or _extract_val(cn_f.get("reg_date"))
-        cn_cov_type = _extract_val(cn_f.get("coverage_type")) or getattr(cn_session, "coverage_type", None)
 
-        if cn_rate_manual:
-            try:
-                cn_bet_rate = round(float(str(cn_raw_rate).strip()), 2)
-                cn_waiver_bet = cn_bet_rate == 0.0
-                cn_bet_disp = format_betterment_waiver_display(cn_waiver_bet, cn_bet_rate)
-            except (TypeError, ValueError):
-                cn_rate_manual = False
-        if not cn_rate_manual:
-            if cn_w_manual:
-                raw_w_l = str(cn_raw_w or "").strip().lower()
-                if raw_w_l == "included":
-                    cn_waiver_bet = True
-                    cn_bet_rate = 0.0
-                    cn_bet_disp = "Yes (0%)"
-                elif raw_w_l == "no":
-                    cn_waiver_bet = False
-                    cn_bet_rate = None
-                    cn_bet_disp = "No"
-                else:
-                    cn_waiver_bet = False
-                    _, cn_bet_rate, cn_bet_disp = evaluate_betterment_rules(
-                        yom=cn_yom,
-                        quote_year=cn_q_yr,
-                        company_name=cn_comp,
-                        has_betterment_peril=False,
-                        is_comprehensive_private=is_comp_private,
-                        registration_date=cn_reg_date,
-                        coverage_start_date=cn_session.coverage_start_date or tenure.coverage_start_date,
-                        coverage_type=cn_cov_type,
-                        company_obj=cn_comp_obj,
-                    )
-            else:
-                if cn_bet_active:
-                    cn_has_peril = True
-                elif cn_bet_inactive:
-                    cn_has_peril = False
-                else:
-                    cn_has_peril = check_has_betterment_peril(cn_f, cn_b_res.get("combined_text", ""), cn_raw_w)
-                cn_waiver_bet, cn_bet_rate, cn_bet_disp = evaluate_betterment_rules(
-                    yom=cn_yom,
-                    quote_year=cn_q_yr,
-                    company_name=cn_comp,
-                    has_betterment_peril=cn_has_peril,
-                    is_comprehensive_private=is_comp_private,
-                    registration_date=cn_reg_date,
-                    coverage_start_date=cn_session.coverage_start_date or tenure.coverage_start_date,
-                    coverage_type=cn_cov_type,
-                    company_obj=cn_comp_obj,
-                )
-        cn_bet_disp = normalize_betterment_display(cn_bet_disp, cn_waiver_bet, cn_bet_rate)
-
-        s_date = cn_session.coverage_start_date or tenure.coverage_start_date
-        e_date = cn_session.coverage_end_date or tenure.coverage_end_date
-        s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
-        e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
-        cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
-
-        from app.domain.motor.discount_calculator import calculate_motor_discount
-
-        cn_disc_bd = calculate_motor_discount(
-            cn_prem,
-            getattr(tenure, "motor_discount_pct", 0.0) or 0.0,
-            getattr(tenure, "quotation_discount", 0.0) or 0.0,
-        )
-        cn_net_prem = float(cn_disc_bd.net_motor_premium)
-        cn_gross_tot_pay = round(cn_prem + cn_eff_rt + cn_eff_rf, 2)
-        cn_net_tot_pay = float(cn_disc_bd.net_total_payable(cn_eff_rt, cn_eff_rf))
-
-        covernote_policy = {
-            "session_id": cn_session.id,
-            "company_name": cn_comp,
-            "company_id": cn_cid,
-            "policy_number": cn_session.policy_number or tenure.policy_number,
-            "coverage_start_date": s_date.isoformat() if s_date else None,
-            "coverage_end_date": e_date.isoformat() if e_date else None,
-            "coverage_period_formatted": cov_period_str,
-            "sum_insured": cn_sum,
-            "valuation_type": cn_val_type,
-            "agreed_value": cn_agreed,
-            "motor_premium": cn_prem,
-            "rounded_motor_premium": float(round(float(cn_prem))),
-            "exact_motor_premium": float(cn_prem),
-            "motor_discount_pct": float(cn_disc_bd.motor_discount_pct),
-            "motor_discount_amount": float(cn_disc_bd.pct_discount_amount),
-            "effective_discount": float(cn_disc_bd.effective_discount),
-            "net_motor_premium": cn_net_prem,
-            "rounded_net_motor_premium": float(round(cn_net_prem)),
-            "road_tax": cn_eff_rt,
-            "runner_fee": cn_eff_rf,
-            "include_road_tax": (tenure.include_road_tax is not False),
-            "include_runner_fee": (tenure.include_runner_fee is not False),
-            "total_payable": cn_gross_tot_pay,
-            "rounded_total_payable": float(round(float(cn_prem))) + cn_eff_rt + cn_eff_rf,
-            "exact_total_payable": cn_gross_tot_pay,
-            "net_total_payable": cn_net_tot_pay,
-            "rounded_net_total_payable": float(round(cn_net_prem)) + cn_eff_rt + cn_eff_rf,
-            "excess": cn_excess,
-            "waiver_betterment": cn_waiver_bet,
-            "betterment_rate": cn_bet_rate,
-            "betterment_display": cn_bet_disp,
-            "betterment_is_auto": not (cn_rate_manual or cn_w_manual),
-            "windscreen_sum_insured": cn_b_res.get("windscreen_sum_insured"),
-            "towing_limit": cn_b_res.get("towing_km") or "Unlimited",
-            "towing_km": cn_b_res.get("towing_km") or "Unlimited",
-            "special_perils": cn_b_res.get("special_perils"),
-            "llp": cn_b_res.get("llp"),
-            "llop": cn_b_res.get("llop"),
-            "llp_llop": cn_b_res.get("llp_llop"),
-            "extra_addons": cn_b_res.get("extra_addons") or {},
-            "canonical_perils": cn_b_res.get("canonical_perils") or [],
-            "canonical_perils_formatted": cn_b_res.get("canonical_perils_formatted") or "Standard Comprehensive Policy",
-            "vehicle_model": (getattr(tenure.tracked_vehicle, "car_model", None) if tenure.tracked_vehicle else None) or _extract_val(cn_f.get("car_model") or cn_f.get("vehicle_model")),
-            "manufacture_year": cn_yom or _extract_vehicle_year_from_draft(cn_f),
-            "uploaded_file_id": cn_session.uploaded_file_id,
-            "uploaded_file_name": cn_session.uploaded_file.original_filename if cn_session.uploaded_file else f"{cn_comp}.pdf",
-        }
+    current_timeline_card = covernote_policy or build_tenure_policy_card(
+        db,
+        tenure,
+        role="current",
+        step_offset=0,
+        prefetched=benefit_prefetch,
+        sessions_override=sessions,
+        is_comp_private=is_comp_private,
+        raw_road_tax_override=raw_rt_val,
+        raw_runner_fee_override=raw_rf_val,
+        include_road_tax_override=eff_inc_rt,
+        include_runner_fee_override=eff_inc_rf,
+    )
+    chronological_timeline = list(reversed(prev_cards)) + [current_timeline_card] + list(future_cards)
+    timeline_deltas = compute_policy_deltas(chronological_timeline)
 
     # Dynamic active winner policy period resolution
     winner_entry = next((e for e in entry_dicts if e.get("is_recommended")), None)
@@ -2058,6 +1834,17 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
 
     comp_cust = getattr(tenure, "customer", None) or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
     comp_veh = getattr(tenure, "tracked_vehicle", None)
+    plate_history_rows: list[Any] = []
+    if tenure.tracked_vehicle_id:
+        from app.models.tables import VehiclePlateHistory
+
+        plate_history_rows = list(
+            db.scalars(
+                select(VehiclePlateHistory)
+                .where(VehiclePlateHistory.tracked_vehicle_id == tenure.tracked_vehicle_id)
+                .order_by(VehiclePlateHistory.effective_from.desc())
+            ).all()
+        )
     comp_veh_cnt = 0
     if comp_cust is not None:
         comp_veh_cnt = int(
@@ -2073,6 +1860,15 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
     return {
         "tenure": {
             "id": tenure.id,
+            "tracked_vehicle_id": tenure.tracked_vehicle_id,
+            "plate_history": [
+                {
+                    "plate_no": ph.plate_no,
+                    "effective_from": ph.effective_from.isoformat() if ph.effective_from else None,
+                    "effective_to": ph.effective_to.isoformat() if ph.effective_to else None,
+                }
+                for ph in plate_history_rows
+            ],
             "subagent": subagent_info,
             "vehicle_no": final_plate_display,
             "is_plate_undetected": is_plate_undetected,
@@ -2156,6 +1952,13 @@ def get_marketing_comparison(db: Session, tenure_id: str, allow_commit: bool = T
         "duplicate_alerts": duplicate_alerts,
         "disqualified_documents": disqualified_documents,
         "previous_policy": prev_policy_data,
+        "policy_timeline": {
+            "previous_policies": prev_cards,
+            "future_policies": future_cards,
+            "deltas": timeline_deltas,
+            "total_previous_count": len(prev_cards),
+            "total_future_count": len(future_cards),
+        },
         "recommended_sum_insured": rec_sum_insured,
         "ncd": {
             "current": current_ncd,

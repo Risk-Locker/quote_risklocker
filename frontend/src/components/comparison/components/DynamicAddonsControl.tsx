@@ -7,10 +7,10 @@ import type { DynamicAddonDefinition } from "../types";
 export const DEFAULT_DYNAMIC_ADDON_CATALOG: DynamicAddonDefinition[] = [
   { key: "ehailing", label: "E-Hailing" },
   { key: "srcc", label: "Strike & Riot" },
-  { key: "child_safety", label: "Child Safety" },
+  { key: "child_seat", label: "Child Safety" },
   { key: "respray", label: "Full Respray" },
   { key: "ev_battery", label: "EV Battery" },
-  { key: "ev_protection", label: "EV Protection" },
+  { key: "ev_other", label: "EV Protection" },
 ];
 
 export interface DynamicAddonsControlProps {

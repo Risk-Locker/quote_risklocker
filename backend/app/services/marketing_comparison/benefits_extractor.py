@@ -1189,6 +1189,7 @@ def _resolve_comparison_benefits(
                 tokens.append(str(val))
 
     combined_text = " ".join(tokens).lower()
+    combined_text_lines = "\n".join(str(t) for t in tokens if t).lower()
 
     # Parse compact endorsement lists (e.g. "Endorsements Attached: 02, 57, 72, 89, 97, 100, 112")
     end_matches = re.findall(
@@ -1786,18 +1787,21 @@ def _resolve_comparison_benefits(
         })
 
     # Bypass normalization for manual overrides
-    t_f = f.get("towing", {})
+    t_f = f.get("towing_limit") if (isinstance(f.get("towing_limit"), dict) and f["towing_limit"].get("status") == "manual_override") else f.get("towing", {})
     if isinstance(t_f, dict) and t_f.get("status") == "manual_override":
-        clean_towing = str(t_f.get("value") or "")
+        clean_towing = str(t_f.get("value") or "").strip() or None
     sp_f = f.get("special_perils", {})
     if isinstance(sp_f, dict) and sp_f.get("status") == "manual_override":
-        special_perils_val = str(sp_f.get("value") or "")
+        raw_sp_ov = str(sp_f.get("value") or "").strip()
+        special_perils_val = raw_sp_ov if is_special_perils_value_included(raw_sp_ov) else None
     llp_f = f.get("llp", {})
     if isinstance(llp_f, dict) and llp_f.get("status") == "manual_override":
-        llp_val = str(llp_f.get("value") or "") or None
+        raw_llp_ov = str(llp_f.get("value") or "").strip()
+        llp_val = raw_llp_ov if is_special_perils_value_included(raw_llp_ov) else None
     llop_f = f.get("llop", {})
     if isinstance(llop_f, dict) and llop_f.get("status") == "manual_override":
-        llop_val = str(llop_f.get("value") or "") or None
+        raw_llop_ov = str(llop_f.get("value") or "").strip()
+        llop_val = raw_llop_ov if is_special_perils_value_included(raw_llop_ov) else None
     llp_comb_f = f.get("llp_llop", {})
     if (
         isinstance(llp_comb_f, dict)
@@ -1805,12 +1809,18 @@ def _resolve_comparison_benefits(
         and not (isinstance(llp_f, dict) and llp_f.get("status") == "manual_override")
         and not (isinstance(llop_f, dict) and llop_f.get("status") == "manual_override")
     ):
-        llp_llop_val = str(llp_comb_f.get("value") or "") or None
+        raw_comb_ov = str(llp_comb_f.get("value") or "").strip()
+        llp_llop_val = raw_comb_ov if is_special_perils_value_included(raw_comb_ov) else None
     else:
-        llp_llop_val = "Included" if (llp_val or llop_val) else None
-    ws_f = f.get("windscreen", {})
+        llp_llop_val = (
+            "Included"
+            if (is_special_perils_value_included(llp_val) or is_special_perils_value_included(llop_val))
+            else None
+        )
+    ws_f = f.get("windscreen_sum_insured") if (isinstance(f.get("windscreen_sum_insured"), dict) and f["windscreen_sum_insured"].get("status") == "manual_override") else f.get("windscreen", {})
     if isinstance(ws_f, dict) and ws_f.get("status") == "manual_override":
-        windscreen_amount = _to_float(ws_f)
+        ws_v = _to_float(ws_f)
+        windscreen_amount = ws_v if _is_valid_windscreen_amt(ws_v) else None
 
     # --- 3. Unified Benefit Evaluation Engine ---
     plan_name = str(f.get("plan_name") or f.get("product_name") or f.get("product_tier") or combined_text)
@@ -1820,9 +1830,9 @@ def _resolve_comparison_benefits(
         base_benefits.append(EvaluatedBenefit(concept_id="windscreen", display_title="Windscreen Protection", display_description=f"RM {windscreen_amount:,.2f}"))
     if is_special_perils_value_included(special_perils_val):
         base_benefits.append(EvaluatedBenefit(concept_id="special_perils", display_title="Special Perils (Flood & Storm)", display_description=special_perils_val))
-    if llp_val:
+    if is_special_perils_value_included(llp_val):
         base_benefits.append(EvaluatedBenefit(concept_id="llp", display_title="Legal Liability to Passengers (LLP)", display_description=llp_val))
-    if llop_val:
+    if is_special_perils_value_included(llop_val):
         base_benefits.append(EvaluatedBenefit(concept_id="llop", display_title="Legal Liability of Passengers (LLOP)", display_description=llop_val))
     if clean_towing:
         base_benefits.append(EvaluatedBenefit(concept_id="towing", display_title="Roadside Towing", display_description=clean_towing))
@@ -1926,23 +1936,65 @@ def _resolve_comparison_benefits(
         concepts_by_id=concepts,
         disabled_domains=disabled_domains,
         ext_lines=ext_lines,
-        combined_text=combined_text,
+        combined_text=combined_text_lines,
         end_tokens=end_tokens,
         draft_fields=f,
     )
 
     # Enforce authoritative manual peril toggles and disabled domains onto canonical_perils_list
+    has_sp_resolved = is_special_perils_value_included(special_perils_val)
+    has_llp_resolved = is_special_perils_value_included(llp_val)
+    has_llop_resolved = is_special_perils_value_included(llop_val)
+    has_towing_resolved = bool(
+        clean_towing and str(clean_towing).strip().lower() not in {"no towing", "none", "-", "not included"}
+    ) and "towing" not in disabled_domains
+    has_ws_resolved = bool(not ws_explicitly_removed and windscreen_amount is not None and windscreen_amount > 0)
+    bet_wb_node = f.get("waiver_of_betterment")
+    bet_explicitly_no = (
+        isinstance(bet_wb_node, dict)
+        and bet_wb_node.get("status") == "manual_override"
+        and str(bet_wb_node.get("value") or "").strip().lower() not in {"included", "yes", "true", "1"}
+    )
+    bet_explicitly_yes = (
+        isinstance(bet_wb_node, dict)
+        and bet_wb_node.get("status") == "manual_override"
+        and str(bet_wb_node.get("value") or "").strip().lower() in {"included", "yes", "true", "1"}
+    )
+
     ip_override = f.get("included_perils")
     if isinstance(ip_override, dict) and ip_override.get("status") == "manual_override" and isinstance(ip_override.get("value"), list):
-        canonical_perils_list = [str(p).strip().upper() for p in ip_override["value"] if str(p).strip()]
+        base_tags = list(dict.fromkeys(str(p).strip().upper() for p in ip_override["value"] if str(p).strip()))
+        # Keep scalar/dynamic-addon tags synchronized with authoritative field states
+        managed_state: dict[str, bool] = {
+            "WINDSCREEN": has_ws_resolved,
+            "TOWING": has_towing_resolved,
+            "FLOOD": has_sp_resolved,
+            "LLP": has_llp_resolved,
+            "LLOP": has_llop_resolved,
+            "E-HAILING": extra_addons_map.get("ehailing") == "Yes",
+            "SRCC": "srcc" not in disabled_domains and extra_addons_map.get("srcc") == "Yes",
+            "CHILD SEAT": extra_addons_map.get("child_seat") == "Yes",
+            "RESPRAY": extra_addons_map.get("respray") == "Yes",
+            "EV BATTERY": extra_addons_map.get("ev_battery") == "Yes",
+            "EV CHARGE": extra_addons_map.get("ev_other") == "Yes",
+        }
+        if bet_explicitly_yes:
+            managed_state["BETTERMENT"] = True
+        elif bet_explicitly_no or "betterment" in disabled_domains:
+            managed_state["BETTERMENT"] = False
+
+        canonical_perils_list = [t for t in base_tags if managed_state.get(t, True)]
+        for tag, is_on in managed_state.items():
+            if is_on and tag not in canonical_perils_list:
+                canonical_perils_list.append(tag)
     else:
         tag_suppression: list[tuple[bool, str]] = [
-            (ws_explicitly_removed or windscreen_amount is None, "WINDSCREEN"),
-            ("towing" in disabled_domains or (clean_towing or "").lower() == "no towing", "TOWING"),
-            (not has_special_perils, "FLOOD"),
-            (not is_special_perils_value_included(llp_val), "LLP"),
-            (not is_special_perils_value_included(llop_val), "LLOP"),
-            ("betterment" in disabled_domains or (isinstance(f.get("waiver_of_betterment"), dict) and f["waiver_of_betterment"].get("status") == "manual_override" and str(f["waiver_of_betterment"].get("value") or "").lower() != "included"), "BETTERMENT"),
+            (not has_ws_resolved, "WINDSCREEN"),
+            (not has_towing_resolved, "TOWING"),
+            (not has_sp_resolved, "FLOOD"),
+            (not has_llp_resolved, "LLP"),
+            (not has_llop_resolved, "LLOP"),
+            ("betterment" in disabled_domains or bet_explicitly_no, "BETTERMENT"),
             (extra_addons_map.get("ehailing") != "Yes", "E-HAILING"),
             ("srcc" in disabled_domains or extra_addons_map.get("srcc") != "Yes", "SRCC"),
             (extra_addons_map.get("child_seat") != "Yes", "CHILD SEAT"),
@@ -1952,6 +2004,22 @@ def _resolve_comparison_benefits(
         ]
         suppressed_tags = {tag for cond, tag in tag_suppression if cond}
         canonical_perils_list = [tag for tag in canonical_perils_list if tag not in suppressed_tags]
+        for add_tag, add_on in (
+            ("WINDSCREEN", has_ws_resolved),
+            ("TOWING", has_towing_resolved),
+            ("FLOOD", has_sp_resolved),
+            ("LLP", has_llp_resolved),
+            ("LLOP", has_llop_resolved),
+            ("BETTERMENT", bet_explicitly_yes),
+            ("E-HAILING", extra_addons_map.get("ehailing") == "Yes"),
+            ("SRCC", "srcc" not in disabled_domains and extra_addons_map.get("srcc") == "Yes"),
+            ("CHILD SEAT", extra_addons_map.get("child_seat") == "Yes"),
+            ("RESPRAY", extra_addons_map.get("respray") == "Yes"),
+            ("EV BATTERY", extra_addons_map.get("ev_battery") == "Yes"),
+            ("EV CHARGE", extra_addons_map.get("ev_other") == "Yes"),
+        ):
+            if add_on and add_tag not in canonical_perils_list:
+                canonical_perils_list.append(add_tag)
 
     return {
         "special_perils": special_perils_val,

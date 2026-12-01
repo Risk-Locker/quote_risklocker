@@ -77,7 +77,9 @@ export interface CovernotePolicyInfo {
 
 export interface TenureRow {
   id: string;
+  tracked_vehicle_id?: string | null;
   vehicle_no: string;
+  plate_history?: string[];
   customer_name: string;
   coverage_start_date: string;
   coverage_end_date: string;

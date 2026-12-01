@@ -75,6 +75,30 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [revertingHit, setRevertingHit] = useState(false);
   const [revertHitError, setRevertHitError] = useState<string | null>(null);
 
+  // Chassis-Anchored Plate Amendment Modal State
+  const [amendPlateModalOpen, setAmendPlateModalOpen] = useState(false);
+  const [amendPlateTarget, setAmendPlateTarget] = useState<{
+    chassisNo?: string | null;
+    tenureId?: string | null;
+    trackedVehicleId?: string | null;
+    currentPlate?: string | null;
+  } | null>(null);
+
+  const openAmendPlateModal = (target?: {
+    chassisNo?: string | null;
+    tenureId?: string | null;
+    trackedVehicleId?: string | null;
+    currentPlate?: string | null;
+  }) => {
+    setAmendPlateTarget(target ?? null);
+    setAmendPlateModalOpen(true);
+  };
+
+  const closeAmendPlateModal = () => {
+    setAmendPlateModalOpen(false);
+    setAmendPlateTarget(null);
+  };
+
   // Add Custom Vehicle Modal State
   const [addVehicleModalOpen, setAddVehicleModalOpen] = useState(false);
   const [newVehPlate, setNewVehPlate] = useState("");
@@ -558,5 +582,10 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setNewVehSubagent,
     savingNewVehicle,
     handleCreateCustomVehicle,
+
+    amendPlateModalOpen,
+    amendPlateTarget,
+    openAmendPlateModal,
+    closeAmendPlateModal,
   };
 }

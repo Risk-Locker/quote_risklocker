@@ -25,8 +25,19 @@ export interface EditCoverNoteModalProps {
   vehicleModel?: string;
   manufactureYear?: number | null;
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  title?: string;
+  subtitle?: string;
   onSave: (patch: Record<string, any>) => Promise<void>;
 }
+
+const ADDON_KEY_TO_PERIL_TAG: Record<string, string> = {
+  ehailing: "E-HAILING",
+  srcc: "SRCC",
+  child_seat: "CHILD SEAT",
+  respray: "RESPRAY",
+  ev_battery: "EV BATTERY",
+  ev_other: "EV CHARGE",
+};
 
 /**
  * Complete Issued Cover Note editor dialog supporting Policy #, Insurer, Dates,
@@ -44,6 +55,8 @@ export function EditCoverNoteModal({
   vehicleModel = "",
   manufactureYear = null,
   dynamicAddonCatalog = DEFAULT_DYNAMIC_ADDON_CATALOG,
+  title,
+  subtitle,
   onSave,
 }: EditCoverNoteModalProps) {
   const [policyNumber, setPolicyNumber] = useState("");
@@ -163,12 +176,15 @@ export function EditCoverNoteModal({
     if (sel.mode === "waived") {
       setWaiverBetterment(true);
       setBettermentRate(0);
+      setIncludedPerils((prev) => Array.from(new Set([...prev, "BETTERMENT"])));
     } else if (sel.mode === "no") {
       setWaiverBetterment(false);
       setBettermentRate(null);
+      setIncludedPerils((prev) => prev.filter((p) => p !== "BETTERMENT"));
     } else if (sel.mode === "copay") {
       setWaiverBetterment(false);
       setBettermentRate(sel.betterment_rate ?? 20);
+      setIncludedPerils((prev) => prev.filter((p) => p !== "BETTERMENT"));
     } else {
       setBettermentRate(null);
     }
@@ -180,6 +196,21 @@ export function EditCoverNoteModal({
     setSpecialPerils(upperSet.has("FLOOD") ? "Included" : "Not Included");
     setLlp(upperSet.has("LLP") ? "Included" : "Not Included");
     setLlop(upperSet.has("LLOP") ? "Included" : "Not Included");
+    if (!upperSet.has("WINDSCREEN")) {
+      setWindscreen("0");
+    }
+    if (!upperSet.has("TOWING")) {
+      setTowingLimit("No towing");
+    } else if (towingLimit.trim().toLowerCase() === "no towing") {
+      setTowingLimit("Unlimited");
+    }
+    setExtraAddons((prev) => {
+      const next = { ...prev };
+      for (const [k, tag] of Object.entries(ADDON_KEY_TO_PERIL_TAG)) {
+        next[k] = upperSet.has(tag) ? "Yes" : "No";
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -250,6 +281,7 @@ export function EditCoverNoteModal({
 
     if (lastEditedFinancial === "total") {
       patchPayload.total_payable = parsedTotal;
+      patchPayload.is_net_total_payable = false;
     } else {
       patchPayload.motor_premium = parsedPrem;
     }
@@ -276,8 +308,11 @@ export function EditCoverNoteModal({
       onOpenChange={(next) => {
         if (!next && !saving) onClose();
       }}
-      title="Edit Issued Cover Note"
-      description="Changes apply strictly to this Cover Note and linked vehicle tenure ledger — competing underwriter quotations remain untouched."
+      title={title || "Edit Issued Cover Note"}
+      description={
+        subtitle ||
+        "Changes apply strictly to this Cover Note and linked vehicle tenure ledger — competing underwriter quotations remain untouched."
+      }
       maxWidth="2xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -487,7 +522,16 @@ export function EditCoverNoteModal({
                 step="0.01"
                 min="0"
                 value={windscreen}
-                onChange={(e) => setWindscreen(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setWindscreen(v);
+                  const num = parseFloat(v || "0");
+                  setIncludedPerils((prev) =>
+                    Number.isFinite(num) && num > 0
+                      ? Array.from(new Set([...prev, "WINDSCREEN"]))
+                      : prev.filter((p) => p !== "WINDSCREEN")
+                  );
+                }}
                 className="font-mono text-xs"
               />
             </div>
@@ -581,7 +625,19 @@ export function EditCoverNoteModal({
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
               Towing Limit (RM / KM / Unlimited)
             </label>
-            <TowingLimitSelector value={towingLimit} onChange={setTowingLimit} />
+            <TowingLimitSelector
+              value={towingLimit}
+              onChange={(val) => {
+                setTowingLimit(val);
+                const low = val.trim().toLowerCase();
+                const active = Boolean(low) && low !== "no towing" && low !== "none";
+                setIncludedPerils((prev) =>
+                  active
+                    ? Array.from(new Set([...prev, "TOWING"]))
+                    : prev.filter((p) => p !== "TOWING")
+                );
+              }}
+            />
           </div>
 
           {/* Betterment Waiver Mode & Schedule */}
@@ -620,12 +676,21 @@ export function EditCoverNoteModal({
                   <button
                     key={addon.key}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const nextVal = isYes ? "No" : "Yes";
                       setExtraAddons((prev) => ({
                         ...prev,
-                        [addon.key]: isYes ? "No" : "Yes",
-                      }))
-                    }
+                        [addon.key]: nextVal,
+                      }));
+                      const tag = ADDON_KEY_TO_PERIL_TAG[addon.key];
+                      if (tag) {
+                        setIncludedPerils((prev) =>
+                          nextVal === "Yes"
+                            ? Array.from(new Set([...prev, tag]))
+                            : prev.filter((p) => p !== tag)
+                        );
+                      }
+                    }}
                     className={`flex items-center justify-between rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                       isYes
                         ? "bg-emerald-50 border-emerald-300 text-emerald-900"
