@@ -24,7 +24,17 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 768, height: 1024 } } },
   ],
   webServer: {
-    command: "npm run dev -- --hostname 127.0.0.1",
+    command: process.env.CI
+      ? "node .next/standalone/server.js"
+      : "npx next dev --hostname 127.0.0.1",
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((kv): kv is [string, string] => typeof kv[1] === "string")
+      ),
+      HOSTNAME: "127.0.0.1",
+      PORT: "3000",
+      NODE_ENV: process.env.CI ? "production" : process.env.NODE_ENV || "development",
+    },
     url: "http://127.0.0.1:3000/login",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
