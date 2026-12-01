@@ -35,8 +35,11 @@ from app.services.marketing_comparison_service import (
 )
 from app.services.insurance_tenure_service import record_stage_timestamp
 from app.services.snapshot_preferences_service import (
+    create_snapshot_profile,
+    delete_snapshot_profile,
     get_global_snapshot_preferences,
     save_global_snapshot_preferences,
+    update_snapshot_profile,
 )
 from app.services.upload_intake_service import create_queued_upload
 
@@ -199,6 +202,23 @@ class SnapshotPreferencesUpdateRequest(BaseModel):
     template_id: str = Field("executive_v1", description="Snapshot template ID")
     visibility: dict[str, bool] = Field(default_factory=dict)
     hidden_addons: dict[str, bool] = Field(default_factory=dict)
+    active_profile_id: str | None = Field(
+        None,
+        description="Optional team profile ID linked to this default",
+    )
+
+
+class SnapshotProfileCreateRequest(BaseModel):
+    template_id: str = Field("executive_v1", description="Snapshot template ID")
+    name: str = Field(..., min_length=1, max_length=60, description="Team profile name")
+    visibility: dict[str, bool] = Field(default_factory=dict)
+    hidden_addons: dict[str, bool] = Field(default_factory=dict)
+
+
+class SnapshotProfileUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=60, description="Updated profile name")
+    visibility: dict[str, bool] | None = None
+    hidden_addons: dict[str, bool] | None = None
 
 
 @router.get("/snapshot-preferences")
@@ -223,6 +243,56 @@ def update_snapshot_preferences(
         return save_global_snapshot_preferences(db, user, payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/snapshot-profiles", status_code=status.HTTP_201_CREATED)
+def create_snapshot_profile_route(
+    payload: SnapshotProfileCreateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Create a team-shared snapshot customization profile scoped to a template."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return create_snapshot_profile(db, user, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put("/snapshot-profiles/{profile_id}")
+def update_snapshot_profile_route(
+    profile_id: str,
+    payload: SnapshotProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Update a team-shared snapshot customization profile."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return update_snapshot_profile(
+            db,
+            user,
+            profile_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.delete("/snapshot-profiles/{profile_id}")
+def delete_snapshot_profile_route(
+    profile_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Delete a team-shared snapshot customization profile."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return delete_snapshot_profile(db, user, profile_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.get("/{tenure_id}")

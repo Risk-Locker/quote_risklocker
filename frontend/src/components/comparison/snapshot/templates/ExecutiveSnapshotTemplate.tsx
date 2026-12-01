@@ -109,7 +109,7 @@ export function ExecutiveSnapshotTemplate({
 
   return (
     <div
-      className="bg-white text-[#111827] overflow-hidden"
+      className="bg-white text-[#1B1717] overflow-hidden"
       style={{
         width: `${canvasWidthPx}px`,
         minWidth: `${canvasWidthPx}px`,
@@ -132,8 +132,8 @@ export function ExecutiveSnapshotTemplate({
             className="font-bold tracking-tight"
             style={{ fontSize: "27px", lineHeight: 1.15, letterSpacing: "-0.02em" }}
           >
-            <span style={{ color: "#43464B" }}>Motor Quotation </span>
-            <span style={{ color: "#D61B22" }}>Comparison</span>
+            <span style={{ color: "#1B1717" }}>Motor Quotation </span>
+            <span style={{ color: "#ED1C24" }}>Comparison</span>
           </h2>
         </div>
       </div>
@@ -147,7 +147,7 @@ export function ExecutiveSnapshotTemplate({
                 {visibility.customer_name && (
                   <p
                     className="font-extrabold uppercase tracking-tight mb-2"
-                    style={{ fontSize: "18px", color: "#111827", lineHeight: 1.2 }}
+                    style={{ fontSize: "18px", color: "#1B1717", lineHeight: 1.2 }}
                   >
                     {(tenure.customer_name || "VALUED CUSTOMER").toUpperCase()}
                   </p>
@@ -156,8 +156,10 @@ export function ExecutiveSnapshotTemplate({
                 <div className="text-[13px] leading-[1.45] space-y-0.5">
                   {visibility.vehicle_no && (
                     <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>{headerVehicle.label}</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
+                      <span className="font-medium" style={{ color: "#3F3F46" }}>
+                        {headerVehicle.label}
+                      </span>
+                      <span className="font-bold" style={{ color: "#1B1717" }}>
                         {headerVehicle.value}
                       </span>
                     </div>
@@ -165,8 +167,10 @@ export function ExecutiveSnapshotTemplate({
 
                   {visibility.vehicle_summary && (
                     <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Vehicle :</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
+                      <span className="font-medium" style={{ color: "#3F3F46" }}>
+                        Vehicle :
+                      </span>
+                      <span className="font-bold" style={{ color: "#1B1717" }}>
                         {formatVehicleSummary(tenure)}
                       </span>
                     </div>
@@ -174,8 +178,10 @@ export function ExecutiveSnapshotTemplate({
 
                   {visibility.roadtax_runner_fee && (
                     <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Roadtax &amp; Runner Fee :</span>
-                      <span className="font-bold tabular-nums" style={{ color: "#111827" }}>
+                      <span className="font-medium" style={{ color: "#3F3F46" }}>
+                        Roadtax &amp; Runner Fee :
+                      </span>
+                      <span className="font-bold tabular-nums" style={{ color: "#1B1717" }}>
                         MYR {fixedCostsDisplay}
                       </span>
                     </div>
@@ -215,8 +221,10 @@ export function ExecutiveSnapshotTemplate({
 
                   {visibility.coverage_period && (
                     <div className="flex items-baseline gap-1.5">
-                      <span style={{ color: "#6B7280" }}>Coverage Period :</span>
-                      <span className="font-bold" style={{ color: "#111827" }}>
+                      <span className="font-medium" style={{ color: "#3F3F46" }}>
+                        Coverage Period :
+                      </span>
+                      <span className="font-bold" style={{ color: "#1B1717" }}>
                         {formatCoveragePeriodLong(activeWinnerPeriod)}
                       </span>
                     </div>
@@ -232,7 +240,7 @@ export function ExecutiveSnapshotTemplate({
                 <div className="flex items-center gap-3">
                   <div
                     className="text-[11px] font-semibold leading-[1.3] text-right"
-                    style={{ color: "#374151" }}
+                    style={{ color: "#27272A" }}
                   >
                     <div>Contact Us For</div>
                     <div>More Information</div>
@@ -295,7 +303,7 @@ export function ExecutiveSnapshotTemplate({
               fontVariant: "small-caps",
               fontSize: "19px",
               letterSpacing: "0.06em",
-              color: "#3A3D42",
+              color: "#27272A",
               margin: 0,
             }}
           >
@@ -310,7 +318,7 @@ export function ExecutiveSnapshotTemplate({
           className={`h-[46px] px-10 flex items-center justify-between ${
             visibility.tagline ? "" : "mt-4"
           }`}
-          style={{ backgroundColor: "#DC1422", color: "#FFFFFF" }}
+          style={{ backgroundColor: "#ED1C24", color: "#FFFFFF" }}
         >
           <div className="flex items-center gap-2.5 text-[14.5px] font-bold tracking-[0.03em]">
             <span>CONFIDENTIAL</span>

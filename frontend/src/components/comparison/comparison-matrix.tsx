@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useState, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -55,6 +55,7 @@ import {
   XCircle,
   Lightning,
   CurrencyDollar,
+  TrendUp,
 } from "@phosphor-icons/react";
 import { api, fileUrl } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -95,6 +96,7 @@ import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
+import { PolicyYoyDeltaPane } from "./components/PolicyYoyDeltaPane";
 import { decodeMalaysianIC } from "@/lib/mykad";
 import { formatBenefitCoverage, formatShortInsurerName } from "@/lib/benefit-utils";
 import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
@@ -350,16 +352,31 @@ export function ComparisonMatrix({
   const [editingTimelineCard, setEditingTimelineCard] = useState<PolicyTimelineCardData | null>(null);
   const undoHistoryRef = useRef<ReturnType<typeof useComparisonUndoHistory> | null>(null);
 
-  // Desktop xl + Print detection & Collapsible/Resizable 3-pane workspace controls
+  // Desktop xl + Print detection & Collapsible/Resizable 4-pane workspace controls
   const leftPanelRef = usePanelRef();
   const rightPanelRef = usePanelRef();
   const [isDesktopXl, setIsDesktopXl] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [selectedTimelineTabs, setSelectedTimelineTabs] = useState<{
+    prevTenureId: string | null;
+    futureTenureId: string | null;
+  }>({ prevTenureId: null, futureTenureId: null });
+
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     try {
-      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      const raw = localStorage.getItem("rl:comparison-layout-v2");
       if (raw) return Boolean(JSON.parse(raw).leftCollapsed);
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+  const [matrixCollapsed, setMatrixCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const raw = localStorage.getItem("rl:comparison-layout-v2");
+      if (raw) return Boolean(JSON.parse(raw).matrixCollapsed);
     } catch {
       // ignore storage errors
     }
@@ -368,17 +385,29 @@ export function ComparisonMatrix({
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     try {
-      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      const raw = localStorage.getItem("rl:comparison-layout-v2");
       if (raw) return Boolean(JSON.parse(raw).rightCollapsed);
     } catch {
       // ignore storage errors
     }
     return false;
   });
+  const [yoyCollapsed, setYoyCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const raw = localStorage.getItem("rl:comparison-layout-v2");
+      if (raw && typeof JSON.parse(raw).yoyCollapsed === "boolean") {
+        return Boolean(JSON.parse(raw).yoyCollapsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
   const [rightExpanded, setRightExpanded] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     try {
-      const raw = localStorage.getItem("rl:comparison-layout-v1");
+      const raw = localStorage.getItem("rl:comparison-layout-v2");
       if (raw) return Boolean(JSON.parse(raw).rightExpanded);
     } catch {
       // ignore storage errors
@@ -407,42 +436,44 @@ export function ComparisonMatrix({
     if (typeof window === "undefined") return;
     try {
       localStorage.setItem(
-        "rl:comparison-layout-v1",
-        JSON.stringify({ leftCollapsed, rightCollapsed, rightExpanded })
+        "rl:comparison-layout-v2",
+        JSON.stringify({
+          leftCollapsed,
+          matrixCollapsed,
+          rightCollapsed,
+          yoyCollapsed,
+          rightExpanded,
+        })
       );
     } catch {
       // ignore storage errors
     }
-  }, [leftCollapsed, rightCollapsed, rightExpanded]);
+  }, [leftCollapsed, matrixCollapsed, rightCollapsed, yoyCollapsed, rightExpanded]);
+
+  const visiblePaneCount =
+    Number(!leftCollapsed) +
+    Number(!matrixCollapsed) +
+    Number(!rightCollapsed) +
+    Number(!yoyCollapsed);
 
   const toggleLeftPane = () => {
-    const panel = leftPanelRef.current;
-    if (panel) {
-      if (panel.isCollapsed()) {
-        panel.expand();
-        setLeftCollapsed(false);
-      } else {
-        panel.collapse();
-        setLeftCollapsed(true);
-      }
-      return;
-    }
+    if (!leftCollapsed && visiblePaneCount <= 1) return;
     setLeftCollapsed((prev) => !prev);
   };
 
+  const toggleMatrixPane = () => {
+    if (!matrixCollapsed && visiblePaneCount <= 1) return;
+    setMatrixCollapsed((prev) => !prev);
+  };
+
   const toggleRightPane = () => {
-    const panel = rightPanelRef.current;
-    if (panel) {
-      if (panel.isCollapsed()) {
-        panel.expand();
-        setRightCollapsed(false);
-      } else {
-        panel.collapse();
-        setRightCollapsed(true);
-      }
-      return;
-    }
+    if (!rightCollapsed && visiblePaneCount <= 1) return;
     setRightCollapsed((prev) => !prev);
+  };
+
+  const toggleYoyPane = () => {
+    if (!yoyCollapsed && visiblePaneCount <= 1) return;
+    setYoyCollapsed((prev) => !prev);
   };
 
   const toggleRightExpanded = () => {
@@ -450,23 +481,21 @@ export function ComparisonMatrix({
     setRightExpanded(nextExpanded);
     setRightCollapsed(false);
     const rPanel = rightPanelRef.current;
-    if (rPanel) {
+    if (rPanel && !matrixCollapsed) {
       if (rPanel.isCollapsed()) rPanel.expand();
-      rPanel.resize(nextExpanded ? 480 : 300);
+      rPanel.resize(nextExpanded ? 560 : 380);
     }
   };
 
   const resetPaneLayout = () => {
     setLeftCollapsed(false);
+    setMatrixCollapsed(false);
     setRightCollapsed(false);
+    setYoyCollapsed(true);
     setRightExpanded(false);
-    leftPanelRef.current?.expand();
-    leftPanelRef.current?.resize(280);
-    rightPanelRef.current?.expand();
-    rightPanelRef.current?.resize(300);
     if (typeof window !== "undefined") {
       try {
-        localStorage.removeItem("rl:comparison-layout-v1");
+        localStorage.removeItem("rl:comparison-layout-v2");
       } catch {
         // ignore
       }
@@ -2863,54 +2892,97 @@ export function ComparisonMatrix({
               </div>
             )}
 
-            <div className="hidden xl:flex items-center gap-1 p-0.5 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7]">
+            <div className="hidden lg:flex items-center gap-1 p-0.5 rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-[#f5f5f7]">
               <button
                 type="button"
                 onClick={toggleLeftPane}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                  leftCollapsed
+                disabled={!leftCollapsed && visiblePaneCount <= 1}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                  !leftCollapsed
                     ? "bg-[#1b1717] text-white"
-                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                    : "bg-white text-[#6e6e73] border border-black/5 hover:text-[#1b1717]"
                 }`}
                 title={leftCollapsed ? "Show Customer & Vehicle Ledger" : "Hide Customer & Vehicle Ledger"}
               >
-                <SidebarSimple size={13} weight="bold" />
-                <span>{leftCollapsed ? "Show Ledger" : "Hide Ledger"}</span>
+                <SidebarSimple size={12} weight="bold" />
+                <span>Ledger</span>
               </button>
               <button
                 type="button"
-                onClick={toggleRightExpanded}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                  rightExpanded && !rightCollapsed
+                onClick={toggleMatrixPane}
+                disabled={!matrixCollapsed && visiblePaneCount <= 1}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                  !matrixCollapsed
                     ? "bg-[#1b1717] text-white"
-                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                    : "bg-white text-[#6e6e73] border border-black/5 hover:text-[#1b1717]"
                 }`}
-                title="Expand or shrink right Policy Timeline & Trend Analysis pane"
+                title={matrixCollapsed ? "Show Comparison Matrix" : "Hide Comparison Matrix for wider Policy / YoY view"}
               >
-                <ArrowsLeftRight size={13} weight="bold" />
-                <span>{rightExpanded && !rightCollapsed ? "Shrink Timeline" : "Expand Timeline"}</span>
+                <Columns size={12} weight="bold" />
+                <span>Matrix</span>
               </button>
               <button
                 type="button"
                 onClick={toggleRightPane}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                  rightCollapsed
+                disabled={!rightCollapsed && visiblePaneCount <= 1}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                  !rightCollapsed
                     ? "bg-[#1b1717] text-white"
-                    : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                    : "bg-white text-[#6e6e73] border border-black/5 hover:text-[#1b1717]"
                 }`}
-                title={rightCollapsed ? "Show Policy Timeline" : "Hide Policy Timeline"}
+                title={rightCollapsed ? "Show 3-Row Policy Dock" : "Hide 3-Row Policy Dock"}
               >
-                <Columns size={13} weight="bold" />
-                <span>{rightCollapsed ? "Show Timeline" : "Hide Timeline"}</span>
+                <ShieldCheck size={12} weight="bold" />
+                <span>Policies</span>
               </button>
-              {(leftCollapsed || rightCollapsed || rightExpanded) && (
+              {!rightCollapsed && !matrixCollapsed && (
+                <button
+                  type="button"
+                  onClick={toggleRightExpanded}
+                  className={`hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer ${
+                    rightExpanded
+                      ? "bg-[#ed1c24] text-white"
+                      : "bg-white text-[#1b1717] border border-black/5 hover:bg-neutral-100"
+                  }`}
+                  title="Widen or shrink Policy Dock"
+                >
+                  <ArrowsLeftRight size={12} weight="bold" />
+                  <span>{rightExpanded ? "Shrink" : "Widen"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleYoyPane}
+                disabled={!yoyCollapsed && visiblePaneCount <= 1}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                  !yoyCollapsed
+                    ? "bg-[#1b1717] text-white"
+                    : "bg-white text-[#6e6e73] border border-black/5 hover:text-[#1b1717]"
+                }`}
+                title={yoyCollapsed ? "Show extreme-right YoY Delta & Trend column" : "Hide YoY Delta & Trend column"}
+              >
+                <TrendUp size={12} weight="bold" />
+                <span>YoY Delta</span>
+                {(data?.policy_timeline?.deltas?.length ?? 0) > 0 && (
+                  <span
+                    className={`rounded-[4px] px-1 py-0 text-[9.5px] font-mono font-bold ${
+                      !yoyCollapsed
+                        ? "bg-white/20 text-white"
+                        : "bg-[#f5f5f7] text-[#1b1717] border border-[#e5e5ea]"
+                    }`}
+                  >
+                    {data?.policy_timeline?.deltas?.length}
+                  </span>
+                )}
+              </button>
+              {(leftCollapsed || matrixCollapsed || rightCollapsed || rightExpanded || !yoyCollapsed) && (
                 <button
                   type="button"
                   onClick={resetPaneLayout}
-                  className="px-2 py-1 rounded-lg text-[11px] font-semibold text-[#6e6e73] hover:text-[#1b1717] hover:bg-white cursor-pointer"
-                  title="Reset 3-pane layout widths"
+                  className="px-2 py-1 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold text-[#6e6e73] hover:text-[#1b1717] hover:bg-white cursor-pointer"
+                  title="Reset workspace columns to default"
                 >
-                  Reset Layout
+                  Reset
                 </button>
               )}
             </div>
@@ -3172,69 +3244,127 @@ export function ComparisonMatrix({
               onPatchCovernoteField={isReadOnly ? undefined : handlePatchCovernote}
               onPatchTimelinePolicy={isReadOnly ? undefined : handlePatchTimelinePolicy}
               onOpenWorkspace={handleOpenQuotationWorkspace}
+              onActiveTabChange={setSelectedTimelineTabs}
+            />
+          );
+
+          const currentPolicyYear = tenure.coverage_start_date
+            ? new Date(tenure.coverage_start_date).getFullYear()
+            : new Date().getFullYear();
+
+          const yoyPane = (
+            <PolicyYoyDeltaPane
+              tenureId={tenureId}
+              currentYear={currentPolicyYear}
+              covernote_policy={data.covernote_policy}
+              previous_policy={previous_policy}
+              policy_timeline={data.policy_timeline}
+              selectedPrevTenureId={selectedTimelineTabs.prevTenureId}
+              selectedFutureTenureId={selectedTimelineTabs.futureTenureId}
+              showFocusTip={!leftCollapsed && !matrixCollapsed}
+              onClose={() => setYoyCollapsed(true)}
             />
           );
 
           if (isDesktopXl && !isPrinting) {
+            const layoutSignature = `${!leftCollapsed}-${!matrixCollapsed}-${!rightCollapsed}-${!yoyCollapsed}`;
+            const panes: Array<{
+              id: string;
+              panelRef?: typeof leftPanelRef;
+              defaultSize?: number;
+              minSize: number;
+              maxSize?: number;
+              onResize?: (panelSize: { inPixels: number }) => void;
+              node: ReactNode;
+              separatorTitle?: string;
+            }> = [];
+
+            if (!leftCollapsed) {
+              panes.push({
+                id: "left-ledger",
+                panelRef: leftPanelRef,
+                defaultSize: 270,
+                minSize: 220,
+                maxSize: 400,
+                node: leftPane,
+                separatorTitle: "Drag to resize Customer Ledger",
+              });
+            }
+            if (!matrixCollapsed) {
+              panes.push({
+                id: "center-matrix",
+                minSize: 300,
+                node: centerPane,
+                separatorTitle: "Drag to resize Comparison Matrix",
+              });
+            }
+            if (!rightCollapsed) {
+              panes.push({
+                id: "right-timeline",
+                panelRef: rightPanelRef,
+                ...(matrixCollapsed
+                  ? { minSize: 360 }
+                  : {
+                      defaultSize: rightExpanded ? 560 : 380,
+                      minSize: 300,
+                      maxSize: 760,
+                      onResize: (panelSize) => {
+                        if (panelSize.inPixels >= 460) {
+                          setRightExpanded(true);
+                        } else if (panelSize.inPixels > 10 && panelSize.inPixels <= 410) {
+                          setRightExpanded(false);
+                        }
+                      },
+                    }),
+                node: rightPane,
+                separatorTitle: "Drag to resize Policy Dock",
+              });
+            }
+            if (!yoyCollapsed) {
+              panes.push({
+                id: "far-right-yoy",
+                defaultSize: matrixCollapsed ? 360 : 290,
+                minSize: 250,
+                maxSize: 560,
+                node: yoyPane,
+              });
+            }
+
             return (
-              <Group orientation="horizontal" className="items-start w-full">
-                <Panel
-                  id="left-ledger"
-                  panelRef={leftPanelRef}
-                  collapsible
-                  collapsedSize={0}
-                  defaultSize={leftCollapsed ? 0 : 280}
-                  minSize={220}
-                  maxSize={420}
-                  onResize={(panelSize) => setLeftCollapsed(panelSize.inPixels <= 1)}
-                  style={{ overflow: leftCollapsed ? "hidden" : "visible" }}
-                >
-                  {leftPane}
-                </Panel>
-                <Separator
-                  className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
-                  title="Drag to resize Customer Ledger"
-                >
-                  <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
-                </Separator>
-                <Panel id="center-matrix" minSize={320} style={{ overflow: "visible" }}>
-                  {centerPane}
-                </Panel>
-                <Separator
-                  className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
-                  title="Drag to resize Policy Timeline & Analysis"
-                >
-                  <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
-                </Separator>
-                <Panel
-                  id="right-timeline"
-                  panelRef={rightPanelRef}
-                  collapsible
-                  collapsedSize={0}
-                  defaultSize={rightCollapsed ? 0 : rightExpanded ? 480 : 300}
-                  minSize={250}
-                  maxSize={620}
-                  onResize={(panelSize) => {
-                    setRightCollapsed(panelSize.inPixels <= 1);
-                    if (panelSize.inPixels >= 380) {
-                      setRightExpanded(true);
-                    } else if (panelSize.inPixels > 10 && panelSize.inPixels <= 340) {
-                      setRightExpanded(false);
-                    }
-                  }}
-                  style={{ overflow: rightCollapsed ? "hidden" : "visible" }}
-                >
-                  {rightPane}
-                </Panel>
+              <Group key={layoutSignature} orientation="horizontal" className="items-start w-full">
+                {panes.map((pane, idx) => (
+                  <Fragment key={pane.id}>
+                    {idx > 0 && (
+                      <Separator
+                        className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                        title={panes[idx - 1]?.separatorTitle || "Drag to resize column"}
+                      >
+                        <div className="w-1 h-16 rounded-full bg-[#e5e5ea] group-hover:bg-[#1b1717] transition-colors" />
+                      </Separator>
+                    )}
+                    <Panel
+                      id={pane.id}
+                      panelRef={pane.panelRef}
+                      defaultSize={pane.defaultSize}
+                      minSize={pane.minSize}
+                      maxSize={pane.maxSize}
+                      onResize={pane.onResize}
+                      style={{ overflow: "hidden" }}
+                    >
+                      {pane.node}
+                    </Panel>
+                  </Fragment>
+                ))}
               </Group>
             );
           }
 
           return (
-            <div className="grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_280px] print:grid-cols-[240px_minmax(0,1fr)_220px] gap-4 items-start">
+            <div className="grid grid-cols-1 gap-4 items-start print:grid-cols-[240px_minmax(0,1fr)_280px]">
               {!leftCollapsed && leftPane}
-              {centerPane}
+              {!matrixCollapsed && centerPane}
               {!rightCollapsed && rightPane}
+              {!yoyCollapsed && !isPrinting && yoyPane}
             </div>
           );
         })()}

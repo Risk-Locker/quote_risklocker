@@ -51,17 +51,26 @@ export function SnapshotPreviewModal({
     current,
     defaultMeta,
     templates,
+    profiles,
+    defaultProfileId,
+    selectedProfile,
+    isProfileModified,
     loading,
     saving,
+    profileBusy,
     hasUnsavedDefaultChanges,
     hiddenCount,
     setTemplateId,
+    selectProfile,
     toggleSection,
     toggleAddon,
     setGroupVisibility,
     resetToSavedDefault,
     showAllSections,
     saveAsDefault,
+    createProfile,
+    updateProfile,
+    deleteProfile,
   } = useSnapshotPreferences(isOpen, activeDynamicAddons);
 
   useEffect(() => {
@@ -89,6 +98,15 @@ export function SnapshotPreviewModal({
                 <Camera size={20} weight="fill" className="text-[#1b1717]" />
                 Executive Comparison Snapshot Grid
               </h3>
+              {selectedProfile && (
+                <span className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1b1717]">
+                  Profile:{" "}
+                  <span className="ml-1 font-bold">{selectedProfile.name}</span>
+                  {isProfileModified && (
+                    <span className="ml-1 text-[#ed1c24] font-bold">· Modified</span>
+                  )}
+                </span>
+              )}
               {defaultMeta.isCustomized && defaultMeta.updatedByName && (
                 <span className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#6e6e73]">
                   Default by{" "}
@@ -170,11 +188,23 @@ export function SnapshotPreviewModal({
               current={current}
               defaultMeta={defaultMeta}
               templates={templates}
+              profiles={profiles}
+              defaultProfileId={defaultProfileId}
+              selectedProfile={selectedProfile}
+              isProfileModified={isProfileModified}
               activeDynamicAddons={activeDynamicAddons}
               loading={loading}
               saving={saving}
+              profileBusy={profileBusy}
               hasUnsavedDefaultChanges={hasUnsavedDefaultChanges}
               onSelectTemplate={setTemplateId}
+              onSelectProfile={selectProfile}
+              onCreateProfile={createProfile}
+              onRenameProfile={(profileId, name) => updateProfile(profileId, { name })}
+              onUpdateProfileSettings={(profileId) =>
+                updateProfile(profileId, { useCurrentSettings: true })
+              }
+              onDeleteProfile={deleteProfile}
               onToggleSection={toggleSection}
               onToggleAddon={toggleAddon}
               onSetGroupVisibility={setGroupVisibility}
