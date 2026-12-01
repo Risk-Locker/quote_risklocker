@@ -132,7 +132,7 @@ export const SNAPSHOT_TOGGLE_GROUPS: SnapshotToggleGroup[] = [
     title: "Insurer Card & Pricing",
     items: [
       { key: "insurer_logo", label: "Insurer Logo" },
-      { key: "rank_badge", label: "Rank Badge" },
+      { key: "rank_badge", label: "Rank Badge & #1 Border" },
       { key: "quote_ref", label: "Ref Number" },
       { key: "insurer_name", label: "Insurer Name" },
       { key: "sum_insured", label: "Sum Insured" },

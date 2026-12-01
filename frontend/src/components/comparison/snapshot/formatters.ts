@@ -1,7 +1,12 @@
 import { formatBenefitCoverage } from "@/lib/benefit-utils";
 import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
-import { formatLlpLlop, isLlpLlopIncluded } from "../types";
-import type { ComparisonEntry, DynamicAddonDefinition, TenureSpec } from "../types";
+import { formatLlpLlop, formatMoneyWithRounding, isLlpLlopIncluded } from "../types";
+import type {
+  ComparisonEntry,
+  DynamicAddonDefinition,
+  RoundingMode,
+  TenureSpec,
+} from "../types";
 import type { SnapshotVisibilityMap } from "./types";
 
 const MONTHS_SHORT = [
@@ -241,4 +246,43 @@ export function buildCardSpecRows(
   }
 
   return rows;
+}
+
+export function resolveSnapshotCardPayable(
+  card: ComparisonEntry,
+  tenure: TenureSpec,
+  roundingMode: RoundingMode
+): {
+  grossTotal: number;
+  effectiveDiscount: number;
+  netTotal: number;
+  formattedPayable: string;
+} {
+  const grossTotal =
+    roundingMode === "whole"
+      ? (card.whole_total_payable ?? card.exact_total_payable ?? card.total_payable)
+      : roundingMode === "5cent" || roundingMode === "bnm5"
+        ? (card.bnm_5cent_total_payable ?? card.exact_total_payable ?? card.total_payable)
+        : (card.exact_total_payable ?? card.total_payable);
+
+  const effectiveDiscount = card.effective_discount ?? tenure.quotation_discount ?? 0;
+
+  const netTotal =
+    roundingMode === "whole"
+      ? (card.whole_net_total_payable ?? card.net_total_payable ?? grossTotal)
+      : roundingMode === "5cent" || roundingMode === "bnm5"
+        ? (card.bnm_5cent_net_total_payable ?? card.net_total_payable ?? grossTotal)
+        : (card.net_total_payable ?? grossTotal);
+
+  const formattedPayable = formatMoneyWithRounding(
+    effectiveDiscount > 0 ? netTotal : grossTotal,
+    roundingMode
+  );
+
+  return {
+    grossTotal,
+    effectiveDiscount,
+    netTotal,
+    formattedPayable,
+  };
 }

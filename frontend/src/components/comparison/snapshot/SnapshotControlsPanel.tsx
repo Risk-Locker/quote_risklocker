@@ -10,7 +10,13 @@ import {
   UsersThree,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import type { DynamicAddonDefinition } from "../types";
+import type {
+  ComparisonEntry,
+  DynamicAddonDefinition,
+  RoundingMode,
+  TenureSpec,
+} from "../types";
+import { SnapshotCardHighlightSection } from "./SnapshotCardHighlightSection";
 import { SnapshotProfilesSection } from "./SnapshotProfilesSection";
 import {
   getToggleGroupsForTemplate,
@@ -31,6 +37,11 @@ interface SnapshotControlsPanelProps {
   selectedProfile: SnapshotProfile | null;
   isProfileModified: boolean;
   activeDynamicAddons: DynamicAddonDefinition[];
+  snapshotVisibleCards: ComparisonEntry[];
+  visibleRanksMap: Record<string, number>;
+  tenure: TenureSpec;
+  roundingMode: RoundingMode;
+  highlightedCardIds: ReadonlySet<string>;
   loading: boolean;
   saving: boolean;
   profileBusy: boolean;
@@ -41,6 +52,8 @@ interface SnapshotControlsPanelProps {
   onRenameProfile: (profileId: string, name: string) => Promise<boolean>;
   onUpdateProfileSettings: (profileId: string) => Promise<boolean>;
   onDeleteProfile: (profileId: string) => Promise<boolean>;
+  onToggleHighlightCard: (cardId: string) => void;
+  onClearHighlights: () => void;
   onToggleSection: (key: SnapshotSectionKey) => void;
   onToggleAddon: (addonKey: string) => void;
   onSetGroupVisibility: (
@@ -75,6 +88,11 @@ export function SnapshotControlsPanel({
   selectedProfile,
   isProfileModified,
   activeDynamicAddons,
+  snapshotVisibleCards,
+  visibleRanksMap,
+  tenure,
+  roundingMode,
+  highlightedCardIds,
   loading,
   saving,
   profileBusy,
@@ -85,6 +103,8 @@ export function SnapshotControlsPanel({
   onRenameProfile,
   onUpdateProfileSettings,
   onDeleteProfile,
+  onToggleHighlightCard,
+  onClearHighlights,
   onToggleSection,
   onToggleAddon,
   onSetGroupVisibility,
@@ -174,6 +194,23 @@ export function SnapshotControlsPanel({
             </p>
           )}
         </section>
+
+        {/* Ephemeral Manual Card Highlighting (not stored in profiles/defaults) */}
+        <SnapshotCardHighlightSection
+          cards={snapshotVisibleCards}
+          visibleRanksMap={visibleRanksMap}
+          tenure={tenure}
+          roundingMode={roundingMode}
+          rankBadgeVisible={current.visibility.rank_badge}
+          highlightedCardIds={highlightedCardIds}
+          onToggleHighlightCard={onToggleHighlightCard}
+          onClearHighlights={onClearHighlights}
+          onDisableRankBadge={() => {
+            if (current.visibility.rank_badge) {
+              onToggleSection("rank_badge");
+            }
+          }}
+        />
 
         {/* Grouped Show / Hide Toggles */}
         <div className="space-y-3.5">
