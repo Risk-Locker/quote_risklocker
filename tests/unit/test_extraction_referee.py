@@ -674,4 +674,99 @@ def test_ref_plate_exclusion_image_to_pdf_and_full_quote_hint():
     assert detect_referred_case_full_quote_hint(native_fields=sparse_fields) is False
 
 
+def test_ref_allowed_benefits_and_orchestrator_override(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.extraction import canonical_draft_builder, orchestrator
+    from app.extraction.referred_case import (
+        REFERRED_CASE_ALLOWED_FIELDS,
+        REFERRED_CASE_PROTECTED_FIELDS,
+        sanitize_referred_case_gemini_result,
+    )
+
+    for bkey in (
+        "windscreen_sum_insured",
+        "special_perils",
+        "waiver_of_betterment",
+        "llp",
+        "llop",
+        "towing_limit",
+    ):
+        assert bkey in REFERRED_CASE_ALLOWED_FIELDS
+        assert bkey not in REFERRED_CASE_PROTECTED_FIELDS
+
+    sanitized = sanitize_referred_case_gemini_result({
+        "customer_name": "LEAKED",
+        "vehicle_no": "ABC1234",
+        "windscreen_sum_insured": "2500.00",
+        "special_perils": "Included",
+        "waiver_of_betterment": "true",
+        "llp": "Included",
+        "llop": "Included",
+        "towing_limit": "Unlimited",
+    })
+    assert "customer_name" not in sanitized
+    assert "vehicle_no" not in sanitized
+    assert sanitized["windscreen_sum_insured"] == "2500.00"
+    assert sanitized["special_perils"] == "Included"
+    assert sanitized["waiver_of_betterment"] == "true"
+    assert sanitized["llp"] == "Included"
+    assert sanitized["llop"] == "Included"
+    assert sanitized["towing_limit"] == "Unlimited"
+
+    dummy_pdf = tmp_path / "doc.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
+
+    native_stub = SimpleNamespace(
+        raw_text="Insured: TEST CLIENT\nVehicle No: VAA1234\nSum Insured: RM 50,000.00\nTotal Payable: RM 1,500.00",
+        words=[],
+        blocks=[],
+        tables=[],
+        images=[],
+        page_text=[{"page": 1, "text": "Insured: TEST CLIENT\nVehicle No: VAA1234", "source_method": "native"}],
+        method_summary=["native_pdf"],
+        warnings=[],
+    )
+    monkeypatch.setattr(orchestrator, "extract_native", lambda _p: native_stub)
+    monkeypatch.setattr(orchestrator, "detect_layout", lambda _w: ([], []))
+
+    seen_flags: list[bool | None] = []
+
+    def fake_vision_step(**kwargs):
+        seen_flags.append(kwargs.get("is_ref_case"))
+        return (
+            {
+                "insurance_company": "AmAssurance",
+                "customer_name": "ALI BIN ABU",
+                "vehicle_no": "VAA1234",
+                "coverage_amount": "50000.00",
+                "total_amount": "1500.00",
+                "windscreen_sum_insured": "1500.00",
+            },
+            SimpleNamespace(quarantine_reason=None, authoritative_motor_premium=None),
+        )
+
+    monkeypatch.setattr(canonical_draft_builder, "run_orchestrator_vision_step", fake_vision_step)
+
+    # REF filename forced to regular quotation keeps customer_name & vehicle_no
+    res_forced_quote = orchestrator.ExtractionOrchestrator().extract_file(
+        dummy_pdf,
+        source_filename="VAA1234_Quotation_REF.pdf",
+        is_ref_case_override=False,
+    )
+    assert seen_flags[-1] is False
+    assert res_forced_quote["draft"]["fields"]["customer_name"]["value"] == "ALI BIN ABU"
+    assert res_forced_quote["draft"]["fields"]["vehicle_no"]["value"] == "VAA1234"
+
+    # Non-REF filename forced to Ref sanitizes customer_name & vehicle_no
+    res_forced_ref = orchestrator.ExtractionOrchestrator().extract_file(
+        dummy_pdf,
+        source_filename="VAA1234_Quotation.pdf",
+        is_ref_case_override=True,
+    )
+    assert seen_flags[-1] is True
+    assert not (res_forced_ref["draft"]["fields"].get("customer_name") or {}).get("value")
+    assert res_forced_ref["draft"]["fields"]["vehicle_no"]["value"] == "VAA1234"
+    assert res_forced_ref["draft"]["fields"]["windscreen_sum_insured"]["value"] == "1500.00"
+
+
 

@@ -343,6 +343,14 @@ def process_extraction_job(
     job_priority = int(getattr(job, "priority", 100) or 100)
     enable_dual_consensus = job_priority < 50
     source_filename = str(uploaded.original_filename or "")
+    _init_opts = dict(draft.display_options or {})
+    _init_mode = str(_init_opts.get("upload_document_mode") or "").lower()
+    if _init_mode == "ref" or _init_opts.get("is_referred_case") is True:
+        explicit_ref_override: bool | None = True
+    elif _init_mode in {"quotation", "covernote"} or _init_opts.get("is_referred_case") is False:
+        explicit_ref_override = False
+    else:
+        explicit_ref_override = None
 
     context = context_loader(db)
     heartbeat_job(db, job, worker_id=worker_id, progress=15, phase="extracting", lease_seconds=300)
@@ -360,6 +368,7 @@ def process_extraction_job(
             job_id=job_id,
             upload_run_id=upload_run_id,
             priority=job_priority,
+            is_ref_case_override=explicit_ref_override,
             **context,
         )
 
@@ -429,10 +438,12 @@ def process_extraction_job(
 
     _draft_opts_init = dict(draft.display_options or {})
     _explicit_upload_mode = str(_draft_opts_init.get("upload_document_mode") or "").lower()
-    is_ref_case = bool(_draft_opts_init.get("is_referred_case")) or (
-        is_referred_case_filename(uploaded.original_filename)
-        and _explicit_upload_mode not in {"quotation", "covernote"}
-    )
+    if _explicit_upload_mode == "ref" or _draft_opts_init.get("is_referred_case") is True:
+        is_ref_case = True
+    elif _explicit_upload_mode in {"quotation", "covernote"} or _draft_opts_init.get("is_referred_case") is False:
+        is_ref_case = False
+    else:
+        is_ref_case = is_referred_case_filename(uploaded.original_filename)
     from app.extraction.entity_classifier import is_commercial_heavy_vehicle
     _vtype_w = str((fields.get("vehicle_type") or {}).get("value") or "")
     _model_w = str((fields.get("car_model") or {}).get("value") or "")

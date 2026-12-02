@@ -29,10 +29,12 @@ import { DynamicAddonsControl } from "./DynamicAddonsControl";
 export interface UnderwriterQuoteCardProps {
   entry: ComparisonEntry;
   group: {
+    groupKey?: string;
     companyName: string;
     companyId: string | null;
     entries: ComparisonEntry[];
     hasWinner: boolean;
+    isRef?: boolean;
   };
   activeIds: string[];
   isViewingPdf: boolean;
@@ -48,7 +50,7 @@ export interface UnderwriterQuoteCardProps {
   onToggleHideEntry: (entry: ComparisonEntry) => void;
   onSetManualRank: (entry: ComparisonEntry, rank: number) => void;
   onSetEditingRankEntryId: (id: string | null) => void;
-  onSelectActiveVersion: (companyName: string, id: string) => void;
+  onSelectActiveVersion: (groupKey: string, id: string) => void;
   onViewPdf: (session: { sessionId: string; companyName: string }) => void;
   onRescanQuote: (entry: ComparisonEntry) => void;
   onSelectWinner: (id: string) => void;
@@ -58,6 +60,7 @@ export interface UnderwriterQuoteCardProps {
   onPatchEntryField?: (entry: ComparisonEntry, patch: Record<string, any>) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
   onMoveToRef?: (sessionId: string) => Promise<void>;
+  onConvertFromRef?: (sessionId: string) => Promise<void>;
   movingToRefSessionId?: string | null;
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
@@ -93,6 +96,7 @@ export function UnderwriterQuoteCard({
   onPatchEntryField,
   onOpenWorkspace,
   onMoveToRef,
+  onConvertFromRef,
   movingToRefSessionId = null,
   roundingMode = "exact",
   activeDynamicAddons = [],
@@ -102,6 +106,8 @@ export function UnderwriterQuoteCard({
 }: UnderwriterQuoteCardProps) {
   const isRemoteFocused = remoteFocus === `entry:${entry.id}`;
   const isWinner = entry.is_recommended;
+  const isRef = Boolean(entry.is_referred_case);
+  const groupKey = group.groupKey || group.companyName;
   const overrides = entry.manual_overrides || [];
   const isFieldOverridden = (field: string) =>
     overrides.includes(field) || (field === "towing_limit" && overrides.includes("towing_km"));
@@ -170,6 +176,13 @@ export function UnderwriterQuoteCard({
           </span>
           <ShieldCheck size={15} weight="bold" />
         </div>
+      ) : isRef ? (
+        <div className="h-8 bg-amber-50/90 text-amber-950 px-3 flex items-center justify-between rounded-t-[6px] shrink-0 border-b border-amber-200/80">
+          <span className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+            <span>Ref Quotation</span>
+          </span>
+          <span className="text-[10px] text-amber-800 font-mono">Rank #{visibleRanksMap[entry.id] ?? entry.rank ?? 1}</span>
+        </div>
       ) : (
         <div className="h-8 bg-[#f5f5f7]/80 text-[#6e6e73] px-3 flex items-center justify-between rounded-t-[6px] shrink-0 border-b border-[#e5e5ea]/60">
           <span className="text-[11px] font-semibold text-neutral-600">Quotation Option</span>
@@ -186,6 +199,16 @@ export function UnderwriterQuoteCard({
               <h3 className="font-bold text-sm text-[#1b1717] uppercase tracking-tight truncate whitespace-nowrap" title={entry.company_name}>
                 {formatShortInsurerName(entry.company_name)}
               </h3>
+              {isRef && (
+                <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
+                  REF
+                </span>
+              )}
+              {entry.converted_from_image && (
+                <span className="rounded bg-neutral-100 text-neutral-700 border border-neutral-200 px-1 py-0.5 text-[9px] font-semibold shrink-0">
+                  IMG
+                </span>
+              )}
               {renderReviewFlag("company_name", "Insurer Name")}
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -286,6 +309,11 @@ export function UnderwriterQuoteCard({
           </div>
 
           {/* Row 2.5: Logical Underwriter Ranking & YoY Comparative Callout */}
+          {isRef && entry.ref_full_quote_hint ? (
+            <div className="mt-2 rounded-md px-2 py-1 text-[10px] leading-snug border bg-amber-50 border-amber-200 text-amber-950 font-medium">
+              Full quotation schedule detected — click Convert to Regular Quote below if this is not a Ref screenshot.
+            </div>
+          ) : null}
           {(entry.ranking_explanation || entry.notes) ? (
             <div
               className={`mt-2 rounded-md px-2 py-1.5 text-[10px] leading-snug border ${(visibleRanksMap[entry.id] ?? entry.rank ?? 1) === 1
@@ -312,7 +340,7 @@ export function UnderwriterQuoteCard({
                       <button
                         key={q.id}
                         type="button"
-                        onClick={() => onSelectActiveVersion(group.companyName, q.id)}
+                        onClick={() => onSelectActiveVersion(groupKey, q.id)}
                         className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer shrink-0 ${isThisSelected
                             ? "bg-[#1b1717] text-white shadow-xs"
                             : "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60"
@@ -978,7 +1006,7 @@ export function UnderwriterQuoteCard({
         )}
 
         {/* Promote to Official Issued Cover Note */}
-        {!isReadOnly && entry.session_id && (
+        {!isReadOnly && entry.session_id && !isRef && (
           <Button
             type="button"
             variant="secondary"
@@ -995,13 +1023,24 @@ export function UnderwriterQuoteCard({
 
         {!isReadOnly && (
           <div className="flex items-center justify-between gap-2 px-1 pt-1 border-t border-neutral-100 mt-1 flex-wrap">
-          {entry.session_id && onMoveToRef && (
+          {entry.session_id && isRef && onConvertFromRef && (
+            <button
+              type="button"
+              disabled={movingToRefSessionId === entry.session_id}
+              onClick={() => void onConvertFromRef(entry.session_id!)}
+              className="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 hover:underline cursor-pointer disabled:opacity-50"
+              title="Convert this Ref quotation into a regular comparison quotation column"
+            >
+              {movingToRefSessionId === entry.session_id ? "Converting..." : "Convert to Regular Quote"}
+            </button>
+          )}
+          {entry.session_id && !isRef && onMoveToRef && (
             <button
               type="button"
               disabled={movingToRefSessionId === entry.session_id}
               onClick={() => void onMoveToRef(entry.session_id!)}
               className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 hover:underline cursor-pointer disabled:opacity-50"
-              title="Move this quotation to the Referred Cases (Ref) section"
+              title="Move this quotation to the Referred Cases (Ref) group"
             >
               {movingToRefSessionId === entry.session_id ? "Moving..." : "Move to Ref"}
             </button>

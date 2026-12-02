@@ -282,6 +282,7 @@ def run_deep_redetect_pipeline(
     cancel_event: threading.Event | None = None,
     batch_item_index: int = 0,
     is_covernote: bool = False,
+    is_ref_case: bool | None = None,
 ) -> DeepRedetectResult:
     """Delegate deep re-detection to the unified Multi-Zoom Gemini Vision + Accounting Proof pipeline."""
     from app.extraction.multi_zoom_pipeline import PipelineCancelledError, run_multi_zoom_vision_pipeline
@@ -326,6 +327,7 @@ def run_deep_redetect_pipeline(
             brand_verifier=verify_brand_logo_with_vision,
             enable_dual_model_consensus=True,
             is_covernote=is_covernote,
+            is_ref_case=is_ref_case,
         )
     except PipelineCancelledError as exc:
         raise RedetectCancelledError(str(exc)) from exc

@@ -181,6 +181,9 @@ export interface ComparisonEntry {
   coverage_period_formatted?: string | null;
   uploaded_file_id?: string | null;
   original_filename?: string | null;
+  is_referred_case?: boolean;
+  ref_full_quote_hint?: boolean;
+  converted_from_image?: boolean;
 }
 
 export interface PolicyTimelineCardData {

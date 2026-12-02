@@ -58,6 +58,7 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
   const filesRef = useRef<T[]>(bulkFiles);
   filesRef.current = bulkFiles;
   const hydratingSessionsRef = useRef<Set<string>>(new Set());
+  const missingJobCountsRef = useRef<Record<string, number>>({});
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -222,6 +223,15 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
           (item) => item.jobId && mergedJobs[item.jobId]?.state === "completed"
         );
 
+        for (const item of activeItems) {
+          if (!item.jobId) continue;
+          if (mergedJobs[item.jobId]) {
+            missingJobCountsRef.current[item.jobId] = 0;
+          } else {
+            missingJobCountsRef.current[item.jobId] = (missingJobCountsRef.current[item.jobId] || 0) + 1;
+          }
+        }
+
         setBulkFiles((prev) =>
           prev.map((item) => {
             if (
@@ -234,7 +244,18 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
               return item;
             }
             const jobInfo = mergedJobs[item.jobId];
-            if (!jobInfo) return item;
+            if (!jobInfo) {
+              if ((missingJobCountsRef.current[item.jobId] || 0) >= 2) {
+                return {
+                  ...item,
+                  status: "failed",
+                  phase: undefined,
+                  pausedReason: undefined,
+                  error: "Upload job is no longer on the server (expired or removed). Click Retry or Clear.",
+                };
+              }
+              return item;
+            }
 
             if (jobInfo.state === "completed") {
               // Keep 'processing' until hydrateCompletedSession resolves tenureId/unassigned state so Compare links are never blank

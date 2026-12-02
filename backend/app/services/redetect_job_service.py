@@ -168,10 +168,13 @@ def _execute_single_session_redetect(
     if not draft:
         raise AppError("Quotation draft not found.", 404)
 
+    from app.extraction.referred_case import is_referred_case_session
+
     source_bytes = load_pdf_bytes(uploaded, settings)
     old_scalars = _extract_scalar_values_map(draft.fields)
     context = load_extraction_context(db)
     prompt_override = _load_prompt_override(db)
+    is_ref_session = is_referred_case_session(session, uploaded=uploaded, draft=draft)
 
     result = run_deep_redetect_pipeline(
         pdf_bytes=source_bytes,
@@ -182,6 +185,7 @@ def _execute_single_session_redetect(
         on_progress=on_step,
         cancel_event=cancel_event,
         batch_item_index=abs(hash(session.id)) % 100,
+        is_ref_case=is_ref_session,
     )
     if cancel_event.is_set():
         raise RedetectCancelledError("Re-detection cancelled by user.")
