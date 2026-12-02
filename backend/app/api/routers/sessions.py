@@ -1585,15 +1585,6 @@ def assign_session_ledger(
         draft.display_options = opts
         flag_modified(draft, "display_options")
         if is_referred_case_session(session, draft=draft):
-            stale_entries = list(
-                db.scalars(
-                    select(TenureComparisonEntry).where(
-                        TenureComparisonEntry.session_id == session.id,
-                    )
-                ).all()
-            )
-            for st in stale_entries:
-                db.delete(st)
             hydrate_referred_case_draft_from_ledger(
                 draft,
                 tenure=target_tenure,

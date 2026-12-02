@@ -15,10 +15,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from pathlib import Path
 from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.db.session import get_db
 from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
 from app.models.enums import Role
@@ -747,14 +749,18 @@ async def upload_comparison_quote(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tenure {tenure_id} not found")
 
     fname = file.filename or ""
-    # Exact duplicate check: if a file with the identical name already exists in this tenure
+    fname_candidates = [fname]
+    stem = Path(fname).stem
+    if stem and Path(fname).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+        fname_candidates.append(f"{stem}.pdf")
+    # Exact duplicate check: if a file with the identical name (or normalized PDF stem) already exists in this tenure
     existing_file = db.scalar(
         select(UploadedFile)
         .join(SessionModel, SessionModel.uploaded_file_id == UploadedFile.id)
         .where(
             SessionModel.tenure_id == tenure_id,
             SessionModel.status != "trash",
-            UploadedFile.original_filename == fname,
+            UploadedFile.original_filename.in_(fname_candidates),
         )
     )
     if existing_file:
@@ -771,10 +777,11 @@ async def upload_comparison_quote(
             owner_id=user.id,
             upload=file,
             idempotency_key=idempotency_key,
-            enhanced_reading=False,
+            enhanced_reading=True,
             is_test=is_test,
             tenure_id=tenure_id,
             document_mode=document_mode,
+            priority=10,
         )
         if queued.session:
             queued.session.tenure_id = tenure_id
@@ -790,6 +797,10 @@ async def upload_comparison_quote(
             "job_id": queued.job.id if queued.job else None,
             "uploaded_file_id": queued.uploaded_file.id if queued.uploaded_file else None,
         }
+    except AppError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Failed to upload quotation PDF for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -880,16 +891,6 @@ def convert_comparison_session_ref_mode(
     flag_modified(draft, "display_options")
 
     if payload.is_referred_case:
-        stale_entries = list(
-            db.scalars(
-                select(TenureComparisonEntry).where(
-                    TenureComparisonEntry.tenure_id == tenure_id,
-                    TenureComparisonEntry.session_id == session_id,
-                )
-            ).all()
-        )
-        for st in stale_entries:
-            db.delete(st)
         veh = db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
         cust = db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None
         hydrate_referred_case_draft_from_ledger(draft, tenure=tenure, veh=veh, cust_account=cust)

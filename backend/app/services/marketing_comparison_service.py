@@ -383,15 +383,15 @@ def _build_marketing_comparison_payload(
         extra_company_ids=[e.company_id for e in entries if e.company_id],
     )
 
-    # Clean up any comparison entries erroneously created for Cover Note / Ref sessions or pointing to trashed/missing sessions
+    # Clean up any comparison entries erroneously created for Cover Note sessions or pointing to trashed/missing sessions
     from app.extraction.referred_case import is_referred_case_session
 
     valid_entries = []
     seen_companies: dict[str, Any] = {}
     for e in entries:
+        sess = session_map.get(e.session_id) if e.session_id else None
         if e.session_id:
-            sess = session_map.get(e.session_id)
-            if not sess or sess.status == "trash" or is_covernote_document(sess, db) or is_referred_case_session(sess):
+            if not sess or sess.status == "trash" or is_covernote_document(sess, db):
                 if allow_commit:
                     db.delete(e)
                 needs_commit = True
@@ -414,8 +414,10 @@ def _build_marketing_comparison_payload(
             needs_commit = True
             continue
 
-        # Deduplicate multiple entries for the same underwriter under this tenure (Single Column per Insurer Invariant)
-        comp_key = str(e.company_id or e.company_name or "").strip().lower()
+        # Deduplicate multiple entries for the same underwriter under this tenure (namespace Ref vs Regular separately)
+        entry_is_ref = bool(sess and is_referred_case_session(sess))
+        raw_comp_key = str(e.company_id or e.company_name or "").strip().lower()
+        comp_key = f"{raw_comp_key}::ref" if entry_is_ref else raw_comp_key
         if comp_key in seen_companies:
             prev_e = seen_companies[comp_key]
             prev_sess = session_map.get(prev_e.session_id) if prev_e.session_id else None
@@ -438,19 +440,12 @@ def _build_marketing_comparison_payload(
         valid_entries.append(e)
     entries = valid_entries
 
-    # Separate quotation sessions from cover note & Ref sessions — only active normal quotation sessions form comparison columns
+    # Separate quotation (including Ref) sessions from cover note sessions — active quotation & Ref sessions form full comparison cards
     quote_sessions = [
         s for s in sessions
         if not is_covernote_document(s, db)
-        and not is_referred_case_session(s)
         and s.is_tenure_active is not False
         and not (s.draft is not None and getattr(s.draft, "status", None) == "preparing" and not s.detected_company)
-    ]
-    ref_sessions = [
-        s for s in sessions
-        if is_referred_case_session(s)
-        and not is_covernote_document(s, db)
-        and s.is_tenure_active is not False
     ]
 
     # Auto-link Cover Note to tenure if not already assigned (exclude unlinked_covernote),
@@ -775,10 +770,13 @@ def _build_marketing_comparison_payload(
         existing_sess_ids = {e.session_id for e in entries if e.session_id}
         existing_comp_entries = {}
         for e in entries:
+            e_sess = session_map.get(e.session_id) if e.session_id else None
+            e_is_ref = bool(e_sess and is_referred_case_session(e_sess))
+            key_suffix = "::ref" if e_is_ref else ""
             if e.company_id:
-                existing_comp_entries[str(e.company_id).lower()] = e
+                existing_comp_entries[f"{str(e.company_id).lower()}{key_suffix}"] = e
             if e.company_name:
-                existing_comp_entries[e.company_name.strip().lower()] = e
+                existing_comp_entries[f"{e.company_name.strip().lower()}{key_suffix}"] = e
 
         unlinked_sessions = [s for s in quote_sessions if s.id not in existing_sess_ids]
         if unlinked_sessions:
@@ -814,12 +812,13 @@ def _build_marketing_comparison_payload(
                     company_obj=benefit_prefetch.get("companies_by_id", {}).get(s_cid),
                 )
 
-                c_id_key = str(s_cid or "").lower()
-                c_name_key = comp_name.strip().lower()
+                s_key_suffix = "::ref" if is_referred_case_session(s) else ""
+                c_id_key = f"{str(s_cid).lower()}{s_key_suffix}" if s_cid else ""
+                c_name_key = f"{comp_name.strip().lower()}{s_key_suffix}"
                 dup_src_id = getattr(s, "duplicate_of_session_id", None)
                 existing_match = (
                     (next((e for e in entries if dup_src_id and e.session_id == dup_src_id), None))
-                    or existing_comp_entries.get(c_id_key)
+                    or (existing_comp_entries.get(c_id_key) if c_id_key else None)
                     or existing_comp_entries.get(c_name_key)
                 )
 
@@ -1906,6 +1905,19 @@ def _build_marketing_comparison_payload(
             "coverage_period_formatted": entry_period_fmt,
             "uploaded_file_id": s_obj.uploaded_file_id if s_obj else None,
             "original_filename": s_obj.uploaded_file.original_filename if (s_obj and s_obj.uploaded_file) else None,
+            "is_referred_case": bool(s_obj and is_referred_case_session(s_obj)),
+            "ref_full_quote_hint": bool(
+                s_obj
+                and s_obj.draft
+                and isinstance(s_obj.draft.display_options, dict)
+                and s_obj.draft.display_options.get("ref_full_quote_hint")
+            ),
+            "converted_from_image": bool(
+                s_obj
+                and s_obj.draft
+                and isinstance(s_obj.draft.display_options, dict)
+                and s_obj.draft.display_options.get("converted_from_image")
+            ),
         })
 
     # 10. Group sessions into upload session timeline ribbon — strictly filter to active, non-superseded quotation sessions
@@ -2147,55 +2159,7 @@ def _build_marketing_comparison_payload(
         company_vehicles_count=comp_veh_cnt,
     )
 
-    ref_entries: list[dict[str, Any]] = []
-    for rs in ref_sessions:
-        rf_fields = rs.draft.fields if (rs.draft and isinstance(rs.draft.fields, dict)) else {}
-        rs_opts = (rs.draft.display_options or {}) if rs.draft else {}
-        rs_cid = resolve_session_company_id(rs)
-        rs_b = _resolve_comparison_benefits(
-            db, rs, rs_cid, rf_fields, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
-        )
-        rs_sum_ins = _extract_vehicle_sum_insured(rf_fields, s_obj=rs)
-        rs_motor_prem = _extract_vehicle_motor_premium(rf_fields)
-        rs_val_type, rs_agreed = _extract_valuation_type(rf_fields, s_obj=rs)
-        rs_excess = _extract_excess(rf_fields, s_obj=rs)
-        rs_comp_excess = to_decimal(_safe_str(rf_fields.get("compulsory_excess")), ZERO)
-        rs_basic = to_decimal(_safe_str(rf_fields.get("basic_premium") or rf_fields.get("basic_premium_vehicle")), ZERO)
-        rs_gross = to_decimal(_safe_str(rf_fields.get("gross_premium")), ZERO)
-        rs_sst = to_decimal(_safe_str(rf_fields.get("service_tax")), ZERO)
-        rs_rt = road_tax_val if eff_inc_rt else ZERO
-        rs_rf = runner_fee_val if eff_inc_rf else ZERO
-        rs_total_pay = q2(rs_motor_prem + rs_rt + rs_rf)
-        ref_entries.append({
-            "session_id": rs.id,
-            "tenure_id": tenure.id,
-            "company_name": rs.detected_company or (rs.uploaded_file.original_filename if rs.uploaded_file else "Referred Quotation"),
-            "company_id": rs_cid,
-            "quotation_ref": rs.quotation_ref,
-            "uploaded_file_id": rs.uploaded_file_id,
-            "original_filename": rs.uploaded_file.original_filename if rs.uploaded_file else None,
-            "draft_status": rs.draft.status if rs.draft else "ready",
-            "sum_insured": q2(rs_sum_ins),
-            "valuation_type": rs_val_type,
-            "agreed_value": rs_agreed,
-            "basic_premium": q2(rs_basic),
-            "gross_premium": q2(rs_gross),
-            "service_tax": q2(rs_sst),
-            "motor_premium": q2(rs_motor_prem),
-            "road_tax": rs_rt,
-            "runner_fee": rs_rf,
-            "total_payable": rs_total_pay,
-            "excess": q2(rs_excess),
-            "compulsory_excess": q2(rs_comp_excess),
-            "windscreen_sum_insured": q2(rs_b["windscreen_sum_insured"]) if rs_b.get("windscreen_sum_insured") else None,
-            "special_perils": rs_b.get("special_perils"),
-            "towing_limit": rs_b.get("towing_km"),
-            "extra_addons": dict(rs_b.get("extra_addons") or {}),
-            "is_referred_case": True,
-            "full_quote_hint": bool(rs_opts.get("ref_full_quote_hint")),
-            "converted_from_image": bool(rs_opts.get("converted_from_image")),
-            "created_at": rs.created_at.isoformat() if rs.created_at else None,
-        })
+    ref_entries: list[dict[str, Any]] = [ed for ed in entry_dicts if ed.get("is_referred_case")]
 
     payload = {
         "tenure": {

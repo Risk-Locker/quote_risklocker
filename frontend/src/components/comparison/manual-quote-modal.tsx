@@ -325,35 +325,73 @@ export function ManualQuoteModal({
       setUploadProgress("Scanning document & extracting quotation terms...");
 
       // Poll extraction job if returned
+      let jobCompleted = !data?.job_id;
       if (data?.job_id) {
         let attempts = 0;
-        const maxAttempts = 35; // 35 * 800ms = 28s
+        const maxAttempts = 180; // 180 * 1000ms = 3 minutes
         while (attempts < maxAttempts) {
           attempts++;
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 1000));
           try {
             const jobData = await api<{
               job: {
                 state: string;
                 progress?: number;
-                error?: { message: string };
+                phase?: string;
+                paused_reason?: string;
+                error?: { message?: string };
+                safe_error?: { message?: string };
               };
             }>(`/jobs/${data.job_id}`);
             const state = jobData?.job?.state;
+            const pct = typeof jobData?.job?.progress === "number" ? ` (${jobData.job.progress}%)` : "";
 
             if (state === "completed") {
               setUploadProgress("Finalizing comparison matrix column...");
+              jobCompleted = true;
               break;
             }
             if (state === "failed" || state === "cancelled") {
-              throw new Error(jobData?.job?.error?.message || "Quotation extraction failed");
+              const reason =
+                jobData?.job?.error?.message ||
+                jobData?.job?.safe_error?.message ||
+                (state === "cancelled" ? "Quotation extraction was cancelled." : "Quotation extraction failed.");
+              throw new Error(reason);
+            }
+            if (state === "paused_quota" || state === "paused_user") {
+              setUploadProgress(
+                jobData?.job?.paused_reason ||
+                  `Extraction paused (${state === "paused_quota" ? "daily quota" : "by user"}). Waiting...${pct}`
+              );
+            } else {
+              const phaseLabel = jobData?.job?.phase
+                ? jobData.job.phase.replace(/_/g, " ")
+                : "scanning document & extracting quotation terms";
+              setUploadProgress(`Processing: ${phaseLabel}${pct}...`);
             }
           } catch (pollErr: any) {
-            if (pollErr?.message?.includes("failed") || pollErr?.message?.includes("cancelled")) {
+            if (
+              pollErr instanceof Error &&
+              (pollErr.message.includes("failed") ||
+                pollErr.message.includes("cancelled") ||
+                pollErr.message.includes("conflict") ||
+                pollErr.message.includes("unavailable") ||
+                pollErr.message.includes("error"))
+            ) {
               throw pollErr;
             }
           }
         }
+      }
+
+      if (!jobCompleted) {
+        setUploadError(
+          "Document was uploaded to this ledger, but extraction is still running in the background. Please close this dialog and refresh the comparison matrix shortly."
+        );
+        if (onUploadSuccess) {
+          onUploadSuccess();
+        }
+        return;
       }
 
       if (onUploadSuccess) {

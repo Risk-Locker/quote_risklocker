@@ -337,6 +337,7 @@ def run_multi_zoom_vision_pipeline(
     brand_verifier: Callable[..., dict[str, Any] | None] | None = None,
     enable_dual_model_consensus: bool = True,
     is_covernote: bool = False,
+    is_ref_case: bool | None = None,
     job_id: str | None = None,
     upload_run_id: str | None = None,
     priority: int = 100,
@@ -419,13 +420,17 @@ def run_multi_zoom_vision_pipeline(
     vision_imgs = [*header_crops, *schedule_crops]
 
     brand_hint = ""
-    is_ref_case = is_referred_case_filename(source_filename)
+    resolved_ref_case = (
+        is_ref_case
+        if isinstance(is_ref_case, bool)
+        else is_referred_case_filename(source_filename)
+    )
     if brand_verdict and brand_verdict.get("canonical_company") and float(brand_verdict.get("confidence") or 0.0) >= 0.85:
         brand_hint = (
             f"VERIFIED VISUAL BRAND HINT: Page 1 logo scan identified insurer as "
             f"'{brand_verdict['canonical_company']}' ({brand_verdict.get('reasoning', '')})."
         )
-    if is_ref_case:
+    if resolved_ref_case:
         brand_hint = f"{REFERRED_CASE_PROMPT_GUIDANCE}\n{brand_hint}".strip()
     else:
         # Concise sanitized digital-PDF vehicle-spec anchor hints (never noisy raw OCR dumps)
@@ -504,7 +509,7 @@ def run_multi_zoom_vision_pipeline(
     if not primary_res:
         err = pool.get_last_error_message() or "AI extraction failed or returned an empty result."
         raise AppError(f"Gemini AI extraction failed: {err}", 502)
-    if is_ref_case:
+    if resolved_ref_case:
         primary_res = sanitize_referred_case_gemini_result(primary_res)
         secondary_res = sanitize_referred_case_gemini_result(secondary_res) if secondary_res else None
     _check_cancel(cancel_event)
@@ -525,7 +530,7 @@ def run_multi_zoom_vision_pipeline(
         brand_verdict,
         pass1["raw_text"],
         is_covernote=is_covernote,
-        is_ref_case=is_ref_case,
+        is_ref_case=resolved_ref_case,
     )
 
     if not use_dual and not conflicts and verdict.passed:
@@ -592,7 +597,7 @@ def run_multi_zoom_vision_pipeline(
         alt_model = "gemini-3.5-flash-lite" if (not use_dual and telemetry_log and telemetry_log[-1].get("model") == "gemini-3.1-flash-lite") else None
         verified_res = _call_vision(alt_model, 2, zoom_crops or vision_imgs, referee_guidance)
         primary_res = _merge_reconciled_result(primary_res, verified_res)
-        if is_ref_case:
+        if resolved_ref_case:
             primary_res = sanitize_referred_case_gemini_result(primary_res)
         verdict = verify_quotation_accounting(primary_res, is_covernote=is_covernote)
         passes_used += 1

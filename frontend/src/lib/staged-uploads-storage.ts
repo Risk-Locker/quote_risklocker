@@ -16,6 +16,9 @@ export interface StoredStagedItem {
   premium?: string | number;
   ref?: string;
   error?: string;
+  needsLedgerAssignment?: boolean;
+  isReferredCase?: boolean;
+  hydrated?: boolean;
   estimatedTokens?: number;
   pageCount?: number;
   isEligible?: boolean;
@@ -77,6 +80,9 @@ export async function saveStagedQueue(items: StoredStagedItem[]): Promise<void> 
       premium: i.premium,
       ref: i.ref,
       error: i.error,
+      needsLedgerAssignment: i.needsLedgerAssignment,
+      isReferredCase: i.isReferredCase,
+      hydrated: i.hydrated,
       estimatedTokens: i.estimatedTokens,
       pageCount: i.pageCount,
       isEligible: i.isEligible,
@@ -118,6 +124,9 @@ export async function saveStagedQueue(items: StoredStagedItem[]): Promise<void> 
         premium: item.premium,
         ref: item.ref,
         error: item.error,
+        needsLedgerAssignment: item.needsLedgerAssignment,
+        isReferredCase: item.isReferredCase,
+        hydrated: item.hydrated,
         estimatedTokens: item.estimatedTokens,
         pageCount: item.pageCount,
         isEligible: item.isEligible,
@@ -170,6 +179,9 @@ export async function loadStagedQueue(): Promise<StoredStagedItem[]> {
               premium: r.premium,
               ref: r.ref,
               error: r.error,
+              needsLedgerAssignment: r.needsLedgerAssignment,
+              isReferredCase: r.isReferredCase,
+              hydrated: r.hydrated,
               estimatedTokens: r.estimatedTokens,
               pageCount: r.pageCount,
               isEligible: r.isEligible,
@@ -205,6 +217,9 @@ export async function loadStagedQueue(): Promise<StoredStagedItem[]> {
           premium: r.premium,
           ref: r.ref,
           error: r.error,
+          needsLedgerAssignment: r.needsLedgerAssignment,
+          isReferredCase: r.isReferredCase,
+          hydrated: r.hydrated,
           updatedAt: r.updatedAt,
         }));
       }

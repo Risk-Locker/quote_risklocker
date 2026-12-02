@@ -32,7 +32,6 @@ import {
   Envelope,
   FloppyDisk,
   SidebarSimple,
-  UploadSimple,
   CircleNotch,
   CaretDown,
   CaretLeft,
@@ -73,7 +72,6 @@ import type {
   DynamicAddonDefinition,
   PolicyTimelineCardData,
   PolicyTimelinePayload,
-  RefComparisonEntry,
   RoundingMode,
   TenureSpec,
 } from "./types";
@@ -96,7 +94,6 @@ import {
 import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
 import { ComparisonRemarksBox } from "./components/ComparisonRemarksBox";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
-import { RefQuotationsSection } from "./components/RefQuotationsSection";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
 import { PolicyYoyDeltaPane } from "./components/PolicyYoyDeltaPane";
@@ -176,7 +173,6 @@ export function ComparisonMatrix({
   const [data, setData] = useState<{
     tenure: TenureSpec;
     entries: ComparisonEntry[];
-    ref_entries?: RefComparisonEntry[];
     previous_policy: any;
     policy_timeline?: PolicyTimelinePayload;
     active_dynamic_addons?: DynamicAddonDefinition[];
@@ -1516,34 +1512,6 @@ export function ComparisonMatrix({
     }
   };
 
-  const handleDeleteRefSession = async (sessionId: string) => {
-    if (!sessionId) return;
-    try {
-      setBusyRefSessionId(sessionId);
-      await api(`/sessions/${sessionId}`, { method: "DELETE" });
-      await fetchComparison(true);
-      toast("Removed Ref quotation.", "info");
-    } catch (err: any) {
-      toast(err?.message || "Failed to delete Ref quotation.", "error");
-    } finally {
-      setBusyRefSessionId(null);
-    }
-  };
-
-  const handleRedetectRefSession = async (sessionId: string) => {
-    if (!sessionId) return;
-    try {
-      setRescanningQuoteId(null);
-      setRedetectingPolicySessionId(null);
-      setBusyRefSessionId(sessionId);
-      setOperationStatus(null);
-      await deepRedetect.startComparisonRedetect(tenureId, sessionId);
-    } catch (err: any) {
-      setBusyRefSessionId(null);
-      triggerStatus("error", "Ref Re-detect Failed", err?.message || String(err));
-    }
-  };
-
   const handleUploadPreviousPolicy = async (file: File) => {
     if (!file) return;
     try {
@@ -1797,40 +1765,48 @@ export function ComparisonMatrix({
     return (data?.entries || []).filter((e) => e.is_hidden).length;
   }, [data?.entries]);
 
-  // Group quotes by underwriter company name for nested quotations
+  // Group quotes by underwriter company name & Ref status for nested quotations
   const companyGroups = useMemo(() => {
     const quoteEntries = (data?.entries || []).filter((e) => showHiddenCards || !e.is_hidden);
     const map = new Map<
       string,
       {
+        groupKey: string;
         companyName: string;
         companyId: string | null;
         entries: ComparisonEntry[];
         hasWinner: boolean;
+        isRef: boolean;
       }
     >();
     for (const entry of quoteEntries) {
-      const key = (entry.company_name || "Unknown Insurer").trim();
-      if (!map.has(key)) {
-        map.set(key, {
-          companyName: key,
+      const baseName = (entry.company_name || "Unknown Insurer").trim();
+      const isRef = Boolean(entry.is_referred_case);
+      const groupKey = isRef ? `${baseName}::REF` : baseName;
+      if (!map.has(groupKey)) {
+        map.set(groupKey, {
+          groupKey,
+          companyName: baseName,
           companyId: entry.company_id,
           entries: [],
           hasWinner: false,
+          isRef,
         });
       }
-      const grp = map.get(key)!;
+      const grp = map.get(groupKey)!;
       grp.entries.push(entry);
       if (entry.is_recommended) {
         grp.hasWinner = true;
       }
     }
-    return Array.from(map.values());
+    const allGroups = Array.from(map.values());
+    allGroups.sort((a, b) => Number(a.isRef) - Number(b.isRef));
+    return allGroups;
   }, [data?.entries, showHiddenCards]);
 
   // Helper to get active entry IDs for a company group (single column per insurer, latest version or winner by default)
-  const getActiveEntryIdsForGroup = (group: { companyName: string; entries: ComparisonEntry[] }): string[] => {
-    const customIds = activeVersionsByCompany[group.companyName];
+  const getActiveEntryIdsForGroup = (group: { groupKey: string; companyName: string; entries: ComparisonEntry[] }): string[] => {
+    const customIds = activeVersionsByCompany[group.groupKey] ?? activeVersionsByCompany[group.companyName];
     if (customIds && customIds.length > 0) {
       const found = group.entries.find((e) => e.id === customIds[0]);
       if (found) return [found.id];
@@ -2049,10 +2025,12 @@ export function ComparisonMatrix({
   const renderUnderwriterCard = (
     entry: ComparisonEntry,
     group: {
+      groupKey: string;
       companyName: string;
       companyId: string | null;
       entries: ComparisonEntry[];
       hasWinner: boolean;
+      isRef: boolean;
     },
     activeIds: string[]
   ) => {
@@ -2077,10 +2055,10 @@ export function ComparisonMatrix({
         onToggleHideEntry={handleToggleHideEntry}
         onSetManualRank={handleSetManualRank}
         onSetEditingRankEntryId={setEditingRankEntryId}
-        onSelectActiveVersion={(companyName, id) => {
+        onSelectActiveVersion={(groupKey, id) => {
           setActiveVersionsByCompany((prev) => ({
             ...prev,
-            [companyName]: [id],
+            [groupKey]: [id],
           }));
         }}
         onViewPdf={(session) => setActivePdfSession(session)}
@@ -2102,6 +2080,7 @@ export function ComparisonMatrix({
         onPatchEntryField={isReadOnly ? undefined : handleInlinePatchEntry}
         onOpenWorkspace={handleOpenQuotationWorkspace}
         onMoveToRef={isReadOnly ? undefined : handleMoveQuoteToRef}
+        onConvertFromRef={isReadOnly ? undefined : handleConvertRefSession}
         movingToRefSessionId={busyRefSessionId}
         onPromoteToCovernote={handlePromoteToCovernote}
         onDeleteEntry={handleDeleteEntry}
@@ -2759,15 +2738,6 @@ export function ComparisonMatrix({
                 + Fast Quote
               </Button>
 
-              <Link
-                href={`/upload?mode=comparison&tenure_id=${tenure.id}` as Route}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#e5e5ea] bg-white hover:bg-neutral-50 text-xs font-semibold text-[#1b1717] transition-colors shadow-2xs cursor-pointer"
-                title="Auto-detects Quotation, Cover Note, or Ref (PDF or Image) and assigns directly to this ledger"
-              >
-                <UploadSimple size={15} weight="bold" />
-                <span>Upload (Auto)</span>
-              </Link>
-
               <Button
                 variant="primary"
                 size="sm"
@@ -2778,7 +2748,7 @@ export function ComparisonMatrix({
                 }}
                 icon={<Plus weight="bold" size={14} />}
                 className="bg-[#1b1717] hover:bg-black text-white font-semibold text-xs shadow-xs"
-                title={isReadOnly ? "Read-only mode" : "Manually enter an insurer quotation"}
+                title={isReadOnly ? "Read-only mode" : "Upload quotation / Ref PDF or enter quote figures manually"}
               >
                 Add Insurer Quote
               </Button>
@@ -3276,23 +3246,40 @@ export function ComparisonMatrix({
             />
           );
 
+          const regularGroups = companyGroups.filter((g) => !g.isRef);
+          const refGroups = companyGroups.filter((g) => g.isRef);
+          const renderGroupCards = (group: (typeof companyGroups)[number]) => {
+            const activeIds = getActiveEntryIdsForGroup(group);
+            const activeEntries = group.entries.filter(
+              (e) => activeIds.includes(e.id) && (showHiddenCards || !e.is_hidden)
+            );
+            const entriesToRender =
+              activeEntries.length > 0
+                ? activeEntries
+                : group.entries.filter((e) => showHiddenCards || !e.is_hidden).slice(0, 1);
+
+            return entriesToRender.map((entry) =>
+              renderUnderwriterCard(entry, group, activeIds)
+            );
+          };
+
           const centerPane = (
             <div id="tour-comparison-matrix" className="min-w-0 overflow-x-auto pb-4 px-1 print:overflow-visible print:w-full">
               <div className="flex gap-5 min-w-max print:min-w-0 print:flex-wrap">
-                {companyGroups.map((group) => {
-                  const activeIds = getActiveEntryIdsForGroup(group);
-                  const activeEntries = group.entries.filter(
-                    (e) => activeIds.includes(e.id) && (showHiddenCards || !e.is_hidden)
-                  );
-                  const entriesToRender =
-                    activeEntries.length > 0
-                      ? activeEntries
-                      : group.entries.filter((e) => showHiddenCards || !e.is_hidden).slice(0, 1);
+                {regularGroups.map(renderGroupCards)}
 
-                  return entriesToRender.map((entry) =>
-                    renderUnderwriterCard(entry, group, activeIds)
-                  );
-                })}
+                {regularGroups.length > 0 && refGroups.length > 0 && (
+                  <div
+                    className="w-px self-stretch bg-amber-300/80 mx-1 my-2 shrink-0 flex flex-col items-center no-print print:hidden"
+                    title="Referred Cases (Ref) — side-by-side comparison cards separated from regular quotes"
+                  >
+                    <span className="mt-2 rounded bg-amber-100 border border-amber-300 px-1 py-0.5 text-[9px] font-bold uppercase text-amber-900">
+                      REF
+                    </span>
+                  </div>
+                )}
+
+                {refGroups.map(renderGroupCards)}
 
                 {/* Empty State: Marketing Comparison Table Dropzone */}
                 {companyGroups.length === 0 && (
@@ -3314,15 +3301,30 @@ export function ComparisonMatrix({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2 pt-2">
-                        <Link
-                          href={`/upload?mode=comparison&tenure_id=${tenureId}` as Route}
-                          className="bg-[#1b1717] hover:bg-black text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
-                          title="Auto-detects Quotation, Cover Note, or Ref (PDF or Image) and assigns directly to this ledger"
-                        >
-                          <UploadSimple size={14} weight="bold" />
-                          <span>Upload (Auto)</span>
-                        </Link>
+                      <div className="flex items-center flex-wrap justify-center gap-2 pt-2">
+                        {!isReadOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setIsFastQuoteModalOpen(true)}
+                              className="py-2 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-950 font-bold text-xs flex items-center gap-1.5 transition-colors border border-amber-300 cursor-pointer"
+                            >
+                              <Lightning size={14} weight="fill" className="text-amber-600" />
+                              <span>+ Fast Quote (30s)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingEntry(null);
+                                setIsManualModalOpen(true);
+                              }}
+                              className="py-2 px-3 rounded-xl bg-[#1b1717] hover:bg-black text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Plus size={14} weight="bold" />
+                              <span>Standard Entry</span>
+                            </button>
+                          </>
+                        )}
                         <Button
                           type="button"
                           variant="secondary"
@@ -3367,16 +3369,6 @@ export function ComparisonMatrix({
                   </div>
                 )}
               </div>
-
-              <RefQuotationsSection
-                refEntries={data.ref_entries || []}
-                isReadOnly={isReadOnly}
-                busySessionId={busyRefSessionId}
-                onConvertToQuote={handleConvertRefSession}
-                onDeleteRef={handleDeleteRefSession}
-                onRedetectRef={isReadOnly ? undefined : handleRedetectRefSession}
-                onOpenWorkspace={(url) => handleOpenQuotationWorkspace(url, true)}
-              />
             </div>
           );
 

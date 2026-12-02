@@ -767,13 +767,47 @@ def test_referred_case_upload_window_and_ledger_isolation(client: TestClient, db
     comp = get_marketing_comparison(db_session, jan_2027_tenure.id, allow_commit=True)
     assert comp["tenure"]["customer_name"] == "ZARIQ ZAKARIYA ENTERPRISE"
     assert comp["tenure"]["engine_no"] in ("", None)
-    assert not any(e.get("session_id") == ref_sess.id for e in comp["entries"])
+    ref_main_entry = next((e for e in comp["entries"] if e.get("session_id") == ref_sess.id), None)
+    assert ref_main_entry is not None
+    assert ref_main_entry["is_referred_case"] is True
+    assert float(ref_main_entry["motor_premium"]) == 6376.33
+    assert float(ref_main_entry["sum_insured"]) == 135000.0
+    for expected_key in (
+        "windscreen_sum_insured",
+        "waiver_betterment",
+        "betterment_display",
+        "llp",
+        "llop",
+        "special_perils",
+        "towing_limit",
+        "extra_addons",
+    ):
+        assert expected_key in ref_main_entry
     assert any(
         re_entry.get("session_id") == ref_sess.id
         and float(re_entry["motor_premium"]) == 6376.33
         and float(re_entry["sum_insured"]) == 135000.0
         for re_entry in comp["ref_entries"]
     )
+
+    # 3a. Inline editing Windscreen, Betterment Waiver, LLP, LLOP on a Ref card persists without mutating ledger
+    patch_ref = client.patch(
+        f"/api/comparison/{jan_2027_tenure.id}/entries/{ref_main_entry['id']}",
+        json={
+            "windscreen_sum_insured": 2500.0,
+            "waiver_betterment": True,
+            "betterment_mode": "waived",
+            "llp": "Included",
+            "llop": "Included",
+            "expected_version": ref_main_entry.get("version") or 1,
+        },
+    )
+    assert patch_ref.status_code == 200
+    patch_body = patch_ref.json()
+    assert float(patch_body["windscreen_sum_insured"]) == 2500.0
+    assert patch_body["waiver_betterment"] is True
+    assert patch_body["llp"] == "Included"
+    assert patch_body["llop"] == "Included"
 
     # 3b. Opening the Ref quotation workspace hydrates customer & vehicle specs read-only from ledger
     ws_res = client.get(f"/api/sessions/{ref_sess.id}/workspace")
@@ -797,6 +831,7 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     from PIL import Image
     from app.api.routers import comparison
     from app.models.tables import Batch, ExtractionRecord, UploadedFile
+    from app.services.marketing_comparison_service import get_marketing_comparison
 
     tv = TrackedVehicle(
         id=new_id(),
@@ -928,13 +963,36 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     db_session.add(ref_sess)
     db_session.commit()
 
+    # Ensure Ref card materializes and preserves manual edits across convert-ref toggles
+    initial_comp = get_marketing_comparison(db_session, tenure.id, allow_commit=True)
+    etiqa_ref_entry = next(
+        (e for e in initial_comp["entries"] if e.get("session_id") == ref_sess.id),
+        None,
+    )
+    assert etiqa_ref_entry is not None
+    assert etiqa_ref_entry["is_referred_case"] is True
+
+    patch_before_conv = client.patch(
+        f"/api/comparison/{tenure.id}/entries/{etiqa_ref_entry['id']}",
+        json={
+            "windscreen_sum_insured": 1800.0,
+            "llp": "Included",
+            "expected_version": etiqa_ref_entry.get("version") or 1,
+        },
+    )
+    assert patch_before_conv.status_code == 200
+
     conv_res = client.post(
         f"/api/comparison/{tenure.id}/sessions/{ref_sess.id}/convert-ref",
         json={"is_referred_case": False},
     )
     assert conv_res.status_code == 200
     comp_after = conv_res.json()
-    assert any(e.get("session_id") == ref_sess.id for e in comp_after["entries"])
+    conv_entry = next((e for e in comp_after["entries"] if e.get("session_id") == ref_sess.id), None)
+    assert conv_entry is not None
+    assert conv_entry["is_referred_case"] is False
+    assert float(conv_entry["windscreen_sum_insured"]) == 1800.0
+    assert conv_entry["llp"] == "Included"
     assert not any(e.get("session_id") == ref_sess.id for e in comp_after["ref_entries"])
 
     conv_back = client.post(
@@ -943,8 +1001,58 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     )
     assert conv_back.status_code == 200
     comp_back = conv_back.json()
-    assert not any(e.get("session_id") == ref_sess.id for e in comp_back["entries"])
+    conv_back_entry = next((e for e in comp_back["entries"] if e.get("session_id") == ref_sess.id), None)
+    assert conv_back_entry is not None
+    assert conv_back_entry["is_referred_case"] is True
+    assert float(conv_back_entry["windscreen_sum_insured"]) == 1800.0
+    assert conv_back_entry["llp"] == "Included"
     assert any(e.get("session_id") == ref_sess.id for e in comp_back["ref_entries"])
+
+    # Regular quotation from the SAME insurer (Etiqa) coexists side-by-side with Etiqa Ref
+    reg_uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin_user.id,
+        original_filename="VAA8899_Etiqa.pdf",
+        content_type="application/pdf",
+        size_bytes=50,
+        storage_sha256="d" * 64,
+        storage_path="uploads/reg_etiqa.pdf",
+    )
+    db_session.add(reg_uf)
+    db_session.flush()
+    reg_draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=reg_uf.id,
+        owner_id=admin_user.id,
+        fields={
+            "insurance_company": {"value": "Etiqa", "status": "ready"},
+            "coverage_amount": {"value": "96000.00", "status": "ready"},
+            "motor_premium": {"value": "3250.00", "status": "ready"},
+            "premium": {"value": "3250.00", "status": "ready"},
+        },
+        display_options={"is_referred_case": False},
+    )
+    db_session.add(reg_draft)
+    db_session.flush()
+    reg_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin_user.id,
+        uploaded_file_id=reg_uf.id,
+        draft_id=reg_draft.id,
+        tenure_id=tenure.id,
+        tracked_vehicle_id=tv.id,
+        detected_company="Etiqa",
+        status="ready",
+    )
+    db_session.add(reg_sess)
+    db_session.commit()
+
+    coexist_comp = get_marketing_comparison(db_session, tenure.id, allow_commit=True)
+    coexist_ref = next((e for e in coexist_comp["entries"] if e.get("session_id") == ref_sess.id), None)
+    coexist_reg = next((e for e in coexist_comp["entries"] if e.get("session_id") == reg_sess.id), None)
+    assert coexist_ref is not None and coexist_ref["is_referred_case"] is True
+    assert coexist_reg is not None and coexist_reg["is_referred_case"] is False
 
     # 3. assign-ledger attaches unassigned session via existing and create modes
     unassigned_uf = UploadedFile(
@@ -1061,7 +1169,7 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     )
     assert patch_conflict.status_code == 409
 
-    # 5. Re-assigning a materialized comparison session with as_ref=True clears stale entry column
+    # 5. Re-assigning a materialized comparison session with as_ref=True keeps full editable entry marked Ref
     conv_normal = client.post(
         f"/api/sessions/{unassigned_sess.id}/assign-ledger",
         json={"mode": "existing", "tenure_id": tenure.id, "as_ref": False},
@@ -1073,7 +1181,9 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     )
     assert re_ref_assign.status_code == 200
     comp_final = client.get(f"/api/comparison/{tenure.id}").json()
-    assert not any(e.get("session_id") == unassigned_sess.id for e in comp_final["entries"])
+    final_ref_entry = next((e for e in comp_final["entries"] if e.get("session_id") == unassigned_sess.id), None)
+    assert final_ref_entry is not None
+    assert final_ref_entry["is_referred_case"] is True
     assert any(r.get("session_id") == unassigned_sess.id for r in comp_final["ref_entries"])
 
     # 6. Registered routes check & DELETE /api/sessions/{session_id} RBAC guard

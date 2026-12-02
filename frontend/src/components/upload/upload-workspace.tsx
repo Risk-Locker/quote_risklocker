@@ -100,6 +100,7 @@ interface BulkFileItem {
   error?: string;
   needsLedgerAssignment?: boolean;
   isReferredCase?: boolean;
+  hydrated?: boolean;
   estimatedTokens?: number;
   pageCount?: number;
   isEligible?: boolean;
@@ -205,6 +206,36 @@ export function extractDateFromFilename(filename: string): { raw: string; format
       iso: `${y}-01-01`,
       year: y,
     };
+  }
+  return null;
+}
+
+const SPECIAL_PLATE_RE =
+  /\b(?:MALAYSIA|PUTRAJAYA|PATRIOT|PERFECT|CHANCELLOR|RIMAU|GOLD|EMADANI|MADANI|MERDEKA|SARAWAK|NBOS|VIP|BAMBEE|SUKOM|WAWASAN|PETRA|LOTUS|SATRIA|TIARA|PERDANA|JAGUH|KRISS|PROTON|PERODUA|NAZA|VISIT|G1M|1M4U|IM4U|T1M|K1M|M1M|NAAM|UNIMAS|UNISZA|UNIMAP|IIUM|UIAM|UITM|USIM|UTEM|UTHM|UPSI|USM|UTM|UKM|UPM|UUM|UMS|UMP|UMT|UMK|UPNM|MMU)\s*\d{1,4}\b/g;
+
+export function extractPlateFromFilename(filename: string): string | null {
+  if (!filename) return null;
+  const stem = filename
+    .trim()
+    .replace(/\.(?:pdf|png|jpe?g|webp)$/i, "")
+    .toUpperCase()
+    .replace(/[_\-.]+/g, " ");
+  // Strip YYYYMMDD dates so they are not misread as digits
+  const scrubbed = stem.replace(/\b(?:19|20)\d{6}\b/g, " ");
+  const specialMatches = scrubbed.match(SPECIAL_PLATE_RE) || [];
+  for (const m of specialMatches) {
+    return m.replace(/\s+/g, "");
+  }
+  const stdMatches = scrubbed.match(/\b[A-Z]{1,3}\s*\d{1,4}\s*[A-Z]?\b/g) || [];
+  for (const cand of stdMatches) {
+    const compact = cand.replace(/\s+/g, "");
+    if (
+      /^(?:20\d{2}|19\d{2}|PDF|REF|STMB|AMGEN|QBE|PDS|MMIP|CN)$/.test(compact) ||
+      /^(?:V|P|Q|PAGE|REV|VER|REF)\d{1,2}$/.test(compact)
+    ) {
+      continue;
+    }
+    return compact;
   }
   return null;
 }
@@ -320,31 +351,35 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     existingTenureId,
   });
 
-  // Restore staged queue on mount so staged PDFs never vanish
+  // Restore staged queue on mount so staged PDFs never vanish (skip when targeting an existing ledger)
   const hasRestoredQueue = useRef(false);
   useEffect(() => {
     if (hasRestoredQueue.current) return;
     hasRestoredQueue.current = true;
+    if (existingTenureId) return;
 
     loadStagedQueue()
       .then((stored) => {
         if (!mounted.current || !stored || stored.length === 0) return;
+        const normalized = stored.map((item) =>
+          item.status === "uploading" && !item.jobId
+            ? { ...item, status: "staged" as const, progress: 0 }
+            : item
+        );
         setBulkFiles((current) => {
           if (current.length > 0) return current;
           if (
-            stored.some(
-              (item) =>
-                (item.status === "processing" || item.status === "uploading") &&
-                Boolean(item.jobId)
+            normalized.some(
+              (item) => item.status === "processing" && Boolean(item.jobId)
             )
           ) {
             setBulkProcessing(true);
           }
-          return stored;
+          return normalized;
         });
       })
       .catch(() => { });
-  }, []);
+  }, [existingTenureId]);
 
   // Automatically clear bulkProcessing and handle comparison redirect once all jobs finish
   useEffect(() => {
@@ -641,19 +676,23 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
       );
     }
 
-    // In comparison mode: only capture and match the YEAR when creating a new batch (inside-ledger uploads bypass year lock)
+    // In comparison mode: capture and match BOTH calendar year and car plate when creating a new outside batch (inside-ledger uploads bypass filename locks)
     let targetYear: number | null = null;
+    let targetPlate: string | null = null;
     if (mode === "comparison" && !existingTenureId) {
       if (bulkFiles.length > 0) {
         targetYear = extractDateFromFilename(bulkFiles[0].file.name)?.year ?? null;
+        targetPlate = extractPlateFromFilename(bulkFiles[0].file.name);
       } else if (validPdfs.length > 0) {
         targetYear = extractDateFromFilename(validPdfs[0].name)?.year ?? null;
+        targetPlate = extractPlateFromFilename(validPdfs[0].name);
       }
     }
 
     const existingNames = new Set(bulkFiles.map((b) => b.file.name.toLowerCase()));
     const eligiblePdfs: File[] = [];
-    let disqualifiedCount = 0;
+    let yearMismatchCount = 0;
+    let plateMismatchCount = 0;
     let duplicateCount = 0;
 
     for (const f of validPdfs) {
@@ -664,12 +703,21 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         continue;
       }
 
-      // In comparison mode (not inside an existing ledger): check year only
-      if (mode === "comparison" && !existingTenureId && targetYear !== null) {
-        const fileDate = extractDateFromFilename(f.name);
-        if (fileDate && fileDate.year !== targetYear) {
-          disqualifiedCount += 1;
-          continue; // Disqualify only if a different calendar year is explicitly specified
+      // In comparison mode (not inside an existing ledger): enforce filename year and plate consistency
+      if (mode === "comparison" && !existingTenureId) {
+        if (targetYear !== null) {
+          const fileDate = extractDateFromFilename(f.name);
+          if (fileDate && fileDate.year !== targetYear) {
+            yearMismatchCount += 1;
+            continue;
+          }
+        }
+        if (targetPlate !== null) {
+          const filePlate = extractPlateFromFilename(f.name);
+          if (filePlate && filePlate !== targetPlate) {
+            plateMismatchCount += 1;
+            continue;
+          }
         }
       }
 
@@ -679,11 +727,16 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
     const notices: string[] = [];
     if (duplicateCount > 0) {
-      notices.push(`Skipped ${duplicateCount} duplicate PDF(s) with identical filenames.`);
+      notices.push(`Skipped ${duplicateCount} duplicate file(s) with identical filenames.`);
     }
-    if (disqualifiedCount > 0 && targetYear !== null) {
+    if (yearMismatchCount > 0 && targetYear !== null) {
       notices.push(
-        `Omitted ${disqualifiedCount} PDF(s) with mismatched year (comparison is locked to year ${targetYear}).`
+        `Omitted ${yearMismatchCount} file(s) with mismatched year (comparison is locked to year ${targetYear}).`
+      );
+    }
+    if (plateMismatchCount > 0 && targetPlate !== null) {
+      notices.push(
+        `Omitted ${plateMismatchCount} file(s) with mismatched vehicle plate (comparison is locked to ${targetPlate}).`
       );
     }
     if (notices.length > 0) {

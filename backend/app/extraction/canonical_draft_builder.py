@@ -112,6 +112,7 @@ def run_orchestrator_vision_step(
     job_id: str | None = None,
     upload_run_id: str | None = None,
     priority: int = 100,
+    is_ref_case: bool | None = None,
 ) -> tuple[dict[str, Any] | None, AccountingProofVerdict | None]:
     """Execute Upload-path Multi-Zoom Vision extraction + 400-DPI Decimal Proof Gate."""
     from app.core.errors import AIExtractionUnavailableException
@@ -202,6 +203,7 @@ def run_orchestrator_vision_step(
             pass1_precomputed=precomputed_p1,
             enable_dual_model_consensus=enable_dual_model_consensus,
             is_covernote=is_cn_doc,
+            is_ref_case=is_ref_case,
             job_id=job_id,
             upload_run_id=upload_run_id,
             priority=priority,
@@ -210,6 +212,16 @@ def run_orchestrator_vision_step(
         accounting_verdict = mv_res.accounting_verdict
         gemini_telemetry.extend(mv_res.telemetry_log)
     else:
+        from app.extraction.referred_case import (
+            REFERRED_CASE_PROMPT_GUIDANCE,
+            is_referred_case_filename,
+        )
+
+        resolved_ref_case = (
+            is_ref_case
+            if isinstance(is_ref_case, bool)
+            else is_referred_case_filename(source_filename or file_path.name)
+        )
         vision_imgs = [
             *render_header_footer_crops(operative_pdf_bytes, dpi=300),
             *render_schedule_and_pricing_crops(operative_pdf_bytes, dpi=350, include_pricing_zoom=False),
@@ -227,6 +239,7 @@ def run_orchestrator_vision_step(
             logo_crop_png=logo_crop_png,
             vision_images=vision_imgs or None,
             inject_document_text=False,
+            extra_prompt_guidance=REFERRED_CASE_PROMPT_GUIDANCE if resolved_ref_case else None,
             batch_item_index=item_idx,
             telemetry_log=gemini_telemetry,
             job_id=job_id,
@@ -247,6 +260,8 @@ def run_orchestrator_vision_step(
                         "400-DPI ACCOUNTING VERIFICATION: Fix these exact equation discrepancies: "
                         + "; ".join(accounting_verdict.discrepancies[:4])
                     )
+                    if resolved_ref_case:
+                        guidance = f"{REFERRED_CASE_PROMPT_GUIDANCE}\n{guidance}"
                     ref_res = gemini_extractor.extract_with_gemini_sync(
                         operative_pdf_bytes,
                         document_text=operative_text,

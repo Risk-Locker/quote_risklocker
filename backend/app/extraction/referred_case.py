@@ -37,6 +37,7 @@ REFERRED_CASE_ALLOWED_FIELDS: frozenset[str] = frozenset({
     "ncd_percent",
     "optional_cover_amount",
     "total_optional_cover_amount",
+    "all_riders_amount",
     "gross_premium",
     "service_tax",
     "stamp_duty",
@@ -48,6 +49,23 @@ REFERRED_CASE_ALLOWED_FIELDS: frozenset[str] = frozenset({
     "total_amount",
     "excess_amount",
     "compulsory_excess",
+    "windscreen_sum_insured",
+    "windscreen_premium",
+    "windscreen",
+    "special_perils",
+    "special_perils_premium",
+    "waiver_of_betterment",
+    "betterment_rate",
+    "llp",
+    "llop",
+    "llp_llop",
+    "towing",
+    "towing_limit",
+    "optional_covers",
+    "benefits_selected",
+    "add_ons_selected",
+    "extra_addons",
+    "notes",
     "detected_benefits",
     "detected_package_name",
     "detected_packs",
@@ -119,15 +137,17 @@ REFERRED_CASE_AUDIT_FIELDS: tuple[str, ...] = (
 
 REFERRED_CASE_PROMPT_GUIDANCE = (
     "REFERRED CASE ('Ref') PORTAL SUMMARY MODE:\n"
-    "This PDF is a Referred Case portal summary screenshot containing ONLY pricing & coverage summary figures.\n"
+    "This PDF is a Referred Case portal summary screenshot containing pricing, coverage summary, and optional add-on details.\n"
     "- Output empty string \"\" for ALL customer, vehicle identity/spec, and cover-period fields "
     "(customer_name, ic_or_brn, vehicle_no, car_brand, car_model, vehicle_year, engine_cc, engine_no, "
     "chassis_no, cover_start_date, cover_end_date).\n"
     "- NEVER copy pricing row labels such as 'Gross Premium', 'Total Basic', 'Sum Insured', 'Loading', "
     "'Service Tax', 'Compulsory Excess', or 'SUMMARY' into engine_no, chassis_no, car_model, or customer_name.\n"
-    "- Extract ONLY the pricing summary numbers (Sum Insured / coverage_amount, Basic Premium, Loading, "
+    "- Extract the pricing summary numbers (Sum Insured / coverage_amount, Basic Premium, Loading, "
     "NCD Amount / ncd_percent, Optional Cover Amt, Gross Premium, Service Tax, Stamp Duty, Total Payable / "
-    "total_amount, Compulsory Excess, Excess Amount, coverage_type, and insurance_company if visible)."
+    "total_amount, Compulsory Excess, Excess Amount, coverage_type, valuation_type, insurance_company if visible) "
+    "AND any visible optional covers / add-ons / benefits (Windscreen sum insured, Special Perils, Waiver of Betterment, "
+    "LLP, LLOP, Towing, and detected_benefits / detected_package_name if shown)."
 )
 
 

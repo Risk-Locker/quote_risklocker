@@ -172,7 +172,12 @@ class ExtractionOrchestrator:
             db_models=db_models,
             db_companies=db_companies,
         )
-        is_ref_case = is_referred_case_filename(source_filename or file_path.name)
+        is_ref_override = kwargs.get("is_ref_case_override")
+        is_ref_case = (
+            is_ref_override
+            if isinstance(is_ref_override, bool)
+            else is_referred_case_filename(source_filename or file_path.name)
+        )
         if is_ref_case:
             for pkey in REFERRED_CASE_PROTECTED_FIELDS:
                 if pkey == "vehicle_no":
@@ -212,6 +217,7 @@ class ExtractionOrchestrator:
                 job_id=kwargs.get("job_id"),
                 upload_run_id=kwargs.get("upload_run_id"),
                 priority=int(kwargs.get("priority", 100) or 100),
+                is_ref_case=is_ref_case,
             )
             if gemini_res:
                 from app.services.vehicle_tracking_service import is_valid_malaysian_plate
