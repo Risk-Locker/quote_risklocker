@@ -964,13 +964,24 @@ def operational_upload_limits(
 ) -> dict:
     """Staff-safe operational upload size and queue limits (excludes Gemini admin diagnostics)."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.extraction.gemini_extractor import get_key_pool
     from app.services.admin_service import get_comparison_upload_limit
+
+    pool = get_key_pool()
+    pool.sync_accounts(db=db)
+    stats = pool.get_quota_stats()
+    is_active = bool(stats.get("active"))
     return {
         "max_upload_files": 1,
         "max_bulk_upload_files": get_bulk_upload_limit(db),
         "comparison_upload_limit": get_comparison_upload_limit(db),
         "max_upload_bytes": settings.max_upload_bytes,
         "max_source_pdf_bytes": settings.max_source_pdf_bytes,
+        "gemini": {
+            "active": is_active,
+            "status": stats.get("status") or ("ready" if is_active else "offline"),
+            "status_label": stats.get("status_label") or ("Ready" if is_active else "Offline"),
+        },
     }
 
 

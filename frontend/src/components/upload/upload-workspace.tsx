@@ -244,7 +244,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, loading: authLoading } = useAuth();
-  const canManageAiSettings = Boolean(user && user.role !== "staff");
+  const canManageAiSettings = Boolean(user && ["super_admin", "admin", "dev"].includes(user.role));
   const existingTenureId = searchParams.get("tenure_id");
 
   const [mode, setMode] = useState<UploadMode>(defaultMode);
@@ -274,6 +274,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const [creatingBlank, setCreatingBlank] = useState(false);
   const [error, setError] = useState("");
   const [limits, setLimits] = useState<UploadLimits | null>(null);
+  const [limitsLoading, setLimitsLoading] = useState(true);
+  const [limitsFailed, setLimitsFailed] = useState(false);
   const [job, setJob] = useState<JobStatus | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragCounter = useRef(0);
@@ -343,6 +345,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
       : limits?.max_bulk_upload_files || 100;
   const isUnlimitedQueue = !Number.isFinite(maxBulkLimit);
   const gemini = limits?.gemini;
+  const aiChecked = !authLoading && !limitsLoading;
+  const aiAvailable = Boolean(gemini?.active);
   const enqueuingRef = useRef(false);
 
   useUploadQueuePoller({
@@ -422,11 +426,33 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     saveStagedQueue(bulkFiles).catch(() => { });
   }, [bulkFiles]);
 
+  async function fetchLimits() {
+    if (authLoading) return;
+    setLimitsLoading(true);
+    setLimitsFailed(false);
+    const limitsEndpoint = canManageAiSettings ? "/settings/limits" : "/upload/limits";
+    try {
+      const res = await api<UploadLimits>(limitsEndpoint);
+      if (mounted.current) {
+        setLimits(res);
+        setLimitsFailed(false);
+      }
+    } catch {
+      if (mounted.current) {
+        setLimits(null);
+        setLimitsFailed(true);
+      }
+    } finally {
+      if (mounted.current) {
+        setLimitsLoading(false);
+      }
+    }
+  }
+
   useEffect(() => {
     mounted.current = true;
     if (authLoading) return;
-    const limitsEndpoint = canManageAiSettings ? "/settings/limits" : "/upload/limits";
-    api<UploadLimits>(limitsEndpoint).then(setLimits).catch(() => setLimits(null));
+    void fetchLimits();
     return () => {
       mounted.current = false;
       cancelRequested.current = true;
@@ -560,7 +586,12 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   async function submitSingle(event: React.FormEvent) {
     event.preventDefault();
     if (!file || loading) return;
-    if (!gemini?.active) {
+    if (!aiChecked) return;
+    if (limitsFailed) {
+      setError("Unable to verify AI Engine status. Please retry checking limits before uploading.");
+      return;
+    }
+    if (!aiAvailable) {
       setError("Gemini AI is required for accurate 100% quotation extraction. Please configure an active Gemini key in Settings before uploading.");
       return;
     }
@@ -669,87 +700,76 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
       validPdfs.push(f);
     }
 
+    const notices: string[] = [];
     if (nonPdfCount > 0 || oversizedCount > 0) {
-      setBulkNotice(
+      notices.push(
         `Ignored ${nonPdfCount ? `${nonPdfCount} non-PDF/image file(s)` : ""}${nonPdfCount && oversizedCount ? " and " : ""}${oversizedCount ? `${oversizedCount} file(s) exceeding ${formatBytes(maximum)}` : ""
         }.`
       );
     }
 
-    // In comparison mode: capture and match BOTH calendar year and car plate when creating a new outside batch (inside-ledger uploads bypass filename locks)
-    let targetYear: number | null = null;
-    let targetPlate: string | null = null;
-    if (mode === "comparison" && !existingTenureId) {
-      if (bulkFiles.length > 0) {
-        targetYear = extractDateFromFilename(bulkFiles[0].file.name)?.year ?? null;
-        targetPlate = extractPlateFromFilename(bulkFiles[0].file.name);
-      } else if (validPdfs.length > 0) {
-        targetYear = extractDateFromFilename(validPdfs[0].name)?.year ?? null;
-        targetPlate = extractPlateFromFilename(validPdfs[0].name);
-      }
+    // If all previously staged/queued files are already finished, start a clean fresh batch
+    const allExistingFinished =
+      bulkFiles.length > 0 &&
+      !bulkProcessing &&
+      bulkFiles.every((b) => b.status === "completed" || b.status === "failed");
+    const retainedBulkFiles = allExistingFinished ? [] : bulkFiles;
+    if (allExistingFinished) {
+      setActiveUploadRunId(null);
+      redirectedRef.current = false;
     }
 
-    const existingNames = new Set(bulkFiles.map((b) => b.file.name.toLowerCase()));
+    const existingNames = new Set(retainedBulkFiles.map((b) => b.file.name.toLowerCase()));
     const eligiblePdfs: File[] = [];
-    let yearMismatchCount = 0;
-    let plateMismatchCount = 0;
     let duplicateCount = 0;
 
     for (const f of validPdfs) {
       const lowerName = f.name.toLowerCase();
-      // Exact duplicate by filename
+      // Exact duplicate by filename within the active staged batch
       if (existingNames.has(lowerName)) {
         duplicateCount += 1;
         continue;
-      }
-
-      // In comparison mode (not inside an existing ledger): enforce filename year and plate consistency
-      if (mode === "comparison" && !existingTenureId) {
-        if (targetYear !== null) {
-          const fileDate = extractDateFromFilename(f.name);
-          if (fileDate && fileDate.year !== targetYear) {
-            yearMismatchCount += 1;
-            continue;
-          }
-        }
-        if (targetPlate !== null) {
-          const filePlate = extractPlateFromFilename(f.name);
-          if (filePlate && filePlate !== targetPlate) {
-            plateMismatchCount += 1;
-            continue;
-          }
-        }
       }
 
       existingNames.add(lowerName);
       eligiblePdfs.push(f);
     }
 
-    const notices: string[] = [];
     if (duplicateCount > 0) {
       notices.push(`Skipped ${duplicateCount} duplicate file(s) with identical filenames.`);
     }
-    if (yearMismatchCount > 0 && targetYear !== null) {
-      notices.push(
-        `Omitted ${yearMismatchCount} file(s) with mismatched year (comparison is locked to year ${targetYear}).`
+
+    // Non-blocking informational hint if comparison filenames appear to span multiple plates/years
+    if (mode === "comparison" && !existingTenureId && eligiblePdfs.length > 0) {
+      const allBatchNames = [...retainedBulkFiles.map((b) => b.file.name), ...eligiblePdfs.map((f) => f.name)];
+      const detectedPlates = new Set(allBatchNames.map((n) => extractPlateFromFilename(n)).filter(Boolean));
+      const detectedYears = new Set(
+        allBatchNames.map((n) => extractDateFromFilename(n)?.year).filter((y): y is number => typeof y === "number")
       );
+      if (detectedPlates.size > 1 || detectedYears.size > 1) {
+        notices.push(
+          "Multiple plates or years detected in filenames — each quotation will automatically match or create its own vehicle comparison ledger."
+        );
+      }
     }
-    if (plateMismatchCount > 0 && targetPlate !== null) {
-      notices.push(
-        `Omitted ${plateMismatchCount} file(s) with mismatched vehicle plate (comparison is locked to ${targetPlate}).`
-      );
-    }
+
     if (notices.length > 0) {
       setBulkNotice(notices.join(" "));
     }
 
     setBulkFiles((prev) => {
-      const currentCount = prev.length;
+      const baseList =
+        prev.length > 0 &&
+        !bulkProcessing &&
+        prev.every((b) => b.status === "completed" || b.status === "failed")
+          ? []
+          : prev;
+      const currentCount = baseList.length;
       const availableSlots = Math.max(0, maxBulkLimit - currentCount);
 
       if (availableSlots <= 0) {
         setBulkNotice(`Bulk upload limit reached (${maxBulkLimit} PDFs maximum).`);
-        return prev;
+        return baseList;
       }
 
       const toAdd = eligiblePdfs.slice(0, availableSlots);
@@ -796,7 +816,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
           .catch(() => { });
       });
 
-      return [...prev, ...newItems];
+      return [...baseList, ...newItems];
     });
   }
 
@@ -848,7 +868,12 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
   async function startBulkUpload() {
     if (bulkFiles.length === 0 || bulkProcessing) return;
-    if (!gemini?.active) {
+    if (!aiChecked) return;
+    if (limitsFailed) {
+      setBulkNotice("Unable to verify AI Engine status. Please retry checking limits before uploading.");
+      return;
+    }
+    if (!aiAvailable) {
       setBulkNotice("Gemini AI is required for accurate 100% quotation extraction. Please configure an active Gemini key in Settings before uploading.");
       return;
     }
@@ -1093,8 +1118,13 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
   async function handleRetrySingleBulkItem(item: BulkFileItem) {
     if (bulkProcessing) return;
-    if (!gemini?.active) {
-      toast("Gemini AI is required. Please configure an active Gemini key in Settings.", "error");
+    if (!aiChecked || !aiAvailable) {
+      toast(
+        limitsFailed
+          ? "Unable to verify AI Engine status. Please retry."
+          : "Gemini AI is required. Please configure an active Gemini key in Settings.",
+        "error"
+      );
       return;
     }
     await uploadSingleReplacementOrRetry(item, item.file);
@@ -1102,8 +1132,13 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
   async function handleRetryFailedBulk() {
     if (bulkProcessing) return;
-    if (!gemini?.active) {
-      toast("Gemini AI is required. Please configure an active Gemini key in Settings.", "error");
+    if (!aiChecked || !aiAvailable) {
+      toast(
+        limitsFailed
+          ? "Unable to verify AI Engine status. Please retry."
+          : "Gemini AI is required. Please configure an active Gemini key in Settings.",
+        "error"
+      );
       return;
     }
     const failedItems = bulkFiles.filter((f) => f.status === "failed");
@@ -1891,19 +1926,35 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
               <Button
                 type="submit"
                 loading={loading}
-                disabled={!file || loading || !gemini?.active}
+                disabled={!file || loading || !aiChecked || limitsFailed || !aiAvailable}
                 size="md"
                 className="bg-[var(--rl-black)] hover:bg-black text-white font-semibold px-6 shadow-xs gap-2"
               >
                 <Sparkle aria-hidden="true" size={16} weight="fill" />
-                {!gemini?.active
-                  ? "AI Engine Unavailable — Key Required"
-                  : loading
-                    ? "Preparing & Extracting with AI..."
-                    : error && file
-                      ? "Retry Upload"
-                      : "Upload & Extract"}
+                {!aiChecked
+                  ? "Checking AI Engine..."
+                  : limitsFailed
+                    ? "Unable to check AI Engine"
+                    : !aiAvailable
+                      ? "AI Engine Unavailable — Key Required"
+                      : loading
+                        ? "Preparing & Extracting with AI..."
+                        : error && file
+                          ? "Retry Upload"
+                          : "Upload & Extract"}
               </Button>
+              {limitsFailed ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => void fetchLimits()}
+                  className="gap-1.5"
+                >
+                  <ArrowsClockwise size={15} weight="bold" />
+                  Retry Check
+                </Button>
+              ) : null}
               {loading ? (
                 <Button type="button" variant="secondary" size="md" onClick={cancelPreparation}>
                   Cancel preparation
@@ -2489,7 +2540,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                     <Button
                       type="button"
                       onClick={() => void handleRetryFailedBulk()}
-                      disabled={!gemini?.active}
+                      disabled={!aiChecked || limitsFailed || !aiAvailable}
                       className="bg-[var(--rl-red)] hover:bg-red-700 text-white font-semibold px-5 gap-2 cursor-pointer"
                     >
                       <ArrowsClockwise size={16} weight="bold" />
@@ -2501,13 +2552,28 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                     <Button
                       type="button"
                       onClick={startBulkUpload}
-                      disabled={!gemini?.active || bulkFiles.length === 0}
+                      disabled={!aiChecked || limitsFailed || !aiAvailable || bulkFiles.length === 0}
                       className="bg-[var(--rl-black)] hover:bg-black text-white font-semibold px-6 gap-2"
                     >
                       <Sparkle size={16} weight="fill" />
-                      {!gemini?.active
-                        ? "AI Engine Unavailable — Key Required"
-                        : `Upload & Extract All (${bulkFiles.length} Quotation${bulkFiles.length > 1 ? "s" : ""})`}
+                      {!aiChecked
+                        ? "Checking AI Engine..."
+                        : limitsFailed
+                          ? "Unable to check AI Engine"
+                          : !aiAvailable
+                            ? "AI Engine Unavailable — Key Required"
+                            : `Upload & Extract All (${bulkFiles.length} Quotation${bulkFiles.length > 1 ? "s" : ""})`}
+                    </Button>
+                  )}
+                  {!bulkProcessing && limitsFailed && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void fetchLimits()}
+                      className="gap-1.5"
+                    >
+                      <ArrowsClockwise size={15} weight="bold" />
+                      Retry Check
                     </Button>
                   )}
 

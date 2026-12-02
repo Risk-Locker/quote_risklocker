@@ -24,6 +24,7 @@ from app.models.tables import (
     DraftSourceLineDecision,
     ExtractionBenefitLine,
     ExtractionRecord,
+    InsuranceTenure,
     Job,
     Notification,
     QuotationDraft,
@@ -668,6 +669,134 @@ def test_deterministic_integrity_error_fails_fast_and_notifies_uploader_and_admi
         )
         assert {n.recipient_id for n in notifs} == {staff_user.id, admin_user.id}
         assert all("20260119_TWC811_CoverNote_QBE.pdf" in n.title for n in notifs)
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_in_tenure_upload_does_not_hit_unbound_local_for_plate_validation():
+    engine, db = _sqlite_session()
+    try:
+        owner_id = new_id()
+        cust = CustomerAccount(
+            id=new_id(),
+            canonical_name="ACME LOGISTICS SDN BHD",
+            id_number="202001012345",
+        )
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="TWC811",
+            customer_id=cust.id,
+            car_brand="ISUZU",
+            car_model="NPR71",
+            manufacture_year=2022,
+            vehicle_type="Lorry",
+        )
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+            vehicle_no="TWC811",
+            customer_name="ACME LOGISTICS SDN BHD",
+            coverage_start_date=NOW,
+            coverage_end_date=NOW + timedelta(days=364),
+            expiry_month=(NOW + timedelta(days=364)).strftime("%Y-%m"),
+            status="draft",
+        )
+        batch = Batch(id=new_id(), owner_id=owner_id, name="Upload", status=RecordStatus.PREPARING.value)
+        uploaded = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=owner_id,
+            original_filename="20260119_TWC811_Quotation_QBE.pdf",
+            content_type="application/pdf",
+            storage_path="source/file-tenure.pdf",
+            storage_status="available",
+            storage_sha256=hashlib.sha256(PDF).hexdigest(),
+            security_scan={"result": "clean"},
+            size_bytes=len(PDF),
+            status=RecordStatus.PREPARING.value,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uploaded.id,
+            owner_id=owner_id,
+            revision=1,
+            fields={},
+            scalar_decisions={},
+            warnings=[],
+            status=RecordStatus.PREPARING.value,
+        )
+        session = Session(
+            id=new_id(),
+            owner_id=owner_id,
+            uploaded_file_id=uploaded.id,
+            draft_id=draft.id,
+            tenure_id=tenure.id,
+            status="active",
+        )
+        job = Job(
+            id=new_id(),
+            owner_id=owner_id,
+            session_id=session.id,
+            uploaded_file_id=uploaded.id,
+            job_type="extract_pdf",
+            idempotency_key="upload-in-tenure-1",
+            state="processing",
+            payload={"enhanced_reading": True, "tenure_id": tenure.id},
+            result={},
+            safe_error={},
+            progress=0,
+            attempt=1,
+            max_attempts=3,
+            available_at=NOW,
+            lease_owner="worker-1",
+            lease_expires_at=NOW + timedelta(minutes=5),
+        )
+        db.add_all([cust, veh, tenure, batch, uploaded, draft, session, job])
+        db.commit()
+
+        quote_result = {
+            "full_record": {
+                "method_summary": ["native"],
+                "raw_text": "MOTOR QUOTATION TWC811 QBE",
+                "ocr_text": "",
+                "page_text": [{"page": 1, "text": "MOTOR QUOTATION TWC811 QBE"}],
+                "words": [],
+                "blocks": [],
+                "tables": [],
+                "images": [],
+                "regions": [],
+                "candidates": {},
+                "benefit_lines": [],
+                "company_resolution": {"company_id": None, "status": "matched"},
+                "warnings": [],
+                "reading_quality": "ready",
+            },
+            "draft": {
+                "status": RecordStatus.READY.value,
+                "fields": {
+                    "insurance_company": {"value": "QBE", "status": "ready"},
+                    "premium": {"value": "1250.00", "status": "ready"},
+                },
+                "warnings": [],
+            },
+        }
+
+        process_extraction_job(
+            db,
+            SimpleNamespace(),
+            job,
+            worker_id="worker-1",
+            storage=Storage(),
+            extractor=lambda *_a, **_kw: quote_result,
+            context_loader=lambda _db: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": []},
+        )
+
+        db.refresh(job)
+        db.refresh(draft)
+        assert job.state == "completed"
+        assert draft.fields["vehicle_no"]["value"] == "TWC811"
     finally:
         db.close()
         engine.dispose()

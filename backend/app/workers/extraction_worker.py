@@ -611,6 +611,10 @@ def process_extraction_job(
         is_blocked_vehicle_field_value,
         is_placeholder_customer_name,
     )
+    from app.services.vehicle_tracking_service import (
+        get_or_create_vehicle_tracking,
+        is_valid_malaysian_plate,
+    )
 
     def _fval(k: str) -> str:
         item = (draft.fields or {}).get(k)
@@ -779,10 +783,6 @@ def process_extraction_job(
         resolve_or_create_tenure,
     )
     from app.services.customer_account_service import resolve_or_create_customer
-    from app.services.vehicle_tracking_service import (
-        get_or_create_vehicle_tracking,
-        is_valid_malaysian_plate,
-    )
 
     raw_plate = _fval("vehicle_no")
     raw_chassis = _fval("chassis_no")
