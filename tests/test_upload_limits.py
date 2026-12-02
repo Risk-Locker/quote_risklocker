@@ -179,6 +179,33 @@ def test_staff_cannot_change_upload_limits():
     assert res.status_code == 403
 
 
+def test_staff_upload_limits_returns_safe_gemini_active_flag(monkeypatch):
+    from app.services.gemini_account_service import GeminiAccountManager
+
+    pool = GeminiAccountManager(keys=["AIzaSyTestStaffSafeKey1234567890"])
+    monkeypatch.setattr("app.extraction.gemini_extractor.get_key_pool", lambda: pool)
+
+    db = MemoryDb()
+    staff_client = _http_client(user=_staff_user(), db=db)
+
+    res = staff_client.get("/upload/limits")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["max_upload_files"] == 1
+    assert data["max_bulk_upload_files"] == 100
+    assert isinstance(data.get("gemini"), dict)
+    assert data["gemini"]["active"] is True
+    assert data["gemini"]["status"] == "ready"
+    assert set(data["gemini"].keys()) == {"active", "status", "status_label"}
+    assert "accounts" not in data["gemini"]
+    assert "endpoints" not in data["gemini"]
+    assert "AIzaSy" not in res.text
+
+    # Admin diagnostics endpoint must remain forbidden for staff
+    forbidden_res = staff_client.get("/settings/limits")
+    assert forbidden_res.status_code == 403
+
+
 def test_gemini_probe_endpoint():
     db = MemoryDb()
     client = _http_client(user=_admin_user(), db=db)

@@ -73,7 +73,15 @@ export function useAuth() {
         .catch(() => setUser(null));
     }
     window.addEventListener("pageshow", onPageshow);
-    return () => window.removeEventListener("pageshow", onPageshow);
+    const onAuthExpired = () => {
+      clearAuthCache();
+      setUser(null);
+    };
+    window.addEventListener("rl_auth_expired", onAuthExpired);
+    return () => {
+      window.removeEventListener("pageshow", onPageshow);
+      window.removeEventListener("rl_auth_expired", onAuthExpired);
+    };
   }, []);
 
   return { user, loading: user === undefined };
