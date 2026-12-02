@@ -40,12 +40,6 @@ DEFAULT_BETTERMENT_NOTE_VERSIONS: dict[str, list[dict[str, Any]]] = {
             "text": "Need to pay {rate} of the cost to replace brand-new original parts.",
             "is_builtin": True,
         },
-        {
-            "id": "builtin_copay_full",
-            "label": "Full Cost Wording",
-            "text": "Need to pay full cost to replace brand new original parts.",
-            "is_builtin": True,
-        },
     ],
     "not_covered": [
         {
@@ -183,9 +177,15 @@ def normalize_betterment_notes(raw: Any) -> dict[str, Any]:
         else:
             selected_version_ids[case_key] = default_selected[case_key]
 
+    copay_text = _clean_note_text(source.get("copay"), DEFAULT_BETTERMENT_NOTES["copay"])
+    if selected_version_ids.get("copay") == "builtin_copay_full":
+        selected_version_ids["copay"] = "builtin_copay_pct"
+        if copay_text == "Need to pay full cost to replace brand new original parts.":
+            copay_text = DEFAULT_BETTERMENT_NOTES["copay"]
+
     return {
         "waived": _clean_note_text(source.get("waived"), DEFAULT_BETTERMENT_NOTES["waived"]),
-        "copay": _clean_note_text(source.get("copay"), DEFAULT_BETTERMENT_NOTES["copay"]),
+        "copay": copay_text,
         "not_covered": _clean_note_text(
             source.get("not_covered"),
             DEFAULT_BETTERMENT_NOTES["not_covered"],
@@ -227,6 +227,8 @@ def _load_betterment_note_versions(db: Session) -> dict[str, list[dict[str, Any]
             for item in raw_list:
                 norm = _normalize_version_entry(item, case_key)
                 if norm is not None:
+                    if case_key == "copay" and norm["id"] == "builtin_copay_full":
+                        continue
                     parsed.append(norm)
         versions[case_key] = parsed if parsed else deepcopy(DEFAULT_BETTERMENT_NOTE_VERSIONS[case_key])
     return versions

@@ -186,9 +186,15 @@ export function formatBettermentSubtext(
   if (!text) return undefined;
 
   if (rateText) {
-    text = text.replace(/\{rate\}\s*%?/gi, rateText).replace(/\{pct\}\s*%?/gi, rateText);
+    text = text
+      .replace(/\{rate\}(?:\s*%)?/gi, rateText)
+      .replace(/\{pct\}(?:\s*%)?/gi, rateText)
+      .replace(/\{percent\}(?:\s*%)?/gi, rateText);
   } else {
-    text = text.replace(/\{rate\}\s*%?/gi, "").replace(/\{pct\}\s*%?/gi, "");
+    text = text
+      .replace(/\{rate\}(?:\s*%)?/gi, "")
+      .replace(/\{pct\}(?:\s*%)?/gi, "")
+      .replace(/\{percent\}(?:\s*%)?/gi, "");
   }
 
   text = stripBalancedOuterParens(text.replace(/\s+/g, " ").trim());
