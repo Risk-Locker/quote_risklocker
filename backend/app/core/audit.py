@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+import uuid
 
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import get_settings
@@ -59,6 +60,19 @@ def build_field_diff(
     return diff
 
 
+def _coerce_uuid_or_none(value: Any) -> str | None:
+    """Return canonical UUID string if value is a valid UUID, otherwise None."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 def record_audit_event(
     db: Session,
     actor_id: str | None,
@@ -90,11 +104,15 @@ def record_audit_event(
     if not isinstance(safe_details, dict):
         safe_details = {"value": safe_details}
 
+    coerced_entity_id = _coerce_uuid_or_none(entity_id)
+    if entity_id is not None and str(entity_id).strip() and coerced_entity_id is None:
+        safe_details.setdefault("entity_ref", str(entity_id).strip())
+
     event = AuditEvent(
-        actor_id=actor_id,
+        actor_id=_coerce_uuid_or_none(actor_id),
         action=action,
         entity_type=entity_type,
-        entity_id=entity_id,
+        entity_id=coerced_entity_id,
         details=safe_details,
         session_id=session_id,
         ip_address=(resolved_ip[:64] if resolved_ip else None),

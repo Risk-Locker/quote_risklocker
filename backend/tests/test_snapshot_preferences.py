@@ -10,10 +10,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.tables import AppSetting, AuditEvent, Base, User
 from app.services.snapshot_preferences_service import (
+    DEFAULT_BETTERMENT_NOTES,
+    DEFAULT_BETTERMENT_NOTE_VERSIONS,
+    SNAPSHOT_DEFAULT_SETTING_KEY,
+    create_betterment_note_version,
     create_snapshot_profile,
+    delete_betterment_note_version,
     delete_snapshot_profile,
     get_global_snapshot_preferences,
     save_global_snapshot_preferences,
+    update_betterment_note_version,
     update_snapshot_profile,
 )
 
@@ -55,6 +61,10 @@ def test_factory_default_returns_empty_profiles_and_no_active_profile(db_session
     assert res["profiles"] == []
     assert res["active_profile_id"] is None
     assert res["is_customized"] is False
+    assert res["visibility"]["betterment_waiver_note"] is True
+    assert res["betterment_notes"] == DEFAULT_BETTERMENT_NOTES
+    assert set(res["betterment_note_versions"].keys()) == {"waived", "copay", "not_covered"}
+    assert len(res["betterment_note_versions"]["copay"]) == len(DEFAULT_BETTERMENT_NOTE_VERSIONS["copay"])
 
 
 def test_create_snapshot_profile_shared_and_validates_duplicates(db_session: Session) -> None:
@@ -208,3 +218,191 @@ def test_delete_snapshot_profile_unlinks_default_preserving_visibility(
 
     with pytest.raises(KeyError, match="not found"):
         delete_snapshot_profile(db_session, alice, profile["id"])
+
+
+def test_legacy_setting_without_betterment_notes_backfills_defaults(db_session: Session) -> None:
+    db_session.add(
+        AppSetting(
+            key=SNAPSHOT_DEFAULT_SETTING_KEY,
+            value={
+                "template_id": "executive_v1",
+                "visibility": {"towing": False},
+                "hidden_addons": {},
+            },
+        )
+    )
+    db_session.commit()
+
+    res = get_global_snapshot_preferences(db_session)
+    assert res["is_customized"] is True
+    assert res["visibility"]["towing"] is False
+    assert res["visibility"]["betterment_waiver_note"] is True
+    assert res["betterment_notes"] == DEFAULT_BETTERMENT_NOTES
+
+
+def test_betterment_notes_persist_in_profiles_and_sync_default(db_session: Session) -> None:
+    alice = _create_user(db_session, "Alice", "alice@risklocker.com")
+    bob = _create_user(db_session, "Bob", "bob@risklocker.com")
+
+    p = create_snapshot_profile(
+        db_session,
+        alice,
+        {
+            "template_id": "executive_v1",
+            "name": "Short Betterment Copy",
+            "visibility": {"betterment_waiver_note": True},
+            "betterment_notes": {
+                "waived": "  Waived   for replacement parts. ",
+                "copay": "Pay {rate} for new original parts.",
+                "not_covered": "",
+                "selected_version_ids": {"waived": None, "copay": "builtin_copay_pct", "not_covered": None},
+            },
+        },
+    )["profile"]
+
+    assert p["betterment_notes"]["waived"] == "Waived for replacement parts."
+    assert p["betterment_notes"]["copay"] == "Pay {rate} for new original parts."
+    assert p["betterment_notes"]["not_covered"] == ""
+
+    save_global_snapshot_preferences(
+        db_session,
+        alice,
+        {
+            "template_id": "executive_v1",
+            "visibility": p["visibility"],
+            "hidden_addons": {},
+            "betterment_notes": p["betterment_notes"],
+            "active_profile_id": p["id"],
+        },
+    )
+
+    updated = update_snapshot_profile(
+        db_session,
+        bob,
+        p["id"],
+        {
+            "visibility": {"betterment_waiver_note": False},
+            "betterment_notes": {
+                "waived": "All betterment waived.",
+                "copay": "Need to pay full cost to replace brand new original parts.",
+                "not_covered": "Full cost borne by owner.",
+                "selected_version_ids": {"waived": None, "copay": "builtin_copay_full", "not_covered": None},
+            },
+        },
+    )
+    assert updated["visibility"]["betterment_waiver_note"] is False
+    assert updated["betterment_notes"]["copay"] == "Need to pay full cost to replace brand new original parts."
+    assert updated["betterment_notes"]["not_covered"] == "Full cost borne by owner."
+
+
+def test_betterment_note_versions_crud_and_dangling_cleanup(db_session: Session) -> None:
+    alice = _create_user(db_session, "Alice", "alice@risklocker.com")
+
+    created = create_betterment_note_version(
+        db_session,
+        alice,
+        {
+            "case_key": "copay",
+            "label": "  Concise Co-Pay  ",
+            "text": "  Customer pays {rate} on new parts. ",
+        },
+    )
+    ver = created["version"]
+    assert ver["label"] == "Concise Co-Pay"
+    assert ver["text"] == "Customer pays {rate} on new parts."
+    assert any(v["id"] == ver["id"] for v in created["betterment_note_versions"]["copay"])
+
+    with pytest.raises(ValueError, match="already exists"):
+        create_betterment_note_version(
+            db_session,
+            alice,
+            {"case_key": "copay", "label": "concise co-pay", "text": "Dup"},
+        )
+
+    updated = update_betterment_note_version(
+        db_session,
+        alice,
+        "copay",
+        ver["id"],
+        {"label": "Short Co-Pay", "text": "Pay {rate} on brand-new parts."},
+    )
+    assert updated["version"]["label"] == "Short Co-Pay"
+    assert updated["version"]["text"] == "Pay {rate} on brand-new parts."
+
+    # Link Team Default and a profile to this custom version, then delete it.
+    profile = create_snapshot_profile(
+        db_session,
+        alice,
+        {
+            "template_id": "executive_v1",
+            "name": "With Custom Version",
+            "betterment_notes": {
+                "waived": DEFAULT_BETTERMENT_NOTES["waived"],
+                "copay": "Pay {rate} on brand-new parts.",
+                "not_covered": DEFAULT_BETTERMENT_NOTES["not_covered"],
+                "selected_version_ids": {
+                    "waived": "builtin_waived_v1",
+                    "copay": ver["id"],
+                    "not_covered": "builtin_not_covered_full",
+                },
+            },
+        },
+    )["profile"]
+    save_global_snapshot_preferences(
+        db_session,
+        alice,
+        {
+            "template_id": "executive_v1",
+            "visibility": profile["visibility"],
+            "hidden_addons": {},
+            "betterment_notes": profile["betterment_notes"],
+            "active_profile_id": profile["id"],
+        },
+    )
+
+    after_del = delete_betterment_note_version(db_session, alice, "copay", ver["id"])
+    assert not any(v["id"] == ver["id"] for v in after_del["betterment_note_versions"]["copay"])
+    assert after_del["betterment_notes"]["selected_version_ids"]["copay"] is None
+    assert after_del["betterment_notes"]["copay"] == "Pay {rate} on brand-new parts."
+    assert after_del["profiles"][0]["betterment_notes"]["selected_version_ids"]["copay"] is None
+
+    # Cannot delete the last remaining version for a case ("waived" starts with 1 built-in version).
+    with pytest.raises(ValueError, match="last remaining"):
+        delete_betterment_note_version(db_session, alice, "waived", "builtin_waived_v1")
+
+
+def test_audit_events_always_have_valid_uuid_or_null_entity_id(db_session: Session) -> None:
+    alice = _create_user(db_session, "Alice", "alice@risklocker.com")
+
+    updated = update_betterment_note_version(
+        db_session,
+        alice,
+        "waived",
+        "builtin_waived_v1",
+        {"text": "All betterment replacement charges waived."},
+    )
+    assert updated["version"]["id"] == "builtin_waived_v1"
+    assert updated["version"]["text"] == "All betterment replacement charges waived."
+
+    delete_betterment_note_version(db_session, alice, "copay", "builtin_copay_full")
+
+    save_global_snapshot_preferences(
+        db_session,
+        alice,
+        {
+            "template_id": "executive_v1",
+            "visibility": {"betterment_waiver_note": True},
+            "hidden_addons": {},
+        },
+    )
+
+    events = db_session.query(AuditEvent).all()
+    assert len(events) == 3
+    for ev in events:
+        if ev.entity_id is not None:
+            uuid.UUID(ev.entity_id)
+
+    actions_by_ref = {ev.action: ev.details for ev in events}
+    assert actions_by_ref["comparison.snapshot_betterment_version.update"]["version_id"] == "builtin_waived_v1"
+    assert actions_by_ref["comparison.snapshot_betterment_version.delete"]["version_id"] == "builtin_copay_full"
+    assert actions_by_ref["comparison.snapshot_preferences.update"]["setting_key"] == SNAPSHOT_DEFAULT_SETTING_KEY

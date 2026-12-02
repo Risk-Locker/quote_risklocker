@@ -53,12 +53,14 @@ export function SnapshotPreviewModal({
     defaultMeta,
     templates,
     profiles,
+    bettermentVersions,
     defaultProfileId,
     selectedProfile,
     isProfileModified,
     loading,
     saving,
     profileBusy,
+    versionBusy,
     hasUnsavedDefaultChanges,
     hiddenCount,
     setTemplateId,
@@ -68,10 +70,16 @@ export function SnapshotPreviewModal({
     setGroupVisibility,
     resetToSavedDefault,
     showAllSections,
+    setBettermentNoteText,
+    selectBettermentVersion,
+    resetBettermentCaseToFactory,
     saveAsDefault,
     createProfile,
     updateProfile,
     deleteProfile,
+    createBettermentVersion,
+    updateBettermentVersion,
+    deleteBettermentVersion,
   } = useSnapshotPreferences(isOpen, activeDynamicAddons);
 
   useEffect(() => {
@@ -215,6 +223,7 @@ export function SnapshotPreviewModal({
               defaultMeta={defaultMeta}
               templates={templates}
               profiles={profiles}
+              bettermentVersions={bettermentVersions}
               defaultProfileId={defaultProfileId}
               selectedProfile={selectedProfile}
               isProfileModified={isProfileModified}
@@ -227,6 +236,7 @@ export function SnapshotPreviewModal({
               loading={loading}
               saving={saving}
               profileBusy={profileBusy}
+              versionBusy={versionBusy}
               hasUnsavedDefaultChanges={hasUnsavedDefaultChanges}
               onSelectTemplate={setTemplateId}
               onSelectProfile={selectProfile}
@@ -241,6 +251,12 @@ export function SnapshotPreviewModal({
               onToggleSection={toggleSection}
               onToggleAddon={toggleAddon}
               onSetGroupVisibility={setGroupVisibility}
+              onChangeBettermentNoteText={setBettermentNoteText}
+              onSelectBettermentVersion={selectBettermentVersion}
+              onResetBettermentCaseToFactory={resetBettermentCaseToFactory}
+              onCreateBettermentVersion={createBettermentVersion}
+              onUpdateBettermentVersion={updateBettermentVersion}
+              onDeleteBettermentVersion={deleteBettermentVersion}
               onSaveAsDefault={saveAsDefault}
               onResetToDefault={resetToSavedDefault}
               onShowAll={showAllSections}
@@ -263,6 +279,7 @@ export function SnapshotPreviewModal({
                       activeDynamicAddons={activeDynamicAddons}
                       visibility={current.visibility}
                       hiddenAddons={current.hidden_addons}
+                      bettermentNotes={current.betterment_notes}
                       highlightedCardIds={activeHighlightedCardIds}
                       failedLogos={failedLogos}
                       onLogoError={handleLogoError}
