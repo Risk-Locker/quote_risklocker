@@ -13,7 +13,11 @@ import {
   formatVehicleSummary,
   resolveHeaderVehicleField,
 } from "../formatters";
-import type { SnapshotVisibilityMap } from "../types";
+import {
+  DEFAULT_BETTERMENT_NOTES,
+  type BettermentNotesConfig,
+  type SnapshotVisibilityMap,
+} from "../types";
 import { ExecutiveSnapshotCard } from "./ExecutiveSnapshotCard";
 
 export interface ExecutiveSnapshotTemplateProps {
@@ -29,6 +33,7 @@ export interface ExecutiveSnapshotTemplateProps {
   activeDynamicAddons?: DynamicAddonDefinition[];
   visibility: SnapshotVisibilityMap;
   hiddenAddons: Record<string, boolean>;
+  bettermentNotes?: BettermentNotesConfig;
   highlightedCardIds?: ReadonlySet<string>;
   failedLogos: Record<string, boolean>;
   onLogoError: (logoKey: string) => void;
@@ -44,6 +49,7 @@ export function ExecutiveSnapshotTemplate({
   activeDynamicAddons = [],
   visibility,
   hiddenAddons,
+  bettermentNotes = DEFAULT_BETTERMENT_NOTES,
   highlightedCardIds,
   failedLogos,
   onLogoError,
@@ -286,6 +292,7 @@ export function ExecutiveSnapshotTemplate({
               payableSublabel={payableSublabel}
               visibleDynamicAddons={visibleDynamicAddons}
               visibility={visibility}
+              bettermentNotes={bettermentNotes}
               isManuallyHighlighted={Boolean(highlightedCardIds?.has(card.id))}
               isCompact={isCompact}
               isDense={isDense}

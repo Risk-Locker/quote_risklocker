@@ -7,7 +7,12 @@ import type {
   RoundingMode,
   TenureSpec,
 } from "../types";
-import type { SnapshotVisibilityMap } from "./types";
+import {
+  DEFAULT_BETTERMENT_NOTES,
+  type BettermentNoteCase,
+  type BettermentNotesConfig,
+  type SnapshotVisibilityMap,
+} from "./types";
 
 const MONTHS_SHORT = [
   "Jan",
@@ -126,9 +131,69 @@ export interface SnapshotSpecRowItem {
   key: string;
   label: string;
   value: string;
+  subtext?: string;
   color: string;
   weightClass: string;
   tabular?: boolean;
+}
+
+export function resolveCardBettermentCase(card: ComparisonEntry): {
+  caseKey: BettermentNoteCase;
+  rateText: string | null;
+} {
+  const rawDisplay = (
+    card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No")
+  ).trim();
+  if (Boolean(card.waiver_betterment) || /^yes\b/i.test(rawDisplay)) {
+    return { caseKey: "waived", rateText: "0%" };
+  }
+  if (card.betterment_rate != null && Number(card.betterment_rate) > 0) {
+    const n = Number(card.betterment_rate);
+    const rateText = Number.isInteger(n) ? `${n}%` : `${Number(n.toFixed(2))}%`;
+    return { caseKey: "copay", rateText };
+  }
+  const pctMatch = rawDisplay.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (pctMatch && Number(pctMatch[1]) > 0) {
+    return { caseKey: "copay", rateText: `${pctMatch[1]}%` };
+  }
+  return { caseKey: "not_covered", rateText: null };
+}
+
+function stripBalancedOuterParens(input: string): string {
+  let current = input.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    let depth = 0;
+    let closesAtEnd = true;
+    for (let i = 0; i < current.length; i += 1) {
+      if (current[i] === "(") depth += 1;
+      else if (current[i] === ")") depth -= 1;
+      if (depth === 0 && i < current.length - 1) {
+        closesAtEnd = false;
+        break;
+      }
+    }
+    if (!closesAtEnd || depth !== 0) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+export function formatBettermentSubtext(
+  templateText: string | undefined | null,
+  rateText: string | null
+): string | undefined {
+  let text = (templateText ?? "").trim().replace(/\s+/g, " ");
+  if (!text) return undefined;
+
+  if (rateText) {
+    text = text.replace(/\{rate\}\s*%?/gi, rateText).replace(/\{pct\}\s*%?/gi, rateText);
+  } else {
+    text = text.replace(/\{rate\}\s*%?/gi, "").replace(/\{pct\}\s*%?/gi, "");
+  }
+
+  text = stripBalancedOuterParens(text.replace(/\s+/g, " ").trim());
+  if (!text) return undefined;
+  return `(${text})`;
 }
 
 /**
@@ -140,7 +205,8 @@ export function buildCardSpecRows(
   card: ComparisonEntry,
   ncdValue: number,
   visibility: SnapshotVisibilityMap,
-  visibleDynamicAddons: DynamicAddonDefinition[]
+  visibleDynamicAddons: DynamicAddonDefinition[],
+  bettermentNotes: BettermentNotesConfig = DEFAULT_BETTERMENT_NOTES
 ): SnapshotSpecRowItem[] {
   const rows: SnapshotSpecRowItem[] = [];
 
@@ -199,10 +265,16 @@ export function buildCardSpecRows(
   }
 
   if (visibility.betterment_waiver) {
+    let subtext: string | undefined;
+    if (visibility.betterment_waiver_note) {
+      const { caseKey, rateText } = resolveCardBettermentCase(card);
+      subtext = formatBettermentSubtext(bettermentNotes[caseKey], rateText);
+    }
     rows.push({
       key: "betterment_waiver",
       label: "Betterment Waiver:",
       value: card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No"),
+      subtext,
       color: "#1B1717",
       weightClass: "font-bold",
     });

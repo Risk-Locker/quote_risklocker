@@ -6,13 +6,21 @@ import { useToast } from "@/components/ui/toast";
 import type { DynamicAddonDefinition } from "../types";
 import {
   ALL_SNAPSHOT_SECTION_KEYS,
+  DEFAULT_BETTERMENT_NOTES,
+  DEFAULT_BETTERMENT_NOTE_VERSIONS,
   DEFAULT_SNAPSHOT_VISIBILITY,
   SNAPSHOT_TEMPLATES,
   arePreferencesEqual,
   mergeVisibilityWithDefaults,
+  normalizeBettermentNotes,
+  normalizeBettermentVersionsMap,
   normalizeHiddenAddons,
+  normalizeNoteWhitespace,
   normalizeSnapshotProfile,
   normalizeTemplateId,
+  type BettermentNoteCase,
+  type BettermentNoteVersionsMap,
+  type BettermentNotesConfig,
   type SnapshotDefaultMeta,
   type SnapshotPreferencesResponse,
   type SnapshotPreferencesState,
@@ -26,7 +34,17 @@ const FACTORY_STATE: SnapshotPreferencesState = {
   template_id: "executive_v1",
   visibility: { ...DEFAULT_SNAPSHOT_VISIBILITY },
   hidden_addons: {},
+  betterment_notes: normalizeBettermentNotes(null),
 };
+
+function cloneBettermentNotes(notes: BettermentNotesConfig): BettermentNotesConfig {
+  return {
+    waived: notes.waived,
+    copay: notes.copay,
+    not_covered: notes.not_covered,
+    selected_version_ids: { ...notes.selected_version_ids },
+  };
+}
 
 const EMPTY_META: SnapshotDefaultMeta = {
   isCustomized: false,
@@ -50,11 +68,15 @@ export function useSnapshotPreferences(
   const [defaultMeta, setDefaultMeta] = useState<SnapshotDefaultMeta>(EMPTY_META);
   const [templates, setTemplates] = useState<SnapshotTemplateMeta[]>(SNAPSHOT_TEMPLATES);
   const [profiles, setProfiles] = useState<SnapshotProfile[]>([]);
+  const [bettermentVersions, setBettermentVersions] = useState<BettermentNoteVersionsMap>(
+    () => normalizeBettermentVersionsMap(DEFAULT_BETTERMENT_NOTE_VERSIONS)
+  );
   const [defaultProfileId, setDefaultProfileId] = useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
+  const [versionBusy, setVersionBusy] = useState(false);
 
   const applyServerResponse = useCallback(
     (res: SnapshotPreferencesResponse, opts?: ApplyResponseOptions) => {
@@ -62,6 +84,7 @@ export function useSnapshotPreferences(
         template_id: normalizeTemplateId(res.template_id),
         visibility: mergeVisibilityWithDefaults(res.visibility),
         hidden_addons: normalizeHiddenAddons(res.hidden_addons),
+        betterment_notes: normalizeBettermentNotes(res.betterment_notes),
       };
       const nextProfiles = Array.isArray(res.profiles)
         ? res.profiles.map(normalizeSnapshotProfile)
@@ -70,6 +93,9 @@ export function useSnapshotPreferences(
 
       setSavedDefault(normalizedState);
       setProfiles(nextProfiles);
+      if (res.betterment_note_versions) {
+        setBettermentVersions(normalizeBettermentVersionsMap(res.betterment_note_versions));
+      }
       setDefaultProfileId(nextDefaultProfileId);
       setDefaultMeta({
         isCustomized: Boolean(res.is_customized),
@@ -163,6 +189,7 @@ export function useSnapshotPreferences(
         template_id: target.template_id,
         visibility: { ...target.visibility },
         hidden_addons: { ...target.hidden_addons },
+        betterment_notes: cloneBettermentNotes(target.betterment_notes),
       });
       setSelectedProfileId(target.id);
     },
@@ -226,6 +253,7 @@ export function useSnapshotPreferences(
       template_id: savedDefault.template_id,
       visibility: { ...savedDefault.visibility },
       hidden_addons: { ...savedDefault.hidden_addons },
+      betterment_notes: cloneBettermentNotes(savedDefault.betterment_notes),
     });
     setSelectedProfileId(defaultProfileId);
   }, [savedDefault, defaultProfileId]);
@@ -235,8 +263,53 @@ export function useSnapshotPreferences(
       template_id: prev.template_id,
       visibility: { ...DEFAULT_SNAPSHOT_VISIBILITY },
       hidden_addons: {},
+      betterment_notes: cloneBettermentNotes(prev.betterment_notes),
     }));
     setSelectedProfileId(null);
+  }, []);
+
+  const setBettermentNoteText = useCallback((caseKey: BettermentNoteCase, text: string) => {
+    setCurrent((prev) => ({
+      ...prev,
+      betterment_notes: {
+        ...prev.betterment_notes,
+        selected_version_ids: { ...prev.betterment_notes.selected_version_ids },
+        [caseKey]: text,
+      },
+    }));
+  }, []);
+
+  const selectBettermentVersion = useCallback(
+    (caseKey: BettermentNoteCase, versionId: string) => {
+      const found = bettermentVersions[caseKey]?.find((v) => v.id === versionId);
+      if (!found) return;
+      setCurrent((prev) => ({
+        ...prev,
+        betterment_notes: {
+          ...prev.betterment_notes,
+          [caseKey]: found.text,
+          selected_version_ids: {
+            ...prev.betterment_notes.selected_version_ids,
+            [caseKey]: found.id,
+          },
+        },
+      }));
+    },
+    [bettermentVersions]
+  );
+
+  const resetBettermentCaseToFactory = useCallback((caseKey: BettermentNoteCase) => {
+    setCurrent((prev) => ({
+      ...prev,
+      betterment_notes: {
+        ...prev.betterment_notes,
+        [caseKey]: DEFAULT_BETTERMENT_NOTES[caseKey],
+        selected_version_ids: {
+          ...prev.betterment_notes.selected_version_ids,
+          [caseKey]: DEFAULT_BETTERMENT_NOTES.selected_version_ids[caseKey],
+        },
+      },
+    }));
   }, []);
 
   const activeAddonKeys = useMemo(
@@ -261,6 +334,7 @@ export function useSnapshotPreferences(
           template_id: current.template_id,
           visibility: current.visibility,
           hidden_addons: normalizeHiddenAddons(current.hidden_addons),
+          betterment_notes: normalizeBettermentNotes(current.betterment_notes),
           active_profile_id: effectiveSelectedProfileId,
         }),
       });
@@ -290,6 +364,7 @@ export function useSnapshotPreferences(
             name: trimmed,
             visibility: current.visibility,
             hidden_addons: normalizeHiddenAddons(current.hidden_addons),
+            betterment_notes: normalizeBettermentNotes(current.betterment_notes),
           }),
         });
         applyServerResponse(res, {
@@ -326,6 +401,7 @@ export function useSnapshotPreferences(
       if (updates.useCurrentSettings) {
         body.visibility = current.visibility;
         body.hidden_addons = normalizeHiddenAddons(current.hidden_addons);
+        body.betterment_notes = normalizeBettermentNotes(current.betterment_notes);
       }
 
       try {
@@ -382,6 +458,148 @@ export function useSnapshotPreferences(
     [selectedProfileId, applyServerResponse, toast]
   );
 
+  const createBettermentVersion = useCallback(
+    async (caseKey: BettermentNoteCase, label: string, text: string): Promise<boolean> => {
+      const trimmedLabel = label.trim();
+      if (!trimmedLabel) {
+        toast("Please enter a version name.", "error");
+        return false;
+      }
+      const cleanedText = normalizeNoteWhitespace(text);
+      try {
+        setVersionBusy(true);
+        const res = await api<SnapshotPreferencesResponse>(
+          "/comparison/snapshot-betterment-versions",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              case_key: caseKey,
+              label: trimmedLabel,
+              text: cleanedText,
+            }),
+          }
+        );
+        applyServerResponse(res, { preserveCurrent: true });
+        if (res.version) {
+          setCurrent((prev) => ({
+            ...prev,
+            betterment_notes: {
+              ...prev.betterment_notes,
+              [caseKey]: res.version!.text,
+              selected_version_ids: {
+                ...prev.betterment_notes.selected_version_ids,
+                [caseKey]: res.version!.id,
+              },
+            },
+          }));
+        }
+        toast(`Saved wording version "${res.version?.label ?? trimmedLabel}".`, "success");
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to save wording version: ${msg}`, "error");
+        return false;
+      } finally {
+        setVersionBusy(false);
+      }
+    },
+    [applyServerResponse, toast]
+  );
+
+  const updateBettermentVersion = useCallback(
+    async (
+      caseKey: BettermentNoteCase,
+      versionId: string,
+      updates: { label?: string; text?: string }
+    ): Promise<boolean> => {
+      const body: Record<string, string> = {};
+      if (updates.label !== undefined) {
+        const trimmedLabel = updates.label.trim();
+        if (!trimmedLabel) {
+          toast("Version name cannot be empty.", "error");
+          return false;
+        }
+        body.label = trimmedLabel;
+      }
+      if (updates.text !== undefined) {
+        body.text = normalizeNoteWhitespace(updates.text);
+      }
+      try {
+        setVersionBusy(true);
+        const res = await api<SnapshotPreferencesResponse>(
+          `/comparison/snapshot-betterment-versions/${encodeURIComponent(caseKey)}/${encodeURIComponent(versionId)}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(body),
+          }
+        );
+        applyServerResponse(res, { preserveCurrent: true });
+        if (res.version) {
+          setCurrent((prev) => {
+            if (prev.betterment_notes.selected_version_ids[caseKey] !== versionId) {
+              return prev;
+            }
+            return {
+              ...prev,
+              betterment_notes: {
+                ...prev.betterment_notes,
+                [caseKey]: res.version!.text,
+              },
+            };
+          });
+        }
+        toast(`Updated wording version "${res.version?.label ?? "Version"}".`, "success");
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to update wording version: ${msg}`, "error");
+        return false;
+      } finally {
+        setVersionBusy(false);
+      }
+    },
+    [applyServerResponse, toast]
+  );
+
+  const deleteBettermentVersion = useCallback(
+    async (caseKey: BettermentNoteCase, versionId: string): Promise<boolean> => {
+      try {
+        setVersionBusy(true);
+        const res = await api<SnapshotPreferencesResponse>(
+          `/comparison/snapshot-betterment-versions/${encodeURIComponent(caseKey)}/${encodeURIComponent(versionId)}`,
+          {
+            method: "DELETE",
+          }
+        );
+        applyServerResponse(res, { preserveCurrent: true });
+        setCurrent((prev) => {
+          if (prev.betterment_notes.selected_version_ids[caseKey] !== versionId) {
+            return prev;
+          }
+          return {
+            ...prev,
+            betterment_notes: {
+              ...prev.betterment_notes,
+              selected_version_ids: {
+                ...prev.betterment_notes.selected_version_ids,
+                [caseKey]: null,
+              },
+            },
+          };
+        });
+        toast("Wording version deleted.", "success");
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast(`Failed to delete wording version: ${msg}`, "error");
+        return false;
+      } finally {
+        setVersionBusy(false);
+      }
+    },
+    [applyServerResponse, toast]
+  );
+
   const hasUnsavedDefaultChanges = useMemo(
     () =>
       !arePreferencesEqual(current, savedDefault, activeAddonKeys) ||
@@ -405,6 +623,7 @@ export function useSnapshotPreferences(
     defaultMeta,
     templates,
     profiles: templateProfiles,
+    bettermentVersions,
     defaultProfileId,
     selectedProfileId,
     selectedProfile,
@@ -412,6 +631,7 @@ export function useSnapshotPreferences(
     loading,
     saving,
     profileBusy,
+    versionBusy,
     hasUnsavedDefaultChanges,
     hiddenCount,
     setTemplateId,
@@ -421,9 +641,15 @@ export function useSnapshotPreferences(
     setGroupVisibility,
     resetToSavedDefault,
     showAllSections,
+    setBettermentNoteText,
+    selectBettermentVersion,
+    resetBettermentCaseToFactory,
     saveAsDefault,
     createProfile,
     updateProfile,
     deleteProfile,
+    createBettermentVersion,
+    updateBettermentVersion,
+    deleteBettermentVersion,
   };
 }

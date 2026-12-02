@@ -19,7 +19,11 @@ import {
   resolveCardRef,
   resolveSnapshotCardPayable,
 } from "../formatters";
-import type { SnapshotVisibilityMap } from "../types";
+import {
+  DEFAULT_BETTERMENT_NOTES,
+  type BettermentNotesConfig,
+  type SnapshotVisibilityMap,
+} from "../types";
 
 interface ExecutiveSnapshotCardProps {
   card: ComparisonEntry;
@@ -33,6 +37,7 @@ interface ExecutiveSnapshotCardProps {
   payableSublabel: string;
   visibleDynamicAddons: DynamicAddonDefinition[];
   visibility: SnapshotVisibilityMap;
+  bettermentNotes?: BettermentNotesConfig;
   isManuallyHighlighted?: boolean;
   isCompact: boolean;
   isDense: boolean;
@@ -50,6 +55,7 @@ export function ExecutiveSnapshotCard({
   payableSublabel,
   visibleDynamicAddons,
   visibility,
+  bettermentNotes = DEFAULT_BETTERMENT_NOTES,
   isManuallyHighlighted = false,
   isCompact,
   isDense,
@@ -73,7 +79,13 @@ export function ExecutiveSnapshotCard({
   const ncdValue =
     card.ncd_percentage ?? ncdData?.next ?? tenure.ncd_percentage ?? ncdData?.current ?? 0;
 
-  const specRows = buildCardSpecRows(card, ncdValue, visibility, visibleDynamicAddons);
+  const specRows = buildCardSpecRows(
+    card,
+    ncdValue,
+    visibility,
+    visibleDynamicAddons,
+    bettermentNotes
+  );
   const hasVisibleSpecs = specRows.length > 0;
 
   const showTopRibbon = isTopRank && visibility.rank_badge;
@@ -454,21 +466,39 @@ export function ExecutiveSnapshotCard({
               {specRows.map((row) => (
                 <div
                   key={row.key}
-                  className={`flex items-baseline justify-between gap-3 ${
+                  className={`flex ${row.subtext ? "items-start" : "items-baseline"} justify-between gap-3 ${
                     isHighlighted ? "py-2 first:pt-0 last:pb-0" : ""
                   }`}
                 >
                   <span className="shrink-0 font-medium" style={{ color: "#374151" }}>
                     {row.label}
                   </span>
-                  <span
-                    className={`min-w-0 break-words text-right ${row.weightClass} ${
-                      row.tabular ? "tabular-nums" : ""
-                    }`}
-                    style={{ color: row.color }}
-                  >
-                    {row.value}
-                  </span>
+                  <div className="min-w-0 text-right">
+                    <span
+                      className={`block break-words ${row.weightClass} ${
+                        row.tabular ? "tabular-nums" : ""
+                      }`}
+                      style={{ color: row.color }}
+                    >
+                      {row.value}
+                    </span>
+                    {row.subtext && (
+                      <div
+                        className={`mt-0.5 font-normal leading-[1.3] break-words ${
+                          isWideMulti
+                            ? "text-[9.5px]"
+                            : isDense
+                              ? "text-[10px]"
+                              : isCompact
+                                ? "text-[10.5px]"
+                                : "text-[11px]"
+                        }`}
+                        style={{ color: "#52525B" }}
+                      >
+                        {row.subtext}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

@@ -42,10 +42,13 @@ from app.services.marketing_comparison_service import (
 )
 from app.services.insurance_tenure_service import record_stage_timestamp
 from app.services.snapshot_preferences_service import (
+    create_betterment_note_version,
     create_snapshot_profile,
+    delete_betterment_note_version,
     delete_snapshot_profile,
     get_global_snapshot_preferences,
     save_global_snapshot_preferences,
+    update_betterment_note_version,
     update_snapshot_profile,
 )
 from app.api.routers.common import DecimalNumberAPIRoute
@@ -210,6 +213,7 @@ class SnapshotPreferencesUpdateRequest(BaseModel):
     template_id: str = Field("executive_v1", description="Snapshot template ID")
     visibility: dict[str, bool] = Field(default_factory=dict)
     hidden_addons: dict[str, bool] = Field(default_factory=dict)
+    betterment_notes: dict[str, Any] | None = None
     active_profile_id: str | None = Field(
         None,
         description="Optional team profile ID linked to this default",
@@ -221,12 +225,25 @@ class SnapshotProfileCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=60, description="Team profile name")
     visibility: dict[str, bool] = Field(default_factory=dict)
     hidden_addons: dict[str, bool] = Field(default_factory=dict)
+    betterment_notes: dict[str, Any] | None = None
 
 
 class SnapshotProfileUpdateRequest(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=60, description="Updated profile name")
     visibility: dict[str, bool] | None = None
     hidden_addons: dict[str, bool] | None = None
+    betterment_notes: dict[str, Any] | None = None
+
+
+class BettermentNoteVersionCreateRequest(BaseModel):
+    case_key: str = Field(..., description="Betterment case key: waived, copay, or not_covered")
+    label: str = Field(..., min_length=1, max_length=50, description="Version label")
+    text: str = Field("", max_length=220, description="Wording template text")
+
+
+class BettermentNoteVersionUpdateRequest(BaseModel):
+    label: str | None = Field(None, min_length=1, max_length=50, description="Updated version label")
+    text: str | None = Field(None, max_length=220, description="Updated wording template text")
 
 
 @router.get("/snapshot-preferences")
@@ -301,6 +318,61 @@ def delete_snapshot_profile_route(
         return delete_snapshot_profile(db, user, profile_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/snapshot-betterment-versions", status_code=status.HTTP_201_CREATED)
+def create_snapshot_betterment_version_route(
+    payload: BettermentNoteVersionCreateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Create a team-shared wording version for a betterment waiver case."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return create_betterment_note_version(db, user, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put("/snapshot-betterment-versions/{case_key}/{version_id}")
+def update_snapshot_betterment_version_route(
+    case_key: str,
+    version_id: str,
+    payload: BettermentNoteVersionUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Update a team-shared betterment wording version."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return update_betterment_note_version(
+            db,
+            user,
+            case_key,
+            version_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.delete("/snapshot-betterment-versions/{case_key}/{version_id}")
+def delete_snapshot_betterment_version_route(
+    case_key: str,
+    version_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Delete a team-shared betterment wording version."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return delete_betterment_note_version(db, user, case_key, version_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.get("/{tenure_id}")

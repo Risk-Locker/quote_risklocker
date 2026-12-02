@@ -16,10 +16,13 @@ import type {
   RoundingMode,
   TenureSpec,
 } from "../types";
+import { SnapshotBettermentNotesSection } from "./SnapshotBettermentNotesSection";
 import { SnapshotCardHighlightSection } from "./SnapshotCardHighlightSection";
 import { SnapshotProfilesSection } from "./SnapshotProfilesSection";
 import {
   getToggleGroupsForTemplate,
+  type BettermentNoteCase,
+  type BettermentNoteVersionsMap,
   type SnapshotDefaultMeta,
   type SnapshotPreferencesState,
   type SnapshotProfile,
@@ -33,6 +36,7 @@ interface SnapshotControlsPanelProps {
   defaultMeta: SnapshotDefaultMeta;
   templates: SnapshotTemplateMeta[];
   profiles: SnapshotProfile[];
+  bettermentVersions: BettermentNoteVersionsMap;
   defaultProfileId: string | null;
   selectedProfile: SnapshotProfile | null;
   isProfileModified: boolean;
@@ -45,6 +49,7 @@ interface SnapshotControlsPanelProps {
   loading: boolean;
   saving: boolean;
   profileBusy: boolean;
+  versionBusy: boolean;
   hasUnsavedDefaultChanges: boolean;
   onSelectTemplate: (templateId: SnapshotTemplateId) => void;
   onSelectProfile: (profileId: string) => void;
@@ -61,6 +66,23 @@ interface SnapshotControlsPanelProps {
     visible: boolean,
     addonKeys?: string[]
   ) => void;
+  onChangeBettermentNoteText: (caseKey: BettermentNoteCase, text: string) => void;
+  onSelectBettermentVersion: (caseKey: BettermentNoteCase, versionId: string) => void;
+  onResetBettermentCaseToFactory: (caseKey: BettermentNoteCase) => void;
+  onCreateBettermentVersion: (
+    caseKey: BettermentNoteCase,
+    label: string,
+    text: string
+  ) => Promise<boolean>;
+  onUpdateBettermentVersion: (
+    caseKey: BettermentNoteCase,
+    versionId: string,
+    updates: { label?: string; text?: string }
+  ) => Promise<boolean>;
+  onDeleteBettermentVersion: (
+    caseKey: BettermentNoteCase,
+    versionId: string
+  ) => Promise<boolean>;
   onSaveAsDefault: () => void;
   onResetToDefault: () => void;
   onShowAll: () => void;
@@ -84,6 +106,7 @@ export function SnapshotControlsPanel({
   defaultMeta,
   templates,
   profiles,
+  bettermentVersions,
   defaultProfileId,
   selectedProfile,
   isProfileModified,
@@ -96,6 +119,7 @@ export function SnapshotControlsPanel({
   loading,
   saving,
   profileBusy,
+  versionBusy,
   hasUnsavedDefaultChanges,
   onSelectTemplate,
   onSelectProfile,
@@ -108,6 +132,12 @@ export function SnapshotControlsPanel({
   onToggleSection,
   onToggleAddon,
   onSetGroupVisibility,
+  onChangeBettermentNoteText,
+  onSelectBettermentVersion,
+  onResetBettermentCaseToFactory,
+  onCreateBettermentVersion,
+  onUpdateBettermentVersion,
+  onDeleteBettermentVersion,
   onSaveAsDefault,
   onResetToDefault,
   onShowAll,
@@ -256,8 +286,10 @@ export function SnapshotControlsPanel({
                 <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white divide-y divide-[#f1f1f4] overflow-hidden">
                   {group.items.map((item) => {
                     const isChecked = current.visibility[item.key];
+                    const isChildNote = item.key === "betterment_waiver_note";
                     const disabledByParent =
-                      item.key === "valuation_badge" && !current.visibility.sum_insured;
+                      (item.key === "valuation_badge" && !current.visibility.sum_insured) ||
+                      (isChildNote && !current.visibility.betterment_waiver);
 
                     return (
                       <button
@@ -266,15 +298,19 @@ export function SnapshotControlsPanel({
                         aria-pressed={isChecked}
                         disabled={disabledByParent}
                         onClick={() => onToggleSection(item.key)}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2.5 ${
+                          isChildNote ? "pl-5 pr-2.5" : "px-2.5"
+                        } py-1.5 text-left transition-colors ${
                           disabledByParent
                             ? "opacity-45 cursor-not-allowed bg-[#fafafa]"
                             : "hover:bg-[var(--rl-bg)] cursor-pointer"
                         }`}
                         title={
-                          disabledByParent
+                          item.key === "valuation_badge" && !current.visibility.sum_insured
                             ? "Enable Sum Insured to show Valuation Tag"
-                            : undefined
+                            : isChildNote && !current.visibility.betterment_waiver
+                              ? "Enable Betterment Waiver to show explanation note"
+                              : undefined
                         }
                       >
                         <span
@@ -336,6 +372,24 @@ export function SnapshotControlsPanel({
             );
           })}
         </div>
+
+        {/* Betterment Waiver Elaboration Wording & Per-Case Versions */}
+        <SnapshotBettermentNotesSection
+          cards={snapshotVisibleCards}
+          bettermentRowVisible={current.visibility.betterment_waiver}
+          bettermentNoteVisible={current.visibility.betterment_waiver_note}
+          bettermentNotes={current.betterment_notes}
+          bettermentVersions={bettermentVersions}
+          loading={loading}
+          versionBusy={versionBusy}
+          onToggleNoteVisibility={() => onToggleSection("betterment_waiver_note")}
+          onChangeNoteText={onChangeBettermentNoteText}
+          onSelectVersion={onSelectBettermentVersion}
+          onResetCaseToFactory={onResetBettermentCaseToFactory}
+          onCreateVersion={onCreateBettermentVersion}
+          onUpdateVersion={onUpdateBettermentVersion}
+          onDeleteVersion={onDeleteBettermentVersion}
+        />
       </div>
 
       {/* Sticky Footer Actions */}

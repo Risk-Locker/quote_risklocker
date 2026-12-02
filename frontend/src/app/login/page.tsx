@@ -56,7 +56,8 @@ function LoginForm() {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center bg-[var(--rl-bg)] px-5 py-10">
+    <main className="flex min-h-screen flex-col items-center justify-between bg-[var(--rl-bg)] px-5 py-8">
+      <div aria-hidden="true" />
       <div className="w-full max-w-[400px]">
         <div className="mb-8 text-center">
           <img
@@ -131,6 +132,21 @@ function LoginForm() {
           Private staff access. There is no public registration.
         </p>
       </div>
+
+      <footer className="mt-8 text-center text-[10.5px] leading-relaxed text-[var(--rl-text-muted)] opacity-75">
+        <p>Copyright 2026 by Risklocker Sdn Bhd · 202301041962 (1535879-U)</p>
+        <p>Contractor Insurance Johor Bahru (JB) | Machinery Insurance | Property Insurance</p>
+        <p className="mt-0.5">
+          <a
+            href="https://github.com/AlMahmud22"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-2 transition-colors hover:text-[var(--rl-text-strong)] hover:underline"
+          >
+            Software Development
+          </a>
+        </p>
+      </footer>
     </main>
   );
 }
