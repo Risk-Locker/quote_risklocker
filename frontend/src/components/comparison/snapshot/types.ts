@@ -115,12 +115,6 @@ export const DEFAULT_BETTERMENT_NOTE_VERSIONS: BettermentNoteVersionsMap = {
       text: "Need to pay {rate} of the cost to replace brand-new original parts.",
       is_builtin: true,
     },
-    {
-      id: "builtin_copay_full",
-      label: "Full Cost Wording",
-      text: "Need to pay full cost to replace brand new original parts.",
-      is_builtin: true,
-    },
   ],
   not_covered: [
     {
@@ -320,15 +314,23 @@ export function normalizeBettermentNotes(
     }
   }
 
+  let copay =
+    typeof source.copay === "string"
+      ? normalizeNoteWhitespace(source.copay)
+      : DEFAULT_BETTERMENT_NOTES.copay;
+  if (selected_version_ids.copay === "builtin_copay_full") {
+    selected_version_ids.copay = "builtin_copay_pct";
+    if (copay === "Need to pay full cost to replace brand new original parts.") {
+      copay = DEFAULT_BETTERMENT_NOTES.copay;
+    }
+  }
+
   return {
     waived:
       typeof source.waived === "string"
         ? normalizeNoteWhitespace(source.waived)
         : DEFAULT_BETTERMENT_NOTES.waived,
-    copay:
-      typeof source.copay === "string"
-        ? normalizeNoteWhitespace(source.copay)
-        : DEFAULT_BETTERMENT_NOTES.copay,
+    copay,
     not_covered:
       typeof source.not_covered === "string"
         ? normalizeNoteWhitespace(source.not_covered)
@@ -364,7 +366,11 @@ export function normalizeBettermentVersionsMap(
         updated_by_name: item.updated_by_name ?? null,
         updated_at: item.updated_at ?? null,
       }))
-      .filter((item) => item.id.length > 0);
+      .filter(
+        (item) =>
+          item.id.length > 0 &&
+          !(caseKey === "copay" && item.id === "builtin_copay_full")
+      );
     if (cleaned.length > 0) {
       result[caseKey] = cleaned;
     }

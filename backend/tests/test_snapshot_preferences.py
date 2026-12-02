@@ -12,6 +12,7 @@ from app.models.tables import AppSetting, AuditEvent, Base, User
 from app.services.snapshot_preferences_service import (
     DEFAULT_BETTERMENT_NOTES,
     DEFAULT_BETTERMENT_NOTE_VERSIONS,
+    SNAPSHOT_BETTERMENT_VERSIONS_SETTING_KEY,
     SNAPSHOT_DEFAULT_SETTING_KEY,
     create_betterment_note_version,
     create_snapshot_profile,
@@ -284,14 +285,14 @@ def test_betterment_notes_persist_in_profiles_and_sync_default(db_session: Sessi
             "visibility": {"betterment_waiver_note": False},
             "betterment_notes": {
                 "waived": "All betterment waived.",
-                "copay": "Need to pay full cost to replace brand new original parts.",
+                "copay": "Pay {rate} for brand-new replacement parts.",
                 "not_covered": "Full cost borne by owner.",
-                "selected_version_ids": {"waived": None, "copay": "builtin_copay_full", "not_covered": None},
+                "selected_version_ids": {"waived": None, "copay": "builtin_copay_pct", "not_covered": None},
             },
         },
     )
     assert updated["visibility"]["betterment_waiver_note"] is False
-    assert updated["betterment_notes"]["copay"] == "Need to pay full cost to replace brand new original parts."
+    assert updated["betterment_notes"]["copay"] == "Pay {rate} for brand-new replacement parts."
     assert updated["betterment_notes"]["not_covered"] == "Full cost borne by owner."
 
 
@@ -384,7 +385,13 @@ def test_audit_events_always_have_valid_uuid_or_null_entity_id(db_session: Sessi
     assert updated["version"]["id"] == "builtin_waived_v1"
     assert updated["version"]["text"] == "All betterment replacement charges waived."
 
-    delete_betterment_note_version(db_session, alice, "copay", "builtin_copay_full")
+    created = create_betterment_note_version(
+        db_session,
+        alice,
+        {"case_key": "copay", "label": "Temp Co-Pay", "text": "Pay {rate} on new parts."},
+    )
+    temp_ver_id = created["version"]["id"]
+    delete_betterment_note_version(db_session, alice, "copay", temp_ver_id)
 
     save_global_snapshot_preferences(
         db_session,
@@ -397,12 +404,63 @@ def test_audit_events_always_have_valid_uuid_or_null_entity_id(db_session: Sessi
     )
 
     events = db_session.query(AuditEvent).all()
-    assert len(events) == 3
+    assert len(events) == 4
     for ev in events:
         if ev.entity_id is not None:
             uuid.UUID(ev.entity_id)
 
     actions_by_ref = {ev.action: ev.details for ev in events}
     assert actions_by_ref["comparison.snapshot_betterment_version.update"]["version_id"] == "builtin_waived_v1"
-    assert actions_by_ref["comparison.snapshot_betterment_version.delete"]["version_id"] == "builtin_copay_full"
+    assert actions_by_ref["comparison.snapshot_betterment_version.delete"]["version_id"] == temp_ver_id
     assert actions_by_ref["comparison.snapshot_preferences.update"]["setting_key"] == SNAPSHOT_DEFAULT_SETTING_KEY
+
+
+def test_builtin_copay_full_is_removed_from_defaults_and_legacy_rows(db_session: Session) -> None:
+    assert all(v["id"] != "builtin_copay_full" for v in DEFAULT_BETTERMENT_NOTE_VERSIONS["copay"])
+
+    db_session.add(
+        AppSetting(
+            key=SNAPSHOT_BETTERMENT_VERSIONS_SETTING_KEY,
+            value={
+                "copay": [
+                    {
+                        "id": "builtin_copay_pct",
+                        "label": "Percentage Co-Pay",
+                        "text": "Need to pay {rate} of the cost to replace brand-new original parts.",
+                        "is_builtin": True,
+                    },
+                    {
+                        "id": "builtin_copay_full",
+                        "label": "Full Cost Wording",
+                        "text": "Need to pay full cost to replace brand new original parts.",
+                        "is_builtin": True,
+                    },
+                ]
+            },
+        )
+    )
+    db_session.add(
+        AppSetting(
+            key=SNAPSHOT_DEFAULT_SETTING_KEY,
+            value={
+                "template_id": "executive_v1",
+                "visibility": {"betterment_waiver_note": True},
+                "betterment_notes": {
+                    "waived": DEFAULT_BETTERMENT_NOTES["waived"],
+                    "copay": "Need to pay full cost to replace brand new original parts.",
+                    "not_covered": DEFAULT_BETTERMENT_NOTES["not_covered"],
+                    "selected_version_ids": {
+                        "waived": "builtin_waived_v1",
+                        "copay": "builtin_copay_full",
+                        "not_covered": "builtin_not_covered_full",
+                    },
+                },
+            },
+        )
+    )
+    db_session.commit()
+
+    res = get_global_snapshot_preferences(db_session)
+    assert [v["id"] for v in res["betterment_note_versions"]["copay"]] == ["builtin_copay_pct"]
+    assert res["betterment_notes"]["selected_version_ids"]["copay"] == "builtin_copay_pct"
+    assert res["betterment_notes"]["copay"] == DEFAULT_BETTERMENT_NOTES["copay"]
