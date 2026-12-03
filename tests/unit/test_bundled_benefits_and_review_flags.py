@@ -1237,3 +1237,268 @@ def test_etiqa_rejects_foreign_motor_pa_plus_and_maps_english_dpp(hermetic_db: S
         )
     ).all()
     assert any(s.concept_id == stmb.bundle_c.id for s in s_sels)
+
+
+def test_snapshot_extracted_benefits_is_applied_truth_and_foreign_bundle_remap(hermetic_db: Session):
+    """Extracted benefits never lie is_applied=True for inactive selections and remap foreign bundles."""
+    from app.models.tables import ExtractionRecord
+    from app.services.workspace_snapshot_service import _workspace_extracted_benefits_section
+
+    db = hermetic_db
+    core = _seed_core(db)
+    etiqa = _create_company_catalog(
+        db,
+        core,
+        slug="etiqa",
+        name="Etiqa",
+        catalog_name="Comprehensive Private Car Insurance / Takaful",
+        base_towing_value="200 km",
+        bundle_concept_key="driver-passenger-protector",
+        bundle_concept_label="Driver Passenger Protector",
+        price_amount="65.00",
+    )
+    stmb = _create_company_catalog(
+        db,
+        core,
+        slug="takaful-malaysia",
+        name="Takaful Malaysia",
+        catalog_name="Takaful myMotor (Private Car)",
+        base_towing_value="50 km",
+        bundle_concept_key="motor-pa-plus",
+        bundle_concept_label="Motor PA Plus",
+        price_amount="75.00",
+    )
+    save_company_bundle(
+        db,
+        core.admin,
+        etiqa.comp.id,
+        {
+            "bundle_key": "etiqa-driver-passenger-protection",
+            "name": "Driver Passenger Protection",
+            "primary_concept_id": etiqa.bundle_c.id,
+            "match_aliases": ["driver passenger", "dppp", "dpp"],
+            "force_box2": True,
+            "has_plan_tiers": True,
+            "tiers": [
+                {
+                    "tier_key": "plan_1",
+                    "label": "Plan 1",
+                    "display_title": "Driver Passenger Protection Plan 1",
+                    "match_tokens": ["plan 1"],
+                    "is_default_fallback": True,
+                    "effects": [],
+                }
+            ],
+        },
+        profile_id=core.prof.id,
+    )
+
+    up_id = new_id()
+    ext = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=up_id,
+        benefit_lines=[
+            {
+                "line_id": "gemini_dpp_1",
+                "raw_label": "Basic Contribution (DRIVER PASSENGER)",
+                "raw_text": "Basic Contribution (DRIVER PASSENGER) RM 65.00",
+                "premium_cost": "65.00",
+                "is_optional_cover": True,
+                "candidate_mappings": [
+                    {
+                        "concept_id": stmb.bundle_c.id,
+                        "concept_key": "motor-pa-plus",
+                        "premium_cost": "65.00",
+                    }
+                ],
+            }
+        ],
+    )
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up_id,
+        owner_id=core.admin.id,
+        company_id=etiqa.comp.id,
+        product_id=etiqa.prod.id,
+        catalog_revision_id=etiqa.rev.id,
+        fields={},
+        scalar_decisions={},
+        display_options={},
+        revision=1,
+        updated_at=utcnow(),
+    )
+    dpp_sel = DraftBenefitSelection(
+        id=new_id(),
+        draft_id=draft.id,
+        catalog_offering_id=etiqa.bundle_off.id,
+        concept_id=etiqa.bundle_c.id,
+        selection_key="catalog:driver-passenger-protector",
+        item_kind="catalog",
+        state="available_addon",
+        cost_status="paid",
+        price={"amount": 65.0, "currency": "MYR"},
+        evidence_snapshot={"source_line_id": "line-dpp-1", "raw_text": "Basic Contribution (DRIVER PASSENGER)"},
+        sort_order=20,
+    )
+    db.add_all([ext, draft, dpp_sel])
+    db.flush()
+
+    # 1. Selection is available_addon (NOT current) -> is_applied MUST be False, and motor-pa-plus remaps to DPP
+    sec_inactive = _workspace_extracted_benefits_section(
+        db,
+        draft,
+        [],
+        [dpp_sel],
+        concepts=[*etiqa.concepts, stmb.bundle_c],
+        extraction=ext,
+    )
+    assert len(sec_inactive["extras"]) == 1
+    row_inact = sec_inactive["extras"][0]
+    assert row_inact["concept_key"] == "driver-passenger-protector"
+    assert row_inact["is_applied"] is False
+    assert row_inact["selection_id"] is None
+
+    # 2. Selection is current -> is_applied MUST be True with selection_id
+    dpp_sel.state = "current"
+    db.flush()
+    sec_active = _workspace_extracted_benefits_section(
+        db,
+        draft,
+        [],
+        [dpp_sel],
+        concepts=[*etiqa.concepts, stmb.bundle_c],
+        extraction=ext,
+    )
+    row_act = sec_active["extras"][0]
+    assert row_act["concept_key"] == "driver-passenger-protector"
+    assert row_act["is_applied"] is True
+    assert row_act["selection_id"] == dpp_sel.id
+
+
+def test_save_comparison_entry_unrelated_edit_preserves_active_etiqa_dpp_bundle(hermetic_db: Session):
+    """Saving an existing comparison entry without changing towing_limit must not deactivate Etiqa DPP."""
+    from app.models.tables import Batch, UploadedFile
+    from app.services.marketing_comparison_service import save_comparison_entry
+
+    db = hermetic_db
+    core = _seed_core(db)
+    etiqa = _create_company_catalog(
+        db,
+        core,
+        slug="etiqa",
+        name="Etiqa",
+        catalog_name="Comprehensive Private Car Insurance / Takaful",
+        base_towing_value="200 km",
+        bundle_concept_key="driver-passenger-protector",
+        bundle_concept_label="Driver Passenger Protector",
+        price_amount="65.00",
+    )
+    saved_bundle = save_company_bundle(
+        db,
+        core.admin,
+        etiqa.comp.id,
+        {
+            "bundle_key": "etiqa-driver-passenger-protection",
+            "name": "Driver Passenger Protection",
+            "primary_concept_id": etiqa.bundle_c.id,
+            "match_aliases": ["driver passenger", "dppp", "dpp"],
+            "force_box2": True,
+            "has_plan_tiers": True,
+            "tiers": [
+                {
+                    "tier_key": "plan_1",
+                    "label": "Plan 1",
+                    "display_title": "Driver Passenger Protection Plan 1",
+                    "match_tokens": ["plan 1"],
+                    "is_default_fallback": True,
+                    "effects": [
+                        {
+                            "target_concept_id": core.towing_c.id,
+                            "effect_type": "upgrade_to_box2",
+                            "display_title": "Unlimited Towing Assistance",
+                            "comparison_value": "Unlimited",
+                        }
+                    ],
+                }
+            ],
+        },
+        profile_id=core.prof.id,
+    )
+    d_ctx = _create_draft(
+        db,
+        core,
+        etiqa,
+        select_bundle=True,
+        raw_text="Basic Contribution (DRIVER PASSENGER)",
+        bundle_tier_id=saved_bundle["tiers"][0]["id"],
+    )
+
+    veh = TrackedVehicle(id=new_id(), vehicle_no="WAA1122", car_brand="Honda", car_model="City", manufacture_year=2022)
+    batch = Batch(id=new_id(), owner_id=core.admin.id, name="B1", status="ready")
+    up = UploadedFile(
+        id=d_ctx.draft.uploaded_file_id,
+        batch_id=batch.id,
+        owner_id=core.admin.id,
+        original_filename="etiqa.pdf",
+        content_type="application/pdf",
+        storage_path="etiqa.pdf",
+        size_bytes=100,
+        status="ready",
+    )
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        vehicle_no="WAA1122",
+        customer_name="Ali",
+        coverage_start_date=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 11, 30, tzinfo=timezone.utc),
+        expiry_month="2027-11",
+    )
+    db.add_all([veh, batch, up, tenure])
+    db.flush()
+
+    sess = SessionModel(
+        id=new_id(),
+        owner_id=core.admin.id,
+        uploaded_file_id=up.id,
+        draft_id=d_ctx.draft.id,
+        tracked_vehicle_id=veh.id,
+        tenure_id=tenure.id,
+        document_type="quotation",
+        detected_company="Etiqa",
+        status="active",
+    )
+    entry = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=tenure.id,
+        session_id=sess.id,
+        company_id=etiqa.comp.id,
+        company_name="Etiqa",
+        sum_insured=50000.0,
+        motor_premium=1500.0,
+        total_payable=1610.0,
+        towing_limit="200 km",
+        towing_km="200 km",
+        excess=0.0,
+        manual_overrides=[],
+    )
+    db.add_all([sess, entry])
+    db.commit()
+
+    # Edit unrelated field (excess) while submitting unchanged stale towing_limit="200 km"
+    save_comparison_entry(
+        db,
+        tenure.id,
+        {
+            "id": entry.id,
+            "company_name": "Etiqa",
+            "sum_insured": 50000.0,
+            "motor_premium": 1500.0,
+            "towing_limit": "200 km",
+            "excess": 500.0,
+        },
+    )
+
+    db.refresh(d_ctx.bundle_sel)
+    assert d_ctx.bundle_sel.state == "current"
+    assert d_ctx.bundle_sel.bundle_tier_id == saved_bundle["tiers"][0]["id"]

@@ -293,3 +293,90 @@ def resolve_bundle_tier(
         if p
     )
     return match_tier_from_text(bundle, haystack)
+
+
+INSURER_EXCLUSIVE_BUNDLE_CONCEPT_KEYS: frozenset[str] = frozenset({
+    "motor-pa-plus",
+    "private-car-365",
+    "sompo-motor-nhancer",
+    "smart-driver-pa",
+    "motorshield-bundle",
+    "auto-buddy-malaysia",
+    "motor-easy",
+    "takaful-cash-care-pa",
+    "oto-360",
+    "lonpac-ev-smart-pack",
+})
+
+
+def build_allowed_company_concept_ids(
+    db: Any,
+    *,
+    company_id: str | None,
+    catalog_revision_id: str | None = None,
+    offerings: list[Any] | None = None,
+    company_bundles: list[Any] | None = None,
+    company_configs: list[Any] | None = None,
+) -> set[str]:
+    """Collect concept IDs authorized for a given insurer via catalog, bundles, and active configs."""
+    from sqlalchemy import select
+    from app.models.tables import BenefitProfile, CatalogOffering, CompanyBenefitConfig
+
+    allowed: set[str] = set()
+    if offerings is None and catalog_revision_id and db is not None:
+        offerings = list(
+            db.scalars(
+                select(CatalogOffering).where(CatalogOffering.catalog_revision_id == catalog_revision_id)
+            ).all()
+        )
+    for o in (offerings or []):
+        if getattr(o, "concept_id", None) and getattr(o, "status", "active") == "active":
+            allowed.add(str(o.concept_id))
+
+    for b in (company_bundles or []):
+        if getattr(b, "primary_concept_id", None):
+            allowed.add(str(b.primary_concept_id))
+        for tid in (getattr(b, "trigger_concept_ids", None) or []):
+            if tid:
+                allowed.add(str(tid))
+
+    if company_configs is None and company_id and db is not None:
+        active_prof = db.scalar(
+            select(BenefitProfile).where(BenefitProfile.is_active.is_(True)).order_by(BenefitProfile.created_at.desc())
+        )
+        cfg_stmt = select(CompanyBenefitConfig).where(
+            CompanyBenefitConfig.company_id == company_id,
+            CompanyBenefitConfig.is_enabled.is_(True),
+        )
+        if active_prof is not None:
+            cfg_stmt = cfg_stmt.where(CompanyBenefitConfig.profile_id == active_prof.id)
+        company_configs = list(db.scalars(cfg_stmt).all())
+    for cfg in (company_configs or []):
+        if getattr(cfg, "concept_id", None) and getattr(cfg, "is_enabled", True):
+            allowed.add(str(cfg.concept_id))
+    return allowed
+
+
+def is_foreign_exclusive_bundle_concept(
+    concept_or_id: Any,
+    allowed_company_concept_ids: set[str],
+    *,
+    concepts_by_id: dict[str, Any] | None = None,
+    concept_key_hint: str | None = None,
+) -> bool:
+    """True when a concept belongs to an insurer-exclusive bundle NOT enabled on the draft's insurer."""
+    if not allowed_company_concept_ids:
+        return False
+    c_obj = None
+    cid_str = ""
+    if concept_or_id is not None and hasattr(concept_or_id, "concept_key"):
+        c_obj = concept_or_id
+        cid_str = str(getattr(c_obj, "id", "") or "")
+    elif concept_or_id is not None:
+        cid_str = str(concept_or_id)
+        if concepts_by_id:
+            c_obj = concepts_by_id.get(cid_str)
+    ckey = str((getattr(c_obj, "concept_key", None) if c_obj is not None else concept_key_hint) or "").lower()
+    if ckey not in INSURER_EXCLUSIVE_BUNDLE_CONCEPT_KEYS:
+        return False
+    return not cid_str or cid_str not in allowed_company_concept_ids
