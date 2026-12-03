@@ -246,14 +246,22 @@ def _is_open_tenure(tenure: Any) -> bool:
     )
 
 
-def match_referred_case_tenure(
+def resolve_referred_case_tenure_match(
     db: DbSession,
     *,
     tracked_vehicle_id: str | None = None,
     vehicle_no: str | None = None,
     filename_date: date | None = None,
-) -> Any | None:
-    """Find the best matching existing InsuranceTenure for a Ref PDF without mutating any ledger."""
+) -> dict[str, Any]:
+    """Resolve matching InsuranceTenure for a standalone Ref PDF without mutating any ledger.
+
+    Returns:
+        {
+            "matched_tenure": InsuranceTenure | None,
+            "candidate_tenure_ids": list[str],
+            "reason": "matched" | "ref_no_matching_ledger" | "ref_multiple_tenures",
+        }
+    """
     from app.models.tables import InsuranceTenure
     from app.services.vehicle_tracking_service import is_valid_malaysian_plate, normalize_plate
 
@@ -264,7 +272,7 @@ def match_referred_case_tenure(
     if norm_plate and is_valid_malaysian_plate(norm_plate):
         clauses.append(func.upper(func.replace(InsuranceTenure.vehicle_no, " ", "")) == norm_plate)
     if not clauses:
-        return None
+        return {"matched_tenure": None, "candidate_tenure_ids": [], "reason": "ref_no_matching_ledger"}
 
     candidates = list(
         db.scalars(
@@ -278,50 +286,56 @@ def match_referred_case_tenure(
         ).all()
     )
     if not candidates:
-        return None
+        return {"matched_tenure": None, "candidate_tenure_ids": [], "reason": "ref_no_matching_ledger"}
 
+    all_ids = [str(t.id) for t in candidates]
     open_tenures = [t for t in candidates if _is_open_tenure(t)]
 
-    if filename_date is None:
-        return open_tenures[0] if open_tenures else candidates[0]
+    if len(open_tenures) == 1:
+        only_open = open_tenures[0]
+        if filename_date is None:
+            return {"matched_tenure": only_open, "candidate_tenure_ids": all_ids, "reason": "matched"}
+        s_dt = _to_utc_date(only_open.coverage_start_date) or filename_date
+        e_dt = _to_utc_date(only_open.coverage_end_date) or s_dt
+        if s_dt - timedelta(days=300) <= filename_date <= e_dt + timedelta(days=90):
+            return {"matched_tenure": only_open, "candidate_tenure_ids": all_ids, "reason": "matched"}
+        if len(candidates) == 1:
+            return {"matched_tenure": only_open, "candidate_tenure_ids": all_ids, "reason": "matched"}
 
-    def _window_score(t: Any) -> tuple[int, int, float]:
-        s_dt = _to_utc_date(t.coverage_start_date) or filename_date
-        e_dt = _to_utc_date(t.coverage_end_date) or s_dt
-        inside = 0 if (s_dt <= filename_date <= e_dt) else 1
-        dist = min(abs((filename_date - s_dt).days), abs((filename_date - e_dt).days))
-        ts = t.created_at.timestamp() if getattr(t, "created_at", None) else 0.0
-        return (inside, dist, -ts)
+    if len(open_tenures) >= 2 and filename_date is not None:
+        windowed_open = [
+            t for t in open_tenures
+            if (
+                (_to_utc_date(t.coverage_start_date) or filename_date) - timedelta(days=300)
+                <= filename_date
+                <= (_to_utc_date(t.coverage_end_date) or filename_date) + timedelta(days=90)
+            )
+        ]
+        if len(windowed_open) == 1:
+            return {"matched_tenure": windowed_open[0], "candidate_tenure_ids": all_ids, "reason": "matched"}
 
-    windowed_open = [
-        t for t in open_tenures
-        if (
-            (_to_utc_date(t.coverage_start_date) or filename_date) - timedelta(days=300)
-            <= filename_date
-            <= (_to_utc_date(t.coverage_end_date) or filename_date) + timedelta(days=90)
-        )
-    ]
-    if windowed_open:
-        windowed_open.sort(key=_window_score)
-        return windowed_open[0]
+    return {
+        "matched_tenure": None,
+        "candidate_tenure_ids": all_ids,
+        "reason": "ref_multiple_tenures",
+    }
 
-    windowed_all = []
-    for t in candidates:
-        s_dt = _to_utc_date(t.coverage_start_date)
-        e_dt = _to_utc_date(t.coverage_end_date) or s_dt
-        if s_dt is None or e_dt is None:
-            continue
-        if not (s_dt - timedelta(days=30) <= filename_date <= e_dt + timedelta(days=30)):
-            continue
-        if not _is_open_tenure(t) and not (s_dt - timedelta(days=30) <= filename_date <= e_dt):
-            continue
-        windowed_all.append(t)
 
-    if windowed_all:
-        windowed_all.sort(key=_window_score)
-        return windowed_all[0]
-
-    return open_tenures[0] if open_tenures else None
+def match_referred_case_tenure(
+    db: DbSession,
+    *,
+    tracked_vehicle_id: str | None = None,
+    vehicle_no: str | None = None,
+    filename_date: date | None = None,
+) -> Any | None:
+    """Find an unambiguous matching InsuranceTenure for a Ref PDF without mutating any ledger."""
+    res = resolve_referred_case_tenure_match(
+        db,
+        tracked_vehicle_id=tracked_vehicle_id,
+        vehicle_no=vehicle_no,
+        filename_date=filename_date,
+    )
+    return res["matched_tenure"]
 
 
 def _set_draft_field(fields: dict[str, Any], key: str, value: str, source: str = "ledger_sync") -> bool:

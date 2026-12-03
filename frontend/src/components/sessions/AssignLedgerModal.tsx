@@ -26,6 +26,8 @@ export interface AssignLedgerModalProps {
   initialChassisNo?: string | null;
   initialCustomerName?: string | null;
   initialIsRef?: boolean;
+  candidateTenureIds?: string[];
+  unassignedReason?: string | null;
   onAssigned: (result: AssignLedgerResult) => void | Promise<void>;
 }
 
@@ -58,6 +60,8 @@ export function AssignLedgerModal({
   initialChassisNo,
   initialCustomerName,
   initialIsRef = true,
+  candidateTenureIds = [],
+  unassignedReason,
   onAssigned,
 }: AssignLedgerModalProps) {
   const { toast } = useToast();
@@ -116,14 +120,19 @@ export function AssignLedgerModal({
     setLoadError("");
     const params = new URLSearchParams({
       page: "1",
-      page_size: debouncedQuery ? "20" : "10",
+      page_size: debouncedQuery ? "25" : candidateTenureIds.length > 0 ? "50" : "10",
     });
     if (debouncedQuery) params.set("search", debouncedQuery);
 
+    const candSet = new Set(candidateTenureIds);
     api<{ items?: LedgerSearchItem[] }>(`/tenures?${params.toString()}`)
       .then((res) => {
         if (!active) return;
-        const rows = res.items || [];
+        const rawRows = res.items || [];
+        const rows =
+          candSet.size > 0
+            ? [...rawRows].sort((a, b) => Number(candSet.has(b.id)) - Number(candSet.has(a.id)))
+            : rawRows;
         setLedgers(rows);
         if (rows.length > 0 && !selectedTenureId) {
           setSelectedTenureId(rows[0].id);
@@ -211,6 +220,17 @@ export function AssignLedgerModal({
       maxWidth="xl"
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        {unassignedReason === "ref_multiple_tenures" ? (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            <strong>Multiple policy years / ledgers found</strong>
+            {cleanInitPlate ? ` for ${cleanInitPlate}` : ""}. Please choose the exact policy year below or create a new renewal ledger.
+          </div>
+        ) : unassignedReason === "ref_no_matching_ledger" ? (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-950">
+            No matching vehicle ledger was found automatically{cleanInitPlate ? ` for ${cleanInitPlate}` : ""}. Pick an existing ledger below or switch to &quot;Create New Ledger&quot;.
+          </div>
+        ) : null}
+
         {/* Mode Switch */}
         <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 border border-[var(--rl-border)]">
           <button
@@ -276,6 +296,7 @@ export function AssignLedgerModal({
               <div className="max-h-60 overflow-y-auto divide-y divide-neutral-100 rounded-xl border border-[var(--rl-border)] bg-white">
                 {ledgers.map((item) => {
                   const selected = selectedTenureId === item.id;
+                  const isCandidateMatch = candidateTenureIds.includes(item.id);
                   const startFmt = fmtShortDate(item.coverage_start_date);
                   const endFmt = fmtShortDate(item.coverage_end_date);
                   return (
@@ -292,6 +313,11 @@ export function AssignLedgerModal({
                           <span className="font-mono font-bold text-xs text-[#1b1717]">
                             {item.vehicle_no}
                           </span>
+                          {isCandidateMatch && (
+                            <span className="rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-950">
+                              Matching Vehicle
+                            </span>
+                          )}
                           {item.stage && (
                             <span className="rounded bg-neutral-100 border border-neutral-200 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700">
                               {item.stage}

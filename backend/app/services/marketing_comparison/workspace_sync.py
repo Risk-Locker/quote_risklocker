@@ -513,6 +513,15 @@ def sync_session_draft_from_comparison(
         _set_manual_field("insurer_name", comp_val)
         s_obj.detected_company = comp_val
 
+    if "coverage_type" in edited_set and field_values.get("coverage_type"):
+        _set_manual_field("coverage_type", str(field_values["coverage_type"]).strip())
+
+    if "ncd_percent" in edited_set and field_values.get("ncd_percent") is not None:
+        _set_manual_field("ncd_percent", str(field_values["ncd_percent"]).strip())
+
+    if "cover_period" in edited_set and field_values.get("cover_period"):
+        _set_manual_field("cover_period", str(field_values["cover_period"]).strip())
+
     if "sum_insured" in edited_set and field_values.get("sum_insured") is not None:
         si_dec = parse_money_decimal(field_values.get("sum_insured")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         si_str = f"{si_dec:.2f}"
@@ -521,12 +530,19 @@ def sync_session_draft_from_comparison(
         _set_decision("sum_insured", si_str)
 
     if "agreed_value" in edited_set or "valuation_type" in edited_set:
-        vt_raw = field_values.get("valuation_type")
-        if vt_raw is not None and str(vt_raw).strip() != "":
-            is_agreed = str(vt_raw).strip().lower() in {"agreed value", "agreed_value"}
-        else:
-            is_agreed = bool(field_values.get("agreed_value"))
-        vt_str = "Agreed Value" if is_agreed else "Market Value"
+        from app.extraction.validators import normalize_valuation_code
+
+        vt_code, _is_agreed = normalize_valuation_code(
+            str(field_values.get("valuation_type")) if field_values.get("valuation_type") is not None else None,
+            bool(field_values.get("agreed_value")) if field_values.get("agreed_value") is not None else None,
+        )
+        vt_str = (
+            "Agreed Value"
+            if vt_code == "agreed_value"
+            else "Not Applicable"
+            if vt_code == "not_applicable"
+            else "Market Value"
+        )
         _set_manual_field("valuation_type", vt_str)
         _set_decision("valuation_type", vt_str)
 

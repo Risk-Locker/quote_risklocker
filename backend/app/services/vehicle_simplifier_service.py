@@ -203,6 +203,17 @@ def clean_vehicle_tokens_deterministic(raw_brand: str | None, raw_model: str | N
     return clean_brand, clean_model or clean_brand, combined
 
 
+def combine_brand_and_model(brand: str | None, model: str | None) -> str:
+    """Join brand and model cleanly without duplicating the brand prefix."""
+    b = re.sub(r"\s+", " ", (brand or "")).strip()
+    m = re.sub(r"\s+", " ", (model or "")).strip()
+    if b and m:
+        if m.lower().startswith(b.lower()):
+            return m
+        return f"{b} {m}".strip()
+    return m or b
+
+
 def simplify_vehicle_name_with_ai(
     raw_brand: str | None,
     raw_model: str | None,

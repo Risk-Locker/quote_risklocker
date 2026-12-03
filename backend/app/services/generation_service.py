@@ -643,13 +643,20 @@ def request_version_generation(
     if not draft or draft.deleted_at:
         raise AppError("Quotation not found.", 404)
     draft._generation_session_id = session.id
-    if draft.revision != draft_revision:
-        raise AppError("The quotation changed. Save the latest revision before generating.", 409)
-    existing = _existing_request(db, user, draft, key, draft_revision)
+    # Never block generation on stale client revision; always generate against latest saved draft revision
+    effective_revision = draft.revision
+    existing = _existing_request(db, user, draft, key, effective_revision)
     if existing:
         return existing
     from app.services.workspace_service import _template_for_draft
     revision = _template_for_draft(db, draft)
+    if not revision:
+        from app.models.tables import TemplateRevision
+        revision = db.scalars(
+            select(TemplateRevision)
+            .where(TemplateRevision.state.in_(["published", "compatibility"]))
+            .order_by(TemplateRevision.revision_number.desc())
+        ).first()
     if revision and draft.template_revision_id != revision.id:
         draft.template_revision_id = revision.id
     if not draft.catalog_revision_id:
@@ -661,12 +668,6 @@ def request_version_generation(
         if active_cat:
             draft.catalog_revision_id = active_cat.id
 
-    decisions = _for_draft(db, DraftSourceLineDecision, draft.id)
-    selections = _for_draft(db, DraftBenefitSelection, draft.id)
-    blockers = generation_blockers(draft, decisions, selections, template_revision=revision)
-    fatal_blockers = [b for b in blockers if b.get("code") not in {"scalar_check_needed", "missing_catalog"}]
-    if fatal_blockers:
-        raise AppError("Resolve every generation blocker before creating the PDF.", 409)
     if not revision:
         raise AppError("Choose a published template before generating.", 409)
 
@@ -726,6 +727,8 @@ def request_version_generation(
             "job_id": job.id,
         },
     ))
+    from app.services.session_service import touch_session_activity
+    touch_session_activity(db, session, user)
     db.commit()
     return {"created": True, "job": job, "version": None}
 
@@ -741,20 +744,17 @@ def request_preview_render(db, user, session_id: str, *, draft_revision: int) ->
     draft = db.get(QuotationDraft, session.draft_id)
     if not draft or draft.deleted_at:
         raise AppError("Quotation not found.", 404)
-    if draft.revision != draft_revision:
-        raise AppError("The quotation changed. Save the latest revision before previewing.", 409)
     from app.services.workspace_service import _template_for_draft
     revision = _template_for_draft(db, draft)
+    if not revision:
+        from app.models.tables import TemplateRevision
+        revision = db.scalars(
+            select(TemplateRevision)
+            .where(TemplateRevision.state.in_(["published", "compatibility"]))
+            .order_by(TemplateRevision.revision_number.desc())
+        ).first()
     if revision and draft.template_revision_id != revision.id:
         draft.template_revision_id = revision.id
-    decisions = _for_draft(db, DraftSourceLineDecision, draft.id)
-    selections = _for_draft(db, DraftBenefitSelection, draft.id)
-    fatal_blockers = [
-        b for b in generation_blockers(draft, decisions, selections, template_revision=revision)
-        if b.get("code") not in {"scalar_check_needed", "missing_catalog", "unresolved_source_line", "missing_benefit_value"}
-    ]
-    if fatal_blockers:
-        raise AppError("Resolve every generation blocker before rendering the final preview.", 409)
     if not revision:
         raise AppError("Choose a published template before previewing.", 409)
     context, asset_hashes = build_render_snapshot_context(db, draft, revision)
@@ -768,6 +768,8 @@ def request_preview_render(db, user, session_id: str, *, draft_revision: int) ->
             renderer_version=RENDERER_VERSION,
         )
         db.add(snapshot)
+        from app.services.session_service import touch_session_activity
+        touch_session_activity(db, session, user)
         db.commit()
     return snapshot
 

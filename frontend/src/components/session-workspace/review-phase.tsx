@@ -430,6 +430,11 @@ export function ReviewPhase({
               pinCatalog={catalog.pinCatalog}
               highlightedFieldKey={highlightedFieldKey}
               onConfirmField={approveFieldAndPersist}
+              isReadOnly={Boolean(realtime && !realtime.canEdit)}
+              remoteFocus={realtime?.primaryEditor?.field ?? null}
+              remoteEditorName={realtime?.primaryEditor?.user_name || realtime?.primaryEditor?.user_email || realtime?.lockOwnerName || null}
+              recentChanges={realtime?.recentChanges || {}}
+              onHoverFocus={realtime?.canEdit ? realtime.reportHoverFocus : undefined}
             />
 
             <ExtractedBenefitsCard

@@ -99,6 +99,8 @@ interface BulkFileItem {
   ref?: string;
   error?: string;
   needsLedgerAssignment?: boolean;
+  unassignedReason?: string | null;
+  candidateTenureIds?: string[];
   isReferredCase?: boolean;
   hydrated?: boolean;
   estimatedTokens?: number;
@@ -270,6 +272,33 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const [isTestUpload, setIsTestUpload] = useState(false);
   const [uploadDocMode, setUploadDocMode] = useState<"auto" | "quotation" | "covernote" | "ref">("auto");
   const [assignModalItem, setAssignModalItem] = useState<BulkFileItem | null>(null);
+  const [singleAssignInfo, setSingleAssignInfo] = useState<{
+    sessionId: string;
+    filename: string;
+    plate?: string | null;
+    unassignedReason?: string | null;
+    candidateTenureIds?: string[];
+  } | null>(null);
+  const [refTargetTenure, setRefTargetTenure] = useState<{
+    id: string;
+    vehicle_no: string;
+    customer_name?: string | null;
+    coverage_start_date?: string | null;
+    coverage_end_date?: string | null;
+    stage?: string | null;
+  } | null>(null);
+  const [refLedgerSearch, setRefLedgerSearch] = useState("");
+  const [refLedgerOptions, setRefLedgerOptions] = useState<
+    Array<{
+      id: string;
+      vehicle_no: string;
+      customer_name?: string | null;
+      coverage_start_date?: string | null;
+      coverage_end_date?: string | null;
+      stage?: string | null;
+    }>
+  >([]);
+  const [refLedgerLoading, setRefLedgerLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creatingBlank, setCreatingBlank] = useState(false);
   const [error, setError] = useState("");
@@ -349,11 +378,38 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const aiAvailable = Boolean(gemini?.active);
   const enqueuingRef = useRef(false);
 
+  const effectiveTargetTenureId =
+    existingTenureId || (uploadDocMode === "ref" ? refTargetTenure?.id || null : null);
+
   useUploadQueuePoller({
     bulkFiles,
     setBulkFiles,
-    existingTenureId,
+    existingTenureId: effectiveTargetTenureId,
   });
+
+  useEffect(() => {
+    if (uploadDocMode !== "ref" || existingTenureId) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setRefLedgerLoading(true);
+      const params = new URLSearchParams({ page: "1", page_size: refLedgerSearch.trim() ? "15" : "8" });
+      if (refLedgerSearch.trim()) params.set("search", refLedgerSearch.trim());
+      api<{ items?: typeof refLedgerOptions }>(`/tenures?${params.toString()}`)
+        .then((res) => {
+          if (active) setRefLedgerOptions(res.items || []);
+        })
+        .catch(() => {
+          if (active) setRefLedgerOptions([]);
+        })
+        .finally(() => {
+          if (active) setRefLedgerLoading(false);
+        });
+    }, 220);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [uploadDocMode, existingTenureId, refLedgerSearch]);
 
   // Restore staged queue on mount so staged PDFs never vanish (skip when targeting an existing ledger)
   const hasRestoredQueue = useRef(false);
@@ -406,7 +462,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         return;
       }
       if (mode === "comparison" && !redirectedRef.current && doneNow > 0) {
-        const fallbackTenure = existingTenureId || bulkFiles.find((f) => f.tenureId)?.tenureId;
+        const fallbackTenure = effectiveTargetTenureId || bulkFiles.find((f) => f.tenureId)?.tenureId;
         if (fallbackTenure) {
           redirectedRef.current = true;
           const targetUrl = `/comparison?tenure_id=${fallbackTenure}&from_upload=true`;
@@ -558,6 +614,34 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
         }
       }
       if (response.job.state === "completed") {
+        if (!isTestUpload && !effectiveTargetTenureId) {
+          try {
+            const sRes = await api<{
+              session: {
+                tenure_id?: string | null;
+                needs_ledger_assignment?: boolean;
+                unassigned_reason?: string | null;
+                candidate_tenure_ids?: string[];
+                vehicle_plate?: string | null;
+                detected_ref_plate?: string | null;
+              };
+            }>(`/sessions/${result.session_id}`);
+            if (sRes?.session?.needs_ledger_assignment && !sRes.session.tenure_id) {
+              setSingleAssignInfo({
+                sessionId: result.session_id,
+                filename: file?.name || "Quotation.pdf",
+                plate: sRes.session.detected_ref_plate || sRes.session.vehicle_plate || null,
+                unassignedReason: sRes.session.unassigned_reason || null,
+                candidateTenureIds: Array.isArray(sRes.session.candidate_tenure_ids)
+                  ? sRes.session.candidate_tenure_ids
+                  : [],
+              });
+              return;
+            }
+          } catch {
+            // Fall through to workspace view cleanly
+          }
+        }
         const targetUrl = isTestUpload
           ? `/sessions/sandbox/${result.session_id}`
           : `/sessions/${result.session_id}`;
@@ -608,8 +692,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
     if (uploadDocMode !== "auto") {
       form.append("document_mode", uploadDocMode);
     }
-    if (existingTenureId) {
-      form.append("tenure_id", existingTenureId);
+    if (effectiveTargetTenureId) {
+      form.append("tenure_id", effectiveTargetTenureId);
     }
     try {
       let runId = activeUploadRunId;
@@ -620,7 +704,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
             body: JSON.stringify({
               title: file.name || "Single Quotation",
               mode,
-              tenure_id: existingTenureId || null,
+              tenure_id: effectiveTargetTenureId || null,
               is_test: isTestUpload,
               total_files: 1,
             }),
@@ -916,7 +1000,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
           body: JSON.stringify({
             title: defaultTitle,
             mode,
-            tenure_id: existingTenureId || null,
+            tenure_id: effectiveTargetTenureId || null,
             is_test: isTestUpload,
             total_files: stagedItems.length,
           }),
@@ -955,8 +1039,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 if (batchRunId) {
                   form.append("upload_run_id", batchRunId);
                 }
-                if (existingTenureId) {
-                  form.append("tenure_id", existingTenureId);
+                if (effectiveTargetTenureId) {
+                  form.append("tenure_id", effectiveTargetTenureId);
                 }
 
                 result = await api<UploadResult>("/uploads", {
@@ -1047,7 +1131,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
 
   async function uploadSingleReplacementOrRetry(item: BulkFileItem, fileToUpload: File) {
     const targetTenureId =
-      existingTenureId ||
+      effectiveTargetTenureId ||
       item.tenureId ||
       bulkFiles.find((f) => f.tenureId)?.tenureId ||
       undefined;
@@ -1223,10 +1307,13 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 document_type?: string;
                 is_referred_case?: boolean;
                 needs_ledger_assignment?: boolean;
+                unassigned_reason?: string | null;
+                candidate_tenure_ids?: string[];
+                detected_ref_plate?: string | null;
               };
             }>(`/sessions/${sessionId}`);
 
-            const resolvedTenureId = sRes.session.tenure_id || existingTenureId;
+            const resolvedTenureId = sRes.session.tenure_id || effectiveTargetTenureId;
 
             const isCoverNote =
               sRes.session.document_type === "covernote" ||
@@ -1268,12 +1355,16 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                     ...i,
                     status: "completed",
                     progress: 100,
-                    plate: sRes.session.vehicle_plate || undefined,
+                    plate: sRes.session.vehicle_plate || sRes.session.detected_ref_plate || undefined,
                     tenureId: resolvedTenureId || undefined,
                     insurer: sRes.session.detected_company || undefined,
                     premium: sRes.session.total_premium || undefined,
                     ref: sRes.session.quotation_ref || undefined,
                     needsLedgerAssignment: Boolean(sRes.session.needs_ledger_assignment) && !resolvedTenureId,
+                    unassignedReason: sRes.session.unassigned_reason || null,
+                    candidateTenureIds: Array.isArray(sRes.session.candidate_tenure_ids)
+                      ? sRes.session.candidate_tenure_ids
+                      : [],
                     isReferredCase: Boolean(sRes.session.is_referred_case),
                   }
                   : i
@@ -1401,6 +1492,76 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const inProgressCount = bulkFiles.filter((f) => f.status === "uploading" || f.status === "processing").length;
   const isAnyBulkComplete = completedCount > 0;
   const isAllBulkDone = bulkFiles.length > 0 && completedCount + failedCount === bulkFiles.length;
+
+  const renderRefLedgerPicker = () => {
+    if (uploadDocMode !== "ref" || existingTenureId) return null;
+    return (
+      <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-950">
+              Target Ledger / Policy Year (Optional for Ref)
+            </div>
+            <p className="text-[11px] text-amber-900">
+              {refTargetTenure
+                ? `Selected: ${refTargetTenure.vehicle_no} · ${refTargetTenure.customer_name || "Client"}`
+                : "Leave blank to auto-match by filename plate, or pick the exact vehicle/year below."}
+            </p>
+          </div>
+          {refTargetTenure && (
+            <button
+              type="button"
+              onClick={() => setRefTargetTenure(null)}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 cursor-pointer"
+            >
+              <X size={12} weight="bold" />
+              Clear Selection
+            </button>
+          )}
+        </div>
+        {!refTargetTenure && (
+          <div className="space-y-1.5">
+            <input
+              type="text"
+              value={refLedgerSearch}
+              onChange={(e) => setRefLedgerSearch(e.target.value)}
+              placeholder="Search vehicle plate, chassis, or customer name..."
+              className="w-full h-8 px-2.5 text-xs rounded-lg border border-amber-300 bg-white text-[var(--rl-text-strong)] focus:outline-none focus:border-[#1b1717]"
+            />
+            {refLedgerLoading ? (
+              <div className="text-[11px] text-amber-900 py-1">Searching ledgers...</div>
+            ) : refLedgerOptions.length > 0 ? (
+              <div className="max-h-36 overflow-y-auto divide-y divide-amber-100 rounded-lg border border-amber-200 bg-white">
+                {refLedgerOptions.map((t) => {
+                  const sFmt = t.coverage_start_date ? t.coverage_start_date.slice(0, 10) : "";
+                  const eFmt = t.coverage_end_date ? t.coverage_end_date.slice(0, 10) : "";
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setRefTargetTenure(t)}
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-amber-50 transition-colors flex items-center justify-between gap-2 text-xs cursor-pointer"
+                    >
+                      <span className="truncate">
+                        <strong className="font-mono text-[#1b1717]">{t.vehicle_no}</strong>
+                        <span className="text-[var(--rl-text-muted)]"> · {t.customer_name || "Unnamed"}</span>
+                        {sFmt && eFmt ? <span className="text-[10px] font-mono text-[var(--rl-text-muted)]"> ({sFmt} → {eFmt})</span> : null}
+                      </span>
+                      {t.stage && (
+                        <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700">
+                          {t.stage}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="grid w-full max-w-6xl xl:max-w-7xl 2xl:max-w-[1600px] mx-auto gap-6">
@@ -1722,6 +1883,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                 ))}
               </div>
             </div>
+            {renderRefLedgerPicker()}
             <label
               onDragEnter={handleSingleDragEnter}
               onDragOver={handleSingleDragOver}
@@ -2072,6 +2234,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
               ))}
             </div>
           </div>
+
+          {renderRefLedgerPicker()}
 
           {/* Bulk / Comparison Dropzone */}
           {!bulkProcessing && bulkFiles.length < maxBulkLimit && (
@@ -2679,6 +2843,8 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
           filename={assignModalItem.file?.name}
           initialVehicleNo={assignModalItem.plate || null}
           initialIsRef={Boolean(assignModalItem.isReferredCase ?? uploadDocMode === "ref")}
+          candidateTenureIds={assignModalItem.candidateTenureIds || []}
+          unassignedReason={assignModalItem.unassignedReason || null}
           onAssigned={(res) => {
             setBulkFiles((prev) =>
               prev.map((curr) =>
@@ -2688,11 +2854,38 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
                       tenureId: res.tenure_id,
                       plate: res.vehicle_no || curr.plate,
                       needsLedgerAssignment: false,
+                      unassignedReason: null,
+                      candidateTenureIds: [],
                       isReferredCase: res.is_referred_case,
                     }
                   : curr
               )
             );
+          }}
+        />
+      )}
+
+      {singleAssignInfo && (
+        <AssignLedgerModal
+          open={Boolean(singleAssignInfo)}
+          onClose={() => setSingleAssignInfo(null)}
+          sessionId={singleAssignInfo.sessionId}
+          filename={singleAssignInfo.filename}
+          initialVehicleNo={singleAssignInfo.plate || null}
+          initialIsRef={true}
+          candidateTenureIds={singleAssignInfo.candidateTenureIds || []}
+          unassignedReason={singleAssignInfo.unassignedReason || null}
+          onAssigned={(res) => {
+            const targetUrl =
+              mode === "comparison"
+                ? `/comparison?tenure_id=${res.tenure_id}`
+                : `/sessions/${singleAssignInfo.sessionId}`;
+            openTargetRoute(targetUrl, {
+              openInNewTab,
+              router,
+              onBlocked: () =>
+                setError("Assigned to ledger, but pop-up was blocked. Allow pop-ups or open from Sessions."),
+            });
           }}
         />
       )}

@@ -1106,6 +1106,15 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   hasUnsavedChanges: dirtyPaths.length > 0,
                   registerPresenceOnMount: true,
                   onRemoteUpdate: async (event) => {
+                    if (
+                      Array.isArray(event?.replaced_session_ids) &&
+                      event.replaced_session_ids.includes(sessionId) &&
+                      event.replacement_session_id
+                    ) {
+                      setRemoteSyncNotice("This quotation was replaced by a newer upload. Switching to the latest version...");
+                      navigate(`/sessions/${event.replacement_session_id}`);
+                      return;
+                    }
                     await reload({ silent: true });
                     const rawSummary = (event?.summary || "Workspace updated").trim();
                     const pricedBenefitHint =
@@ -1126,6 +1135,13 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                     void realtime.reportEditing(null);
                   }
                 }, [dirtyPaths, realtime.reportEditing]);
+
+                const touchedSessionRef = useRef<string | null>(null);
+                useEffect(() => {
+                  if (!sessionId || !data.workspace || touchedSessionRef.current === sessionId) return;
+                  touchedSessionRef.current = sessionId;
+                  api(`/sessions/${sessionId}/touch-activity`, { method: "POST" }).catch(() => {});
+                }, [sessionId, data.workspace]);
 
                 return (
                   <DataContext.Provider value={data}>

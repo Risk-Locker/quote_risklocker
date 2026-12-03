@@ -823,7 +823,18 @@ def _build_marketing_comparison_payload(
                 )
 
                 if existing_match:
-                    # In-place update of existing company column with the latest quotation (respecting manual_overrides)
+                    # Replacing an older session in the same (company, is_ref) slot must clear stale manual overrides
+                    # so the newly uploaded quotation PDF populates the card 100% fresh.
+                    if existing_match.session_id != s.id:
+                        existing_match.manual_overrides = []
+                        existing_match.review_flags = {}
+                        existing_match.is_manual = False
+                        existing_match.notes = None
+                        existing_match.discount = None
+                        if allow_commit:
+                            flag_modified(existing_match, "manual_overrides")
+                            flag_modified(existing_match, "review_flags")
+                    # In-place update of existing company column with the latest quotation
                     existing_match.session_id = s.id
                     if s_cid and not existing_match.company_id:
                         existing_match.company_id = s_cid
@@ -1365,8 +1376,15 @@ def _build_marketing_comparison_payload(
         ),
         None,
     )
-    if manual_ledger_override_detected:
-        ledger_source: dict[str, Any] | None = {
+    saved_ledger_source = (
+        tenure.recommended_sum_insured_json.get("_ledger_source")
+        if isinstance(getattr(tenure, "recommended_sum_insured_json", None), dict)
+        else None
+    )
+    if isinstance(saved_ledger_source, dict) and saved_ledger_source.get("label"):
+        ledger_source: dict[str, Any] | None = dict(saved_ledger_source)
+    elif manual_ledger_override_detected:
+        ledger_source = {
             "kind": "manual",
             "label": "Manual Edit",
             "company_name": top_source_sess.detected_company if top_source_sess else None,
@@ -1426,15 +1444,19 @@ def _build_marketing_comparison_payload(
         or clean_final_plate.startswith("UNPLATED")
         or (not is_valid_malaysian_plate(clean_final_plate) and not is_manual_confirmed_plate)
     )
+    clean_engine_display = re.sub(r"[^A-Z0-9]", "", (veh_engine_no or "").upper().strip())
     if is_plate_undetected and is_valid_chassis(clean_chassis_display):
         final_plate_display = clean_chassis_display
         tracking_by_chassis = True
+    elif is_plate_undetected and len(clean_engine_display) >= 5 and not is_blocked_vehicle_field_value(clean_engine_display):
+        final_plate_display = clean_engine_display
+        tracking_by_chassis = False
     else:
         final_plate_display = "N/A" if is_plate_undetected else clean_final_plate
         tracking_by_chassis = bool(is_plate_undetected and clean_chassis_display)
 
     effective_cust_name = cust_name or existing_cust_name
-    effective_veh_no = final_plate_display if final_plate_display != "N/A" else (clean_chassis_display or existing_plate or tenure.vehicle_no)
+    effective_veh_no = final_plate_display if final_plate_display != "N/A" else (clean_chassis_display or clean_engine_display or existing_plate or tenure.vehicle_no or "")
 
     if cust_name and not is_placeholder_customer_name(cust_name) and tenure.customer_name != cust_name:
         if allow_commit:
@@ -1955,33 +1977,8 @@ def _build_marketing_comparison_payload(
             ],
         })
 
-    # 11. Duplicate quote alerts (pending resolution)
-    duplicate_alerts = []
-    for s in sessions:
-        if s.duplicate_resolution == "pending" and s.duplicate_of_session_id:
-            orig_s = session_map.get(s.duplicate_of_session_id) or db.get(SessionModel, s.duplicate_of_session_id)
-            d = s.draft
-            f = d.fields if d else {}
-            tot = ZERO
-            if "total_payable" in f:
-                val = f["total_payable"].get("value") if isinstance(f["total_payable"], dict) else f["total_payable"]
-                cleaned_tot = str(val).replace(",", "").strip()
-                tot = to_decimal(cleaned_tot, ZERO)
-            q_date = f.get("quotation_date", {}).get("value") if isinstance(f.get("quotation_date"), dict) else f.get("quotation_date")
-            f_name = s.uploaded_file.original_filename if s.uploaded_file else "Quotation.pdf"
-            duplicate_alerts.append({
-                "id": s.id,
-                "session_id": s.id,
-                "company_name": s.detected_company or "Insurer",
-                "file_name": f_name,
-                "total_payable": tot,
-                "quotation_date": str(q_date) if q_date else None,
-                "original_session_id": s.duplicate_of_session_id,
-                "original_version": orig_s.tenure_version if orig_s else 1,
-                "original_date": orig_s.created_at.isoformat() if orig_s and orig_s.created_at else None,
-                "new_version": s.tenure_version,
-                "new_date": s.created_at.isoformat() if s.created_at else None,
-            })
+    # 11. Duplicate quote alerts (deprecated; same-slot uploads auto-replace permanently)
+    duplicate_alerts: list[dict[str, Any]] = []
 
     # 12. Disqualified documents (plate mismatch during comparison upload)
     disqualified_documents = []
@@ -2317,7 +2314,7 @@ def _build_marketing_comparison_payload(
                     "company_name": ed.get("company_name"),
                     "version": ed.get("version"),
                     "basic_figure": f"{ed.get('basic_figure_name')}: RM {ed.get('basic_figure_amount', 0.0):,.2f}",
-                    "sum_insured": f"RM {ed.get('sum_insured', 0.0):,.2f} ({'Agreed Value' if ed.get('agreed_value') else 'Market Value'})",
+                    "sum_insured": f"RM {ed.get('sum_insured', 0.0):,.2f} ({'Agreed Value' if ed.get('valuation_type') == 'agreed_value' or ed.get('agreed_value') else 'Not Applicable' if ed.get('valuation_type') == 'not_applicable' else 'Market Value'})",
                     "rate_factor": ed.get("rate_factor_formatted") or "0.000000",
                     "ncd": f"{ed.get('ncd_percentage', 0.0):.0f}%" if ed.get("ncd_percentage") is not None else "0%",
                     "excess": f"RM {ed.get('excess', 0.0):,.2f} (Schedule Contract)",
@@ -2709,9 +2706,15 @@ def save_comparison_entry(
         entry.company_name = _safe_str(payload["company_name"])
     if "sum_insured" in payload:
         entry.sum_insured = _to_float(payload["sum_insured"])
-    if "valuation_type" in payload:
-        entry.valuation_type = _safe_str(payload["valuation_type"])
-        entry.agreed_value = entry.valuation_type == "agreed_value"
+    if "valuation_type" in payload or "agreed_value" in payload:
+        from app.extraction.validators import normalize_valuation_code
+
+        vt_code, is_agr = normalize_valuation_code(
+            _safe_str(payload.get("valuation_type")) if "valuation_type" in payload else None,
+            bool(payload.get("agreed_value")) if "agreed_value" in payload else None,
+        )
+        entry.valuation_type = vt_code
+        entry.agreed_value = is_agr
     if "motor_premium" in payload:
         entry.motor_premium = _to_float(payload["motor_premium"])
     if "basic_figure_amount" in payload or "basic_premium" in payload:

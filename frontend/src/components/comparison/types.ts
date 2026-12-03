@@ -66,6 +66,10 @@ export interface TenureSpec {
     uploaded_file_id?: string | null;
     filename?: string | null;
     completeness_score?: number | null;
+    is_ref?: boolean;
+    mode?: string;
+    updated_at?: string | null;
+    updated_by?: string | null;
   } | null;
   plate_mismatch_warnings?: Array<{
     session_id: string;

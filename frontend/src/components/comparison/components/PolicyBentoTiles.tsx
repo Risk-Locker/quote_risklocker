@@ -127,17 +127,17 @@ export function PolicyBentoTiles({
           {isCurrent && canEdit ? (
             <InlineComparisonFieldEditor
               field="agreed_value"
-              label="Agreed Value"
-              currentValue={isAgreed ? "Yes" : "No"}
+              label="Agreed Value / Valuation"
+              currentValue={isAgreed ? "Yes" : src.valuation_type === "not_applicable" ? "Not Applicable" : "No"}
               onSave={onSave}
             >
               <span className="text-[10px] font-semibold text-[#1b1717]">
-                {isAgreed ? "Agreed" : "Market"}
+                {isAgreed ? "Agreed" : src.valuation_type === "not_applicable" ? "N/A" : "Market"}
               </span>
             </InlineComparisonFieldEditor>
           ) : (
             <span className="text-[10px] font-semibold text-[#1b1717]">
-              {sumInsured > 0 ? (isAgreed ? "Agreed" : "Market") : "—"}
+              {sumInsured > 0 ? (isAgreed ? "Agreed" : src.valuation_type === "not_applicable" ? "N/A" : "Market") : "—"}
             </span>
           )}
         </div>

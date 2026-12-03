@@ -262,6 +262,18 @@ class ExtractionOrchestrator:
                                 and re.sub(r"\s+", " ", str(c.value)).strip().lower() in brand_lookup
                                 and not is_blocked_vehicle_field_value(c.value)
                             ]
+                        elif auth_key == "chassis_no":
+                            candidates[auth_key] = [
+                                c for c in existing_cands
+                                if len(normalize_chassis_strict(str(c.value or ""))) >= 8
+                                and not is_blocked_vehicle_field_value(c.value)
+                            ]
+                        elif auth_key == "engine_no":
+                            candidates[auth_key] = [
+                                c for c in existing_cands
+                                if len(normalize_engine_strict(str(c.value or ""))) >= 5
+                                and not is_blocked_vehicle_field_value(c.value)
+                            ]
                         else:
                             candidates[auth_key] = []
 
@@ -306,6 +318,18 @@ class ExtractionOrchestrator:
                             continue
                         clean_val = parsed_cap.format_canonical()
                     if key == "vehicle_no" and not is_valid_malaysian_plate(clean_val):
+                        cand_ch = normalize_chassis_strict(clean_val)
+                        if len(cand_ch) >= 8 and not is_blocked_vehicle_field_value(cand_ch):
+                            candidates.setdefault("chassis_no", []).append(
+                                CandidateValue(
+                                    field="chassis_no",
+                                    value=cand_ch,
+                                    source_method="gemini_plate_chassis_fallback",
+                                    score=0.92,
+                                    page=1,
+                                    evidence=clean_val,
+                                )
+                            )
                         continue
                     keys_to_populate = [key]
                     if key in {"coverage_amount", "sum_insured"}:

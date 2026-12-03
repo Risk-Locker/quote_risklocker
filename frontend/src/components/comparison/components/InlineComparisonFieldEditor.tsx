@@ -67,13 +67,18 @@ const ADDON_PRESETS = ["Yes", "No"];
 const AGREED_VALUE_OPTIONS = [
   {
     label: "Yes (Agreed)",
-    isActive: (cur: string) => cur.toLowerCase() === "yes" || cur.toLowerCase() === "true",
+    isActive: (cur: string) => cur.toLowerCase() === "yes" || cur.toLowerCase() === "true" || cur.toLowerCase().includes("agreed"),
     patch: { agreed_value: true, valuation_type: "agreed_value" },
   },
   {
     label: "No (Market)",
-    isActive: (cur: string) => cur.toLowerCase() === "no" || cur.toLowerCase() === "false" || cur === "",
+    isActive: (cur: string) => cur.toLowerCase() === "no" || cur.toLowerCase() === "false" || cur.toLowerCase().includes("market") || cur === "",
     patch: { agreed_value: false, valuation_type: "market_value" },
+  },
+  {
+    label: "Not Applicable",
+    isActive: (cur: string) => cur.toLowerCase().includes("not applicable") || cur.toLowerCase() === "n/a" || cur.toLowerCase() === "not_applicable",
+    patch: { agreed_value: false, valuation_type: "not_applicable" },
   },
 ];
 

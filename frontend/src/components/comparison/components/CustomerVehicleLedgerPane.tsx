@@ -181,7 +181,7 @@ export function CustomerVehicleLedgerPane({
                 onClick={onRefreshLedger}
                 disabled={refreshingLedger}
                 className="rounded p-1 text-[#454545] hover:text-[#1b1717] hover:bg-neutral-200 transition-colors disabled:opacity-50 cursor-pointer"
-                title="Re-extract customer & vehicle data from latest uploaded quotes and recalculate road tax"
+                title="Re-extract Customer & Vehicle Ledger (Single / Selected / All PDFs)"
               >
                 <ArrowsClockwise
                   size={15}
@@ -210,13 +210,18 @@ export function CustomerVehicleLedgerPane({
             <div className="space-y-1.5 pb-1">
               {tenure.ledger_source?.label && (
                 <div className="flex items-center justify-between gap-2 text-[11px] bg-[#f5f5f7] px-2.5 py-1.5 rounded-lg border border-[#e5e5ea]">
-                  <span className="text-[#6e6e73] truncate" title={tenure.ledger_source.filename || tenure.ledger_source.label}>
-                    Following:{" "}
-                    <strong className="text-[#1b1717] font-semibold">
+                  <span className="text-[#6e6e73] truncate flex items-center gap-1" title={tenure.ledger_source.filename || tenure.ledger_source.label}>
+                    <span>Following:</span>
+                    <strong className="text-[#1b1717] font-semibold truncate">
                       {tenure.ledger_source.label}
                     </strong>
+                    {tenure.ledger_source.is_ref && (
+                      <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0.2 text-[9px] font-bold uppercase shrink-0">
+                        REF
+                      </span>
+                    )}
                     {tenure.ledger_source.filename ? (
-                      <span className="text-[#6e6e73] ml-1 font-mono text-[10px]">
+                      <span className="text-[#6e6e73] ml-0.5 font-mono text-[10px] truncate">
                         ({tenure.ledger_source.filename})
                       </span>
                     ) : null}

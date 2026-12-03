@@ -441,6 +441,10 @@ class RealtimeHub:
         extra_scopes: Iterable[str] | None = None,
         targets: Sequence[tuple[str, str]] | None = None,
         origin_tab_id: str | None = None,
+        changed_fields: Sequence[str] | None = None,
+        entry_id: str | None = None,
+        action_kind: str | None = None,
+        extra_payload: dict[str, Any] | None = None,
     ) -> int:
         """Broadcast a post-commit resource_updated event to all connected tabs & workers."""
         effective_targets: list[tuple[str, str]] = []
@@ -462,6 +466,7 @@ class RealtimeHub:
             for t_scope, t_rid in targets:
                 _add_target(t_scope, t_rid)
 
+        clean_changed = [str(f).strip() for f in (changed_fields or ()) if str(f).strip()]
         ts = _utc_iso()
         envelopes: list[dict[str, Any]] = []
         with self._lock:
@@ -480,20 +485,31 @@ class RealtimeHub:
                     "last_summary": summary or "Updated",
                     "updated_at": ts,
                 }
+                data_payload: dict[str, Any] = {
+                    "scope": target_scope,
+                    "resource_id": target_rid,
+                    "actor_id": actor_id,
+                    "actor_email": actor_email,
+                    "actor_name": resolved_actor_name,
+                    "origin_tab_id": origin_tab_id,
+                    "summary": summary or "Updated",
+                    "version": res_version,
+                    "global_version": global_version,
+                    "timestamp": ts,
+                }
+                if clean_changed:
+                    data_payload["changed_fields"] = clean_changed
+                if entry_id:
+                    data_payload["entry_id"] = str(entry_id)
+                if action_kind:
+                    data_payload["action_kind"] = str(action_kind)
+                if isinstance(extra_payload, dict) and extra_payload:
+                    for ek, ev in extra_payload.items():
+                        if ek not in data_payload and ev is not None:
+                            data_payload[ek] = ev
                 envelope = {
                     "event": "updated",
-                    "data": {
-                        "scope": target_scope,
-                        "resource_id": target_rid,
-                        "actor_id": actor_id,
-                        "actor_email": actor_email,
-                        "actor_name": resolved_actor_name,
-                        "origin_tab_id": origin_tab_id,
-                        "summary": summary or "Updated",
-                        "version": res_version,
-                        "global_version": global_version,
-                        "timestamp": ts,
-                    },
+                    "data": data_payload,
                 }
                 envelopes.append(envelope)
                 self._broadcast_locked(envelope)
@@ -603,6 +619,10 @@ def publish_realtime_update(
     extra_scopes: Iterable[str] | None = None,
     targets: Sequence[tuple[str, str]] | None = None,
     origin_tab_id: str | None = None,
+    changed_fields: Sequence[str] | None = None,
+    entry_id: str | None = None,
+    action_kind: str | None = None,
+    extra_payload: dict[str, Any] | None = None,
 ) -> int:
     """Convenience helper for routers to emit updates right after db.commit()."""
     actor_id = getattr(actor, "id", None) if actor is not None else None
@@ -619,6 +639,10 @@ def publish_realtime_update(
         extra_scopes=extra_scopes,
         targets=targets,
         origin_tab_id=clean_tab,
+        changed_fields=changed_fields,
+        entry_id=entry_id,
+        action_kind=action_kind,
+        extra_payload=extra_payload,
     )
 
 

@@ -40,7 +40,7 @@ def format_whatsapp_teaser_from_data(data: dict[str, Any]) -> str:
 
     for idx, e in enumerate(entries, 1):
         rec_tag = " ★ (RECOMMENDED)" if e.get("is_recommended") else ""
-        val_tag = "Agreed Value" if e.get("agreed_value") else "Market Value"
+        val_tag = "Agreed Value" if e.get("valuation_type") == "agreed_value" or e.get("agreed_value") else "Not Applicable" if e.get("valuation_type") == "not_applicable" else "Market Value"
         betterment_tag = e.get("betterment_display") or ("Yes (0%)" if e.get("waiver_betterment") else "No")
         motor_p = to_decimal(
             e.get("rounded_motor_premium")

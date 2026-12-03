@@ -756,6 +756,71 @@ def _value_matches(typed_value, extracted: dict | None) -> bool:
     return True
 
 
+def _upsert_auto_selection(
+    db,
+    selections: list[DraftBenefitSelection],
+    *,
+    draft_id: str,
+    selection_key: str,
+    catalog_offering_id: str | None,
+    concept_id: str | None,
+    source_line_id: str | None,
+    item_kind: str,
+    cost_status: str,
+    label_override: str | None,
+    typed_value_override: Any,
+    bundle_tier_id: str | None,
+    evidence_snapshot: dict,
+    sort_order: int,
+    selected_by: str | None,
+    price: dict | None,
+    package_plan_id: str | None = None,
+) -> DraftBenefitSelection:
+    """Create or reactivate a DraftBenefitSelection without violating uq_draft_benefit_selection_key."""
+    clean_key = selection_key[:160]
+    existing = next((s for s in selections if s.selection_key == clean_key), None)
+    if existing is not None:
+        existing.catalog_offering_id = catalog_offering_id
+        existing.concept_id = concept_id
+        existing.source_line_id = source_line_id
+        existing.item_kind = item_kind
+        existing.state = "current"
+        existing.superseded_by_id = None
+        existing.cost_status = cost_status
+        existing.label_override = label_override
+        existing.typed_value_override = typed_value_override
+        existing.bundle_tier_id = bundle_tier_id
+        existing.evidence_snapshot = evidence_snapshot
+        existing.sort_order = sort_order
+        existing.selected_by = selected_by
+        existing.price = price
+        existing.package_plan_id = package_plan_id
+        return existing
+
+    sel = DraftBenefitSelection(
+        id=new_id(),
+        draft_id=draft_id,
+        selection_key=clean_key,
+        catalog_offering_id=catalog_offering_id,
+        concept_id=concept_id,
+        source_line_id=source_line_id,
+        item_kind=item_kind,
+        state="current",
+        cost_status=cost_status,
+        label_override=label_override,
+        typed_value_override=typed_value_override,
+        bundle_tier_id=bundle_tier_id,
+        evidence_snapshot=evidence_snapshot,
+        sort_order=sort_order,
+        selected_by=selected_by,
+        price=price,
+        package_plan_id=package_plan_id,
+    )
+    db.add(sel)
+    selections.append(sel)
+    return sel
+
+
 def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
     """Apply confidently extracted benefit values onto the pinned catalog.
 
@@ -1201,9 +1266,6 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     None,
                 )
             if matched is not None:
-                selection_id = new_id()
-                current.state = "superseded"
-                current.superseded_by_id = selection_id
                 price_dict = None
                 has_pos_cost = False
                 if premium_cost:
@@ -1220,15 +1282,15 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
                 from app.domain.benefit_pricing import parse_money_decimal as _parse_dec_amt
                 _applied_str = f"{_parse_dec_amt(price_dict):.2f}" if (has_pos_cost or price_dict) else "0.00"
-                new_selection = DraftBenefitSelection(
-                    id=selection_id,
+                new_selection = _upsert_auto_selection(
+                    db,
+                    selections,
                     draft_id=draft.id,
                     selection_key=f"catalog:{matched.offering_key}"[:160],
                     catalog_offering_id=matched.id,
                     concept_id=target_concept_id,
                     source_line_id=line.id,
                     item_kind="catalog",
-                    state="current",
                     cost_status="paid" if (has_pos_cost or (matched_bundle and getattr(matched_bundle, "force_box2", True))) else (current.cost_status or "included"),
                     label_override=matched.label_override if (matched and matched.label_override) else None,
                     typed_value_override=extracted if not _value_matches(matched.typed_value, extracted) else None,
@@ -1249,11 +1311,12 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     selected_by=draft.owner_id,
                     price=price_dict,
                 )
-                db.add(new_selection)
-                selections.append(new_selection)
+                if current.id != new_selection.id:
+                    current.state = "superseded"
+                    current.superseded_by_id = new_selection.id
                 applied += 1
                 decision.disposition = "mapped"
-                decision.selection_id = selection_id
+                decision.selection_id = new_selection.id
             else:
                 if extracted is not None:
                     current.typed_value_override = extracted
@@ -1451,15 +1514,15 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
                 from app.domain.benefit_pricing import parse_money_decimal as _parse_dec_amt
                 _applied_custom_str = f"{_parse_dec_amt(price_dict):.2f}" if (has_pos_cost and price_dict) else "0.00"
-                new_selection = DraftBenefitSelection(
-                    id=selection_id,
+                new_selection = _upsert_auto_selection(
+                    db,
+                    selections,
                     draft_id=draft.id,
                     selection_key=f"custom:{line.id}"[:160],
                     catalog_offering_id=None,
                     concept_id=target_concept_id,
                     source_line_id=line.id,
                     item_kind="custom",
-                    state="current",
                     cost_status="paid" if (has_pos_cost or (matched_bundle and getattr(matched_bundle, "force_box2", True))) else "included",
                     label_override=custom_label,
                     typed_value_override=typed_val,
@@ -1482,11 +1545,9 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     selected_by=draft.owner_id,
                     price=price_dict,
                 )
-                db.add(new_selection)
-                selections.append(new_selection)
                 applied += 1
                 decision.disposition = "mapped"
-                decision.selection_id = selection_id
+                decision.selection_id = new_selection.id
                 continue
 
         if decision.disposition == "unresolved":
@@ -1555,20 +1616,19 @@ def _apply_detected_packs(
                 if current.typed_value_override is not None:
                     current.package_plan_id = plan.id
                     continue
-                selection_id = new_id()
-                current.state = "superseded"
-                current.superseded_by_id = selection_id
-                replacement = DraftBenefitSelection(
-                    id=selection_id,
+                replacement = _upsert_auto_selection(
+                    db,
+                    selections,
                     draft_id=draft.id,
                     selection_key=f"plan:{plan.plan_key}:{offering.offering_key}"[:160],
                     catalog_offering_id=offering.id,
                     concept_id=offering.concept_id,
+                    source_line_id=None,
                     item_kind="catalog",
-                    state="current",
                     cost_status="paid",
                     label_override=offering.label_override,
                     typed_value_override=item.typed_value_override,
+                    bundle_tier_id=None,
                     evidence_snapshot={
                         "package_id": package.id,
                         "plan_id": plan.id,
@@ -1577,22 +1637,27 @@ def _apply_detected_packs(
                         "is_detected": True,
                     },
                     sort_order=item.sort_order if item.sort_order is not None else 0,
+                    selected_by=draft.owner_id,
+                    price=None,
                     package_plan_id=plan.id,
                 )
-                db.add(replacement)
-                selections.append(replacement)
+                if current.id != replacement.id:
+                    current.state = "superseded"
+                    current.superseded_by_id = replacement.id
             else:
-                member = DraftBenefitSelection(
-                    id=new_id(),
+                _upsert_auto_selection(
+                    db,
+                    selections,
                     draft_id=draft.id,
                     selection_key=f"plan:{plan.plan_key}:{offering.offering_key}"[:160],
                     catalog_offering_id=offering.id,
                     concept_id=offering.concept_id,
+                    source_line_id=None,
                     item_kind="catalog",
-                    state="current",
                     cost_status="paid",
                     label_override=offering.label_override,
                     typed_value_override=item.typed_value_override,
+                    bundle_tier_id=None,
                     evidence_snapshot={
                         "package_id": package.id,
                         "plan_id": plan.id,
@@ -1601,10 +1666,10 @@ def _apply_detected_packs(
                         "is_detected": True,
                     },
                     sort_order=item.sort_order if item.sort_order is not None else 0,
+                    selected_by=draft.owner_id,
+                    price=None,
                     package_plan_id=plan.id,
                 )
-                db.add(member)
-                selections.append(member)
             applied += 1
     return applied
 

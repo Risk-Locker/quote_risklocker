@@ -800,3 +800,206 @@ def test_in_tenure_upload_does_not_hit_unbound_local_for_plate_validation():
     finally:
         db.close()
         engine.dispose()
+
+
+def test_unplated_chassis_and_engine_fallback_ignores_ct9_filename():
+    engine, db = _sqlite_session()
+    try:
+        owner_id = new_id()
+        db.add(User(id=owner_id, email="u2@example.com", password_hash="x", name="U2", role=Role.STAFF.value))
+        batch = Batch(id=new_id(), owner_id=owner_id, name="B", status=RecordStatus.PREPARING.value)
+        db.add(batch)
+        db.flush()
+
+        def _run_unplated(filename: str, extra_fields: dict) -> tuple[QuotationDraft, Session]:
+            uf = UploadedFile(
+                id=new_id(), batch_id=batch.id, owner_id=owner_id,
+                original_filename=filename, content_type="application/pdf",
+                storage_path=f"s/{filename}", storage_status="available",
+                storage_sha256=hashlib.sha256(PDF).hexdigest(),
+                security_scan={"result": "clean"}, size_bytes=len(PDF),
+                status=RecordStatus.PREPARING.value,
+            )
+            dr = QuotationDraft(id=new_id(), uploaded_file_id=uf.id, owner_id=owner_id, revision=1, fields={}, scalar_decisions={}, warnings=[], status=RecordStatus.PREPARING.value)
+            db.add_all([uf, dr])
+            db.flush()
+            ss = Session(id=new_id(), owner_id=owner_id, uploaded_file_id=uf.id, draft_id=dr.id, status="active")
+            jb = Job(
+                id=new_id(), owner_id=owner_id, session_id=ss.id, uploaded_file_id=uf.id,
+                job_type="extract_pdf", idempotency_key=f"k-{new_id()[:8]}", state="processing",
+                payload={"enhanced_reading": True}, result={}, safe_error={}, progress=0, attempt=1,
+                max_attempts=3, available_at=NOW, lease_owner="w1", lease_expires_at=NOW + timedelta(minutes=5),
+            )
+            db.add_all([ss, jb])
+            db.commit()
+            res = {
+                "full_record": {
+                    "method_summary": ["native"], "raw_text": "MOTOR QUOTATION QBE", "ocr_text": "",
+                    "page_text": [{"page": 1, "text": "MOTOR QUOTATION QBE"}], "words": [], "blocks": [],
+                    "tables": [], "images": [], "regions": [], "candidates": {}, "benefit_lines": [],
+                    "company_resolution": {"company_id": None, "status": "matched"}, "warnings": [], "reading_quality": "ready",
+                },
+                "draft": {"status": RecordStatus.READY.value, "fields": extra_fields, "warnings": []},
+            }
+            process_extraction_job(
+                db, SimpleNamespace(), jb, worker_id="w1", storage=Storage(),
+                extractor=lambda *_a, **_kw: res,
+                context_loader=lambda _db: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": []},
+            )
+            db.refresh(dr)
+            db.refresh(ss)
+            return dr, ss
+
+        dr_ch, _ = _run_unplated(
+            "CT9_New_Car.pdf",
+            {
+                "insurance_company": {"value": "QBE", "status": "ready"},
+                "chassis_no": {"value": "PM123456789012345", "status": "ready"},
+            },
+        )
+        assert dr_ch.fields["vehicle_no"]["value"] == "PM123456789012345"
+        assert dr_ch.fields["chassis_no"]["value"] == "PM123456789012345"
+
+        dr_eng, _ = _run_unplated(
+            "V2_EngineOnly.pdf",
+            {
+                "insurance_company": {"value": "QBE", "status": "ready"},
+                "engine_no": {"value": "ENG987654321", "status": "ready"},
+            },
+        )
+        assert dr_eng.fields["vehicle_no"]["value"] == "ENG987654321"
+        assert dr_eng.fields["engine_no"]["value"] == "ENG987654321"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_standalone_ref_0_ledger_quarantine_and_multi_tenure_disambiguation():
+    from app.extraction.referred_case import resolve_referred_case_tenure_match
+
+    engine, db = _sqlite_session()
+    try:
+        owner_id = new_id()
+        db.add(User(id=owner_id, email="u3@example.com", password_hash="x", name="U3", role=Role.STAFF.value))
+        batch = Batch(id=new_id(), owner_id=owner_id, name="B", status=RecordStatus.PREPARING.value)
+        db.add(batch)
+        db.flush()
+
+        uf = UploadedFile(
+            id=new_id(), batch_id=batch.id, owner_id=owner_id,
+            original_filename="20261201_NOEXIST99_Ref_QBE.pdf", content_type="application/pdf",
+            storage_path="s/ref0.pdf", storage_status="available",
+            storage_sha256=hashlib.sha256(PDF).hexdigest(),
+            security_scan={"result": "clean"}, size_bytes=len(PDF), status=RecordStatus.PREPARING.value,
+        )
+        dr = QuotationDraft(id=new_id(), uploaded_file_id=uf.id, owner_id=owner_id, revision=1, fields={}, scalar_decisions={}, warnings=[], status=RecordStatus.PREPARING.value)
+        db.add_all([uf, dr])
+        db.flush()
+        ss = Session(id=new_id(), owner_id=owner_id, uploaded_file_id=uf.id, draft_id=dr.id, status="active")
+        jb = Job(
+            id=new_id(), owner_id=owner_id, session_id=ss.id, uploaded_file_id=uf.id,
+            job_type="extract_pdf", idempotency_key="ref-0-test", state="processing",
+            payload={"enhanced_reading": True, "document_mode": "ref"}, result={}, safe_error={},
+            progress=0, attempt=1, max_attempts=3, available_at=NOW, lease_owner="w1",
+            lease_expires_at=NOW + timedelta(minutes=5),
+        )
+        db.add_all([ss, jb])
+        db.commit()
+
+        ref_res = {
+            "full_record": {
+                "method_summary": ["vision"], "raw_text": "SUM INSURED RM 50000", "ocr_text": "",
+                "page_text": [{"page": 1, "text": "SUM INSURED RM 50000"}], "words": [], "blocks": [],
+                "tables": [], "images": [], "regions": [], "candidates": {}, "benefit_lines": [],
+                "company_resolution": {"company_id": None, "status": "matched"}, "warnings": [], "reading_quality": "ready",
+            },
+            "draft": {
+                "status": RecordStatus.READY.value,
+                "fields": {"insurance_company": {"value": "QBE", "status": "ready"}, "vehicle_no": {"value": "NOEXIST99", "status": "ready"}},
+                "warnings": [],
+            },
+        }
+        process_extraction_job(
+            db, SimpleNamespace(), jb, worker_id="w1", storage=Storage(),
+            extractor=lambda *_a, **_kw: ref_res,
+            context_loader=lambda _db: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": []},
+        )
+        db.refresh(ss)
+        db.refresh(dr)
+        assert ss.tenure_id is None
+        assert db.query(TrackedVehicle).count() == 0  # Zero orphan vehicles!
+        assert (dr.display_options or {}).get("unassigned_reason") == "ref_no_matching_ledger"
+
+        # Multi-tenure vehicle returns ref_multiple_tenures + all candidate IDs
+        cust = CustomerAccount(id=new_id(), canonical_name="MULTI TENURE OWNER", id_number="910101011234", id_type="NRIC")
+        veh = TrackedVehicle(id=new_id(), vehicle_no="MULTI88", car_model="Honda City")
+        db.add_all([cust, veh])
+        db.flush()
+        t1 = InsuranceTenure(id=new_id(), tracked_vehicle_id=veh.id, customer_id=cust.id, vehicle_no="MULTI88", customer_name="MULTI TENURE OWNER", coverage_start_date=NOW, coverage_end_date=NOW + timedelta(days=364), expiry_month="2026-12", status="draft")
+        t2 = InsuranceTenure(id=new_id(), tracked_vehicle_id=veh.id, customer_id=cust.id, vehicle_no="MULTI88", customer_name="MULTI TENURE OWNER", coverage_start_date=NOW + timedelta(days=365), coverage_end_date=NOW + timedelta(days=729), expiry_month="2027-12", status="draft")
+        db.add_all([t1, t2])
+        db.commit()
+
+        disambig = resolve_referred_case_tenure_match(db, tracked_vehicle_id=veh.id, vehicle_no="MULTI88")
+        assert disambig["matched_tenure"] is None
+        assert disambig["reason"] == "ref_multiple_tenures"
+        assert set(disambig["candidate_tenure_ids"]) == {t1.id, t2.id}
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_upsert_auto_selection_handles_existing_removed_selection_key():
+    from app.models.tables import DraftBenefitSelection
+    from app.services.catalog_review_service import _upsert_auto_selection
+
+    engine, db = _sqlite_session()
+    try:
+        owner_id = new_id()
+        db.add(User(id=owner_id, email="u4@example.com", password_hash="x", name="U4", role=Role.STAFF.value))
+        batch = Batch(id=new_id(), owner_id=owner_id, name="B", status=RecordStatus.PREPARING.value)
+        db.add(batch)
+        db.flush()
+        uf = UploadedFile(
+            id=new_id(), batch_id=batch.id, owner_id=owner_id,
+            original_filename="q.pdf", content_type="application/pdf",
+            storage_path="s/q.pdf", storage_status="available",
+            storage_sha256=hashlib.sha256(b"q").hexdigest(),
+            security_scan={"result": "clean"}, size_bytes=100, status=RecordStatus.READY.value,
+        )
+        dr = QuotationDraft(id=new_id(), uploaded_file_id=uf.id, owner_id=owner_id, revision=1, fields={}, scalar_decisions={}, warnings=[], status=RecordStatus.READY.value)
+        db.add_all([uf, dr])
+        db.flush()
+        existing = DraftBenefitSelection(
+            id=new_id(), draft_id=dr.id, selection_key="windscreen", label_override="Windscreen",
+            item_kind="offering", state="removed", cost_status="foc", selected_by=owner_id, sort_order=1,
+        )
+        db.add(existing)
+        db.commit()
+
+        upserted = _upsert_auto_selection(
+            db,
+            [existing],
+            draft_id=dr.id,
+            selection_key="windscreen",
+            catalog_offering_id=None,
+            concept_id=None,
+            source_line_id=None,
+            item_kind="offering",
+            cost_status="paid",
+            label_override="Windscreen Coverage",
+            typed_value_override={"type": "money", "amount": 1000},
+            bundle_tier_id=None,
+            evidence_snapshot={},
+            sort_order=1,
+            selected_by=owner_id,
+            price={"amount": 150, "currency": "MYR"},
+        )
+        db.commit()
+        assert upserted.id == existing.id
+        assert upserted.state == "current"
+        assert upserted.cost_status == "paid"
+        assert db.query(DraftBenefitSelection).filter(DraftBenefitSelection.draft_id == dr.id).count() == 1
+    finally:
+        db.close()
+        engine.dispose()

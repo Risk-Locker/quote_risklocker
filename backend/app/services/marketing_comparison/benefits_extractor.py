@@ -777,9 +777,11 @@ def _extract_vehicle_motor_premium(f: dict[str, Any]) -> Decimal:
 
 
 def _extract_valuation_type(f: dict[str, Any], s_obj: Any = None) -> tuple[str, bool]:
-    """Determine agreed value vs market value with full ground-truth verification."""
+    """Determine agreed value, market value, or not applicable with ground-truth verification."""
     val_type_str = _safe_str(f.get("valuation_type")).lower()
     agr_val = _extract_val(f.get("agreed_value"))
+    if "not applicable" in val_type_str or val_type_str in {"not_applicable", "n/a", "na", "tidak berkenaan", "[n/a]"}:
+        return "not_applicable", False
     if "agreed" in val_type_str or agr_val in [True, "Yes", "yes", "true", "True", "1"]:
         return "agreed_value", True
 

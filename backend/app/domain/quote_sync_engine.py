@@ -580,6 +580,10 @@ def sync_comparison_from_workspace(
             resolved_cid = resolve_session_company_id(session, ce)
             if resolved_cid and ce.company_id != resolved_cid:
                 ce.company_id = resolved_cid
+            if any(p in changed_paths for p in ("fields.insurance_company", "fields.insurer_name")):
+                new_comp = _extract_field_raw(f, "insurance_company") or _extract_field_raw(f, "insurer_name")
+                if new_comp and str(new_comp).strip():
+                    ce.company_name = str(new_comp).strip()[:255]
 
             mp_dec = resolve_canonical_motor_premium_decimal(f)
             if mp_dec > _ZERO:
@@ -592,8 +596,10 @@ def sync_comparison_from_workspace(
 
             raw_vt = _extract_field_raw(f, "valuation_type")
             if raw_vt:
-                is_agreed = str(raw_vt).strip().lower() in ("agreed value", "agreed_value")
-                ce.valuation_type = "agreed_value" if is_agreed else "market_value"
+                from app.extraction.validators import normalize_valuation_code
+
+                vt_code, is_agreed = normalize_valuation_code(str(raw_vt))
+                ce.valuation_type = vt_code
                 ce.agreed_value = is_agreed
 
             raw_ex = _extract_field_raw(f, "excess_amount")

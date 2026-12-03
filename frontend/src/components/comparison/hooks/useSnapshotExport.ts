@@ -88,7 +88,8 @@ async function captureUltraHdPngDataUrl(element: HTMLElement): Promise<string> {
 export function useSnapshotExport(
   gridRef: React.RefObject<HTMLDivElement | null>,
   vehicleNo?: string,
-  onNotify?: (type: "success" | "error", title: string, message: string) => void
+  onNotify?: (type: "success" | "error", title: string, message: string) => void,
+  onActivity?: () => void
 ) {
   const [copyingSnapshot, setCopyingSnapshot] = useState(false);
   const [downloadingSnapshot, setDownloadingSnapshot] = useState(false);
@@ -97,6 +98,7 @@ export function useSnapshotExport(
     if (!gridRef.current) return;
     try {
       setCopyingSnapshot(true);
+      onActivity?.();
       const dataUrl = await captureUltraHdPngDataUrl(gridRef.current);
       const blob = dataUrlToBlob(dataUrl);
       if (
@@ -126,6 +128,7 @@ export function useSnapshotExport(
     if (!gridRef.current) return;
     try {
       setDownloadingSnapshot(true);
+      onActivity?.();
       const dataUrl = await captureUltraHdPngDataUrl(gridRef.current);
       const link = document.createElement("a");
       link.download = `quotation-comparison-${vehicleNo || "matrix"}.png`;

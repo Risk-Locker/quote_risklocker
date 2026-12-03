@@ -318,10 +318,16 @@ def render_design2_schedule_pages(
     """Builds A4 `<div class="d2-page">` sheets for Page 2+ Benefits Schedule & overflow cards."""
     template_config = template_config or {}
     render_context = render_context or {}
-    quote_ref = _extract_field(draft_fields, ("quotation_reference", "quotation_ref", "quote_ref"), "QT-PREVIEW").rstrip(" -:_/")
-    veh_plate = _extract_field(draft_fields, ("vehicle_no", "vehicle_plate", "car_plate"), "ABC 1234")
-    cust_name = _extract_field(draft_fields, ("customer_name", "insured_name"), "VALUED CLIENT")
-    insurer = _extract_field(draft_fields, ("insurance_company", "company_name", "insurer_name"), "ETIQA GENERAL INSURANCE BERHAD")
+    is_sample = bool(render_context.get("is_sample"))
+    quote_ref = _extract_field(draft_fields, ("quotation_reference", "quotation_ref", "quote_ref"), "QT-PREVIEW" if is_sample else "").rstrip(" -:_/")
+    veh_plate = (
+        _extract_field(draft_fields, ("vehicle_no", "vehicle_plate", "car_plate"), "")
+        or _extract_field(draft_fields, ("chassis_no", "chassis_number"), "")
+        or _extract_field(draft_fields, ("engine_no", "engine_number"), "")
+        or ("ABC 1234" if is_sample else "")
+    )
+    cust_name = _extract_field(draft_fields, ("customer_name", "insured_name"), "VALUED CLIENT" if is_sample else "")
+    insurer = _extract_field(draft_fields, ("insurance_company", "company_name", "insurer_name"), "ETIQA GENERAL INSURANCE BERHAD" if is_sample else "")
 
     assets = get_design2_asset_uris(insurer, template_config, resolved_assets, db)
     current_benefits = list(render_context.get("current_benefits") or [])
@@ -665,7 +671,8 @@ def render_benefit_schedule_html(
     db: Any = None,
 ) -> str:
     """Renders a standalone full HTML document for the Benefits & Endorsements Schedule."""
-    quote_ref = _extract_field(draft_fields, ("quotation_reference", "quotation_ref", "quote_ref"), "QT-PREVIEW").rstrip(" -:_/")
+    is_sample = bool((render_context or {}).get("is_sample"))
+    quote_ref = _extract_field(draft_fields, ("quotation_reference", "quotation_ref", "quote_ref"), "QT-PREVIEW" if is_sample else "").rstrip(" -:_/")
     pages = render_design2_schedule_pages(
         draft_fields=draft_fields,
         template_config=template_config,

@@ -52,6 +52,7 @@ const labels: Record<string, string> = {
   coverage_amount: "Coverage Amount",
   market_value: "Market Value",
   agreed_value: "Agreed Value",
+  not_applicable: "Not Applicable",
   excess_amount: "Excess Amount",
   compulsory_excess: "Compulsory Excess",
   basic_premium_vehicle: "Basic Premium (Vehicle)",

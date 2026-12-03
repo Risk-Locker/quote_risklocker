@@ -438,6 +438,93 @@ def refresh_ledger(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to refresh ledger")
 
 
+class LedgerReextractPreviewRequest(BaseModel):
+    mode: Literal["single", "selected", "all"]
+    session_ids: list[str] = Field(default_factory=list)
+
+
+class LedgerReextractApplyRequest(BaseModel):
+    mode: Literal["single", "selected", "all"]
+    source_session_ids: list[str] = Field(default_factory=list)
+    fields: dict[str, Any] = Field(default_factory=dict)
+    top_source: dict[str, Any] | None = None
+
+
+@router.post("/{tenure_id}/ledger-reextract/preview")
+def preview_ledger_reextract_route(
+    tenure_id: str,
+    payload: LedgerReextractPreviewRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Preview 3-mode ledger re-extraction (single quote, selected quotes/refs, or all equally)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    from app.services.ledger_reextract_service import preview_ledger_reextract
+
+    try:
+        return preview_ledger_reextract(
+            db,
+            tenure_id,
+            mode=payload.mode,
+            session_ids=payload.session_ids,
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+
+
+@router.post("/{tenure_id}/ledger-reextract/apply")
+def apply_ledger_reextract_route(
+    tenure_id: str,
+    payload: LedgerReextractApplyRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Confirm and apply 3-mode ledger re-extraction to Customer & Vehicle Ledger."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    _require_comparison_edit_lock(tenure_id, user)
+    from app.services.ledger_reextract_service import apply_ledger_reextract
+
+    try:
+        return apply_ledger_reextract(
+            db,
+            tenure_id,
+            fields=payload.fields,
+            mode=payload.mode,
+            source_session_ids=payload.source_session_ids,
+            top_source=payload.top_source,
+            user=user,
+            origin_tab_id=x_client_tab_id,
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+
+
+@router.post("/{tenure_id}/touch-activity")
+def touch_comparison_activity(
+    tenure_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Stamp last_edited_at/by on active sessions in this comparison tenure when Snapshot or work occurs."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
+    from app.services.session_service import touch_tenure_sessions_activity
+
+    touch_tenure_sessions_activity(db, tenure_id, user)
+    db.commit()
+    return {"ok": True, "tenure_id": tenure_id}
+
+
 @router.post("/{tenure_id}/fixed-costs")
 def update_fixed_costs(
     tenure_id: str,
@@ -485,7 +572,10 @@ def update_fixed_costs(
             payload.model_dump(exclude_none=True),
             request=request,
         )
+        from app.services.session_service import touch_tenure_sessions_activity
+        touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
+        fc_fields = [k for k in payload.model_dump(exclude_none=True).keys()]
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -494,6 +584,8 @@ def update_fixed_costs(
             extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
+            changed_fields=fc_fields or ["fixed_costs"],
+            action_kind="fixed_costs",
         )
         return res
 
@@ -553,6 +645,8 @@ def toggle_tenure_fees(
             {"road_tax": str(rt), "runner_fee": str(rf), "include_road_tax": inc_rt, "include_runner_fee": inc_rf},
             request=request,
         )
+        from app.services.session_service import touch_tenure_sessions_activity
+        touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
         publish_realtime_update(
             scope="comparison",
@@ -562,6 +656,8 @@ def toggle_tenure_fees(
             extra_scopes=("ledger",),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
+            changed_fields=["road_tax", "runner_fee", "include_road_tax", "include_runner_fee"],
+            action_kind="toggle_fees",
         )
         return res
     except ValueError as e:
@@ -713,6 +809,9 @@ def reset_entry(
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = reset_comparison_entry_to_detected(db, tenure_id, entry_id)
+        from app.services.session_service import touch_tenure_sessions_activity
+        touch_tenure_sessions_activity(db, tenure_id, user)
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -762,6 +861,8 @@ def choose_winner(
             {"entry_id": payload.entry_id, "force_state": payload.force_state},
             request=request,
         )
+        from app.services.session_service import touch_tenure_sessions_activity
+        touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
         publish_realtime_update(
             scope="comparison",
@@ -818,33 +919,13 @@ async def upload_comparison_quote(
     """Upload an underwriter quotation, cover note, or Ref (PDF/Image) directly into this comparison deal.
 
     Always attaches the upload to the selected comparison ledger regardless of filename date.
+    Same-filename re-uploads are allowed; same-slot quotations/Refs auto-replace cleanly upon completion.
     """
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tenure {tenure_id} not found")
-
-    fname = file.filename or ""
-    fname_candidates = [fname]
-    stem = Path(fname).stem
-    if stem and Path(fname).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
-        fname_candidates.append(f"{stem}.pdf")
-    # Exact duplicate check: if a file with the identical name (or normalized PDF stem) already exists in this tenure
-    existing_file = db.scalar(
-        select(UploadedFile)
-        .join(SessionModel, SessionModel.uploaded_file_id == UploadedFile.id)
-        .where(
-            SessionModel.tenure_id == tenure_id,
-            SessionModel.status != "trash",
-            UploadedFile.original_filename.in_(fname_candidates),
-        )
-    )
-    if existing_file:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Duplicate quotation: '{fname}' has already been uploaded for this comparison.",
-        )
 
     idempotency_key = f"comp_{tenure_id}_{new_id()[:12]}"
     try:
@@ -866,6 +947,8 @@ async def upload_comparison_quote(
             if tenure.stage in ("Prospecting", "draft", None):
                 tenure.stage = "Quotations"
             record_stage_timestamp(tenure, "Quotations")
+            from app.services.session_service import touch_tenure_sessions_activity
+            touch_tenure_sessions_activity(db, tenure_id, user)
             db.commit()
 
         return {
@@ -1407,27 +1490,19 @@ def patch_comparison_entry(
     if not entry or entry.tenure_id != tenure_id:
         raise HTTPException(status_code=404, detail="Comparison entry not found")
 
-    if payload.expected_version is not None:
-        curr_ver = entry.version or 1
-        if curr_ver != payload.expected_version:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Concurrent modification conflict: entry has version {curr_ver}, expected {payload.expected_version}.",
-            )
-
-    # Validate string & numeric bounds
-    if payload.towing_limit is not None and len(payload.towing_limit.strip()) > 100:
-        raise HTTPException(status_code=422, detail="Towing limit must be 100 characters or fewer.")
-    if payload.special_perils is not None and len(payload.special_perils.strip()) > 50:
-        raise HTTPException(status_code=422, detail="Special Perils value must be 50 characters or fewer.")
-    if payload.llp is not None and len(payload.llp.strip()) > 50:
-        raise HTTPException(status_code=422, detail="LLP value must be 50 characters or fewer.")
-    if payload.llop is not None and len(payload.llop.strip()) > 50:
-        raise HTTPException(status_code=422, detail="LLOP value must be 50 characters or fewer.")
-    if payload.llp_llop is not None and len(payload.llp_llop.strip()) > 50:
-        raise HTTPException(status_code=422, detail="LLP / LLOP value must be 50 characters or fewer.")
-    if payload.notes is not None and len(payload.notes.strip()) > 160:
-        raise HTTPException(status_code=422, detail="Notes must be 160 characters or fewer.")
+    # Never block staff with 409 version conflicts; safely clamp overlong fields to DB column limits
+    if payload.towing_limit is not None:
+        payload.towing_limit = payload.towing_limit.strip()[:100]
+    if payload.special_perils is not None:
+        payload.special_perils = payload.special_perils.strip()[:50]
+    if payload.llp is not None:
+        payload.llp = payload.llp.strip()[:50]
+    if payload.llop is not None:
+        payload.llop = payload.llop.strip()[:50]
+    if payload.llp_llop is not None:
+        payload.llp_llop = payload.llp_llop.strip()[:50]
+    if payload.notes is not None:
+        payload.notes = payload.notes.strip()[:160]
     if payload.excess is not None and payload.excess < 0:
         raise HTTPException(status_code=422, detail="Excess cannot be negative.")
     if payload.windscreen_sum_insured is not None and payload.windscreen_sum_insured < 0:
@@ -1503,12 +1578,11 @@ def patch_comparison_entry(
         edited_fields.append("sum_insured")
 
     if payload.agreed_value is not None or payload.valuation_type is not None:
-        if payload.valuation_type is not None:
-            is_agreed = payload.valuation_type.strip().lower() in ("agreed value", "agreed_value")
-        else:
-            is_agreed = bool(payload.agreed_value)
+        from app.extraction.validators import normalize_valuation_code
+
+        vt_code, is_agreed = normalize_valuation_code(payload.valuation_type, payload.agreed_value)
         entry.agreed_value = is_agreed
-        entry.valuation_type = "agreed_value" if is_agreed else "market_value"
+        entry.valuation_type = vt_code
         edited_fields.extend(["agreed_value", "valuation_type"])
 
     b_mode = (payload.betterment_mode or "").strip().lower()
@@ -1995,6 +2069,8 @@ def patch_comparison_entry(
         explicit_winning_ref=tenure.winning_quotation_ref if tenure else None,
         auto_recommend_rank1=False,
     )
+    from app.services.session_service import touch_tenure_sessions_activity
+    touch_tenure_sessions_activity(db, tenure_id, user)
     db.commit()
     publish_realtime_update(
         scope="comparison",
@@ -2004,6 +2080,9 @@ def patch_comparison_entry(
         extra_scopes=("ledger",),
         targets=build_tenure_sync_targets(db, tenure_id),
         origin_tab_id=x_client_tab_id,
+        changed_fields=list(dict.fromkeys(edited_fields)),
+        entry_id=entry_id,
+        action_kind="entry_update",
     )
     return {
         "status": "success",
@@ -2054,15 +2133,19 @@ def rerank_deal_entries(
 
     entries = list(db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure_id)).all())
     ranked = evaluate_logical_value_rerank(entries)
+    from app.services.session_service import touch_tenure_sessions_activity
+    touch_tenure_sessions_activity(db, tenure_id, user)
     db.commit()
     publish_realtime_update(
         scope="comparison",
         resource_id=tenure_id,
         actor=user,
-        summary="Comparison entry updated",
+        summary="Comparison entries re-ranked",
         extra_scopes=("ledger",),
         targets=build_tenure_sync_targets(db, tenure_id),
         origin_tab_id=x_client_tab_id,
+        changed_fields=["rank"],
+        action_kind="rerank",
     )
     return {
         "status": "success",
@@ -2352,6 +2435,9 @@ def patch_tenure_covernote(
             data,
             user_id=user.id if getattr(user, "id", None) else None,
         )
+        from app.services.session_service import touch_tenure_sessions_activity
+        touch_tenure_sessions_activity(db, tenure_id, user)
+        db.commit()
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,

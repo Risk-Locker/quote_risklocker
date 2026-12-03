@@ -770,12 +770,13 @@ def _element_html(
         if eid in {"ref_val", "vehicle_no_val", "header_insurer_name"} and element.get("style", {}).get("textAlign") == "right":
             prefix = str(element.get("prefix") or "")
             raw_val = _variable_value(fields, config, var_id)
-            if not raw_val and eid == "ref_val":
-                raw_val = "QT-PREVIEW"
-            elif not raw_val and eid == "vehicle_no_val":
-                raw_val = "ABC 1234"
-            elif not raw_val and eid == "header_insurer_name":
-                raw_val = "QBE INSURANCE (MALAYSIA) BERHAD"
+            if (render_context or {}).get("is_sample"):
+                if not raw_val and eid == "ref_val":
+                    raw_val = "QT-PREVIEW"
+                elif not raw_val and eid == "vehicle_no_val":
+                    raw_val = "ABC 1234"
+                elif not raw_val and eid == "header_insurer_name":
+                    raw_val = "QBE INSURANCE (MALAYSIA) BERHAD"
             val_style = "font-size:10px;font-weight:700;color:#ED1C24"
             if eid == "header_insurer_name":
                 val_style = "font-size:10px;font-weight:800;color:#ED1C24;text-transform:uppercase"

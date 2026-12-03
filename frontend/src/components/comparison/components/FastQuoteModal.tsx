@@ -269,6 +269,7 @@ export function FastQuoteModal({
                   >
                     <option value="agreed_value">Agreed Value [A]</option>
                     <option value="market_value">Market Value [M]</option>
+                    <option value="not_applicable">Not Applicable [N/A]</option>
                   </select>
                 </div>
                 <div>

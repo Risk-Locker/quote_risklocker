@@ -125,9 +125,25 @@ def normalize_valuation_type(value: str | None) -> str:
     if not value:
         return "Market Value"
     s = value.strip().lower()
+    if "not applicable" in s or s in {"not_applicable", "n/a", "na", "none", "tidak berkenaan", "[n/a]"}:
+        return "Not Applicable"
     if "agreed" in s or "dipersetujui" in s:
         return "Agreed Value"
     if "market" in s or "pasaran" in s:
         return "Market Value"
     return "Market Value"
+
+
+def normalize_valuation_code(value: str | None = None, agreed_flag: bool | None = None) -> tuple[str, bool]:
+    """Return canonical DB `(valuation_type, agreed_value)` tuple supporting Not Applicable."""
+    if value is not None and str(value).strip() != "":
+        s = str(value).strip().lower()
+        if "not applicable" in s or s in {"not_applicable", "n/a", "na", "tidak berkenaan", "[n/a]"}:
+            return "not_applicable", False
+        if "agreed" in s or "dipersetujui" in s or s in {"yes", "true", "1", "[a]"}:
+            return "agreed_value", True
+        return "market_value", False
+    if agreed_flag:
+        return "agreed_value", True
+    return "market_value", False
 

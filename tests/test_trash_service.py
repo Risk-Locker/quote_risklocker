@@ -441,3 +441,115 @@ def test_permanent_delete_session_cleans_render_snapshots_and_draft_dependencies
     assert db.get(UploadedFile, uploaded.id) is None
     db.close()
 
+
+def test_replace_superseded_slot_sessions_enforces_2_slot_per_insurer_and_covernote_isolation():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.tables import (
+        Base,
+        Batch,
+        CustomerAccount,
+        InsuranceTenure,
+        QuotationDraft,
+        Session as SessionModel,
+        TenureComparisonEntry,
+        TrackedVehicle,
+        UploadedFile,
+        User,
+        new_id,
+    )
+    from types import SimpleNamespace as _NS
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
+    db = SessionLocal()
+
+    user = User(id=new_id(), email="admin2@example.com", password_hash="hash", name="Admin2", role="admin")
+    cust = CustomerAccount(id=new_id(), canonical_name="TEST OWNER", id_number="900101011234", id_type="NRIC")
+    veh = TrackedVehicle(id=new_id(), vehicle_no="VAA1111", car_model="Proton X50")
+    db.add_all([user, cust, veh])
+    db.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        vehicle_no="VAA1111",
+        customer_name="TEST OWNER",
+        coverage_start_date=datetime.now(timezone.utc),
+        coverage_end_date=datetime.now(timezone.utc),
+        expiry_month="2027-01",
+    )
+    batch = Batch(id=new_id(), owner_id=user.id, name="B1")
+    db.add_all([tenure, batch])
+    db.flush()
+
+    def _make_sess(comp: str, is_ref: bool, doc_type: str = "quotation") -> SessionModel:
+        uf = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=user.id,
+            original_filename=f"{comp}_{doc_type}_{is_ref}.pdf",
+            content_type="application/pdf",
+            size_bytes=500,
+            storage_provider="local_ephemeral",
+            storage_path=f"test/{new_id()}.pdf",
+        )
+        db.add(uf)
+        db.flush()
+        dr = QuotationDraft(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf.id,
+            fields={"insurance_company": {"value": comp, "status": "ready"}},
+            display_options={"is_referred_case": is_ref} if is_ref else {},
+        )
+        db.add(dr)
+        db.flush()
+        sess = SessionModel(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uf.id,
+            draft_id=dr.id,
+            tenure_id=tenure.id,
+            detected_company=comp,
+            document_type=doc_type,
+            status="active",
+        )
+        db.add(sess)
+        db.flush()
+        return sess
+
+    old_quote = _make_sess("QBE", is_ref=False)
+    ref_slot = _make_sess("QBE", is_ref=True)
+    cn_slot = _make_sess("QBE", is_ref=False, doc_type="covernote")
+    tenure.covernote_session_id = cn_slot.id
+    entry_q = TenureComparisonEntry(
+        id=new_id(), tenure_id=tenure.id, session_id=old_quote.id, company_name="QBE",
+        sum_insured=50000, motor_premium=1200, total_payable=1200,
+    )
+    db.add(entry_q)
+    new_quote = _make_sess("QBE", is_ref=False)
+    db.commit()
+
+    deleted_paths: list[str] = []
+    storage_mock = _NS(delete_pdf=lambda p: deleted_paths.append(p))
+
+    replaced = trash_service.replace_superseded_slot_sessions(
+        db,
+        tenure=tenure,
+        session=new_quote,
+        is_ref_case=False,
+        storage=storage_mock,
+    )
+    db.commit()
+
+    assert replaced == [old_quote.id]
+    assert db.get(SessionModel, old_quote.id) is None
+    assert db.get(SessionModel, ref_slot.id) is not None  # Ref slot preserved!
+    assert db.get(SessionModel, cn_slot.id) is not None   # Cover note isolated!
+    assert db.get(SessionModel, new_quote.id) is not None
+    assert len(deleted_paths) == 1
+    db.close()
+

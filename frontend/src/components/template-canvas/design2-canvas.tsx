@@ -21,6 +21,7 @@ export interface Design2CanvasProps {
   assets?: Array<{ id: string; label: string; url: string }>;
   insurerLogoUrl?: string;
   includeSchedule?: boolean;
+  useSampleDefaults?: boolean;
   width?: number;
   height?: number;
 }
@@ -311,6 +312,7 @@ export function Design2CanvasView({
   assets = [],
   insurerLogoUrl,
   includeSchedule = false,
+  useSampleDefaults = false,
   width = 794,
   height = 1123,
 }: Design2CanvasProps) {
@@ -319,25 +321,27 @@ export function Design2CanvasView({
     return selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
   }, [selectedIds]);
 
-  const quoteRef = getVal(fields, "quotation_reference", "QT-SAMPLE-001");
+  const quoteRef = getVal(fields, "quotation_reference", useSampleDefaults ? "QT-SAMPLE-001" : "");
   const rawValidity = getVal(fields, "valid_until", "");
   const validityDisplay = formatValidityDisplayDate(rawValidity);
-  const vehPlate = getVal(fields, "vehicle_no", "ABC 1234");
-  const insurer = getVal(fields, "insurance_company", companyName || "ETIQA GENERAL INSURANCE BERHAD");
-  const custName = getVal(fields, "customer_name", "Valued Customer");
-  const period = getVal(fields, "cover_period", "04-06-2026 TO 03-06-2027");
-  const covType = getVal(fields, "coverage_type", "Comprehensive");
+  const rawVehPlate = getVal(fields, "vehicle_no", "");
+  const fallbackChassisOrEngine = getVal(fields, "chassis_no", "") || getVal(fields, "engine_no", "");
+  const vehPlate = rawVehPlate || fallbackChassisOrEngine || (useSampleDefaults ? "ABC 1234" : "");
+  const insurer = getVal(fields, "insurance_company", companyName || (useSampleDefaults ? "ETIQA GENERAL INSURANCE BERHAD" : ""));
+  const custName = getVal(fields, "customer_name", useSampleDefaults ? "Valued Customer" : "");
+  const period = getVal(fields, "cover_period", useSampleDefaults ? "04-06-2026 TO 03-06-2027" : "");
+  const covType = getVal(fields, "coverage_type", useSampleDefaults ? "Comprehensive" : "");
   const vehicleType = getVal(fields, "vehicle_type", "Car");
-  const carModel = getVal(fields, "car_model", "Tesla Model 3 Performance");
-  const ncd = getVal(fields, "ncd_percent", "25.00%");
-  const valType = getVal(fields, "valuation_type", "Market Value");
+  const carModel = getVal(fields, "car_model", useSampleDefaults ? "Tesla Model 3 Performance" : "");
+  const ncd = getVal(fields, "ncd_percent", useSampleDefaults ? "25.00%" : "");
+  const valType = getVal(fields, "valuation_type", useSampleDefaults ? "Market Value" : "");
   const excess = getVal(fields, "excess_amount", "0.00");
-  const sumInsured = getVal(fields, "coverage_amount", "198000.00");
+  const sumInsured = getVal(fields, "coverage_amount", useSampleDefaults ? "198000.00" : "0.00");
 
-  const premium = getVal(fields, "premium", "5328.10");
-  const roadtax = getVal(fields, "roadtax", "40.00");
+  const premium = getVal(fields, "premium", useSampleDefaults ? "5328.10" : "0.00");
+  const roadtax = getVal(fields, "roadtax", useSampleDefaults ? "40.00" : "0.00");
   const runner = getVal(fields, "runner_fee", "0.00");
-  const totalPayable = getVal(fields, "total_amount", "5447.30");
+  const totalPayable = getVal(fields, "total_amount", useSampleDefaults ? "5447.30" : "0.00");
   const effectiveDiscountAmt = parseFloat(String(getVal(fields, "effective_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const flatDiscountAmt = parseFloat(String(getVal(fields, "quotation_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const netMotorPrem = getVal(fields, "net_motor_premium", "");
@@ -391,7 +395,7 @@ export function Design2CanvasView({
   const rawPageH = config?.page_profile?.height ?? config?.canvas?.height;
   const effectiveHeight = hideAddonUpgrades ? Number(rawPageH || 580) : height;
 
-  const ncdDisplay = ncd.includes("%") ? ncd : `${ncd}%`;
+  const ncdDisplay = ncd ? (ncd.includes("%") ? ncd : `${ncd}%`) : "";
   const page1Cards = addonCards.slice(0, 24);
   const overflowCards = addonCards.slice(24);
   // Strictly single-page quotation: Sheet 2 disabled so document is 1 page only
@@ -649,7 +653,7 @@ export function Design2CanvasView({
                     }}
                   >
                     <FreeCoverageGiftSvg width={28} height={24} />
-                    <span><span style={{ textTransform: "uppercase" }}>{insurer.split(" ")[0]}</span> Free Added Coverage</span>
+                    <span>{insurer ? <><span style={{ textTransform: "uppercase" }}>{insurer.split(" ")[0]}</span>{" "}</> : null}Free Added Coverage</span>
                   </div>
                   <div style={{ padding: "12px 14px 10px 14px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "11px 10px", alignContent: "start" }}>
                     {freeItems.length > 0 ? (

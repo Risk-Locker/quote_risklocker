@@ -26,6 +26,11 @@ export interface RealtimeUpdateEvent {
   actor_name?: string | null;
   origin_tab_id?: string | null;
   summary?: string | null;
+  changed_fields?: string[];
+  entry_id?: string | null;
+  action_kind?: string | null;
+  replaced_session_ids?: string[];
+  replacement_session_id?: string | null;
   version: number;
   timestamp: string;
 }
@@ -35,6 +40,12 @@ export interface LockRequestItem {
   requester_name: string;
   requester_email: string;
   requested_at: string;
+}
+
+export interface RecentChangeMarker {
+  actorName: string;
+  actionKind?: string | null;
+  expiresAt: number;
 }
 
 interface RealtimePresenceEvent {
@@ -241,6 +252,7 @@ export function useRealtimeSync({
   const [lockOwnerName, setLockOwnerName] = useState<string | null>(null);
   const [pendingLockRequests, setPendingLockRequests] = useState<LockRequestItem[]>([]);
   const [pendingUpdate, setPendingUpdate] = useState<RealtimeUpdateEvent | null>(null);
+  const [recentChanges, setRecentChanges] = useState<Record<string, RecentChangeMarker>>({});
 
   const shouldRegisterPresence =
     registerPresenceOnMount ?? (scope === "workspace" || scope === "comparison");
@@ -269,6 +281,29 @@ export function useRealtimeSync({
   const consecutiveFailuresRef = useRef<number>(0);
 
   useEffect(() => {
+    const keys = Object.keys(recentChanges);
+    if (keys.length === 0) return;
+    const earliest = Math.min(...Object.values(recentChanges).map((v) => v.expiresAt));
+    const waitMs = Math.max(250, earliest - Date.now() + 50);
+    const timer = setTimeout(() => {
+      const nowTs = Date.now();
+      setRecentChanges((prev) => {
+        const next: Record<string, RecentChangeMarker> = {};
+        let changed = false;
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.expiresAt > nowTs) {
+            next[k] = v;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [recentChanges]);
+
+  useEffect(() => {
     lastVersionRef.current = 0;
     versionInitializedRef.current = false;
     pollingDisabledRef.current = false;
@@ -294,6 +329,27 @@ export function useRealtimeSync({
       return;
     }
     const myId = currentUserIdRef.current;
+    if (Array.isArray(payload.changed_fields) && payload.changed_fields.length > 0) {
+      const actorName = payload.actor_name || payload.actor_email || "Teammate";
+      const expiresAt = Date.now() + 10_000;
+      setRecentChanges((prev) => {
+        const next: Record<string, RecentChangeMarker> = {};
+        const nowTs = Date.now();
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.expiresAt > nowTs) next[k] = v;
+        }
+        if (payload.entry_id) {
+          next[`entry:${payload.entry_id}`] = { actorName, actionKind: payload.action_kind, expiresAt };
+        }
+        for (const f of payload.changed_fields || []) {
+          const cleanF = String(f || "").trim();
+          if (!cleanF) continue;
+          const markerKey = payload.entry_id ? `entry:${payload.entry_id}:${cleanF}` : cleanF;
+          next[markerKey] = { actorName, actionKind: payload.action_kind, expiresAt };
+        }
+        return next;
+      });
+    }
     const isSameAccountOtherTab = Boolean(
       payload.actor_id &&
         myId &&
@@ -479,6 +535,29 @@ export function useRealtimeSync({
       }
     },
     [enabled, scope, resourceId],
+  );
+
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportHoverFocus = useCallback(
+    (fieldKey: string | null) => {
+      if (!isActive) return;
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (!fieldKey) {
+        hoverTimerRef.current = setTimeout(() => {
+          hoverTimerRef.current = null;
+          void reportEditing(null);
+        }, 250);
+        return;
+      }
+      hoverTimerRef.current = setTimeout(() => {
+        hoverTimerRef.current = null;
+        void reportEditing(fieldKey);
+      }, 220);
+    },
+    [isActive, reportEditing],
   );
 
   const reportFocus = useCallback(
@@ -702,8 +781,10 @@ export function useRealtimeSync({
     pendingLockRequests,
     otherEditors,
     pendingUpdate,
+    recentChanges,
     reportEditing,
     reportFocus,
+    reportHoverFocus,
     clearEditing,
     transferControl,
     forceTakeover,

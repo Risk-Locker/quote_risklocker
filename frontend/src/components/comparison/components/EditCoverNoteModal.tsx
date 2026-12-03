@@ -73,7 +73,7 @@ export function EditCoverNoteModal({
   const [rfInput, setRfInput] = useState("0");
   const [incRt, setIncRt] = useState(true);
   const [incRf, setIncRf] = useState(true);
-  const [agreedValue, setAgreedValue] = useState(false);
+  const [valuationType, setValuationType] = useState<"agreed_value" | "market_value" | "not_applicable">("market_value");
   const [excess, setExcess] = useState("");
   const [windscreen, setWindscreen] = useState("");
   const [towingLimit, setTowingLimit] = useState("Unlimited");
@@ -112,7 +112,13 @@ export function EditCoverNoteModal({
     setIncRt(covernotePolicy.include_road_tax !== undefined ? Boolean(covernotePolicy.include_road_tax) : includeRoadTax !== false);
     setIncRf(covernotePolicy.include_runner_fee !== undefined ? Boolean(covernotePolicy.include_runner_fee) : includeRunnerFee !== false);
 
-    setAgreedValue(Boolean(covernotePolicy.agreed_value || covernotePolicy.valuation_type === "agreed_value"));
+    setValuationType(
+      covernotePolicy.agreed_value || covernotePolicy.valuation_type === "agreed_value"
+        ? "agreed_value"
+        : covernotePolicy.valuation_type === "not_applicable"
+          ? "not_applicable"
+          : "market_value"
+    );
     setExcess(covernotePolicy.excess != null ? String(covernotePolicy.excess) : "0");
     setWindscreen(covernotePolicy.windscreen_sum_insured != null ? String(covernotePolicy.windscreen_sum_insured) : "0");
     setTowingLimit(String(covernotePolicy.towing_limit || covernotePolicy.towing_km || "Unlimited"));
@@ -265,8 +271,8 @@ export function EditCoverNoteModal({
       runner_fee: parsedRf,
       include_road_tax: incRt,
       include_runner_fee: incRf,
-      agreed_value: agreedValue,
-      valuation_type: agreedValue ? "agreed_value" : "market_value",
+      agreed_value: valuationType === "agreed_value",
+      valuation_type: valuationType,
       excess: parsedEx,
       windscreen_sum_insured: parsedWs,
       towing_limit: towingLimit.trim() || "Unlimited",
@@ -491,24 +497,33 @@ export function EditCoverNoteModal({
               <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
                 Valuation Type
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAgreedValue(true)}
-                  className={`py-2 px-3 rounded-[var(--rl-radius-sm)] text-xs font-semibold border cursor-pointer ${
-                    agreedValue ? "bg-[#1b1717] text-white border-[#1b1717]" : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea]"
+                  onClick={() => setValuationType("agreed_value")}
+                  className={`py-2 px-2 rounded-[var(--rl-radius-sm)] text-xs font-semibold border cursor-pointer ${
+                    valuationType === "agreed_value" ? "bg-[#1b1717] text-white border-[#1b1717]" : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea]"
                   }`}
                 >
-                  Yes (Agreed)
+                  Agreed
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAgreedValue(false)}
-                  className={`py-2 px-3 rounded-[var(--rl-radius-sm)] text-xs font-semibold border cursor-pointer ${
-                    !agreedValue ? "bg-[#1b1717] text-white border-[#1b1717]" : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea]"
+                  onClick={() => setValuationType("market_value")}
+                  className={`py-2 px-2 rounded-[var(--rl-radius-sm)] text-xs font-semibold border cursor-pointer ${
+                    valuationType === "market_value" ? "bg-[#1b1717] text-white border-[#1b1717]" : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea]"
                   }`}
                 >
-                  No (Market)
+                  Market
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setValuationType("not_applicable")}
+                  className={`py-2 px-2 rounded-[var(--rl-radius-sm)] text-xs font-semibold border cursor-pointer ${
+                    valuationType === "not_applicable" ? "bg-[#1b1717] text-white border-[#1b1717]" : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea]"
+                  }`}
+                >
+                  N/A
                 </button>
               </div>
             </div>

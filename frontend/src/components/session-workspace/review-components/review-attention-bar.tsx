@@ -83,6 +83,9 @@ export function collectWorkspaceAttentionItems(
     "vehicle_model",
     "coverage_start_date",
     "coverage_end_date",
+    "cover_start_date",
+    "cover_end_date",
+    "car_brand",
     "quotation_validity",
   ]);
   const seenFields = new Set<string>();
