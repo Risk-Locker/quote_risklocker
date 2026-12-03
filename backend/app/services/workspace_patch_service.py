@@ -1664,6 +1664,7 @@ def apply_workspace_patch(
     draft.scalar_decisions = deepcopy(draft.scalar_decisions or {})
     changed_paths: list[str] = []
     operation_names: list[str] = []
+    changed_display_fee_keys: set[str] = set()
     pre_selections = _draft_selections_with_pending(db, draft.id)
     pre_applied: dict[str, Decimal] = {
         sel.id: selection_applied_to_premium(sel)
@@ -1711,6 +1712,7 @@ def apply_workspace_patch(
                     changed_paths.append("display_options")
                     for fee_flag in ("include_road_tax", "include_runner_fee"):
                         if fee_flag in options:
+                            changed_display_fee_keys.add(fee_flag)
                             f_dict = dict(draft.fields or {})
                             f_dict[fee_flag] = {
                                 "value": "true" if bool(options[fee_flag]) else "false",
@@ -1885,60 +1887,114 @@ def apply_workspace_patch(
             tenure = db.get(InsuranceTenure, session.tenure_id)
             if tenure:
                 f = draft.fields or {}
+                changed_set = set(changed_paths)
 
-                identity_keys = (
-                    "roadtax", "service_fee", "customer_name", "insured_name", "policyholder_name",
-                    "ic_or_brn", "ic_no", "nric_no", "vehicle_no", "car_model", "vehicle_model",
-                    "car_brand", "make", "engine_cc", "vehicle_year", "vehicle_type", "powertrain",
-                    "chassis_no", "engine_no", "include_road_tax", "include_runner_fee",
-                    "motor_discount_pct", "quotation_discount",
-                )
-                if any(any(k in p for k in identity_keys) for p in changed_paths) or "include_road_tax" in (draft.display_options or {}) or "include_runner_fee" in (draft.display_options or {}):
+                sync_field_paths = {
+                    "fields.roadtax",
+                    "fields.service_fee",
+                    "fields.customer_name",
+                    "fields.insured_name",
+                    "fields.policyholder_name",
+                    "fields.ic_or_brn",
+                    "fields.ic_no",
+                    "fields.nric_no",
+                    "fields.vehicle_no",
+                    "fields.car_model",
+                    "fields.vehicle_model",
+                    "fields.car_brand",
+                    "fields.make",
+                    "fields.engine_cc",
+                    "fields.vehicle_year",
+                    "fields.manufacture_year",
+                    "fields.vehicle_type",
+                    "fields.powertrain",
+                    "fields.chassis_no",
+                    "fields.engine_no",
+                    "fields.include_road_tax",
+                    "fields.include_runner_fee",
+                    "fields.motor_discount_pct",
+                    "fields.quotation_discount",
+                }
+                if (sync_field_paths & changed_set) or changed_display_fee_keys:
                     def _get_v(field_k: str) -> Any:
                         raw = f.get(field_k)
                         return raw.get("value") if isinstance(raw, dict) else raw
 
                     raw_rt = _get_v("roadtax")
-                    val_rt = float(str(raw_rt).replace(",", "")) if (raw_rt is not None and str(raw_rt).strip() != "") else tenure.road_tax
+                    val_rt = (
+                        float(str(raw_rt).replace(",", ""))
+                        if ("fields.roadtax" in changed_set and raw_rt is not None and str(raw_rt).strip() != "")
+                        else None
+                    )
                     raw_sf = _get_v("service_fee")
-                    val_sf = float(str(raw_sf).replace(",", "")) if (raw_sf is not None and str(raw_sf).strip() != "") else tenure.runner_fee
+                    val_sf = (
+                        float(str(raw_sf).replace(",", ""))
+                        if ("fields.service_fee" in changed_set and raw_sf is not None and str(raw_sf).strip() != "")
+                        else None
+                    )
 
                     raw_disc_pct = _get_v("motor_discount_pct")
                     val_disc_pct = (
                         float(str(raw_disc_pct).replace(",", ""))
-                        if (any("motor_discount_pct" in p for p in changed_paths) and raw_disc_pct is not None and str(raw_disc_pct).strip() != "")
+                        if ("fields.motor_discount_pct" in changed_set and raw_disc_pct is not None and str(raw_disc_pct).strip() != "")
                         else None
                     )
                     raw_flat_disc = _get_v("quotation_discount")
                     val_flat_disc = (
                         float(str(raw_flat_disc).replace(",", ""))
-                        if (any("quotation_discount" in p for p in changed_paths) and raw_flat_disc is not None and str(raw_flat_disc).strip() != "")
+                        if ("fields.quotation_discount" in changed_set and raw_flat_disc is not None and str(raw_flat_disc).strip() != "")
                         else None
                     )
 
-                    raw_inc_rt = _get_v("include_road_tax")
-                    if raw_inc_rt is None and draft.display_options:
-                        raw_inc_rt = draft.display_options.get("include_road_tax")
-                    inc_rt = (str(raw_inc_rt).lower() not in ("false", "0", "no")) if raw_inc_rt is not None else tenure.include_road_tax
+                    inc_rt: bool | None = None
+                    if "fields.include_road_tax" in changed_set or "include_road_tax" in changed_display_fee_keys:
+                        raw_inc_rt = _get_v("include_road_tax")
+                        if raw_inc_rt is None and draft.display_options:
+                            raw_inc_rt = draft.display_options.get("include_road_tax")
+                        if raw_inc_rt is not None:
+                            inc_rt = str(raw_inc_rt).lower() not in ("false", "0", "no")
 
-                    raw_inc_rf = _get_v("include_runner_fee")
-                    if raw_inc_rf is None and draft.display_options:
-                        raw_inc_rf = draft.display_options.get("include_runner_fee")
-                    inc_rf = (str(raw_inc_rf).lower() not in ("false", "0", "no")) if raw_inc_rf is not None else tenure.include_runner_fee
+                    inc_rf: bool | None = None
+                    if "fields.include_runner_fee" in changed_set or "include_runner_fee" in changed_display_fee_keys:
+                        raw_inc_rf = _get_v("include_runner_fee")
+                        if raw_inc_rf is None and draft.display_options:
+                            raw_inc_rf = draft.display_options.get("include_runner_fee")
+                        if raw_inc_rf is not None:
+                            inc_rf = str(raw_inc_rf).lower() not in ("false", "0", "no")
 
-                    c_name = _get_v("customer_name") or _get_v("insured_name") or _get_v("policyholder_name")
-                    c_ic = _get_v("ic_or_brn") or _get_v("ic_no") or _get_v("nric_no")
-                    v_no = _get_v("vehicle_no")
-                    v_brand = _get_v("car_brand") or _get_v("make")
-                    v_model = _get_v("car_model") or _get_v("vehicle_model")
-                    v_cc = _get_v("engine_cc")
-                    cc_patched = any("engine_cc" in p for p in changed_paths)
-                    v_year_raw = _get_v("vehicle_year")
+                    c_name = (
+                        (_get_v("customer_name") or _get_v("insured_name") or _get_v("policyholder_name"))
+                        if ({"fields.customer_name", "fields.insured_name", "fields.policyholder_name"} & changed_set)
+                        else None
+                    )
+                    c_ic = (
+                        (_get_v("ic_or_brn") or _get_v("ic_no") or _get_v("nric_no"))
+                        if ({"fields.ic_or_brn", "fields.ic_no", "fields.nric_no"} & changed_set)
+                        else None
+                    )
+                    v_no = _get_v("vehicle_no") if "fields.vehicle_no" in changed_set else None
+                    v_brand = (
+                        (_get_v("car_brand") or _get_v("make"))
+                        if ({"fields.car_brand", "fields.make"} & changed_set)
+                        else None
+                    )
+                    v_model = (
+                        (_get_v("car_model") or _get_v("vehicle_model"))
+                        if ({"fields.car_model", "fields.vehicle_model"} & changed_set)
+                        else None
+                    )
+                    v_cc = _get_v("engine_cc") if "fields.engine_cc" in changed_set else None
+                    cc_patched = "fields.engine_cc" in changed_set
+                    v_year_raw = (
+                        (_get_v("vehicle_year") or _get_v("manufacture_year"))
+                        if ({"fields.vehicle_year", "fields.manufacture_year"} & changed_set)
+                        else None
+                    )
                     v_year = int(v_year_raw) if (v_year_raw and str(v_year_raw).isdigit()) else None
-                    v_type = _get_v("vehicle_type")
-                    v_pt = _get_v("powertrain")
-                    v_chassis = _get_v("chassis_no")
-                    v_engine = _get_v("engine_no")
+                    v_type = _get_v("vehicle_type") if "fields.vehicle_type" in changed_set else None
+                    v_pt = _get_v("powertrain") if "fields.powertrain" in changed_set else None
+                    v_chassis = _get_v("chassis_no") if "fields.chassis_no" in changed_set else None
+                    v_engine = _get_v("engine_no") if "fields.engine_no" in changed_set else None
 
                     from app.extraction.referred_case import is_referred_case_session
                     from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
@@ -1952,7 +2008,7 @@ def apply_workspace_patch(
                             vehicle_no=str(v_no).strip() if v_no else None,
                             car_brand=str(v_brand).strip() if v_brand else None,
                             car_model=str(v_model).strip() if v_model else None,
-                            engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else (str(v_cc).strip() if v_cc else None),
+                            engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else None,
                             manufacture_year=v_year,
                             vehicle_type=str(v_type).strip() if v_type else None,
                             powertrain=str(v_pt).strip() if v_pt else None,
@@ -1964,6 +2020,7 @@ def apply_workspace_patch(
                             include_runner_fee=inc_rf,
                             motor_discount_pct=val_disc_pct,
                             quotation_discount=val_flat_disc,
+                            source_draft_id=draft.id,
                         )
 
                 # Sync comparison entries under this tenure (Invariant 2: Two-way quotation sync)

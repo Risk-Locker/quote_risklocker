@@ -486,12 +486,42 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
     extras = build_extras(selections, concepts, offerings)
     fields = deepcopy(draft.fields or {})
     from app.domain.motor.quotation_validity import resolve_workspace_validity_field
+    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
+    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+
+    session_obj = db.scalar(select(Session).where(Session.draft_id == draft.id)) if hasattr(db, "scalar") else None
+    if (
+        session_obj is not None
+        and getattr(session_obj, "tenure_id", None)
+        and not (draft.display_options or {}).get("ledger_plate_mismatch")
+    ):
+        tenure_obj = db.get(InsuranceTenure, session_obj.tenure_id) if hasattr(db, "get") else None
+        if tenure_obj is not None:
+            veh_obj = (
+                db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id)
+                if getattr(tenure_obj, "tracked_vehicle_id", None)
+                else None
+            )
+            cust_obj = (
+                db.get(CustomerAccount, tenure_obj.customer_id)
+                if getattr(tenure_obj, "customer_id", None)
+                else None
+            )
+            is_historical_or_closed = (
+                tenure_obj.stage == "Close - Win"
+                or bool(getattr(tenure_obj, "covernote_session_id", None))
+            )
+            fields = apply_canonical_ledger_identity_to_fields(
+                fields,
+                tenure=tenure_obj,
+                tv=veh_obj,
+                cust=cust_obj,
+                sync_plate=not is_historical_or_closed,
+                overwrite_existing=True,
+            )
 
     resolved_company = company or (db.get(InsuranceCompany, draft.company_id) if getattr(draft, "company_id", None) else None)
-    detected_company_name = None
-    if resolved_company is None:
-        session_obj = db.scalar(select(Session).where(Session.draft_id == draft.id))
-        detected_company_name = getattr(session_obj, "detected_company", None) if session_obj else None
+    detected_company_name = getattr(session_obj, "detected_company", None) if session_obj else None
     resolved_validity = resolve_workspace_validity_field(
         fields,
         draft.scalar_decisions,

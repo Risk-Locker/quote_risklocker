@@ -5,16 +5,93 @@ and non-destructive profile enrichment with discrepancy reporting.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.models.tables import CustomerAccount, new_id
+from app.models.tables import (
+    CustomerAccount,
+    InsuranceTenure,
+    Session as SessionModel,
+    TrackedVehicle,
+    VehicleOwnership,
+    new_id,
+)
 from app.services.identity_normalization_service import (
     is_corporate_entity,
     normalize_canonical_name,
     normalize_government_id,
 )
+
+
+def is_same_ssm_brn_pair(id_a: str | None, id_b: str | None) -> bool:
+    """Return True if two non-placeholder BRNs represent the same Malaysian SSM entity (e.g. old BRN vs 12-digit+old BRN)."""
+    raw_a = str(id_a or "").strip().upper()
+    raw_b = str(id_b or "").strip().upper()
+    if not raw_a or not raw_b:
+        return False
+    if raw_a.startswith(("PENDING-", "AUTO-", "TEMP-")) or raw_b.startswith(("PENDING-", "AUTO-", "TEMP-")):
+        return False
+    clean_a = re.sub(r"[^A-Z0-9]", "", raw_a)
+    clean_b = re.sub(r"[^A-Z0-9]", "", raw_b)
+    if not clean_a or not clean_b:
+        return False
+    if clean_a == clean_b:
+        return True
+    shorter, longer = (clean_a, clean_b) if len(clean_a) <= len(clean_b) else (clean_b, clean_a)
+    return len(shorter) >= 6 and len(longer) >= 12 and longer.endswith(shorter)
+
+
+def merge_customer_accounts(
+    db: Session,
+    *,
+    keeper: CustomerAccount,
+    duplicate: CustomerAccount,
+) -> CustomerAccount:
+    """Re-point all FKs from duplicate CustomerAccount onto keeper and delete duplicate."""
+    if keeper.id == duplicate.id:
+        return keeper
+
+    for model_cls in (InsuranceTenure, TrackedVehicle, SessionModel, VehicleOwnership):
+        db.execute(
+            update(model_cls)
+            .where(model_cls.customer_id == duplicate.id)
+            .values(customer_id=keeper.id)
+        )
+
+    aliases: list[str] = []
+    for cand in [*(keeper.name_aliases or []), duplicate.canonical_name, *(duplicate.name_aliases or [])]:
+        clean = str(cand or "").strip()
+        if clean and clean not in aliases:
+            aliases.append(clean)
+    keeper.name_aliases = aliases
+
+    if not keeper.phone and duplicate.phone:
+        keeper.phone = duplicate.phone
+    if not keeper.email and duplicate.email:
+        keeper.email = duplicate.email
+    if not keeper.address and duplicate.address:
+        keeper.address = duplicate.address
+
+    alt = list(keeper.alternate_contacts or [])
+    seen_alt = {
+        (c.get("type"), c.get("value"))
+        for c in alt
+        if isinstance(c, dict)
+    }
+    for entry in (duplicate.alternate_contacts or []):
+        if isinstance(entry, dict):
+            key = (entry.get("type"), entry.get("value"))
+            if key not in seen_alt:
+                seen_alt.add(key)
+                alt.append(entry)
+    keeper.alternate_contacts = alt
+
+    db.flush()
+    db.delete(duplicate)
+    db.flush()
+    return keeper
 
 
 def resolve_or_create_customer(
@@ -52,16 +129,28 @@ def resolve_or_create_customer(
             select(CustomerAccount).where(CustomerAccount.id_number == id_number)
         )
 
-    # 2. Secondary fallback lookup by canonical name (only if no government ID was found)
+    # 2. Secondary lookup by canonical name:
+    #    - when no government ID was found, OR
+    #    - when existing record for same entity has PENDING-/AUTO-/TEMP- or same SSM BRN pair (old vs new 12-digit+old)
     if not customer and canonical_name:
-        customer = db.scalar(
-            select(CustomerAccount).where(CustomerAccount.canonical_name == canonical_name)
+        name_candidates = list(
+            db.scalars(
+                select(CustomerAccount).where(CustomerAccount.canonical_name == canonical_name)
+            ).all()
         )
+        if not id_number:
+            customer = name_candidates[0] if name_candidates else None
+        else:
+            for cand in name_candidates:
+                cand_id = str(cand.id_number or "").strip()
+                if cand_id.upper().startswith(("PENDING-", "AUTO-", "TEMP-")) or is_same_ssm_brn_pair(cand_id, id_number):
+                    customer = cand
+                    break
 
     # 3. Existing Customer Found -> Non-destructive enrichment & discrepancy check
     if customer:
         # Check if there is another pending record with same canonical name to merge
-        if id_number and canonical_name and not customer.id_number.startswith("PENDING-"):
+        if id_number and canonical_name and not str(customer.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
             pending_duplicate = db.scalar(
                 select(CustomerAccount).where(
                     CustomerAccount.canonical_name == canonical_name,
@@ -70,15 +159,8 @@ def resolve_or_create_customer(
                 )
             )
             if pending_duplicate:
-                from app.models.tables import InsuranceTenure
                 try:
-                    db.execute(
-                        update(InsuranceTenure)
-                        .where(InsuranceTenure.customer_id == pending_duplicate.id)
-                        .values(customer_id=customer.id)
-                    )
-                    db.delete(pending_duplicate)
-                    db.flush()
+                    customer = merge_customer_accounts(db, keeper=customer, duplicate=pending_duplicate)
                 except Exception:
                     pass
 
@@ -144,10 +226,32 @@ def resolve_or_create_customer(
                     "message": "Updated address detected in quotation",
                 })
 
-        # If customer lacked government ID and this quote provides one, upgrade it
-        if id_number and customer.id_number.startswith("PENDING-"):
-            customer.id_number = id_number
-            customer.id_type = id_type
+        # If customer lacked government ID or only had short old BRN and incoming ID is fuller SSM BRN, upgrade or merge safely
+        cur_cust_id_num = str(customer.id_number or "").strip()
+        should_upgrade_id = bool(
+            id_number
+            and (
+                cur_cust_id_num.upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+                or (
+                    is_same_ssm_brn_pair(cur_cust_id_num, id_number)
+                    and len(re.sub(r"[^A-Z0-9]", "", id_number.upper()))
+                    > len(re.sub(r"[^A-Z0-9]", "", cur_cust_id_num.upper()))
+                )
+            )
+        )
+        if should_upgrade_id:
+            existing_owner = db.scalar(
+                select(CustomerAccount).where(
+                    CustomerAccount.id_number == id_number,
+                    CustomerAccount.id != customer.id,
+                )
+            )
+            if existing_owner:
+                customer = merge_customer_accounts(db, keeper=existing_owner, duplicate=customer)
+            else:
+                customer.id_number = id_number
+                if id_type:
+                    customer.id_type = id_type
 
         db.flush()
         return customer, discrepancies

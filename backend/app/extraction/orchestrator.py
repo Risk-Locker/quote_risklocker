@@ -572,6 +572,17 @@ class ExtractionOrchestrator:
                 ) from exc
             warnings.append(f"Gemini multimodal extraction note: {exc}")
 
+        if operative_page_text:
+            from app.extraction.benefit_lines import extract_purchased_accounting_rider_lines
+
+            rescued_riders = extract_purchased_accounting_rider_lines(
+                operative_page_text,
+                existing_lines=benefit_lines,
+                db_benefit_concepts=db_benefit_concepts,
+            )
+            if rescued_riders:
+                benefit_lines.extend(rescued_riders)
+
         if "engine_no" in candidates:
             candidates["engine_no"] = [
                 CandidateValue(

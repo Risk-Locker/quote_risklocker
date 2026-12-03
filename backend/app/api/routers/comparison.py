@@ -13,6 +13,7 @@ from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from pathlib import Path
@@ -20,7 +21,7 @@ from app.api.deps import current_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, _integrity_message
 from app.db.session import get_db
 from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
 from app.models.enums import Role
@@ -490,12 +491,16 @@ def update_fixed_costs(
             resource_id=tenure_id,
             actor=user,
             summary="Fixed costs updated",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
         )
         return res
 
+    except IntegrityError as exc:
+        db.rollback()
+        msg, code = _integrity_message(exc)
+        raise HTTPException(status_code=code, detail=msg)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():

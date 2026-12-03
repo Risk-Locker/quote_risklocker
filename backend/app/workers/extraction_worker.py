@@ -1037,11 +1037,18 @@ def process_extraction_job(
                 if veh_real_chassis and pdf_real_chassis and pdf_real_chassis != veh_real_chassis:
                     mismatched_fields.append({"field": "Chassis / VIN", "extracted": pdf_real_chassis, "ledger": veh_real_chassis})
 
+                from app.services.customer_account_service import is_same_ssm_brn_pair
+
                 led_ic_raw = str(getattr(cust_account, "id_number", None) or "").strip() if cust_account else ""
                 if raw_id and led_ic_raw and not led_ic_raw.upper().startswith(("AUTO-", "TEMP-", "PENDING-")):
                     ext_id_norm, ext_id_t = normalize_government_id(raw_id)
                     led_id_norm, led_id_t = normalize_government_id(led_ic_raw)
-                    if ext_id_t in {"nric", "brn_new", "brn_old", "passport"} and led_id_t in {"nric", "brn_new", "brn_old", "passport"} and ext_id_norm != led_id_norm:
+                    if (
+                        ext_id_t in {"nric", "brn_new", "brn_old", "passport"}
+                        and led_id_t in {"nric", "brn_new", "brn_old", "passport"}
+                        and ext_id_norm != led_id_norm
+                        and not is_same_ssm_brn_pair(ext_id_norm, led_id_norm)
+                    ):
                         mismatched_fields.append({"field": "IC / BRN", "extracted": ext_id_norm, "ledger": led_id_norm})
 
                 led_cust_name = (
@@ -1332,6 +1339,24 @@ def process_extraction_job(
                 )
 
             session.tenure_id = tenure.id
+            if not has_ledger_mismatch:
+                canon_veh = veh or (db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None)
+                canon_cust = (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None) or cust_account
+                canon_cust_id_num = str(getattr(canon_cust, "id_number", None) or "").strip().upper() if canon_cust else ""
+                if tenure.customer_id and canon_cust and canon_cust_id_num and not canon_cust_id_num.startswith(("PENDING-", "AUTO-", "TEMP-")):
+                    session.customer_id = tenure.customer_id
+                if isinstance(draft.fields, dict):
+                    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+
+                    draft.fields = apply_canonical_ledger_identity_to_fields(
+                        dict(draft.fields or {}),
+                        tenure=tenure,
+                        tv=canon_veh,
+                        cust=canon_cust,
+                        sync_plate=True,
+                        overwrite_existing=True,
+                    )
+                    flag_modified(draft, "fields")
             if is_ref_case:
                 session.coverage_start_date = tenure.coverage_start_date
                 session.coverage_end_date = tenure.coverage_end_date

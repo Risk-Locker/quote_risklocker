@@ -456,3 +456,291 @@ def test_adjusted_total_text_respects_fee_exclusion_flags():
         == "1,020.25"
     )
     assert adjusted_total_text(fields, [], round_total=True, include_road_tax=False) == "1,020.00"
+
+
+def test_patch_car_model_does_not_fail_when_draft_ic_or_brn_owned_by_other_customer(db: OrmSession):
+    """Editing car_model via apply_workspace_patch must only sync changed fields and never collide on untouched ic_or_brn."""
+    from app.services.workspace_patch_service import apply_workspace_patch
+
+    staff = User(
+        id=new_id(),
+        email="patch-staff@risklocker.test",
+        name="Patch Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+    )
+    cust_old = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="1116859T",
+        id_type="brn",
+    )
+    cust_full = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="2014010407091116859T",
+        id_type="brn",
+    )
+    tv = TrackedVehicle(
+        id=new_id(),
+        customer_id=cust_old.id,
+        vehicle_no="JPK888",
+        car_brand="FORD",
+        car_model="FORD RANGER 3.2L WILDTRA",
+        vehicle_type="NonSaloonCar",
+        manufacture_year=2014,
+        engine_cc="3198 CC",
+        engine_no="P5AT1135969",
+        chassis_no="MNBUMFF50FW321981",
+    )
+    db.add_all([staff, cust_old, cust_full, tv])
+    db.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        customer_id=cust_old.id,
+        tracked_vehicle_id=tv.id,
+        vehicle_no="JPK888",
+        customer_name="TOP OCEAN MARITIME SDN BHD",
+        coverage_start_date=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        expiry_month="2028-01",
+    )
+    batch = Batch(id=new_id(), owner_id=staff.id, name="Patch Batch")
+    db.add_all([tenure, batch])
+    db.flush()
+
+    _, draft1 = _create_session_with_draft(
+        db,
+        owner_id=staff.id,
+        batch_id=batch.id,
+        customer_id=cust_old.id,
+        tracked_vehicle_id=tv.id,
+        tenure_id=tenure.id,
+        filename="jpk888_1.pdf",
+        coverage_start=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        fields={
+            "customer_name": {"value": "TOP OCEAN MARITIME SDN BHD", "status": "ready"},
+            "ic_or_brn": {"value": "2014010407091116859T", "status": "ready"},
+            "vehicle_no": {"value": "JPK888", "status": "ready"},
+            "car_brand": {"value": "FORD", "status": "ready"},
+            "car_model": {"value": "FORD RANGER 3.2L WILDTRA", "status": "ready"},
+            "vehicle_type": {"value": "NonSaloonCar", "status": "ready"},
+        },
+    )
+    _, draft2 = _create_session_with_draft(
+        db,
+        owner_id=staff.id,
+        batch_id=batch.id,
+        customer_id=cust_old.id,
+        tracked_vehicle_id=tv.id,
+        tenure_id=tenure.id,
+        filename="jpk888_2.pdf",
+        coverage_start=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        fields={
+            "customer_name": {"value": "TOP OCEAN MARITIME SDN BHD", "status": "ready"},
+            "ic_or_brn": {"value": "1116859T", "status": "ready"},
+            "vehicle_no": {"value": "JPK888", "status": "ready"},
+            "car_brand": {"value": "FORD", "status": "ready"},
+            "car_model": {"value": "FORD RANGER 3.2L WILDTRA", "status": "ready"},
+        },
+    )
+    draft2_rev_before = draft2.revision
+    db.commit()
+
+    res = apply_workspace_patch(
+        db,
+        staff,
+        draft1.id,
+        base_revision=draft1.revision,
+        operations=[{"op": "scalar_decision", "field": "car_model", "decision": "edit", "value": "FORD RANGER"}],
+    )
+    assert res["draft_id"] == draft1.id
+    db.refresh(tv)
+    db.refresh(cust_old)
+    db.refresh(draft1)
+    db.refresh(draft2)
+    assert tv.car_model == "FORD RANGER"
+    assert cust_old.id_number == "1116859T"
+    assert draft2.fields["car_model"]["value"] == "FORD RANGER"
+    assert draft2.revision == draft2_rev_before + 1
+
+
+def test_sync_customer_merges_duplicate_ssm_or_pending_customer_instead_of_409(db: OrmSession):
+    """Explicitly syncing an IC/BRN owned by another SSM/PENDING duplicate merges cleanly without uq_customer_id_number failure."""
+    from sqlalchemy import select
+
+    cust_dup = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="1116859T",
+        id_type="brn",
+    )
+    cust_keeper = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="2014010407091116859T",
+        id_type="brn",
+    )
+    tv = TrackedVehicle(
+        id=new_id(),
+        customer_id=cust_dup.id,
+        vehicle_no="JPK888",
+        car_brand="FORD",
+        car_model="Ford Ranger",
+    )
+    db.add_all([cust_dup, cust_keeper, tv])
+    db.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        customer_id=cust_dup.id,
+        tracked_vehicle_id=tv.id,
+        vehicle_no="JPK888",
+        customer_name="TOP OCEAN MARITIME SDN BHD",
+        coverage_start_date=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        expiry_month="2028-01",
+    )
+    db.add(tenure)
+    db.commit()
+
+    sync_tenure_identity_transaction(
+        db,
+        tenure.id,
+        customer_name="TOP OCEAN MARITIME SDN BHD",
+        ic_or_brn="2014010407091116859T",
+    )
+    db.commit()
+
+    db.refresh(tenure)
+    db.refresh(tv)
+    assert tenure.customer_id == cust_keeper.id
+    assert tv.customer_id == cust_keeper.id
+    remaining = db.scalars(select(CustomerAccount)).all()
+    assert len(remaining) == 1
+    assert remaining[0].id == cust_keeper.id
+
+
+def test_build_workspace_snapshot_enforces_left_ledger_constants_preserving_variable_terms(db: OrmSession):
+    """Workspace snapshot overlays canonical Left Ledger customer/vehicle constants without clobbering variable quote fields."""
+    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+    from app.services.workspace_snapshot_service import build_workspace_snapshot
+
+    staff = User(
+        id=new_id(),
+        email="snap-staff@risklocker.test",
+        name="Snap Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+    )
+    cust = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="2014010407091116859T",
+        id_type="brn",
+    )
+    tv = TrackedVehicle(
+        id=new_id(),
+        customer_id=cust.id,
+        vehicle_no="JPK888",
+        car_brand="FORD",
+        car_model="Ford Ranger",
+        vehicle_type="NonSaloonCar",
+        manufacture_year=2014,
+        engine_cc="3198 CC",
+        engine_no="P5AT1135969",
+        chassis_no="MNBUMFF50FW321981",
+    )
+    db.add_all([staff, cust, tv])
+    db.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        customer_id=cust.id,
+        tracked_vehicle_id=tv.id,
+        vehicle_no="JPK888",
+        customer_name="TOP OCEAN MARITIME SDN BHD",
+        stage="Quotations",
+        coverage_start_date=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        expiry_month="2028-01",
+    )
+    batch = Batch(id=new_id(), owner_id=staff.id, name="Snapshot Batch")
+    db.add_all([tenure, batch])
+    db.flush()
+
+    sess, draft = _create_session_with_draft(
+        db,
+        owner_id=staff.id,
+        batch_id=batch.id,
+        customer_id=cust.id,
+        tracked_vehicle_id=tv.id,
+        tenure_id=tenure.id,
+        filename="jpk888_messy.pdf",
+        coverage_start=datetime(2027, 1, 21, tzinfo=timezone.utc),
+        coverage_end=datetime(2028, 1, 20, tzinfo=timezone.utc),
+        fields={
+            "customer_name": {"value": "TOP OCEAN MARITIME"},
+            "ic_or_brn": {"value": "1116859T"},
+            "vehicle_no": {"value": "JPK888"},
+            "car_brand": {"value": "FORD"},
+            "car_model": {"value": "FORD RANGER 3.2L WILDTRA"},
+            "vehicle_type": {"value": "Car"},
+            "coverage_type": {"value": "Third Party"},
+        },
+    )
+    db.commit()
+
+    overlaid = apply_canonical_ledger_identity_to_fields(
+        draft.fields,
+        tenure=tenure,
+        tv=tv,
+        cust=cust,
+    )
+    assert overlaid["car_model"]["value"] == "Ford Ranger"
+    assert overlaid["ic_or_brn"]["value"] == "2014010407091116859T"
+    assert overlaid["coverage_type"]["value"] == "Third Party"
+
+    snap = build_workspace_snapshot(db, staff, sess.id)
+    assert snap["fields"]["car_model"]["value"] == "Ford Ranger"
+    assert snap["fields"]["ic_or_brn"]["value"] == "2014010407091116859T"
+    assert snap["fields"]["customer_name"]["value"] == "TOP OCEAN MARITIME SDN BHD"
+    assert snap["fields"]["vehicle_type"]["value"] == "NonSaloonCar"
+    assert snap["fields"]["coverage_type"]["value"] == "Third Party"
+
+
+def test_ssm_brn_pair_and_resolve_or_create_customer_reuses_and_upgrades(db: OrmSession):
+    """resolve_or_create_customer merges old BRN -> 12-digit+old SSM BRN for the same entity without duplicating rows."""
+    from sqlalchemy import select
+    from app.services.customer_account_service import is_same_ssm_brn_pair, resolve_or_create_customer
+
+    assert is_same_ssm_brn_pair("1116859T", "2014010407091116859T") is True
+    assert is_same_ssm_brn_pair("1116859-T", "201401040709 (1116859-T)") is True
+    assert is_same_ssm_brn_pair("1116859T", "9999999X") is False
+    assert is_same_ssm_brn_pair("PENDING-1234", "2014010407091116859T") is False
+
+    existing = CustomerAccount(
+        id=new_id(),
+        canonical_name="TOP OCEAN MARITIME SDN BHD",
+        id_number="1116859T",
+        id_type="brn",
+    )
+    db.add(existing)
+    db.commit()
+
+    resolved, _discrepancies = resolve_or_create_customer(
+        db,
+        raw_name="TOP OCEAN MARITIME SDN BHD",
+        raw_id="2014010407091116859T",
+    )
+    db.commit()
+
+    assert resolved is not None
+    assert resolved.id == existing.id
+    assert resolved.id_number == "2014010407091116859T"
+    assert len(db.scalars(select(CustomerAccount)).all()) == 1

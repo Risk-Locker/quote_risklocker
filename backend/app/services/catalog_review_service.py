@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.domain.benefits import BenefitValue
 from app.models.tables import (
@@ -858,6 +859,92 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
             concepts_by_id=all_concepts,
         )
 
+    # Deterministically rescue purchased bundled PA / accounting-named riders from raw text if omitted by AI extraction
+    raw_page_text = getattr(extraction, "page_text", None)
+    raw_full_text = getattr(extraction, "raw_text", None)
+    if (raw_page_text or raw_full_text) and hasattr(db, "add"):
+        from app.extraction.benefit_lines import extract_purchased_accounting_rider_lines
+        from app.extraction.page_filter import split_operative_pages
+
+        raw_pages = (
+            list(raw_page_text)
+            if isinstance(raw_page_text, list) and raw_page_text
+            else ([{"page": 1, "text": str(raw_full_text)}] if raw_full_text else [])
+        )
+        operative_pages, _ = split_operative_pages(raw_pages)
+        existing_dicts = [
+            {
+                "raw_label": getattr(l, "raw_label", ""),
+                "candidate_mappings": list(getattr(l, "candidate_mappings", None) or []),
+            }
+            for l in lines
+        ]
+        concepts_for_rescue = [
+            {"concept_id": str(c.id), "concept_key": c.concept_key, "label": c.label}
+            for c in all_concepts.values()
+        ]
+        rescued_items = extract_purchased_accounting_rider_lines(
+            operative_pages,
+            existing_lines=existing_dicts,
+            db_benefit_concepts=concepts_for_rescue,
+            company_bundles=company_bundles,
+        )
+        existing_line_ids = {getattr(l, "line_id", None) for l in lines}
+        for r_item in rescued_items:
+            r_line_id = str(r_item.get("line_id") or "")
+            if not r_line_id or r_line_id in existing_line_ids:
+                continue
+            r_cands = list(r_item.get("candidate_mappings") or [])
+            r_cid = str(r_cands[0].get("concept_id") or "").strip() if r_cands else ""
+            if not r_cid and r_cands and r_cands[0].get("concept_key"):
+                c_match = concepts_by_key.get(str(r_cands[0]["concept_key"]).lower().replace("_", "-"))
+                if c_match:
+                    r_cid = str(c_match.id)
+                    r_cands[0]["concept_id"] = r_cid
+            if r_cid:
+                manual_or_removed = any(
+                    str(s.concept_id) == r_cid
+                    and (
+                        s.state == "removed"
+                        or (isinstance(s.evidence_snapshot, dict) and s.evidence_snapshot.get("manually_edited"))
+                    )
+                    for s in selections
+                )
+                if manual_or_removed:
+                    continue
+            new_ebl = ExtractionBenefitLine(
+                id=new_id(),
+                extraction_record_id=extraction.id,
+                line_id=r_line_id[:160],
+                raw_label=str(r_item.get("raw_label") or "")[:500],
+                normalized_label=str(r_item.get("normalized_label") or "")[:500],
+                page_number=int(r_item.get("page_number") or 1),
+                section=str(r_item.get("section") or "Contribution Summary")[:255],
+                source_scope=str(r_item.get("source_scope") or "selected")[:60],
+                line_kind=str(r_item.get("line_kind") or "benefit_candidate")[:60],
+                inclusion_state=str(r_item.get("inclusion_state") or "selected")[:40],
+                evidence={"text": r_item.get("raw_text"), "premium_cost": r_item.get("premium_cost")},
+                candidate_mappings=r_cands,
+                extracted_value=r_item.get("extracted_value"),
+            )
+            db.add(new_ebl)
+            new_dec = DraftSourceLineDecision(
+                id=new_id(),
+                draft_id=draft.id,
+                source_line_id=new_ebl.id,
+                disposition="unresolved",
+            )
+            db.add(new_dec)
+            lines.append(new_ebl)
+            decisions[new_ebl.id] = new_dec
+            existing_line_ids.add(r_line_id)
+            if isinstance(getattr(extraction, "benefit_lines", None), list):
+                extraction.benefit_lines = [*(extraction.benefit_lines or []), r_item]
+                try:
+                    flag_modified(extraction, "benefit_lines")
+                except Exception:
+                    pass
+
     real_quotation_phrase_map: tuple[tuple[tuple[str, ...], str], ...] = (
         (("windscreen", "wndscrn", "w screen", "cermin", "cermin berlapis", "endorsement 89", "endt 89", "endorsement 97"), "windscreen"),
         (("any authorised driver", "any authorized driver", "all rider", "semua penunggang", "authorised driver", "pemandu yang diberi kuasa", "all driver", "endorsement 108"), "all-drivers"),
@@ -1139,6 +1226,7 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     selection_key=f"catalog:{matched.offering_key}"[:160],
                     catalog_offering_id=matched.id,
                     concept_id=target_concept_id,
+                    source_line_id=line.id,
                     item_kind="catalog",
                     state="current",
                     cost_status="paid" if (has_pos_cost or (matched_bundle and getattr(matched_bundle, "force_box2", True))) else (current.cost_status or "included"),
@@ -1263,32 +1351,63 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
                 from app.domain.benefit_pricing import parse_money_decimal as _parse_dec_amt
                 _applied_addon_str = f"{_parse_dec_amt(price_dict):.2f}" if (cost_status == "paid" and price_dict) else "0.00"
+                target_sel_key = f"catalog:{matched.offering_key}"[:160]
+                next_evidence_snap = {
+                    "source_line_id": line.id,
+                    "source": "extracted_addon",
+                    "is_detected": True,
+                    "extracted_label": line.raw_label,
+                    "raw_text": ev_text or line.raw_label,
+                    "coverage_limit": cov_limit,
+                    "premium_cost": premium_cost,
+                    "plan_tier": resolved_bundle_tier.label if resolved_bundle_tier else plan_tier_raw,
+                    "plan_tier_uncertain": bundle_tier_uncertain,
+                    **({"bundle_id": matched_bundle.id} if matched_bundle else {}),
+                    **({"needs_review_reason": f"Plan level not detected on {matched_bundle.name} — defaulted to {resolved_bundle_tier.label}. Please verify."} if (matched_bundle and resolved_bundle_tier and bundle_tier_uncertain) else {}),
+                    "applied_to_premium": _applied_addon_str,
+                }
+                existing_inactive = next(
+                    (s for s in selections if s.selection_key == target_sel_key),
+                    None,
+                )
+                if existing_inactive is not None:
+                    if existing_inactive.state == "removed" or (
+                        isinstance(existing_inactive.evidence_snapshot, dict)
+                        and existing_inactive.evidence_snapshot.get("manually_edited")
+                    ):
+                        decision.disposition = "source_only"
+                        continue
+                    existing_inactive.state = "current"
+                    existing_inactive.catalog_offering_id = matched.id
+                    existing_inactive.concept_id = target_concept_id
+                    existing_inactive.source_line_id = line.id
+                    existing_inactive.cost_status = cost_status
+                    existing_inactive.label_override = matched.label_override if (matched and matched.label_override) else None
+                    existing_inactive.typed_value_override = (
+                        typed_val if (typed_val and not _value_matches(matched.typed_value, typed_val)) else None
+                    )
+                    existing_inactive.bundle_tier_id = resolved_bundle_tier.id if resolved_bundle_tier else None
+                    existing_inactive.price = price_dict
+                    existing_inactive.evidence_snapshot = next_evidence_snap
+                    existing_inactive.superseded_by_id = None
+                    applied += 1
+                    decision.disposition = "mapped"
+                    decision.selection_id = existing_inactive.id
+                    continue
                 new_selection = DraftBenefitSelection(
                     id=selection_id,
                     draft_id=draft.id,
-                    selection_key=f"catalog:{matched.offering_key}"[:160],
+                    selection_key=target_sel_key,
                     catalog_offering_id=matched.id,
                     concept_id=target_concept_id,
+                    source_line_id=line.id,
                     item_kind="catalog",
                     state="current",
                     cost_status=cost_status,
                     label_override=matched.label_override if (matched and matched.label_override) else None,
                     typed_value_override=typed_val if (typed_val and not _value_matches(matched.typed_value, typed_val)) else None,
                     bundle_tier_id=resolved_bundle_tier.id if resolved_bundle_tier else None,
-                    evidence_snapshot={
-                        "source_line_id": line.id,
-                        "source": "extracted_addon",
-                        "is_detected": True,
-                        "extracted_label": line.raw_label,
-                        "raw_text": ev_text or line.raw_label,
-                        "coverage_limit": cov_limit,
-                        "premium_cost": premium_cost,
-                        "plan_tier": resolved_bundle_tier.label if resolved_bundle_tier else plan_tier_raw,
-                        "plan_tier_uncertain": bundle_tier_uncertain,
-                        **({"bundle_id": matched_bundle.id} if matched_bundle else {}),
-                        **({"needs_review_reason": f"Plan level not detected on {matched_bundle.name} — defaulted to {resolved_bundle_tier.label}. Please verify."} if (matched_bundle and resolved_bundle_tier and bundle_tier_uncertain) else {}),
-                        "applied_to_premium": _applied_addon_str,
-                    },
+                    evidence_snapshot=next_evidence_snap,
                     sort_order=int(matched.sort_order or 0),
                     selected_by=draft.owner_id,
                     price=price_dict,
@@ -1338,6 +1457,7 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     selection_key=f"custom:{line.id}"[:160],
                     catalog_offering_id=None,
                     concept_id=target_concept_id,
+                    source_line_id=line.id,
                     item_kind="custom",
                     state="current",
                     cost_status="paid" if (has_pos_cost or (matched_bundle and getattr(matched_bundle, "force_box2", True))) else "included",

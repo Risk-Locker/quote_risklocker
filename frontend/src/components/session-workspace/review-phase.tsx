@@ -268,28 +268,32 @@ export function ReviewPhase({
             <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[var(--rl-border)] mb-1 shrink-0">
               <span className="text-xs font-bold text-[var(--rl-text-strong)]">Source Quotation PDF</span>
               <div className="flex items-center gap-1">
-                <a
-                  href={fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content`)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-semibold rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:bg-neutral-50 hover:border-neutral-400 shadow-2xs transition-colors cursor-pointer"
-                  title="Open uploaded PDF in full browser tab"
-                >
-                  <ArrowSquareOut size={12} weight="bold" />
-                  <span>Open Tab</span>
-                </a>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
-                  onClick={() => {
-                    const srcUrl = fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content?download=true`);
-                    exports.triggerDownload(srcUrl, `source_quotation_${formValues.vehicle_no || id}.pdf`);
-                  }}
-                  title="Download original uploaded PDF"
-                >
-                  <DownloadSimple size={12} weight="bold" /> Download
-                </Button>
+                {workspace.uploaded_file_id && (
+                  <>
+                    <a
+                      href={fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content`)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-semibold rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:bg-neutral-50 hover:border-neutral-400 shadow-2xs transition-colors cursor-pointer"
+                      title="Open uploaded PDF in full browser tab"
+                    >
+                      <ArrowSquareOut size={12} weight="bold" />
+                      <span>Open Tab</span>
+                    </a>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
+                      onClick={() => {
+                        const srcUrl = fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content?download=true`);
+                        exports.triggerDownload(srcUrl, `source_quotation_${formValues.vehicle_no || id}.pdf`);
+                      }}
+                      title="Download original uploaded PDF"
+                    >
+                      <DownloadSimple size={12} weight="bold" /> Download
+                    </Button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => resizer.setPdfOpen(false)}
@@ -301,11 +305,18 @@ export function ReviewPhase({
                 </button>
               </div>
             </div>
-            <iframe
-              title="Source quotation PDF"
-              src={fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content`)}
-              className={`flex-1 min-h-0 w-full rounded border bg-white ${resizer.isDragging ? "pointer-events-none" : ""}`}
-            />
+            {workspace.uploaded_file_id ? (
+              <iframe
+                title="Source quotation PDF"
+                src={fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content`)}
+                className={`flex-1 min-h-0 w-full rounded border bg-white ${resizer.isDragging ? "pointer-events-none" : ""}`}
+              />
+            ) : (
+              <div className="flex-1 min-h-0 w-full rounded border border-dashed border-[var(--rl-border)] bg-neutral-50/70 flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--rl-text-muted)]">
+                <p className="font-semibold text-[var(--rl-text-strong)] mb-1">No source quotation PDF attached</p>
+                <p>This quotation was created manually or without an uploaded source PDF.</p>
+              </div>
+            )}
           </Card>
         </div>
       );

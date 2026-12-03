@@ -492,7 +492,7 @@ def evict_asset_cache_paths(paths: list[str]) -> None:
 def business_asset_content(
     asset_id: str,
     request: Request,
-    profile: str = Query(default="ui", pattern="^(ui|pdf|original)$"),
+    profile: str = Query(default="ui", pattern="^(ui|pdf|print|original)$"),
     v: str | None = Query(default=None),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
@@ -502,7 +502,8 @@ def business_asset_content(
     asset = db.get(BusinessAsset, asset_id)
     if asset is None or asset.status not in {"active", "unassigned"}:
         raise AppError("Asset not found.", 404)
-    item = (asset.derivative_manifest or {}).get(profile) if profile != "original" else None
+    effective_profile = "pdf" if profile == "print" else profile
+    item = (asset.derivative_manifest or {}).get(effective_profile) if effective_profile != "original" else None
     storage_path = str((item or {}).get("storage_path") or asset.storage_path)
     content_type = str((item or {}).get("content_type") or asset.content_type)
     content_hash = str((item or {}).get("content_hash") or asset.content_hash)

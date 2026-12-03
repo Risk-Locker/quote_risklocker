@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from app.extraction.page_filter import is_pds_page_text
 from app.services.bundle_plan_matcher import is_base_auto365_policy_label
@@ -804,12 +805,13 @@ def _stitch_lines(raw_lines: list[str]) -> list[str]:
             continue
 
         is_amount = bool(re.match(r"^(?:[:\-]\s*)?(?:RM|MYR)?\s*[\d,]+(?:\.\d{1,2})?(?:\s*%)?$", s, re.IGNORECASE))
+        is_currency_only = s.upper() in {"RM", "MYR"}
         is_continuation = False
         if stitched:
             prev = stitched[-1].strip()
             prev_lower = prev.lower()
             prev_has_amount = bool(re.search(r"(?:RM|MYR)\s*[\d,]+(?:\.\d{2})?", prev, re.IGNORECASE))
-            if is_amount:
+            if is_amount or is_currency_only:
                 if not prev_has_amount and not _heading_scope(prev):
                     is_continuation = True
             elif s.startswith(":"):
@@ -943,7 +945,17 @@ def extract_benefit_lines(
                 inclusion = "selected"
             else:
                 inclusion = section_state
-            source_scope = "pds" if scope == "pds" else "narrative" if narrative else scope if scope != "outside" else "unknown"
+            source_scope = (
+                "pds"
+                if scope == "pds"
+                else "narrative"
+                if narrative
+                else "selected"
+                if rider_override
+                else scope
+                if scope not in {"outside", "stop"}
+                else "unknown"
+            )
             candidate_maps = _candidate_mappings(
                 normalized,
                 concept_rows,
@@ -982,3 +994,259 @@ def extract_benefit_lines(
                 "is_optional_cover": is_opt,
             })
     return extracted
+
+
+_INLINE_DECIMAL_MONEY_RE = re.compile(r"(?:RM|MYR)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})\b(?!\s*%)", re.IGNORECASE)
+_PURE_PRICE_LINE_RE = re.compile(r"^\s*(?:[:\-]\s*)?(?:RM|MYR)?\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s*$", re.IGNORECASE)
+_RESCUE_EXCLUSION_WORDS = (
+    "not included",
+    "not covered",
+    "excluded",
+    "up to",
+    "death",
+    "disability",
+    "medical",
+    "funeral",
+    "per person",
+    "per passenger",
+    "benefit limit",
+    "sum insured",
+    "brochure",
+    "optional",
+    "illustration",
+)
+_ACCOUNTING_RIDER_CONCEPT_PHRASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("takaful-cash-care-pa", ("takaful cash care", "cash care pa", "cash care")),
+    ("driver-passenger-protector", ("driver passenger", "driver & passenger", "driver and passenger", "dppp", "dpp")),
+    ("motor-pa-plus", ("motor pa plus", "motor pa+", "pa plus")),
+    ("private-car-365", ("private car 365", "pc 365", "pc365")),
+    ("smart-driver-pa", ("smart driver", "e assist smart driver", "e-assist smart driver", "sdpa")),
+)
+
+
+def _norm_rescue_label(text: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def _parse_positive_rm_amount(raw_lines: list[str], idx: int) -> Decimal | None:
+    """Parse a positive RM rider contribution (0 < amt <= 1500.00) on line `idx` or 1-2 following lines."""
+    cur = raw_lines[idx]
+    cur_no_pct = re.sub(r"\d+(?:\.\d+)?\s*%", "", cur)
+    # Remove parenthesized limit notes when checking inline price unless amount follows closing paren
+    tail_idx = cur_no_pct.rfind(")")
+    inline_target = cur_no_pct[tail_idx + 1 :] if tail_idx != -1 else cur_no_pct
+    m_inline = _INLINE_DECIMAL_MONEY_RE.search(inline_target)
+    if m_inline:
+        try:
+            amt = Decimal(m_inline.group(1).replace(",", ""))
+            if Decimal("0.00") < amt <= Decimal("1500.00"):
+                return amt.quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            pass
+
+    for offset in (1, 2):
+        if idx + offset >= len(raw_lines):
+            break
+        nxt = raw_lines[idx + offset].strip()
+        if not nxt or nxt.upper() in {"RM", "MYR", ":"}:
+            continue
+        m_next = _PURE_PRICE_LINE_RE.match(nxt)
+        if m_next:
+            try:
+                amt = Decimal(m_next.group(1).replace(",", ""))
+                if Decimal("0.00") < amt <= Decimal("1500.00"):
+                    return amt.quantize(Decimal("0.01"))
+            except (InvalidOperation, ValueError):
+                return None
+        break
+    return None
+
+
+def extract_purchased_accounting_rider_lines(
+    operative_page_text: list[dict],
+    *,
+    existing_lines: list[dict],
+    db_benefit_concepts: list[dict] | None = None,
+    company_bundles: list[Any] | None = None,
+) -> list[dict]:
+    """
+    Deterministically rescue purchased bundled PA / rider rows in quotation summary
+    tables (e.g. 'Basic Contribution (TAKAFUL CASH CARE PA)\\nRM\\n121.00') that
+    Gemini or stop-section heading filters dropped.
+    """
+    from app.services.bundle_plan_matcher import extract_plan_tier_token, match_bundle_for_text
+
+    concepts_list = list(db_benefit_concepts or [])
+    concepts_by_id: dict[str, dict] = {}
+    concepts_by_key: dict[str, dict] = {}
+    for c in concepts_list:
+        cid = str(c.get("concept_id") or c.get("id") or "").strip()
+        ckey = str(c.get("concept_key") or c.get("key") or "").strip()
+        if cid:
+            concepts_by_id[cid] = c
+        if ckey:
+            concepts_by_key[ckey] = c
+
+    existing_concept_keys: set[str] = set()
+    existing_concept_ids: set[str] = set()
+    existing_norm_labels: set[str] = set()
+    for ex in existing_lines or []:
+        raw_lbl = str(ex.get("raw_label") or "").strip()
+        norm_ex = _norm_rescue_label(raw_lbl)
+        if norm_ex:
+            existing_norm_labels.add(norm_ex)
+        m_ex_p = _ACCOUNTING_NAMED_RIDER_RE.match(raw_lbl)
+        if m_ex_p:
+            inner_norm = _norm_rescue_label(m_ex_p.group(1))
+            if inner_norm:
+                existing_norm_labels.add(inner_norm)
+        for cand in (ex.get("candidate_mappings") or []):
+            if isinstance(cand, dict):
+                if cand.get("concept_key"):
+                    existing_concept_keys.add(str(cand["concept_key"]))
+                if cand.get("concept_id"):
+                    existing_concept_ids.add(str(cand["concept_id"]))
+
+    def _resolve_concept(match_blob: str, *, allow_phrase_fallback: bool) -> tuple[str | None, str | None, str | None]:
+        norm_blob = _norm_rescue_label(match_blob)
+        if company_bundles:
+            mb = match_bundle_for_text(match_blob, company_bundles)
+            if mb is not None and getattr(mb, "primary_concept_id", None):
+                pcid = str(mb.primary_concept_id)
+                cobj = concepts_by_id.get(pcid)
+                pckey = str(cobj.get("concept_key") or cobj.get("key") or "") if cobj else None
+                return pcid, (pckey or None), getattr(mb, "name", None)
+        if not allow_phrase_fallback:
+            return None, None, None
+        for target_ckey, phrases in _ACCOUNTING_RIDER_CONCEPT_PHRASES:
+            if any(p in norm_blob for p in phrases):
+                cobj = concepts_by_key.get(target_ckey)
+                cid = str(cobj.get("concept_id") or cobj.get("id") or "") if cobj else None
+                return (cid or None), target_ckey, (str(cobj.get("label") or cobj.get("name") or "") if cobj else None)
+        for cobj in concepts_list:
+            clbl = _norm_rescue_label(cobj.get("label") or cobj.get("name"))
+            if clbl and len(clbl) >= 5 and (clbl in norm_blob or norm_blob in clbl):
+                cid = str(cobj.get("concept_id") or cobj.get("id") or "")
+                ckey = str(cobj.get("concept_key") or cobj.get("key") or "")
+                return (cid or None), (ckey or None), str(cobj.get("label") or cobj.get("name") or "")
+        return None, None, None
+
+    rescued: list[dict] = []
+    ordinal = 0
+
+    for page in sorted(operative_page_text or [], key=lambda item: int(item.get("page", 0))):
+        page_number = int(page.get("page") or 1)
+        raw_page_text = str(page.get("text") or "")
+        if not raw_page_text.strip() or is_pds_page_text(raw_page_text, page_number=page_number):
+            continue
+
+        page_lines = [ln.strip() for ln in raw_page_text.splitlines() if ln and ln.strip()]
+        in_available_section = False
+
+        for idx, line in enumerate(page_lines):
+            heading = _heading_scope(line)
+            if heading:
+                h_scope, _ = heading
+                in_available_section = (h_scope == "quotation_available")
+                continue
+
+            is_rule_a = has_named_rider_in_accounting_line(line)
+            if is_rule_a:
+                m_paren = _ACCOUNTING_NAMED_RIDER_RE.match(line)
+                inner_rider = re.sub(r"\s+", " ", m_paren.group(1)).strip() if m_paren else line
+                amt = _parse_positive_rm_amount(page_lines, idx)
+                if amt is None:
+                    continue
+                tail_pos = line.find(")")
+                clean_label = line[: tail_pos + 1].strip() if tail_pos != -1 else line
+                concept_id, concept_key, _ = _resolve_concept(inner_rider, allow_phrase_fallback=True)
+                if not concept_key and not concept_id:
+                    continue
+                inner_norm = _norm_rescue_label(inner_rider)
+                clean_norm = _norm_rescue_label(clean_label)
+                if (
+                    (concept_key and concept_key in existing_concept_keys)
+                    or (concept_id and concept_id in existing_concept_ids)
+                    or inner_norm in existing_norm_labels
+                    or clean_norm in existing_norm_labels
+                ):
+                    continue
+            else:
+                if not company_bundles or in_available_section:
+                    continue
+                lower_line = line.lower()
+                if any(exw in lower_line for exw in _RESCUE_EXCLUSION_WORDS):
+                    continue
+                before_amt = re.sub(r"\s*(?:RM|MYR)?\s*\d{1,3}(?:,\d{3})*\.\d{2}.*$", "", line, flags=re.IGNORECASE).strip(" :-")
+                if not before_amt or len(before_amt) > 90 or is_spurious_benefit_line(before_amt):
+                    continue
+                amt = _parse_positive_rm_amount(page_lines, idx)
+                if amt is None:
+                    continue
+                concept_id, concept_key, _ = _resolve_concept(before_amt, allow_phrase_fallback=False)
+                if not concept_key and not concept_id:
+                    continue
+                clean_label = before_amt
+                clean_norm = _norm_rescue_label(clean_label)
+                if (
+                    (concept_key and concept_key in existing_concept_keys)
+                    or (concept_id and concept_id in existing_concept_ids)
+                    or clean_norm in existing_norm_labels
+                ):
+                    continue
+
+            ordinal += 1
+            if concept_key:
+                existing_concept_keys.add(concept_key)
+            if concept_id:
+                existing_concept_ids.add(concept_id)
+            existing_norm_labels.add(_norm_rescue_label(clean_label))
+
+            amt_str = f"{amt:.2f}"
+            inferred_plan = extract_plan_tier_token(f"{clean_label} {line}") or ""
+            rescued.append({
+                "line_id": f"rescue_{_stable_line_id(page_number, ordinal, clean_label)}",
+                "raw_label": clean_label,
+                "raw_text": f"{clean_label} RM {amt_str}",
+                "normalized_label": clean_label.lower(),
+                "normalized_text": clean_label.lower(),
+                "page_number": page_number,
+                "page": page_number,
+                "section": "Contribution Summary" if is_rule_a else "Selected Benefits",
+                "source_scope": "selected",
+                "line_kind": "benefit_candidate",
+                "heading_category": "selected",
+                "inclusion_state": "selected",
+                "confidence": 0.98,
+                "source_disposition": "auto_apply",
+                "is_detected": True,
+                "coverage_limit": "",
+                "premium_cost": amt_str,
+                "plan_tier": inferred_plan,
+                "is_optional_cover": True,
+                "extracted_value": {
+                    "type": "money",
+                    "value": amt_str,
+                    "currency": "MYR",
+                    "semantic_role": "premium",
+                    "display_text": f"RM {amt_str}",
+                },
+                "candidate_mappings": [
+                    {
+                        "concept_id": concept_id,
+                        "concept_key": concept_key,
+                        "name": clean_label,
+                        "matched_alias": clean_label,
+                        "score": 98,
+                        "match_type": "accounting_rider_rescue",
+                        "evidence": f"RM {amt_str}",
+                        "shaped_description": clean_label,
+                        "coverage_limit": "",
+                        "premium_cost": amt_str,
+                        "plan_tier": inferred_plan,
+                        "is_detected": True,
+                    }
+                ],
+            })
+
+    return rescued
