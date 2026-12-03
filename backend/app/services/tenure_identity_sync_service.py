@@ -30,7 +30,8 @@ from app.models.tables import (
     TenureComparisonEntry,
     TrackedVehicle,
 )
-from app.services.identity_normalization_service import normalize_government_id
+from app.services.customer_account_service import is_same_ssm_brn_pair, merge_customer_accounts
+from app.services.identity_normalization_service import normalize_canonical_name, normalize_government_id
 from app.services.vehicle_simplifier_service import CANONICAL_BRANDS
 from app.services.vehicle_tracking_service import normalize_plate, sanitize_manual_vehicle_identifier
 
@@ -193,9 +194,39 @@ def _sync_tenure_customer(
         cust.canonical_name = clean_cust_name
     if clean_ic:
         norm_id, norm_type = normalize_government_id(clean_ic)
-        cust.id_number = norm_id or clean_ic
-        if norm_type:
-            cust.id_type = norm_type
+        target_id = norm_id or clean_ic
+        existing_owner = db.scalar(
+            select(CustomerAccount).where(
+                CustomerAccount.id_number == target_id,
+                CustomerAccount.id != cust.id,
+            )
+        )
+        if existing_owner is not None:
+            same_entity = (
+                (
+                    clean_cust_name
+                    and normalize_canonical_name(clean_cust_name) == normalize_canonical_name(existing_owner.canonical_name)
+                )
+                or (
+                    normalize_canonical_name(cust.canonical_name)
+                    == normalize_canonical_name(existing_owner.canonical_name)
+                )
+                or str(cust.id_number or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+                or is_same_ssm_brn_pair(cust.id_number, target_id)
+            )
+            if same_entity:
+                cust = merge_customer_accounts(db, keeper=existing_owner, duplicate=cust)
+                if clean_cust_name:
+                    cust.canonical_name = clean_cust_name
+                tenure.customer_id = cust.id
+            else:
+                tenure.customer_id = existing_owner.id
+                tenure.customer_name = clean_cust_name or existing_owner.canonical_name
+                cust = existing_owner
+        else:
+            cust.id_number = target_id
+            if norm_type:
+                cust.id_type = norm_type
 
     db.execute(
         update(InsuranceTenure)
@@ -425,6 +456,7 @@ def _update_single_draft_fields(
                 f["engine_cc"]["source"] = "manual"
         if tv.manufacture_year:
             _set_draft_field(f, "vehicle_year", str(tv.manufacture_year))
+            _update_existing_aliases(f, ("manufacture_year",), str(tv.manufacture_year))
         if tv.chassis_no:
             _set_draft_field(f, "chassis_no", tv.chassis_no)
             _update_existing_aliases(f, ("chassis_number",), tv.chassis_no)
@@ -437,8 +469,11 @@ def _update_single_draft_fields(
     elif powertrain and powertrain.strip():
         _set_draft_field(f, "powertrain", powertrain.strip().upper())
 
-    if vehicle_type and vehicle_type.strip():
-        _set_draft_field(f, "vehicle_type", vehicle_type.strip())
+    eff_vtype = (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None) or (
+        tv.vehicle_type if tv and tv.vehicle_type else None
+    )
+    if eff_vtype:
+        _set_draft_field(f, "vehicle_type", eff_vtype)
     if dt_start:
         _set_draft_field(f, "cover_start_date", dt_start.strftime("%Y-%m-%d"))
         _set_draft_field(f, "coverage_start_date", dt_start.isoformat())
@@ -483,6 +518,139 @@ def _update_single_draft_fields(
     return f
 
 
+def apply_canonical_ledger_identity_to_fields(
+    fields: dict[str, Any],
+    *,
+    tenure: InsuranceTenure | None,
+    tv: TrackedVehicle | None,
+    cust: CustomerAccount | None,
+    sync_plate: bool = True,
+    overwrite_existing: bool = True,
+) -> dict[str, Any]:
+    """
+    Overlay constant customer & vehicle identity from the Comparison Table Left Ledger
+    onto a QuotationDraft.fields dict without touching per-quotation variable terms
+    (coverage_type, sum_insured, premium, dates, NCD).
+    """
+    from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+    from app.services.vehicle_tracking_service import (
+        is_provisional_plate_value,
+        normalize_chassis_strict,
+        normalize_engine_strict,
+        normalize_plate as _norm_plate_cmp,
+    )
+
+    f = dict(fields or {})
+
+    def _current_str(key: str) -> str:
+        cur = f.get(key)
+        return str(cur.get("value") or "").strip() if isinstance(cur, dict) else str(cur or "").strip()
+
+    def _set_identity_value(key: str, val: str, *, aliases: tuple[str, ...] = (), is_cust: bool = False) -> None:
+        if overwrite_existing:
+            cur = f.get(key)
+            if isinstance(cur, dict):
+                f[key] = {**cur, "value": val, "status": "ready", "message": ""}
+            elif key in f:
+                f[key] = val
+            else:
+                f[key] = {"value": val, "status": "ready", "message": ""}
+            _update_existing_aliases(f, aliases, val)
+            return
+
+        cur_s = _current_str(key)
+        is_bad = is_placeholder_customer_name(cur_s) if is_cust else is_blocked_vehicle_field_value(cur_s)
+        if not cur_s or is_bad:
+            f[key] = {"value": val, "status": "ready", "message": ""}
+        for alias in aliases:
+            if alias in f:
+                alias_s = _current_str(alias)
+                alias_bad = is_placeholder_customer_name(alias_s) if is_cust else is_blocked_vehicle_field_value(alias_s)
+                if not alias_s or alias_bad:
+                    _set_draft_field(f, alias, val, status="ready")
+
+    cust_name = (
+        (getattr(cust, "canonical_name", None) if cust else None)
+        or (getattr(tenure, "customer_name", None) if tenure else None)
+        or ""
+    ).strip()
+    if cust_name and not is_placeholder_customer_name(cust_name):
+        _set_identity_value(
+            "customer_name",
+            cust_name,
+            aliases=("insured_name", "policyholder_name", "client_name"),
+            is_cust=True,
+        )
+
+    cust_ic = str(getattr(cust, "id_number", None) or "").strip() if cust else ""
+    if (
+        cust_ic
+        and not cust_ic.upper().startswith(("AUTO-", "TEMP-", "PENDING-"))
+        and not is_blocked_vehicle_field_value(cust_ic)
+    ):
+        _set_identity_value(
+            "ic_or_brn",
+            cust_ic,
+            aliases=("customer_ic_no", "ic_no", "nric_no", "id_number"),
+        )
+
+    if sync_plate:
+        plate = str(
+            (getattr(tenure, "vehicle_no", None) if tenure else None)
+            or (getattr(tv, "vehicle_no", None) if tv else None)
+            or ""
+        ).strip()
+        if plate and not is_blocked_vehicle_field_value(plate) and not is_provisional_plate_value(plate):
+            cur_plate = _current_str("vehicle_no")
+            same_norm_plate = bool(
+                cur_plate
+                and not is_blocked_vehicle_field_value(cur_plate)
+                and not is_provisional_plate_value(cur_plate)
+                and _norm_plate_cmp(cur_plate) == _norm_plate_cmp(plate)
+            )
+            if not same_norm_plate:
+                _set_identity_value(
+                    "vehicle_no",
+                    plate,
+                    aliases=("registration_no", "veh_reg_no"),
+                )
+
+    if tv:
+        brand = str(getattr(tv, "car_brand", None) or "").strip()
+        if brand and not is_blocked_vehicle_field_value(brand):
+            _set_identity_value("car_brand", brand, aliases=("make",))
+
+        model = str(getattr(tv, "car_model", None) or "").strip()
+        if model and not is_blocked_vehicle_field_value(model):
+            _set_identity_value("car_model", model, aliases=("vehicle_model",))
+
+        vtype = str(getattr(tv, "vehicle_type", None) or "").strip()
+        if vtype and not is_blocked_vehicle_field_value(vtype):
+            _set_identity_value("vehicle_type", vtype)
+
+        yom = getattr(tv, "manufacture_year", None)
+        if yom and int(yom) > 1900:
+            _set_identity_value("vehicle_year", str(yom), aliases=("manufacture_year",))
+
+        eng_cc = str(getattr(tv, "engine_cc", None) or "").strip()
+        if eng_cc and not is_blocked_vehicle_field_value(eng_cc):
+            _set_identity_value("engine_cc", eng_cc)
+
+        strict_eng = normalize_engine_strict(getattr(tv, "engine_no", None))
+        if strict_eng:
+            _set_identity_value("engine_no", strict_eng, aliases=("engine_number",))
+
+        strict_chs = normalize_chassis_strict(getattr(tv, "chassis_no", None))
+        if strict_chs:
+            _set_identity_value("chassis_no", strict_chs, aliases=("chassis_number",))
+
+        pt = str(getattr(tv, "powertrain", None) or "").strip().upper()
+        if pt and not is_blocked_vehicle_field_value(pt):
+            _set_identity_value("powertrain", pt)
+
+    return f
+
+
 def _sync_customer_identity_draft_fields(
     fields: dict[str, Any],
     cust: CustomerAccount | None,
@@ -518,10 +686,13 @@ def _sync_vehicle_spec_draft_fields(
     if tv:
         if sync_plate and tv.vehicle_no:
             _set_draft_field(f, "vehicle_no", tv.vehicle_no)
+            _update_existing_aliases(f, ("registration_no", "veh_reg_no"), tv.vehicle_no)
         if tv.car_brand:
             _set_draft_field(f, "car_brand", tv.car_brand)
+            _update_existing_aliases(f, ("make",), tv.car_brand)
         if tv.car_model:
             _set_draft_field(f, "car_model", tv.car_model)
+            _update_existing_aliases(f, ("vehicle_model",), tv.car_model)
         if clear_engine_cc:
             f["engine_cc"] = {
                 "value": "",
@@ -536,16 +707,23 @@ def _sync_vehicle_spec_draft_fields(
                 f["engine_cc"]["source"] = "manual"
         if tv.chassis_no:
             _set_draft_field(f, "chassis_no", tv.chassis_no)
+            _update_existing_aliases(f, ("chassis_number",), tv.chassis_no)
         if tv.engine_no:
             _set_draft_field(f, "engine_no", tv.engine_no)
+            _update_existing_aliases(f, ("engine_number",), tv.engine_no)
         if tv.manufacture_year:
             _set_draft_field(f, "vehicle_year", str(tv.manufacture_year))
-            if "manufacture_year" in f:
-                _set_draft_field(f, "manufacture_year", str(tv.manufacture_year))
-    if vehicle_type:
-        _set_draft_field(f, "vehicle_type", vehicle_type)
-    if powertrain:
-        _set_draft_field(f, "powertrain", powertrain)
+            _update_existing_aliases(f, ("manufacture_year",), str(tv.manufacture_year))
+    eff_vtype = (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None) or (
+        tv.vehicle_type if tv and tv.vehicle_type else None
+    )
+    if eff_vtype:
+        _set_draft_field(f, "vehicle_type", eff_vtype)
+    eff_pt = (powertrain.strip().upper() if powertrain and powertrain.strip() else None) or (
+        str(getattr(tv, "powertrain", None) or "").strip().upper() if tv else None
+    )
+    if eff_pt:
+        _set_draft_field(f, "powertrain", eff_pt)
     return f
 
 
@@ -562,6 +740,7 @@ def _propagate_to_session_drafts(
     eff_rt: Decimal,
     eff_rf: Decimal,
     clear_engine_cc: bool = False,
+    source_draft_id: str | None = None,
 ) -> None:
     """Propagate canonical changes with strict vehicle/tenure vs customer-only isolation."""
     session_conditions = [SessionModel.tenure_id == tenure.id]
@@ -595,7 +774,8 @@ def _propagate_to_session_drafts(
             if dt_end:
                 s.coverage_end_date = dt_end
             if s.draft and isinstance(s.draft.fields, dict):
-                s.draft.fields = _update_single_draft_fields(
+                prev_fields = dict(s.draft.fields)
+                updated = _update_single_draft_fields(
                     s.draft.fields,
                     tenure=tenure,
                     cust=cust,
@@ -608,7 +788,10 @@ def _propagate_to_session_drafts(
                     eff_rf=eff_rf,
                     clear_engine_cc=clear_engine_cc,
                 )
+                s.draft.fields = updated
                 flag_modified(s.draft, "fields")
+                if source_draft_id is not None and s.draft.id != source_draft_id and updated != prev_fields:
+                    s.draft.revision = (s.draft.revision or 1) + 1
             continue
 
         if not s.draft or not isinstance(s.draft.fields, dict):
@@ -627,6 +810,7 @@ def _propagate_to_session_drafts(
                         and sib_tenure.coverage_start_date.year < tenure.coverage_start_date.year
                     )
                 )
+            prev_fields = dict(s.draft.fields)
             updated = _sync_customer_identity_draft_fields(s.draft.fields, cust)
             updated = _sync_vehicle_spec_draft_fields(
                 updated,
@@ -638,10 +822,16 @@ def _propagate_to_session_drafts(
             )
             s.draft.fields = updated
             flag_modified(s.draft, "fields")
+            if s.draft.id != source_draft_id and updated != prev_fields:
+                s.draft.revision = (s.draft.revision or 1) + 1
         elif cust is not None and s.customer_id == cust.id:
             # Different vehicle/tenure owned by the same customer: sync ONLY customer identity
-            s.draft.fields = _sync_customer_identity_draft_fields(s.draft.fields, cust)
+            prev_fields = dict(s.draft.fields)
+            updated = _sync_customer_identity_draft_fields(s.draft.fields, cust)
+            s.draft.fields = updated
             flag_modified(s.draft, "fields")
+            if s.draft.id != source_draft_id and updated != prev_fields:
+                s.draft.revision = (s.draft.revision or 1) + 1
 
 
 def _propagate_to_comparison_entries(
@@ -715,6 +905,7 @@ def sync_tenure_identity_transaction(
     current_ncd: float | Decimal | None = None,
     quotation_discount: float | Decimal | None = None,
     motor_discount_pct: float | Decimal | None = None,
+    source_draft_id: str | None = None,
 ) -> InsuranceTenure:
     """Synchronize tenure identity, vehicle specs, customer record, and fees across all linked entities atomically."""
     tenure = db.scalars(
@@ -781,6 +972,7 @@ def sync_tenure_identity_transaction(
         eff_rt=eff_rt,
         eff_rf=eff_rf,
         clear_engine_cc=clear_engine_cc,
+        source_draft_id=source_draft_id,
     )
     _propagate_to_comparison_entries(db, tenure, eff_rt, eff_rf)
     return tenure

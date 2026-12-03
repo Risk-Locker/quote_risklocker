@@ -443,25 +443,30 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     from app.extraction.referred_case import _collect_ledger_identity_values, is_referred_case_session
     from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
     from app.services.subagent_service import serialize_subagent_assignment
+    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
 
     raw_fields = deepcopy(draft.fields or {})
     from app.domain.motor.quotation_validity import resolve_workspace_validity_field
 
-    resolved_validity = resolve_workspace_validity_field(
-        raw_fields,
-        draft.scalar_decisions,
-        company=company,
-        company_name=getattr(session, "detected_company", None),
-    )
-    raw_fields["valid_until"] = resolved_validity
-    if "quotation_validity" in raw_fields:
-        raw_fields["quotation_validity"] = dict(resolved_validity)
     tenure_obj = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
     is_ref_workspace = is_referred_case_session(session, draft=draft)
     subagent_info = None
     if tenure_obj is not None:
         veh_obj = db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id) if tenure_obj.tracked_vehicle_id else None
         cust_obj = db.get(CustomerAccount, tenure_obj.customer_id) if tenure_obj.customer_id else None
+        if not (draft.display_options or {}).get("ledger_plate_mismatch"):
+            is_historical_or_closed = (
+                tenure_obj.stage == "Close - Win"
+                or bool(getattr(tenure_obj, "covernote_session_id", None))
+            )
+            raw_fields = apply_canonical_ledger_identity_to_fields(
+                raw_fields,
+                tenure=tenure_obj,
+                tv=veh_obj,
+                cust=cust_obj,
+                sync_plate=not is_historical_or_closed,
+                overwrite_existing=True,
+            )
         if is_ref_workspace:
             ledger_vals = _collect_ledger_identity_values(tenure_obj, veh_obj, cust_obj)
             for lkey, lval in ledger_vals.items():
@@ -486,6 +491,16 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
             cust_obj,
             company_vehicles_count=comp_veh_cnt,
         )
+
+    resolved_validity = resolve_workspace_validity_field(
+        raw_fields,
+        draft.scalar_decisions,
+        company=company,
+        company_name=getattr(session, "detected_company", None),
+    )
+    raw_fields["valid_until"] = resolved_validity
+    if "quotation_validity" in raw_fields:
+        raw_fields["quotation_validity"] = dict(resolved_validity)
     raw_prem_f = raw_fields.get("premium") or raw_fields.get("coverage_premium") or raw_fields.get("basic_premium_vehicle")
     gross_prem_dec = to_decimal_clean(raw_prem_f, Decimal("0.00"))
     raw_pct_val = raw_fields.get("motor_discount_pct")
@@ -528,7 +543,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     )
     
     # Extract car model string safely
-    raw_car_model = (draft.fields or {}).get("car_model")
+    raw_car_model = raw_fields.get("car_model")
     car_model_str = raw_car_model.get("value") if isinstance(raw_car_model, dict) else (raw_car_model or "")
 
     line_ids = {item.source_line_id for item in decisions if item.source_line_id}

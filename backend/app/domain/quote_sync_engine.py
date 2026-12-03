@@ -544,10 +544,24 @@ def sync_comparison_from_workspace(
             draft.fields = f
             flag_modified(draft, "fields")
 
+    def _sync_covernote_won_premium() -> None:
+        if tenure.covernote_session_id and session and session.id == tenure.covernote_session_id:
+            cn_mp = resolve_canonical_motor_premium_decimal(f)
+            if cn_mp > _ZERO:
+                from app.domain.motor.discount_calculator import calculate_motor_discount
+
+                cn_disc_bd = calculate_motor_discount(
+                    cn_mp,
+                    getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO,
+                    getattr(tenure, "quotation_discount", _ZERO) or _ZERO,
+                )
+                tenure.won_premium = float(cn_disc_bd.net_total_payable(eff_rt, eff_rf))
+
     all_tenure_entries = list(
         db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)).all()
     )
     if not all_tenure_entries:
+        _sync_covernote_won_premium()
         return
 
     cids = {s.concept_id for s in selections if getattr(s, "concept_id", None)}
@@ -744,17 +758,7 @@ def sync_comparison_from_workspace(
         if tenure.covernote_session_id and ce.session_id == tenure.covernote_session_id:
             tenure.won_premium = ce.total_payable
 
-    if tenure.covernote_session_id and session and session.id == tenure.covernote_session_id:
-        cn_mp = resolve_canonical_motor_premium_decimal(f)
-        if cn_mp > _ZERO:
-            from app.domain.motor.discount_calculator import calculate_motor_discount
-
-            cn_disc_bd = calculate_motor_discount(
-                cn_mp,
-                getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO,
-                getattr(tenure, "quotation_discount", _ZERO) or _ZERO,
-            )
-            tenure.won_premium = float(cn_disc_bd.net_total_payable(eff_rt, eff_rf))
+    _sync_covernote_won_premium()
 
     rank_comparison_entries(
         all_tenure_entries,

@@ -974,7 +974,7 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                       });
                     } catch (err: unknown) {
                       const msg = apiErrorMessage(err);
-                      if (msg.includes("409") || msg.includes("changed elsewhere") || (err as { status?: number })?.status === 409) {
+                      if (msg.toLowerCase().includes("changed elsewhere")) {
                         const fresh = await api<{ workspace: WorkspaceSnapshot }>(`/sessions/${sessionId}/workspace`);
                         serverSnapshotRef.current = fresh.workspace;
                         setServerSnapshot(fresh.workspace);

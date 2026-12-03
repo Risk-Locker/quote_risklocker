@@ -83,6 +83,7 @@ _CONSTRAINT_MESSAGES: list[tuple[str, str]] = [
     ("uq_single_active_benefit_profile", "Another benefit profile is already active."),
     ("uq_catalog_context", "A catalog already exists for this company, product, and tier."),
     ("uq_global_benefit_profile_concept_asset", "An artwork assignment already exists for this concept in this profile."),
+    ("uq_customer_id_number", "A customer account with this NRIC / Business Reg. No. already exists."),
 ]
 
 _UNIQUE_RE = re.compile(r"unique constraint [\"']?([a-z0-9_]+)[\"']?", re.IGNORECASE)
