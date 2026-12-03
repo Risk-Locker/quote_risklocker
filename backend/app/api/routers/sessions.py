@@ -756,6 +756,9 @@ def draft_update(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
+    from app.models.tables import Session as SessionModel
+    from app.services.session_service import touch_session_activity
+
     draft = update_draft_fields(
         db,
         user,
@@ -764,6 +767,8 @@ def draft_update(
         template_id=payload.template_id,
         layout_override=payload.layout_override,
     )
+    sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
+    touch_session_activity(db, sess_rt, user)
     record_audit_event(
         db,
         user.id,
@@ -900,14 +905,30 @@ def sessions_bulk_delete(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    from app.services.trash_service import permanent_delete_session
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.models.tables import Session as SessionModel
+    from app.services.trash_service import hard_delete_session_graph
+
     deleted_ids: list[str] = []
+    skipped_ids: list[str] = []
+    storage = SupabaseStorage(settings)
     for sid in payload.item_ids:
+        sess = db.get(SessionModel, sid)
+        if not sess or not can_view_owner_record(db, user, sess.owner_id):
+            continue
+        if getattr(sess, "document_type", None) == "covernote":
+            skipped_ids.append(sid)
+            continue
         try:
-            permanent_delete_session(db, user, sid, SupabaseStorage(settings))
+            hard_delete_session_graph(
+                db,
+                session_id=sid,
+                storage=storage,
+                protect_covernote=True,
+            )
             deleted_ids.append(sid)
         except Exception:
-            pass # Skip if not found or already deleted
+            skipped_ids.append(sid)
     if deleted_ids:
         record_audit_event(
             db,
@@ -915,12 +936,19 @@ def sessions_bulk_delete(
             "session.bulk_delete",
             "session",
             None,
-            {"deleted_ids": deleted_ids, "count": len(deleted_ids)},
+            {"deleted_ids": deleted_ids, "skipped_ids": skipped_ids, "count": len(deleted_ids)},
             request=request,
         )
         db.commit()
-    publish_realtime_update(scope="sessions", resource_id="all", actor=user, summary="Sessions deleted", extra_scopes=("comparison", "ledger"), origin_tab_id=x_client_tab_id)
-    return {"deleted": True}
+    publish_realtime_update(
+        scope="sessions",
+        resource_id="all",
+        actor=user,
+        summary="Sessions deleted",
+        extra_scopes=("comparison", "ledger"),
+        origin_tab_id=x_client_tab_id,
+    )
+    return {"deleted": True, "deleted_ids": deleted_ids, "skipped_ids": skipped_ids}
 
 
 @router.post("/sessions/bulk-status")
@@ -1132,9 +1160,31 @@ def update_session(
 
 
 
+@router.post("/sessions/{session_id}/touch-activity")
+def session_touch_activity(
+    session_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.session_service import touch_session_activity
+
+    session = get_session(db, session_id)
+    if not can_view_owner_record(db, user, session.owner_id):
+        raise AppError("Session not found.", 404)
+    touch_session_activity(db, session, user)
+    db.commit()
+    return {
+        "ok": True,
+        "session_id": session.id,
+        "last_edited_at": session.last_edited_at.isoformat() if session.last_edited_at else None,
+    }
+
+
 @router.delete("/sessions/{session_id}")
 def session_delete(
     session_id: str,
+    permanent: bool = Query(default=True),
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
@@ -1145,6 +1195,11 @@ def session_delete(
     session = get_session(db, session_id)
     if not can_view_owner_record(db, user, session.owner_id):
         raise AppError("Session not found.", 404)
+    if getattr(session, "document_type", None) == "covernote":
+        raise AppError(
+            "Issued Cover Notes cannot be deleted from Sessions. Unlink it from the Comparison Ledger first.",
+            400,
+        )
     active_jobs = db.scalars(
         select(Job).where(
             Job.session_id == session_id,
@@ -1157,20 +1212,32 @@ def session_delete(
         except Exception:
             pass
 
-    if session.uploaded_file_id:
-        try:
-            move_to_trash(db, settings, user, session.uploaded_file_id)
-        except Exception:
-            pass
+    sync_targets = build_session_sync_targets(session)
+    detected_company = session.detected_company
+    if permanent:
+        from app.services.trash_service import hard_delete_session_graph
 
-    session.status = "trash"
+        hard_delete_session_graph(
+            db,
+            session_id=session_id,
+            storage=SupabaseStorage(settings),
+            protect_covernote=True,
+        )
+    else:
+        if session.uploaded_file_id:
+            try:
+                move_to_trash(db, settings, user, session.uploaded_file_id)
+            except Exception:
+                pass
+        session.status = "trash"
+
     record_audit_event(
         db,
         user.id,
         "session.delete",
         "session",
         session_id,
-        {"detected_company": session.detected_company},
+        {"detected_company": detected_company, "permanent": permanent},
         request=request,
     )
     db.commit()
@@ -1180,10 +1247,10 @@ def session_delete(
         actor=user,
         summary="Session deleted",
         extra_scopes=("comparison", "ledger"),
-        targets=build_session_sync_targets(session),
+        targets=sync_targets,
         origin_tab_id=x_client_tab_id,
     )
-    return {"deleted": True, "session_id": session_id}
+    return {"deleted": True, "permanent": permanent, "session_id": session_id}
 
 
 
@@ -1482,6 +1549,7 @@ def assign_session_ledger(
     payload: AssignSessionLedgerRequest,
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Bind an unassigned/quarantined session to an existing ledger or create a new ledger for it."""
@@ -1580,6 +1648,8 @@ def assign_session_ledger(
         opts = dict(draft.display_options or {})
         opts.pop("needs_ledger_assignment", None)
         opts.pop("unassigned_reason", None)
+        opts.pop("candidate_tenure_ids", None)
+        opts.pop("detected_ref_plate", None)
         if payload.as_ref is not None:
             opts["is_referred_case"] = bool(payload.as_ref)
         draft.display_options = opts
@@ -1592,6 +1662,26 @@ def assign_session_ledger(
                 cust_account=cust_account or target_tenure.customer,
             )
 
+    from app.services.trash_service import replace_superseded_slot_sessions
+
+    is_cn_session = (getattr(session, "document_type", None) or "").lower() == "covernote"
+    replaced_session_ids: list[str] = []
+    if not is_cn_session:
+        try:
+            storage_inst = SupabaseStorage(settings)
+        except Exception:
+            storage_inst = None
+        replaced_session_ids = replace_superseded_slot_sessions(
+            db,
+            tenure=target_tenure,
+            session=session,
+            is_ref_case=is_referred_case_session(session, draft=draft),
+            storage=storage_inst,
+        )
+
+    session.tenure_version = 1
+    session.duplicate_of_session_id = None
+    session.duplicate_resolution = None
     target_tenure.last_activity_at = datetime.now(timezone.utc)
     db.flush()
     materialize_comparison_entries(db, str(target_tenure.id))
@@ -1604,6 +1694,14 @@ def assign_session_ledger(
         extra_scopes=("ledger", "sessions"),
         targets=build_session_sync_targets(session),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_payload=(
+            {
+                "replaced_session_ids": replaced_session_ids,
+                "replacement_session_id": session.id,
+            }
+            if replaced_session_ids
+            else None
+        ),
     )
     return {
         "status": "success",
@@ -1639,8 +1737,12 @@ def session_rescan_endpoint(
     )
     try:
         from app.models.tables import Session as SessionModel
+        from app.services.session_service import touch_session_activity
 
         sess_rt = db.get(SessionModel, session_id)
+        if sess_rt:
+            touch_session_activity(db, sess_rt, user)
+            db.commit()
         publish_realtime_update(
             scope="workspace",
             resource_id=session_id,
@@ -1673,6 +1775,13 @@ def draft_workspace_patch(
         operations=payload.operations,
     )
     sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
+    changed_field_keys = list(
+        dict.fromkeys(
+            p.replace("fields.", "")
+            for p in (workspace.get("changed_paths") or [])
+            if isinstance(p, str)
+        )
+    )
     publish_realtime_update(
         scope="workspace",
         resource_id=draft_id,
@@ -1681,6 +1790,8 @@ def draft_workspace_patch(
         extra_scopes=("sessions", "comparison"),
         targets=build_session_sync_targets(sess_rt),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        changed_fields=changed_field_keys,
+        action_kind="workspace_patch",
     )
     return {"workspace": workspace}
 

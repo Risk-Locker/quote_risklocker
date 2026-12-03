@@ -332,7 +332,7 @@ export function PolicyTimelineCard({
               )}
               {card.sum_insured > 0 && (
                 <span className="text-[10px] text-neutral-500 font-semibold">
-                  ({card.valuation_type === "agreed_value" || card.agreed_value ? "Agreed" : "Market"})
+                  ({card.valuation_type === "agreed_value" || card.agreed_value ? "Agreed" : card.valuation_type === "not_applicable" ? "N/A" : "Market"})
                 </span>
               )}
             </div>

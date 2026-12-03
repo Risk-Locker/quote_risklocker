@@ -254,12 +254,14 @@ def test_patch_endpoint_inline_edit_revert_version_conflict_and_rbac(hermetic_db
     assert "special_perils" in body["manual_overrides"]
     assert body["version"] == 2
 
-    # 3. Stale expected_version returns 409 Conflict
-    res_409 = client.patch(
+    # 3. Stale expected_version auto-rebases cleanly (never blocks user edits with 409)
+    res_rebase = client.patch(
         f"/api/comparison/{tenure.id}/entries/{entry.id}",
         json={"towing_limit": "200 KM", "expected_version": 1},
     )
-    assert res_409.status_code == 409
+    assert res_rebase.status_code == 200
+    assert res_rebase.json()["towing_limit"] == "200 KM"
+    assert res_rebase.json()["version"] == 3
 
     # 4. Revert single field override
     res_rev = client.patch(

@@ -24,13 +24,20 @@ from app.models.enums import Role
 from app.services.realtime_hub import publish_realtime_update, realtime_hub
 from app.models.tables import (
     CustomerAccount,
+    InsuranceCompany,
     InsuranceTenure,
     QuotationActivity,
     QuotationDraft,
     Session as SessionModel,
     Subagent,
+    TenureComparisonEntry,
     TrackedVehicle,
     User,
+)
+from app.services.policy_analysis_service import (
+    compute_policy_analysis_batch,
+    policy_analysis_sort_key,
+    strip_internal_policy_analysis_fields,
 )
 from app.services.customer_account_service import resolve_or_create_customer
 from app.services.insurance_tenure_service import (
@@ -623,7 +630,15 @@ def list_tenures(
     tenure_ids: str | None = Query(default=None, description="Comma-separated tenure UUIDs to isolate"),
     show_hidden: bool = False,
     show_discarded: bool = False,
-    sort_by: str | None = Query("last_activity", description="Sort by last_activity, vehicle_no, customer_name, stage, coverage_end_date, coverage_period, created_at, subagent"),
+    sort_by: str | None = Query(
+        "last_activity",
+        description=(
+            "Sort by last_activity, vehicle_no, customer_name, car_model, manufacture_year, created_by, "
+            "subagent, subagent_status, coverage_end_date, coverage_start_date, coverage_period, policy_status, "
+            "stage_order, days_in_stage, stage, analysis_excess, analysis_premium, analysis_ncd, "
+            "quote_amount, insurer_name, quote_count, created_at"
+        ),
+    ),
     sort_dir: str | None = Query("desc", description="Sort direction asc or desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
@@ -665,12 +680,48 @@ def list_tenures(
         else getattr(sort_dir, "default", "desc")
     ) or "desc"
 
+    from app.services.ledger_query_service import is_issued_policy_expr
+
     is_desc = str(actual_sort_dir).lower() == "desc"
     s_by = str(actual_sort_by).lower()
+    is_analysis_sort = s_by in ("analysis_excess", "analysis_premium", "analysis_ncd")
+
+    eff_rank_expr = case(
+        (
+            and_(
+                TenureComparisonEntry.manual_rank.is_not(None),
+                TenureComparisonEntry.manual_rank > 0,
+            ),
+            TenureComparisonEntry.manual_rank,
+        ),
+        (
+            and_(
+                TenureComparisonEntry.rank.is_not(None),
+                TenureComparisonEntry.rank > 0,
+            ),
+            TenureComparisonEntry.rank,
+        ),
+        else_=999,
+    )
 
     if s_by == "vehicle_no":
-        sort_col = InsuranceTenure.vehicle_no
-        query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.coverage_end_date.asc())
+        norm_plate = func.lower(func.trim(InsuranceTenure.vehicle_no))
+        plate_blank_last = case(
+            (
+                or_(
+                    InsuranceTenure.vehicle_no.is_(None),
+                    func.trim(InsuranceTenure.vehicle_no) == "",
+                    norm_plate == "n/a",
+                ),
+                1,
+            ),
+            else_=0,
+        ).asc()
+        query = query.order_by(
+            plate_blank_last,
+            norm_plate.desc() if is_desc else norm_plate.asc(),
+            InsuranceTenure.coverage_end_date.asc(),
+        )
     elif s_by == "customer_name":
         blank_last = case(
             (or_(InsuranceTenure.customer_name.is_(None), func.trim(InsuranceTenure.customer_name) == ""), 1),
@@ -682,12 +733,96 @@ def list_tenures(
             norm_cust.desc() if is_desc else norm_cust.asc(),
             InsuranceTenure.vehicle_no.asc(),
         )
+    elif s_by == "car_model":
+        brand_subq = (
+            select(func.lower(func.trim(TrackedVehicle.car_brand)))
+            .where(TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id)
+            .scalar_subquery()
+        )
+        model_subq = (
+            select(func.lower(func.trim(TrackedVehicle.car_model)))
+            .where(TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id)
+            .scalar_subquery()
+        )
+        combined_empty = and_(
+            or_(brand_subq.is_(None), brand_subq == ""),
+            or_(model_subq.is_(None), model_subq == ""),
+        )
+        blank_last = case((combined_empty, 1), else_=0).asc()
+        query = query.order_by(
+            blank_last,
+            func.coalesce(brand_subq, "").desc() if is_desc else func.coalesce(brand_subq, "").asc(),
+            func.coalesce(model_subq, "").desc() if is_desc else func.coalesce(model_subq, "").asc(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "manufacture_year":
+        yom_subq = (
+            select(TrackedVehicle.manufacture_year)
+            .where(TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id)
+            .scalar_subquery()
+        )
+        query = query.order_by(
+            yom_subq.desc().nullslast() if is_desc else yom_subq.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "created_by":
+        creator_subq = (
+            select(func.lower(func.trim(User.email)))
+            .where(User.id == InsuranceTenure.created_by_id)
+            .scalar_subquery()
+        )
+        blank_last = case((or_(creator_subq.is_(None), creator_subq == ""), 1), else_=0).asc()
+        query = query.order_by(
+            blank_last,
+            creator_subq.desc() if is_desc else creator_subq.asc(),
+            InsuranceTenure.customer_name.asc(),
+        )
     elif s_by == "stage":
         sort_col = InsuranceTenure.stage
         query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
-    elif s_by in ("coverage_end_date", "coverage_period"):
-        sort_col = InsuranceTenure.coverage_end_date if s_by == "coverage_end_date" else InsuranceTenure.coverage_start_date
-        query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
+    elif s_by == "stage_order":
+        stage_rank = case(
+            (InsuranceTenure.stage == "Quotations", 1),
+            (InsuranceTenure.stage == "Material to Client", 2),
+            (InsuranceTenure.stage == "Close - Win", 3),
+            (InsuranceTenure.stage == "Issue Policy", 4),
+            (InsuranceTenure.stage == "Close - Lose", 5),
+            (InsuranceTenure.stage == "Others", 6),
+            else_=99,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "days_in_stage":
+        # More days in stage = older stage_updated_at
+        query = query.order_by(
+            InsuranceTenure.stage_updated_at.asc().nullslast()
+            if is_desc
+            else InsuranceTenure.stage_updated_at.desc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by in ("coverage_end_date", "coverage_start_date", "coverage_period"):
+        sort_col = (
+            InsuranceTenure.coverage_end_date
+            if s_by == "coverage_end_date"
+            else InsuranceTenure.coverage_start_date
+        )
+        query = query.order_by(
+            sort_col.desc().nullslast() if is_desc else sort_col.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "policy_status":
+        issued_rank = case(
+            (is_issued_policy_expr(), 1 if is_desc else 0),
+            else_=(0 if is_desc else 1),
+        ).asc()
+        query = query.order_by(
+            issued_rank,
+            InsuranceTenure.coverage_end_date.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
     elif s_by == "created_at":
         sort_col = InsuranceTenure.created_at
         query = query.order_by(sort_col.desc().nullslast() if is_desc else sort_col.asc().nullsfirst(), InsuranceTenure.vehicle_no.asc())
@@ -712,6 +847,93 @@ def list_tenures(
             InsuranceTenure.customer_name.asc(),
             InsuranceTenure.vehicle_no.asc(),
         )
+    elif s_by == "subagent_status":
+        has_assigned = or_(
+            InsuranceTenure.subagent_id.is_not(None),
+            func.nullif(func.trim(InsuranceTenure.sub_agent_name), "").is_not(None),
+        )
+        status_rank = case(
+            (has_assigned, 2 if is_desc else 0),
+            (InsuranceTenure.subagent_mode == "individual", 1),
+            else_=(0 if is_desc else 2),
+        ).asc()
+        query = query.order_by(
+            status_rank,
+            InsuranceTenure.customer_name.asc(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "quote_amount":
+        rank1_amt_subq = (
+            select(TenureComparisonEntry.total_payable)
+            .where(
+                TenureComparisonEntry.tenure_id == InsuranceTenure.id,
+                TenureComparisonEntry.is_hidden.is_(False),
+            )
+            .order_by(
+                eff_rank_expr.asc(),
+                TenureComparisonEntry.is_recommended.desc(),
+                TenureComparisonEntry.total_payable.asc(),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        eff_amt = func.coalesce(rank1_amt_subq, InsuranceTenure.won_premium)
+        query = query.order_by(
+            eff_amt.desc().nullslast() if is_desc else eff_amt.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "insurer_name":
+        win_comp_subq = (
+            select(InsuranceCompany.name)
+            .where(InsuranceCompany.id == InsuranceTenure.winning_company_id)
+            .scalar_subquery()
+        )
+        rank1_comp_subq = (
+            select(TenureComparisonEntry.company_name)
+            .where(
+                TenureComparisonEntry.tenure_id == InsuranceTenure.id,
+                TenureComparisonEntry.is_hidden.is_(False),
+            )
+            .order_by(
+                eff_rank_expr.asc(),
+                TenureComparisonEntry.is_recommended.desc(),
+                TenureComparisonEntry.total_payable.asc(),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        sess_comp_subq = (
+            select(SessionModel.detected_company)
+            .where(
+                SessionModel.tenure_id == InsuranceTenure.id,
+                SessionModel.status != "trash",
+                SessionModel.document_type != "covernote",
+            )
+            .order_by(SessionModel.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        eff_insurer = func.lower(func.trim(func.coalesce(win_comp_subq, rank1_comp_subq, sess_comp_subq, "")))
+        blank_last = case((eff_insurer == "", 1), else_=0).asc()
+        query = query.order_by(
+            blank_last,
+            eff_insurer.desc() if is_desc else eff_insurer.asc(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "quote_count":
+        quote_cnt_subq = (
+            select(func.count(SessionModel.id))
+            .where(
+                SessionModel.tenure_id == InsuranceTenure.id,
+                SessionModel.status != "trash",
+                SessionModel.document_type != "covernote",
+            )
+            .scalar_subquery()
+        )
+        query = query.order_by(
+            quote_cnt_subq.desc() if is_desc else quote_cnt_subq.asc(),
+            InsuranceTenure.last_activity_at.desc().nullslast(),
+        )
     else:
         if is_desc:
             query = query.order_by(InsuranceTenure.last_activity_at.desc().nullslast(), InsuranceTenure.coverage_end_date.asc())
@@ -719,8 +941,6 @@ def list_tenures(
             query = query.order_by(InsuranceTenure.last_activity_at.asc().nullsfirst(), InsuranceTenure.coverage_end_date.asc())
 
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-
-    from app.services.ledger_query_service import is_issued_policy_expr
 
     tab_base_spec = LedgerFilterSpec(
         year=parsed_year,
@@ -747,20 +967,38 @@ def list_tenures(
     p = page if isinstance(page, int) else 1
     ps = page_size if isinstance(page_size, int) else 50
     offset = (p - 1) * ps
-    paged_query = (
-        query.options(
-            selectinload(InsuranceTenure.pic),
-            selectinload(InsuranceTenure.subagent),
-            selectinload(InsuranceTenure.winning_company),
-            selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
-            selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
-            selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.plate_history),
-            selectinload(InsuranceTenure.created_by),
-        )
-        .offset(offset)
-        .limit(ps)
+    load_options = (
+        selectinload(InsuranceTenure.pic),
+        selectinload(InsuranceTenure.subagent),
+        selectinload(InsuranceTenure.winning_company),
+        selectinload(InsuranceTenure.customer).selectinload(CustomerAccount.subagent),
+        selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
+        selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.plate_history),
+        selectinload(InsuranceTenure.created_by),
     )
-    tenures = list(db.scalars(paged_query).all())
+
+    if is_analysis_sort:
+        all_matching = list(db.scalars(query.options(*load_options)).all())
+        all_analysis_map = compute_policy_analysis_batch(db, all_matching)
+        metric_key = s_by.replace("analysis_", "")
+        all_matching.sort(
+            key=lambda row: (
+                policy_analysis_sort_key(
+                    all_analysis_map.get(row.id),
+                    metric_key,  # type: ignore[arg-type]
+                    desc=is_desc,
+                ),
+                (row.customer_name or "").lower(),
+                (row.vehicle_no or "").lower(),
+                row.id,
+            )
+        )
+        tenures = all_matching[offset : offset + ps]
+        analysis_map = {t.id: all_analysis_map.get(t.id) for t in tenures}
+    else:
+        paged_query = query.options(*load_options).offset(offset).limit(ps)
+        tenures = list(db.scalars(paged_query).all())
+        analysis_map = compute_policy_analysis_batch(db, tenures)
 
     from app.services.subagent_service import serialize_subagent_assignment
 
@@ -1125,6 +1363,7 @@ def list_tenures(
             "created_by_id": t.created_by_id,
             "created_by_email": t.created_by.email if t.created_by else None,
             "created_by_name": t.created_by.name if t.created_by else None,
+            "policy_analysis": strip_internal_policy_analysis_fields(analysis_map.get(t.id)),
         })
 
     return {

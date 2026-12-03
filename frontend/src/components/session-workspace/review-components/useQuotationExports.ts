@@ -86,17 +86,17 @@ export function useQuotationExports({
       throw new Error("The quotation workspace is not loaded.");
     }
     if (!mutation.dirty) return workspace;
-    const saved = await save();
-    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    return saved;
+    try {
+      const saved = await save();
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      return saved;
+    } catch {
+      setToastMessage("Exporting current preview; background save will retry automatically.");
+      return workspace;
+    }
   }
 
   async function ensureGeneratedPdfVersionId(activeWorkspace: WorkspaceSnapshot): Promise<string | undefined> {
-    const conflict = await api<{ has_conflict: boolean; resolved: boolean }>(`/sessions/${id}/ownership-conflict`).catch(() => null);
-    if (conflict?.has_conflict && !conflict?.resolved) {
-      throw new Error("Action Required: Vehicle ownership conflict detected. Please resolve it on the Review step before generating the PDF.");
-    }
-
     const requested = await api<{ job?: { id: string }; version?: { id: string } }>(
       `/sessions/${id}/versions`,
       {
@@ -321,9 +321,8 @@ export function useQuotationExports({
 
     try {
       await ensureWorkspaceSavedBeforeExport();
-    } catch (err: unknown) {
-      setActionError("Could not save pending edits before export: " + (err instanceof Error ? err.message : String(err)));
-      return;
+    } catch {
+      // Non-blocking export
     }
 
     if (!workspace?.is_test) {
@@ -350,29 +349,14 @@ export function useQuotationExports({
   }
 
   function handleCopyPng() {
-    if (ownershipConflict?.has_conflict && !ownershipConflict?.resolved) {
-      setConflictModalOpen(true);
-      setToastMessage("Action Required: Please resolve the vehicle ownership conflict before exporting.");
-      return;
-    }
     setPendingExportAction("copy_png");
   }
 
   function handleDownloadPng() {
-    if (ownershipConflict?.has_conflict && !ownershipConflict?.resolved) {
-      setConflictModalOpen(true);
-      setToastMessage("Action Required: Please resolve the vehicle ownership conflict before exporting.");
-      return;
-    }
     setPendingExportAction("download_png");
   }
 
   function handleDownloadPdf() {
-    if (ownershipConflict?.has_conflict && !ownershipConflict?.resolved) {
-      setConflictModalOpen(true);
-      setToastMessage("Action Required: Please resolve the vehicle ownership conflict before exporting PDF.");
-      return;
-    }
     setPendingExportAction("download_pdf");
   }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import func, select, delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -202,18 +204,21 @@ def _apply_scalar_decision(db, draft: QuotationDraft, user, operation: dict) -> 
 def _normalize_edited_value(field_name: str, raw) -> str | None:
     if raw is None:
         return None
+    raw_str = str(raw)
+    if raw_str.strip() == "":
+        return ""
     if field_name in MONEY_FIELDS:
-        normalized = normalize_money(str(raw))
+        normalized = normalize_money(raw_str)
         if normalized is None:
             raise AppError("Enter a valid RM amount.", 422)
         return normalized
     if field_name in DATE_FIELDS:
-        normalized = normalize_date(str(raw))
+        normalized = normalize_date(raw_str)
         if normalized is None:
             raise AppError("Enter a valid date, for example 06-12-2026 or 6 December 2026.", 422)
         return normalized
     if field_name in {"ncd_percent", "ncd_percentage"}:
-        text = re.sub(r"[^0-9.]", "", str(raw))
+        text = re.sub(r"[^0-9.]", "", raw_str)
         if not text or text.count(".") > 1:
             raise AppError("Enter NCD as a percentage number, for example 25.", 422)
         return text
@@ -222,8 +227,8 @@ def _normalize_edited_value(field_name: str, raw) -> str | None:
 
         return f"{clamp_discount_pct(raw):.2f}"
     if field_name == "valuation_type":
-        return normalize_valuation_type(str(raw))
-    return str(raw)
+        return normalize_valuation_type(raw_str)
+    return raw_str
 
 
 
@@ -1655,8 +1660,7 @@ def apply_workspace_patch(
     if not operations or len(operations) > 200:
         raise AppError("Submit between 1 and 200 dirty workspace operations.", 422)
     draft = _locked_draft(db, user, draft_id)
-    if draft.revision != base_revision:
-        raise AppError("This quotation changed elsewhere. Reload and compare before saving.", 409)
+    # Never block staff with 409 on stale client revision: rebase cleanly onto latest revision.
 
     # Copy mutable JSON before applying so a rejected operation cannot mutate
     # SQLAlchemy's live values in memory.
@@ -1841,8 +1845,8 @@ def apply_workspace_patch(
         ))
         session = db.scalar(select(Session).where(Session.draft_id == draft.id))
         if session:
-            session.last_edited_by_id = user.id
-            session.last_edited_at = _utcnow()
+            from app.services.session_service import touch_session_activity
+            touch_session_activity(db, session, user, now=_utcnow())
             if not getattr(session, "is_test", False):
                 from app.services.quotation_activity_service import log_quotation_activity
                 modified_topics = []
@@ -1883,6 +1887,7 @@ def apply_workspace_patch(
                 )
 
         # Bidirectional cross-connection: sync workspace edits with linked InsuranceTenure & TenureComparisonEntry
+        sync_warnings: list[str] = []
         if session and session.tenure_id:
             tenure = db.get(InsuranceTenure, session.tenure_id)
             if tenure:
@@ -1914,6 +1919,13 @@ def apply_workspace_patch(
                     "fields.include_runner_fee",
                     "fields.motor_discount_pct",
                     "fields.quotation_discount",
+                    "fields.cover_period",
+                    "fields.coverage_start_date",
+                    "fields.coverage_end_date",
+                    "fields.ncd_percent",
+                    "fields.coverage_type",
+                    "fields.insurance_company",
+                    "fields.insurer_name",
                 }
                 if (sync_field_paths & changed_set) or changed_display_fee_keys:
                     def _get_v(field_k: str) -> Any:
@@ -1996,32 +2008,67 @@ def apply_workspace_patch(
                     v_chassis = _get_v("chassis_no") if "fields.chassis_no" in changed_set else None
                     v_engine = _get_v("engine_no") if "fields.engine_no" in changed_set else None
 
+                    val_cov_start = _get_v("coverage_start_date") if "fields.coverage_start_date" in changed_set else None
+                    val_cov_end = _get_v("coverage_end_date") if "fields.coverage_end_date" in changed_set else None
+                    if "fields.cover_period" in changed_set:
+                        cp_raw = str(_get_v("cover_period") or "").strip()
+                        cp_parts = re.split(r"\s+(?:to|-|–|until)\s+", cp_raw, maxsplit=1, flags=re.IGNORECASE)
+                        if len(cp_parts) == 2:
+                            val_cov_start = val_cov_start or cp_parts[0].strip()
+                            val_cov_end = val_cov_end or cp_parts[1].strip()
+                    val_ncd_pct: float | None = None
+                    if "fields.ncd_percent" in changed_set:
+                        ncd_digits = re.sub(r"[^0-9.]", "", str(_get_v("ncd_percent") or ""))
+                        if ncd_digits:
+                            try:
+                                val_ncd_pct = float(ncd_digits)
+                            except ValueError:
+                                val_ncd_pct = None
+                    if "fields.coverage_type" in changed_set:
+                        ct_val = str(_get_v("coverage_type") or "").strip()
+                        if ct_val and hasattr(tenure, "coverage_type"):
+                            tenure.coverage_type = ct_val[:100]
+                    if {"fields.insurance_company", "fields.insurer_name"} & changed_set:
+                        comp_new = str(_get_v("insurance_company") or _get_v("insurer_name") or "").strip()
+                        if comp_new:
+                            session.detected_company = comp_new[:255]
+
                     from app.extraction.referred_case import is_referred_case_session
                     from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
 
                     if not is_referred_case_session(session, draft=draft):
-                        sync_tenure_identity_transaction(
-                            db,
-                            tenure.id,
-                            customer_name=str(c_name).strip() if c_name else None,
-                            ic_or_brn=str(c_ic).strip() if c_ic else None,
-                            vehicle_no=str(v_no).strip() if v_no else None,
-                            car_brand=str(v_brand).strip() if v_brand else None,
-                            car_model=str(v_model).strip() if v_model else None,
-                            engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else None,
-                            manufacture_year=v_year,
-                            vehicle_type=str(v_type).strip() if v_type else None,
-                            powertrain=str(v_pt).strip() if v_pt else None,
-                            chassis_no=str(v_chassis).strip() if v_chassis else None,
-                            engine_no=str(v_engine).strip() if v_engine else None,
-                            road_tax=val_rt,
-                            runner_fee=val_sf,
-                            include_road_tax=inc_rt,
-                            include_runner_fee=inc_rf,
-                            motor_discount_pct=val_disc_pct,
-                            quotation_discount=val_flat_disc,
-                            source_draft_id=draft.id,
-                        )
+                        try:
+                            sp = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+                            with sp:
+                                sync_tenure_identity_transaction(
+                                    db,
+                                    tenure.id,
+                                    customer_name=str(c_name).strip() if c_name else None,
+                                    ic_or_brn=str(c_ic).strip() if c_ic else None,
+                                    vehicle_no=str(v_no).strip() if v_no else None,
+                                    car_brand=str(v_brand).strip() if v_brand else None,
+                                    car_model=str(v_model).strip() if v_model else None,
+                                    engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else None,
+                                    manufacture_year=v_year,
+                                    vehicle_type=str(v_type).strip() if v_type else None,
+                                    powertrain=str(v_pt).strip() if v_pt else None,
+                                    chassis_no=str(v_chassis).strip() if v_chassis else None,
+                                    engine_no=str(v_engine).strip() if v_engine else None,
+                                    coverage_start_date=str(val_cov_start).strip() if val_cov_start else None,
+                                    coverage_end_date=str(val_cov_end).strip() if val_cov_end else None,
+                                    road_tax=val_rt,
+                                    runner_fee=val_sf,
+                                    include_road_tax=inc_rt,
+                                    include_runner_fee=inc_rf,
+                                    ncd_percentage=val_ncd_pct,
+                                    motor_discount_pct=val_disc_pct,
+                                    quotation_discount=val_flat_disc,
+                                    source_draft_id=draft.id,
+                                )
+                        except (IntegrityError, ValueError):
+                            sync_warnings.append(
+                                "Master vehicle/customer registry could not update from custom formatting; your quotation edits were saved."
+                            )
 
                 # Sync comparison entries under this tenure (Invariant 2: Two-way quotation sync)
                 from app.domain.quote_sync_engine import sync_comparison_from_workspace
@@ -2054,5 +2101,6 @@ def apply_workspace_patch(
         "fields": _field_summary(draft, session_ref),
         "changed_paths": changed_paths,
         "generation_blockers": blockers,
+        "warnings": sync_warnings,
     }
 

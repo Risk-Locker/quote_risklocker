@@ -20,7 +20,7 @@ from app.services.vehicle_tracking_service import (
     parse_date_safe,
 )
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 
 from app.core.errors import AIExtractionUnavailableException
@@ -33,7 +33,7 @@ from app.extraction.referred_case import (
     detect_referred_case_full_quote_hint,
     hydrate_referred_case_draft_from_ledger,
     is_referred_case_filename,
-    match_referred_case_tenure,
+    resolve_referred_case_tenure_match,
 )
 from app.extraction.sandbox import extract_with_limits
 from app.models.enums import AccountStatus, RecordStatus
@@ -808,33 +808,12 @@ def process_extraction_job(
     cover_start = _fval("cover_start_date") or _fval("issue_date") or _fval("valid_until")
     cover_end = _fval("cover_end_date") or _fval("valid_until")
 
-    # Plate Fallback to Filename or bare normalized Chassis (never 'CHASSIS: ...')
+    # Plate resolution priority:
+    # 1) Valid PDF plate -> 2) PDF chassis_no -> 3) PDF engine_no -> 4) Valid plate in filename -> 5) Internal "UNPLATED"
     clean_plate = normalize_plate(raw_plate) if raw_plate else ""
-    if not is_valid_malaysian_plate(clean_plate) and uploaded.original_filename:
-        clean_fn = uploaded.original_filename.upper().replace("_", " ").replace("-", " ")
-        _special_fn_re = (
-            r"\b(?:MALAYSIA|PUTRAJAYA|PATRIOT|PERFECT|CHANCELLOR|RIMAU|GOLD|EMADANI|MADANI|"
-            r"MERDEKA|SARAWAK|NBOS|VIP|BAMBEE|SUKOM|WAWASAN|PETRA|LOTUS|SATRIA|TIARA|PERDANA|"
-            r"JAGUH|KRISS|PROTON|PERODUA|NAZA|VISIT|G1M|1M4U|IM4U|T1M|K1M|M1M|NAAM|UNIMAS|"
-            r"UNISZA|UNIMAP|IIUM|UIAM|UITM|USIM|UTEM|UTHM|UPSI|USM|UTM|UKM|UPM|UUM|UMS|UMP|"
-            r"UMT|UMK|UPNM|MMU)\s*\d{1,4}\b"
-        )
-        fn_candidates = re.findall(_special_fn_re, clean_fn) + re.findall(r"\b[A-Z]{1,3}\s*\d{1,4}\s*[A-Z]?\b", clean_fn)
-        for fn_candidate in fn_candidates:
-            compact_cand = re.sub(r"\s+", "", fn_candidate)
-            if (
-                not re.fullmatch(r"20\d{2}|19\d{2}|PDF|REF|STMB|AMGEN|QBE|PDS|QUOTATION", compact_cand)
-                and not is_blocked_vehicle_field_value(compact_cand)
-                and is_valid_malaysian_plate(compact_cand)
-            ):
-                clean_plate = compact_cand
-                if isinstance(draft.fields, dict):
-                    draft.fields["vehicle_no"] = {"value": compact_cand, "status": "ready", "source": "filename"}
-                    fields_mutated = True
-                break
-
     clean_chassis = normalize_chassis(raw_chassis) if (raw_chassis and not is_blocked_vehicle_field_value(raw_chassis)) else ""
     clean_engine = re.sub(r"[^A-Z0-9]", "", raw_engine.upper().strip()) if (raw_engine and not is_blocked_vehicle_field_value(raw_engine)) else ""
+
     if is_valid_malaysian_plate(clean_plate):
         effective_veh_no = clean_plate
     elif is_valid_chassis(clean_chassis):
@@ -842,15 +821,49 @@ def process_extraction_job(
         if isinstance(draft.fields, dict):
             prev_vno = draft.fields.get("vehicle_no")
             if isinstance(prev_vno, dict):
-                draft.fields["vehicle_no"] = {**prev_vno, "value": clean_chassis, "status": "ready"}
+                draft.fields["vehicle_no"] = {**prev_vno, "value": clean_chassis, "status": "ready", "message": ""}
             else:
                 draft.fields["vehicle_no"] = {"value": clean_chassis, "status": "ready", "message": ""}
             fields_mutated = True
+    elif len(clean_engine) >= 5 and not is_blocked_vehicle_field_value(clean_engine):
+        effective_veh_no = clean_engine
+        if isinstance(draft.fields, dict):
+            prev_vno = draft.fields.get("vehicle_no")
+            if isinstance(prev_vno, dict):
+                draft.fields["vehicle_no"] = {**prev_vno, "value": clean_engine, "status": "ready", "message": ""}
+            else:
+                draft.fields["vehicle_no"] = {"value": clean_engine, "status": "ready", "message": ""}
+            fields_mutated = True
     else:
-        effective_veh_no = "UNPLATED"
+        if uploaded.original_filename:
+            clean_fn = uploaded.original_filename.upper().replace("_", " ").replace("-", " ")
+            _special_fn_re = (
+                r"\b(?:MALAYSIA|PUTRAJAYA|PATRIOT|PERFECT|CHANCELLOR|RIMAU|GOLD|EMADANI|MADANI|"
+                r"MERDEKA|SARAWAK|NBOS|VIP|BAMBEE|SUKOM|WAWASAN|PETRA|LOTUS|SATRIA|TIARA|PERDANA|"
+                r"JAGUH|KRISS|PROTON|PERODUA|NAZA|VISIT|G1M|1M4U|IM4U|T1M|K1M|M1M|NAAM|UNIMAS|"
+                r"UNISZA|UNIMAP|IIUM|UIAM|UITM|USIM|UTEM|UTHM|UPSI|USM|UTM|UKM|UPM|UUM|UMS|UMP|"
+                r"UMT|UMK|UPNM|MMU)\s*\d{1,4}\b"
+            )
+            fn_candidates = re.findall(_special_fn_re, clean_fn) + re.findall(r"\b[A-Z]{1,3}\s*\d{1,4}\s*[A-Z]?\b", clean_fn)
+            for fn_candidate in fn_candidates:
+                compact_cand = re.sub(r"\s+", "", fn_candidate)
+                if (
+                    not re.fullmatch(
+                        r"20\d{2}|19\d{2}|PDF\d*|REF\d*|STMB|AMGEN|QBE|PDS|QUOTATION|QUOTE|DRAFT|CT\d+|V\d+|P\d+|Q\d+|QT\d+|REV\d+|PAGE\d+|DOC\d+|IMG\d+",
+                        compact_cand,
+                    )
+                    and not is_blocked_vehicle_field_value(compact_cand)
+                    and is_valid_malaysian_plate(compact_cand)
+                ):
+                    clean_plate = compact_cand
+                    if isinstance(draft.fields, dict):
+                        draft.fields["vehicle_no"] = {"value": compact_cand, "status": "ready", "source": "filename"}
+                        fields_mutated = True
+                    break
+        effective_veh_no = clean_plate if is_valid_malaysian_plate(clean_plate) else "UNPLATED"
 
     # AI Vehicle Brand & Model Simplification Job (uses Call 1 clean name or deterministic clean — zero extra HTTP call)
-    from app.services.vehicle_simplifier_service import simplify_vehicle_name_with_ai
+    from app.services.vehicle_simplifier_service import combine_brand_and_model, simplify_vehicle_name_with_ai
     _cand_clean_list = (values.get("candidates") or {}).get("clean_vehicle_name") or []
     _gemini_clean_name = (
         str(_cand_clean_list[0].get("value") or "").strip()
@@ -956,6 +969,7 @@ def process_extraction_job(
         curr_opts.setdefault("include_road_tax", False)
         curr_opts.setdefault("include_runner_fee", False)
     is_sandbox_test = bool(getattr(session, "is_test", False))
+    replaced_session_ids: list[str] = []
 
     if is_sandbox_test:
         # Strict Sandbox Firewall: Never write test sessions into live CustomerAccount, TrackedVehicle, or InsuranceTenure
@@ -1008,6 +1022,9 @@ def process_extraction_job(
         owner_alert: dict[str, Any] | None = None
         has_ledger_mismatch = False
         ref_matched_tenure: InsuranceTenure | None = None
+        ref_match_reason: str | None = None
+        ref_candidate_tenure_ids: list[str] = []
+        ref_detected_plate: str | None = None
         fn_date = extract_issue_date_from_filename(uploaded.original_filename) if is_ref_case else None
 
         if anchored_tenure is not None and anchored_veh is not None:
@@ -1107,36 +1124,26 @@ def process_extraction_job(
                     if cust_account:
                         session.customer_id = cust_account.id
         elif is_ref_case:
-            # Standalone Ref upload: find matching vehicle & ledger read-only without overwriting any ledger specs
+            # Standalone Ref upload: find matching vehicle & ledger read-only without creating/mutating any vehicle or ledger
             norm_ref_plate = normalize_plate(clean_plate) if is_valid_malaysian_plate(clean_plate) else ""
+            ref_detected_plate = norm_ref_plate or None
             if norm_ref_plate:
                 veh = db.scalar(
                     select(TrackedVehicle).where(
                         func.upper(func.replace(TrackedVehicle.vehicle_no, " ", "")) == norm_ref_plate
                     )
                 )
-            ref_matched_tenure = match_referred_case_tenure(
+            ref_match = resolve_referred_case_tenure_match(
                 db,
                 tracked_vehicle_id=veh.id if veh else None,
                 vehicle_no=norm_ref_plate or None,
                 filename_date=fn_date,
             )
+            ref_matched_tenure = ref_match["matched_tenure"]
+            ref_match_reason = ref_match["reason"]
+            ref_candidate_tenure_ids = list(ref_match["candidate_tenure_ids"] or [])
             if veh is None and ref_matched_tenure is not None and ref_matched_tenure.tracked_vehicle_id:
                 veh = db.get(TrackedVehicle, ref_matched_tenure.tracked_vehicle_id)
-            if veh is None and norm_ref_plate:
-                veh, owner_alert = get_or_create_vehicle_tracking(
-                    db=db,
-                    vehicle_no=norm_ref_plate,
-                    customer_name=None,
-                    validity_date=None,
-                    session_id=session.id,
-                    brand=None,
-                    model=None,
-                    engine_cc=None,
-                    chassis_no=None,
-                    engine_no=None,
-                    customer_id=None,
-                )
             if ref_matched_tenure is not None and ref_matched_tenure.customer_id:
                 cust_account = db.get(CustomerAccount, ref_matched_tenure.customer_id)
             if cust_account is None and veh is not None and veh.customer_id:
@@ -1238,7 +1245,7 @@ def process_extraction_job(
                     if _autofill_draft_field("car_model", veh.car_model):
                         autofill_mutated = True
                 if effective_brand or effective_model:
-                    combined_vm = " ".join(p for p in (effective_brand, effective_model) if p)
+                    combined_vm = combine_brand_and_model(effective_brand, effective_model)
                     if _autofill_draft_field("vehicle_model", combined_vm):
                         autofill_mutated = True
                 if veh.engine_cc and not raw_cc:
@@ -1306,7 +1313,7 @@ def process_extraction_job(
         quarantine_reason: str | None = None
         if not tenure:
             if is_ref_case:
-                quarantine_reason = "ref_no_matching_ledger"
+                quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger"} else "ref_no_matching_ledger"
             elif effective_veh_no == "UNPLATED" and not customer:
                 quarantine_reason = "missing_vehicle_and_customer"
 
@@ -1316,6 +1323,14 @@ def process_extraction_job(
             curr_opts["document_type"] = session.document_type
             curr_opts["needs_ledger_assignment"] = True
             curr_opts["unassigned_reason"] = quarantine_reason
+            if ref_candidate_tenure_ids:
+                curr_opts["candidate_tenure_ids"] = ref_candidate_tenure_ids
+            else:
+                curr_opts.pop("candidate_tenure_ids", None)
+            if ref_detected_plate:
+                curr_opts["detected_ref_plate"] = ref_detected_plate
+            else:
+                curr_opts.pop("detected_ref_plate", None)
             if is_ref_case:
                 curr_opts["is_referred_case"] = True
             draft.display_options = dict(curr_opts)
@@ -1324,6 +1339,8 @@ def process_extraction_job(
         else:
             curr_opts.pop("needs_ledger_assignment", None)
             curr_opts.pop("unassigned_reason", None)
+            curr_opts.pop("candidate_tenure_ids", None)
+            curr_opts.pop("detected_ref_plate", None)
             if not tenure:
                 tenure = resolve_or_create_tenure(
                     db=db,
@@ -1428,60 +1445,39 @@ def process_extraction_job(
             else:
                 session.document_type = "quotation"
                 curr_opts["document_type"] = "quotation"
+                curr_opts.pop("duplicate_detected", None)
+                curr_opts.pop("original_session_id", None)
+                curr_opts.pop("original_version", None)
+                curr_opts.pop("new_version", None)
+                curr_opts.pop("duplicate_message", None)
+                curr_opts.pop("tenure_version_notice", None)
 
-                action, existing_sess, version = evaluate_tenure_ingestion(
-                    db=db,
-                    tenure_id=tenure.id,
-                    company_name=session.detected_company,
-                    company_id=draft.company_id,
-                    content_hash=content_hash,
-                    current_session_id=session.id,
+                # 2-slot permanent auto-replace per insurer inside this tenure:
+                # 1 Quotation slot + 1 Ref slot per insurer (Cover Notes are never touched here).
+                from app.services.trash_service import replace_superseded_slot_sessions
+
+                effective_storage = storage
+                if effective_storage is None:
+                    try:
+                        effective_storage = SupabaseStorage(settings)
+                    except Exception:
+                        effective_storage = None
+
+                slot_replaced = replace_superseded_slot_sessions(
+                    db,
+                    tenure=tenure,
+                    session=session,
+                    is_ref_case=bool(is_ref_case),
+                    storage=effective_storage,
                 )
-                if action == "SKIP_IDENTICAL" and existing_sess and existing_sess.id != session.id:
-                    from app.models.tables import Session as SessionModel
-                    existing_company_sessions = list(
-                        db.scalars(
-                            select(SessionModel).where(
-                                SessionModel.tenure_id == tenure.id,
-                                SessionModel.status != "trash",
-                            )
-                        ).all()
-                    )
-                    clean_comp = (session.detected_company or "").strip().lower()
-                    same_comp_sessions = [
-                        s for s in existing_company_sessions
-                        if s.detected_company and s.detected_company.strip().lower() == clean_comp
-                    ]
-                    max_v = max((s.tenure_version for s in same_comp_sessions), default=existing_sess.tenure_version)
-                    new_version = max_v + 1
+                if slot_replaced:
+                    replaced_session_ids.extend(slot_replaced)
+                    curr_opts["replaced_previous_slot"] = True
 
-                    session.status = "active"
-                    session.is_tenure_active = False
-                    session.tenure_version = new_version
-                    session.duplicate_of_session_id = existing_sess.id
-                    session.duplicate_resolution = "pending"
-
-                    curr_opts["duplicate_detected"] = True
-                    curr_opts["original_session_id"] = existing_sess.id
-                    curr_opts["original_version"] = existing_sess.tenure_version
-                    curr_opts["new_version"] = new_version
-                    curr_opts["duplicate_message"] = (
-                        f"Uploaded quote for {session.detected_company or 'this insurer'} is identical to v{existing_sess.tenure_version}."
-                    )
-                else:
-                    session.tenure_version = version
-                    session.is_tenure_active = True
-                    if version > 1 and not is_ref_case:
-                        curr_opts["tenure_version_notice"] = f"Created revised version v{version} under {session.detected_company or 'insurer'}."
-                        from app.domain.quote_sync_engine import resolve_session_company_id
-                        from app.services.session_service import archive_superseded_company_sessions
-                        archive_superseded_company_sessions(
-                            db=db,
-                            tenure_id=tenure.id,
-                            company_id=resolve_session_company_id(session),
-                            detected_company=session.detected_company,
-                            current_session_id=session.id,
-                        )
+                session.tenure_version = 1
+                session.is_tenure_active = True
+                session.duplicate_of_session_id = None
+                session.duplicate_resolution = None
             draft.display_options = dict(curr_opts)
             flag_modified(draft, "display_options")
             tenure_id_out = tenure.id
@@ -1541,11 +1537,20 @@ def process_extraction_job(
         targets = build_session_sync_targets(session)
         if getattr(job, "upload_run_id", None):
             targets = [*targets, ("upload_runs", str(job.upload_run_id)), ("upload_runs", "all")]
+        extra_payload = (
+            {
+                "replaced_session_ids": replaced_session_ids,
+                "replacement_session_id": str(session.id),
+            }
+            if replaced_session_ids
+            else None
+        )
         publish_realtime_update(
             scope="workspace",
             resource_id=str(draft.id),
             summary="Extraction completed",
             targets=targets,
+            extra_payload=extra_payload,
         )
     except Exception:
         pass
@@ -1758,16 +1763,16 @@ def _classify_unhandled_job_error(exc: Exception, *, will_retry: bool) -> tuple[
     """Map unhandled exceptions to safe, actionable diagnostics without leaking customer PII."""
     if isinstance(exc, (IntegrityError, DataError, ProgrammingError)):
         orig = getattr(exc, "orig", None)
-        diag = getattr(orig, "diag", None) if orig is not None else None
-        constraint = getattr(diag, "constraint_name", None) if diag is not None else None
-        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-        detail_parts = [p for p in (constraint, sqlstate) if p]
-        suffix = f" ({', '.join(detail_parts)})" if detail_parts else ""
-        return (
-            "database_integrity_error",
-            f"Database constraint conflict while saving extracted record{suffix}. Please inspect vehicle or quotation identifiers.",
-            False,
-        )
+        orig_text = str(orig or exc).lower()
+        if "uq_draft_benefit" in orig_text:
+            msg = "A duplicate benefit entry was detected while applying benefits. Please click Retry."
+        elif "tracked_vehicles" in orig_text or "chassis" in orig_text or "engine" in orig_text or "plate" in orig_text:
+            msg = "Could not match vehicle plate, chassis, or engine cleanly to the master vehicle registry. You can inspect or edit it directly."
+        elif "customer" in orig_text or "id_number" in orig_text:
+            msg = "Customer identity matched an existing profile conflict. Please check NRIC / BRN or retry."
+        else:
+            msg = "Could not save one of the extracted records due to a duplicate or formatting conflict. Please click Retry or inspect the uploaded PDF."
+        return ("database_integrity_error", msg, False)
     exc_name = type(exc).__name__
     if will_retry:
         return (

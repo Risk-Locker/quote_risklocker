@@ -15,6 +15,7 @@ import { GeminiQuotaInfoButton, type GeminiQuota } from "@/components/gemini-quo
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { WorkspaceField, WorkspaceSnapshot } from "../types";
+import type { RecentChangeMarker } from "@/hooks/useRealtimeSync";
 import { WorkspaceDiscountControl } from "./WorkspaceDiscountControl";
 import { formatShortIssueDate } from "@/lib/quotation-date";
 
@@ -215,6 +216,11 @@ export interface PolicyFieldsCardProps {
   highlightedFieldKey?: string | null;
   savingDiscount?: boolean;
   onApplyMotorDiscountPct?: (pct: number) => Promise<void> | void;
+  isReadOnly?: boolean;
+  remoteFocus?: string | null;
+  remoteEditorName?: string | null;
+  recentChanges?: Record<string, RecentChangeMarker>;
+  onHoverFocus?: (focusKey: string | null) => void;
 }
 
 export function PolicyFieldsCard({
@@ -245,6 +251,11 @@ export function PolicyFieldsCard({
   highlightedFieldKey = null,
   savingDiscount = false,
   onApplyMotorDiscountPct,
+  isReadOnly = false,
+  remoteFocus = null,
+  remoteEditorName = null,
+  recentChanges = {},
+  onHoverFocus,
 }: PolicyFieldsCardProps) {
   // Streamlined Canonical Layout: 3 focused sections without technical clutter
 
@@ -279,20 +290,41 @@ export function PolicyFieldsCard({
         : field.label;
     const fieldModified = isFieldModified(field.name);
     const isHighlighted = highlightedFieldKey === field.name;
+    const recentMarker = recentChanges?.[field.name] || recentChanges?.[`fields.${field.name}`];
+    const isRemoteViewing =
+      isReadOnly && (remoteFocus === field.name || remoteFocus === `fields.${field.name}`);
 
     return (
       <label
         key={field.name}
         id={`workspace-field-${field.name}`}
         data-field-key={field.name}
+        onMouseEnter={() => !isReadOnly && onHoverFocus?.(`fields.${field.name}`)}
+        onMouseLeave={() => !isReadOnly && onHoverFocus?.(null)}
         className={`grid gap-1 text-xs font-semibold text-[var(--rl-text-strong)] transition-all duration-300 ${
           isHighlighted
             ? "rounded-[var(--rl-radius-sm)] ring-2 ring-amber-400 bg-amber-50/90 p-1.5 -m-1.5 shadow-sm"
-            : ""
+            : recentMarker
+              ? "rounded-[var(--rl-radius-sm)] ring-2 ring-emerald-400 bg-emerald-50/60 p-1 -m-1"
+              : isRemoteViewing
+                ? "rounded-[var(--rl-radius-sm)] ring-1 ring-amber-400 bg-amber-50/60 p-1 -m-1"
+                : ""
         }`}
       >
         <span className="flex items-center justify-between gap-1">
-          <span className="truncate">{fieldLabel}</span>
+          <span className="truncate flex items-center gap-1">
+            <span className="truncate">{fieldLabel}</span>
+            {recentMarker && (
+              <span className="rounded bg-emerald-100 border border-emerald-300 px-1 py-0.2 text-[9px] font-bold text-emerald-900 animate-pulse shrink-0">
+                Updated by {recentMarker.actorName.split(" ")[0]}
+              </span>
+            )}
+            {!recentMarker && isRemoteViewing && (
+              <span className="rounded bg-amber-100 border border-amber-300 px-1 py-0.2 text-[9px] font-bold text-amber-900 shrink-0">
+                {(remoteEditorName || "Editor").split(" ")[0]} viewing
+              </span>
+            )}
+          </span>
           <div className="flex items-center gap-1.5 shrink-0">
             {needsCheck ? (
               <span className="group/verify inline-flex items-center overflow-hidden rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
@@ -663,6 +695,7 @@ export function PolicyFieldsCard({
           >
             <option value="Agreed Value">Agreed Value (Nilai Dipersetujui)</option>
             <option value="Market Value">Market Value (Nilai Pasaran)</option>
+            <option value="Not Applicable">Not Applicable (Tidak Berkenaan)</option>
           </Select>
         ) : field.kind === "coverage_type" ? (
           (() => {

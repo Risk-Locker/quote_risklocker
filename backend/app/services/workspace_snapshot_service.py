@@ -480,7 +480,29 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
                 cur_ms = str(cur_m.get("value") or "").strip() if isinstance(cur_m, dict) else str(cur_m or "").strip()
                 if not cur_ms or is_blocked_vehicle_field_value(cur_ms):
                     raw_fields["manufacture_year"] = {"value": ledger_vals["vehicle_year"], "status": "ready", "message": ""}
-        comp_veh_cnt = 0
+
+    # Automatic chassis_no -> engine_no -> blank fallback for unregistered/unplated vehicles
+    def _extract_raw_val(k: str) -> str:
+        entry = raw_fields.get(k)
+        return str(entry.get("value") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
+
+    _cur_vno = _extract_raw_val("vehicle_no")
+    _vno_upper = _cur_vno.upper()
+    if (
+        not _cur_vno
+        or _vno_upper in {"N/A", "NA", "TBD", "MISSING", "UNPLATED", "NONE", "-", "--"}
+        or _vno_upper.startswith("CHASSIS:")
+        or _vno_upper.startswith("NO-PLATE")
+        or is_blocked_vehicle_field_value(_cur_vno)
+    ):
+        _fb_vno = _extract_raw_val("chassis_no") or _extract_raw_val("engine_no")
+        if _fb_vno and not is_blocked_vehicle_field_value(_fb_vno):
+            raw_fields["vehicle_no"] = {"value": _fb_vno, "status": "ready", "message": ""}
+        elif _vno_upper in {"UNPLATED", "N/A", "TBD"} or _vno_upper.startswith("NO-PLATE"):
+            raw_fields["vehicle_no"] = {"value": "", "status": "check_needed", "message": ""}
+
+    comp_veh_cnt = 0
+    if tenure_obj is not None:
         if cust_obj is not None:
             comp_veh_cnt = int(
                 db.scalar(select(func.count(TrackedVehicle.id)).where(TrackedVehicle.customer_id == cust_obj.id)) or 0

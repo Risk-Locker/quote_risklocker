@@ -6,6 +6,7 @@ import type { LedgerDensity, LedgerSortColumn, VehicleGroup, TenureRow } from ".
 import { TenureRowComponent } from "./TenureRow";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { LedgerScrollRail } from "./LedgerScrollRail";
+import { ColumnSortHeader, type SortOption } from "./ColumnSortPopover";
 
 export interface LedgerTableProps {
   loadingTenures: boolean;
@@ -27,7 +28,8 @@ export interface LedgerTableProps {
   density?: LedgerDensity;
   hiddenColumns?: string[];
   search?: string;
-  onSort: (column: LedgerSortColumn) => void;
+  onSort: (column: LedgerSortColumn, dir?: "asc" | "desc") => void;
+  onResetSort?: () => void;
   onToggleSelectAll: () => void;
   onToggleSelectGroup: (ids: string[], isSelected: boolean) => void;
   onDeleteTarget: (target: { id: string; vehicleNo: string; allIds: string[] }) => void;
@@ -44,13 +46,53 @@ export interface LedgerTableProps {
   onResetFilters?: () => void;
 }
 
-function SortIndicator({ active, dir }: { active: boolean; dir: "asc" | "desc" }) {
-  return (
-    <span className={`text-[10px] transition-colors ${active ? "text-neutral-900 font-bold" : "text-neutral-300"}`}>
-      {active ? (dir === "asc" ? "▲" : "▼") : "⇅"}
-    </span>
-  );
-}
+const CUSTOMER_VEHICLE_SORT_OPTIONS: SortOption[] = [
+  { key: "customer_name", label: "Customer Name", shortBadge: "Name", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "vehicle_no", label: "Vehicle Plate No.", shortBadge: "Plate", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "car_model", label: "Brand / Model", shortBadge: "Model", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "manufacture_year", label: "Year of Manufacture (YOM)", shortBadge: "YOM", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
+  { key: "created_by", label: "Created By (Staff)", shortBadge: "Staff", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+];
+
+const SUBAGENT_SORT_OPTIONS: SortOption[] = [
+  { key: "subagent", label: "Subagent Name", shortBadge: "Name", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "subagent_status", label: "Assignment Status", shortBadge: "Status", ascLabel: "Assigned 1st", descLabel: "Unassigned 1st", defaultDir: "desc" },
+];
+
+const COVERAGE_SORT_OPTIONS: SortOption[] = [
+  { key: "coverage_end_date", label: "Expiry Date", shortBadge: "Expiry", ascLabel: "Soonest", descLabel: "Latest", defaultDir: "asc" },
+  { key: "coverage_start_date", label: "Start Date", shortBadge: "Start", ascLabel: "Earliest", descLabel: "Latest", defaultDir: "asc" },
+  { key: "policy_status", label: "Policy Status", shortBadge: "Status", ascLabel: "Issued 1st", descLabel: "Pending 1st", defaultDir: "asc" },
+];
+
+const STAGE_SORT_OPTIONS: SortOption[] = [
+  { key: "stage_order", label: "Pipeline Order", shortBadge: "Pipe", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
+  { key: "days_in_stage", label: "Days in Stage", shortBadge: "Days", ascLabel: "Shortest", descLabel: "Longest", defaultDir: "desc" },
+  { key: "stage", label: "Stage Name (A–Z)", shortBadge: "A–Z", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+];
+
+const EXCESS_SORT_OPTIONS: SortOption[] = [
+  { key: "analysis_excess", label: "Excess vs Last Policy", shortBadge: "Excess", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+];
+
+const PREMIUM_SORT_OPTIONS: SortOption[] = [
+  { key: "analysis_premium", label: "Premium vs Last Policy", shortBadge: "Prem", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+];
+
+const NCD_SORT_OPTIONS: SortOption[] = [
+  { key: "analysis_ncd", label: "NCD vs Last Policy", shortBadge: "NCD", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+];
+
+const QUOTES_SORT_OPTIONS: SortOption[] = [
+  { key: "last_activity", label: "Latest Activity", shortBadge: "Recent", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
+  { key: "quote_amount", label: "Rank 1 Amount (RM)", shortBadge: "RM", ascLabel: "Lowest RM", descLabel: "Highest RM", defaultDir: "asc" },
+  { key: "insurer_name", label: "Insurer Name", shortBadge: "Insurer", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "quote_count", label: "Quote Count", shortBadge: "Count", ascLabel: "Fewest", descLabel: "Most", defaultDir: "desc" },
+];
+
+const CREATED_AT_SORT_OPTIONS: SortOption[] = [
+  { key: "created_at", label: "Ledger Created Date", shortBadge: "Date", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
+];
 
 export function LedgerTable({
   loadingTenures,
@@ -73,6 +115,7 @@ export function LedgerTable({
   hiddenColumns = [],
   search = "",
   onSort,
+  onResetSort,
   onToggleSelectAll,
   onToggleSelectGroup,
   onDeleteTarget,
@@ -91,6 +134,7 @@ export function LedgerTable({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const layout = resolveLedgerColumns(density, hiddenColumns);
   const vehicleStickyLeft = stickyVehicleOffset(layout.isCompact);
+  const headerRowSpan = layout.showPolicyAnalysis ? 2 : 1;
 
   return (
     <div className="bg-white border border-neutral-200/90 rounded-[var(--rl-radius)] overflow-clip shadow-2xs flex flex-col">
@@ -103,9 +147,9 @@ export function LedgerTable({
           {layout.isCompact && (
             <span
               className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-200/80 text-neutral-800 text-[10px] font-bold"
-              title="Compact 6-column layout fits 1280px+ screens cleanly. Switch to Normal for Ledger Created column."
+              title="Compact layout compresses padding and hides Ledger Created. Switch to Normal for Ledger Created column."
             >
-              Compact View · 6 Core Cols
+              Compact View · {layout.visibleGroupCount} Cols
             </span>
           )}
           {hiddenColumns.length > 0 && (
@@ -125,7 +169,10 @@ export function LedgerTable({
         <table className="w-full text-left text-xs whitespace-nowrap">
           <thead className="bg-[#f9f9fb] border-b border-neutral-200/80 text-[11px] font-bold uppercase tracking-wider text-neutral-600">
             <tr>
-              <th className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] ${layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"}`}>
+              <th
+                rowSpan={headerRowSpan}
+                className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"}`}
+              >
                 <div className="flex items-center justify-center">
                   <input
                     type="checkbox"
@@ -139,75 +186,174 @@ export function LedgerTable({
               </th>
 
               <th
-                onClick={() => onSort("customer_name")}
-                className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.vehicle}`}
-                title="Sort A–Z / Z–A by Customer Name"
+                rowSpan={headerRowSpan}
+                className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] align-middle ${layout.cellPadding} ${layout.widths.vehicle}`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span>Customer &amp; Vehicle</span>
-                  <SortIndicator active={sortBy === "customer_name"} dir={sortDir} />
-                </div>
+                <ColumnSortHeader
+                  label="Customer & Vehicle"
+                  options={CUSTOMER_VEHICLE_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  compact={layout.isCompact}
+                  title="Sort by Customer Name, Plate, Brand/Model, YOM, or Staff"
+                />
               </th>
 
               <th
-                onClick={() => onSort("subagent")}
-                className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.subagent}`}
-                title="Sort by Subagent"
+                rowSpan={headerRowSpan}
+                className={`align-middle ${layout.cellPadding} ${layout.widths.subagent}`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span>Subagent</span>
-                  <SortIndicator active={sortBy === "subagent"} dir={sortDir} />
-                </div>
+                <ColumnSortHeader
+                  label="Subagent"
+                  options={SUBAGENT_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  compact={layout.isCompact}
+                  title="Sort by Subagent Name or Assignment Status"
+                />
               </th>
 
               <th
-                onClick={() => onSort("coverage_period")}
-                className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.coverage}`}
+                rowSpan={headerRowSpan}
+                className={`align-middle ${layout.cellPadding} ${layout.widths.coverage}`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span>Period / Expiry</span>
-                  <SortIndicator active={sortBy === "coverage_period"} dir={sortDir} />
-                </div>
+                <ColumnSortHeader
+                  label="Period / Expiry"
+                  options={COVERAGE_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  compact={layout.isCompact}
+                  title="Sort by Expiry Date, Start Date, or Policy Status"
+                />
               </th>
 
               <th
-                onClick={() => onSort("stage")}
-                className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.stage}`}
+                rowSpan={headerRowSpan}
+                className={`align-middle ${layout.cellPadding} ${layout.widths.stage}`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span>Timeline &amp; Stage</span>
-                  <SortIndicator active={sortBy === "stage"} dir={sortDir} />
-                </div>
+                <ColumnSortHeader
+                  label="Timeline & Stage"
+                  options={STAGE_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  compact={layout.isCompact}
+                  title="Sort by Pipeline Order, Days in Stage, or Stage Name"
+                />
               </th>
+
+              {layout.showPolicyAnalysis && (
+                <th
+                  colSpan={3}
+                  className={`text-center border-x border-neutral-200/80 border-b border-b-neutral-200/80 bg-[#f3f3f6] text-neutral-800 ${
+                    layout.isCompact ? "py-1 px-2 text-[10px]" : "py-1.5 px-2 text-[10.5px]"
+                  }`}
+                  title="Rank 1 quotation vs Previous Policy comparison"
+                >
+                  Policy Analysis
+                </th>
+              )}
 
               {layout.showQuotes && (
                 <th
-                  onClick={() => onSort("last_activity")}
-                  className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.quotes}`}
+                  rowSpan={headerRowSpan}
+                  className={`align-middle ${layout.cellPadding} ${layout.widths.quotes}`}
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span>Latest Quote &amp; Link</span>
-                    <SortIndicator active={sortBy === "last_activity"} dir={sortDir} />
-                  </div>
+                  <ColumnSortHeader
+                    label="Latest Quote & Link"
+                    options={QUOTES_SORT_OPTIONS}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSelectSort={onSort}
+                    onResetSort={onResetSort}
+                    compact={layout.isCompact}
+                    title="Sort by Latest Activity, Amount, Insurer, or Quote Count"
+                  />
                 </th>
               )}
 
               {layout.showCreatedAt && (
                 <th
-                  onClick={() => onSort("created_at")}
-                  className={`cursor-pointer hover:text-black transition-colors ${layout.cellPadding} ${layout.widths.createdAt}`}
+                  rowSpan={headerRowSpan}
+                  className={`align-middle ${layout.cellPadding} ${layout.widths.createdAt}`}
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span>Ledger Created</span>
-                    <SortIndicator active={sortBy === "created_at"} dir={sortDir} />
-                  </div>
+                  <ColumnSortHeader
+                    label="Ledger Created"
+                    options={CREATED_AT_SORT_OPTIONS}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSelectSort={onSort}
+                    onResetSort={onResetSort}
+                    compact={layout.isCompact}
+                    title="Sort by Ledger Created Date"
+                  />
                 </th>
               )}
 
-              <th className={`text-right sticky right-0 z-30 bg-[#f9f9fb] border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] ${layout.cellPadding} ${layout.widths.actions}`}>
+              <th
+                rowSpan={headerRowSpan}
+                className={`text-right sticky right-0 z-30 bg-[#f9f9fb] border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] align-middle ${layout.cellPadding} ${layout.widths.actions}`}
+              >
                 Actions
               </th>
             </tr>
+
+            {layout.showPolicyAnalysis && (
+              <tr className="bg-[#f6f6f9] text-[10px] font-bold uppercase tracking-wider text-neutral-600">
+                <th
+                  className={`text-center border-l border-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+                >
+                  <ColumnSortHeader
+                    label="Excess"
+                    options={EXCESS_SORT_OPTIONS}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSelectSort={onSort}
+                    onResetSort={onResetSort}
+                    align="center"
+                    compact
+                    title="Is Rank 1 Excess >= Previous Policy? (Yes = Red, No = Green)"
+                  />
+                </th>
+                <th
+                  className={`text-center border-l border-neutral-200/60 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+                >
+                  <ColumnSortHeader
+                    label="Premium"
+                    options={PREMIUM_SORT_OPTIONS}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSelectSort={onSort}
+                    onResetSort={onResetSort}
+                    align="center"
+                    compact
+                    title="Is Rank 1 Insurance Premium >= Previous Policy? (Yes = Red, No = Green)"
+                  />
+                </th>
+                <th
+                  className={`text-center border-l border-neutral-200/60 border-r border-r-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+                >
+                  <ColumnSortHeader
+                    label="NCD"
+                    options={NCD_SORT_OPTIONS}
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSelectSort={onSort}
+                    onResetSort={onResetSort}
+                    align="center"
+                    compact
+                    title="Is Rank 1 NCD >= Previous Policy? (Yes = Green, No = Red)"
+                  />
+                </th>
+              </tr>
+            )}
           </thead>
 
           <tbody className="divide-y divide-neutral-100">

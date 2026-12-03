@@ -1223,6 +1223,166 @@ def test_comparison_upload_modes_convert_ref_assign_ledger_and_manual_hardening(
     assert ok_del.json()["deleted"] is True
 
 
+def test_ledger_reextract_not_applicable_non_blocking_lock_and_sessions_activity_delete(
+    client: TestClient, db_session: Session
+):
+    from datetime import datetime, timezone
+    from app.models.tables import Batch, CustomerAccount, InsuranceTenure, QuotationDraft, Session as SessionModel, TenureComparisonEntry, UploadedFile, User
+    from app.services.realtime_hub import realtime_hub
+
+    admin_user = db_session.query(User).first()
+    assert admin_user is not None
+
+    batch = Batch(id=new_id(), owner_id=admin_user.id, name="Step7 Batch")
+    cust = CustomerAccount(id=new_id(), canonical_name="INITIAL OWNER", id_number="880101011234", id_type="NRIC")
+    veh = TrackedVehicle(id=new_id(), vehicle_no="JPP8899", car_model="Perodua Myvi 1.5")
+    db_session.add_all([batch, cust, veh])
+    db_session.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        vehicle_no="JPP8899",
+        customer_name="INITIAL OWNER",
+        coverage_start_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 4, 30, tzinfo=timezone.utc),
+        expiry_month="2027-04",
+        status="draft",
+    )
+    db_session.add(tenure)
+    db_session.flush()
+
+    def _add_quote(comp: str, model: str, si: float, prem: float) -> tuple[SessionModel, TenureComparisonEntry]:
+        uf = UploadedFile(
+            id=new_id(), batch_id=batch.id, owner_id=admin_user.id,
+            original_filename=f"JPP8899_{comp}.pdf", content_type="application/pdf",
+            size_bytes=100, storage_sha256=new_id()[:16], storage_path=f"u/{comp}.pdf",
+        )
+        db_session.add(uf)
+        db_session.flush()
+        dr = QuotationDraft(
+            id=new_id(), uploaded_file_id=uf.id, owner_id=admin_user.id,
+            fields={
+                "insurance_company": {"value": comp, "status": "ready"},
+                "customer_name": {"value": "INITIAL OWNER", "status": "ready"},
+                "vehicle_no": {"value": "JPP8899", "status": "ready"},
+                "car_model": {"value": model, "status": "ready"},
+                "coverage_amount": {"value": f"{si:.2f}", "status": "ready"},
+                "premium": {"value": f"{prem:.2f}", "status": "ready"},
+            },
+        )
+        db_session.add(dr)
+        db_session.flush()
+        ss = SessionModel(
+            id=new_id(), owner_id=admin_user.id, uploaded_file_id=uf.id, draft_id=dr.id,
+            tenure_id=tenure.id, detected_company=comp, status="active",
+        )
+        db_session.add(ss)
+        db_session.flush()
+        ce = TenureComparisonEntry(
+            id=new_id(), tenure_id=tenure.id, session_id=ss.id, company_name=comp,
+            sum_insured=si, motor_premium=prem, total_payable=prem,
+        )
+        db_session.add(ce)
+        db_session.flush()
+        return ss, ce
+
+    sess1, entry1 = _add_quote("Etiqa", "Perodua Myvi 1.5 AV", 45000, 1100)
+    sess2, entry2 = _add_quote("Allianz", "Perodua Myvi", 45000, 1150)
+    db_session.commit()
+
+    # 1. 3-mode ledger re-extract preview (all) & apply persists _ledger_source
+    prev_res = client.post(
+        f"/api/comparison/{tenure.id}/ledger-reextract/preview",
+        json={"mode": "all", "session_ids": []},
+    )
+    assert prev_res.status_code == 200
+    prev_json = prev_res.json()
+    assert prev_json["proposed"]["car_model"]["value"] == "Perodua Myvi 1.5 AV"
+
+    apply_res = client.post(
+        f"/api/comparison/{tenure.id}/ledger-reextract/apply",
+        json={
+            "mode": "all",
+            "source_session_ids": [sess1.id, sess2.id],
+            "fields": {fk: item["value"] for fk, item in prev_json["proposed"].items()},
+            "top_source": prev_json["top_source"],
+        },
+    )
+    assert apply_res.status_code == 200
+    assert apply_res.json()["tenure"]["ledger_source"]["company_name"] == "Etiqa"
+
+    # 2. "not_applicable" valuation_type + custom XXXXXXXXXXXXXXX notes save cleanly
+    patch_na = client.patch(
+        f"/api/comparison/{tenure.id}/entries/{entry1.id}",
+        json={"valuation_type": "not_applicable", "notes": "XXXXXXXXXXXXXXX"},
+    )
+    assert patch_na.status_code == 200
+    assert patch_na.json()["valuation_type"] == "not_applicable"
+    assert patch_na.json()["agreed_value"] is False
+    assert patch_na.json()["notes"] == "XXXXXXXXXXXXXXX"
+
+    # 3. Single-editor lock (423 Locked) remains enforced when another user holds the lock
+    realtime_hub.transfer_lock(
+        scope="comparison",
+        resource_id=tenure.id,
+        from_user_id=admin_user.id,
+        to_user_id="other-staff-id",
+        to_user_email="other@risklocker.local",
+        to_user_name="Other Staff",
+        force=True,
+    )
+    try:
+        locked_res = client.patch(
+            f"/api/comparison/{tenure.id}/entries/{entry2.id}",
+            json={"notes": "Blocked while locked"},
+        )
+        assert locked_res.status_code == 423
+    finally:
+        realtime_hub._lock_owners.pop(("comparison", tenure.id), None)
+        realtime_hub._presence.pop(("comparison", tenure.id, "other-staff-id"), None)
+
+    # 4. Snapshot/session activity touch moves session to #1 in edited_desc sort
+    touch_cmp = client.post(f"/api/comparison/{tenure.id}/touch-activity")
+    assert touch_cmp.status_code == 200
+    touch_sess = client.post(f"/api/sessions/{sess2.id}/touch-activity")
+    assert touch_sess.status_code == 200
+
+    list_res = client.get("/api/sessions?sort_by=edited_desc&limit=10")
+    assert list_res.status_code == 200
+    listed_ids = [s["id"] for s in list_res.json()["sessions"]]
+    assert listed_ids[0] == sess2.id
+    assert list_res.json()["sessions"][0]["last_edited_by_name"]
+
+    # 5. Unassigned Needs-Ledger session permanently deletes cleanly from /sessions
+    uf_orphan = UploadedFile(
+        id=new_id(), batch_id=batch.id, owner_id=admin_user.id,
+        original_filename="needs_ledger_delete.pdf", content_type="application/pdf",
+        size_bytes=50, storage_sha256=new_id()[:16], storage_path="u/orphan.pdf",
+    )
+    db_session.add(uf_orphan)
+    db_session.flush()
+    dr_orphan = QuotationDraft(
+        id=new_id(), uploaded_file_id=uf_orphan.id, owner_id=admin_user.id,
+        fields={}, display_options={"needs_ledger_assignment": True},
+    )
+    db_session.add(dr_orphan)
+    db_session.flush()
+    sess_orphan = SessionModel(
+        id=new_id(), owner_id=admin_user.id, uploaded_file_id=uf_orphan.id, draft_id=dr_orphan.id,
+        tenure_id=None, status="active",
+    )
+    db_session.add(sess_orphan)
+    db_session.commit()
+
+    del_orphan = client.delete(f"/api/sessions/{sess_orphan.id}")
+    assert del_orphan.status_code == 200
+    assert del_orphan.json()["permanent"] is True
+    db_session.expire_all()
+    assert db_session.get(SessionModel, sess_orphan.id) is None
+
+
 
 
 

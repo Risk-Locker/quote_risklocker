@@ -63,7 +63,7 @@ export interface UseReviewWorkspaceStateProps {
 }
 
 export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}) {
-  const { companies = [], pinCatalog } = props;
+  const { companies = [], pinCatalog, id: sessionIdProp } = props;
   const { workspace } = useWorkspaceData();
   const { decideField, save, queueOperation } = useWorkspaceActions();
   const mutation = useWorkspaceMutation();
@@ -453,11 +453,18 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
   }
 
   const handleResetField = useCallback((field: FormField) => {
+    const activeSid = sessionIdProp || workspace?.session_id;
+    const stampResetActivity = () => {
+      if (activeSid) {
+        api(`/sessions/${activeSid}/touch-activity`, { method: "POST" }).catch(() => {});
+      }
+    };
     if (field.name === "total_amount") {
       const resetTotal = previewFields["total_amount"] || "";
       setFormValues((prev) => ({ ...prev, total_amount: resetTotal }));
       decideField("total_amount", "clear", "");
       delete previousValuesRef.current["total_amount"];
+      stampResetActivity();
       scheduleSave();
       return;
     }
@@ -471,7 +478,8 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       commitFieldDirectly("agreed_value", targetVal);
     }
     delete previousValuesRef.current[field.name];
-  }, [getDetectedValue, previewFields, decideField, scheduleSave]);
+    stampResetActivity();
+  }, [getDetectedValue, previewFields, decideField, scheduleSave, sessionIdProp, workspace?.session_id]);
 
   const syncForm = useCallback(() => {
     if (!workspace) return;

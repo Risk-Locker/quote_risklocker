@@ -240,14 +240,14 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
   }
 
   const values = fieldValues(workspace.fields);
-  const customerName = values.customer_name || "VALUED CUSTOMER";
-  const vehicleNo = values.vehicle_no || "ABC 1234";
-  const carModel = values.car_model || "Motor Vehicle";
+  const customerName = values.customer_name || "";
+  const vehicleNo = values.vehicle_no || values.chassis_no || values.engine_no || "";
+  const carModel = values.car_model || "";
   const vehicleType = values.vehicle_type || "Car";
-  const insuranceCompany = values.insurance_company || workspace.pinned_names?.company_name || "Motor Insurance";
-  const coverageType = values.coverage_type || "Comprehensive Private";
-  const coverPeriod = values.cover_period || "Standard Annual";
-  const valuationType = values.valuation_type || "Market Value";
+  const insuranceCompany = values.insurance_company || workspace.pinned_names?.company_name || "";
+  const coverageType = values.coverage_type || "";
+  const coverPeriod = values.cover_period || "";
+  const valuationType = values.valuation_type || "";
   const sumInsured = formatMoney(values.coverage_amount || values.sum_insured || "0.00");
   const dispOpts = workspace.display_options as Record<string, unknown> | undefined;
   const effPremStr = values.premium || "0.00";

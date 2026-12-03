@@ -111,9 +111,10 @@ def render_design2_html(
     template_config = template_config or {}
     render_context = render_context or {}
     resolved_assets = resolved_assets or {}
+    is_sample = bool(render_context.get("is_sample"))
 
-    cust_name = _get_val(draft_fields, "customer_name", "Valued Customer")
-    quote_ref = _get_val(draft_fields, "quotation_reference", "QT-PREVIEW")
+    cust_name = _get_val(draft_fields, "customer_name", "Valued Customer" if is_sample else "")
+    quote_ref = _get_val(draft_fields, "quotation_reference", "QT-PREVIEW" if is_sample else "")
     from app.domain.motor.quotation_validity import format_quotation_validity_display
 
     raw_valid = _get_val(draft_fields, "valid_until", "")
@@ -124,19 +125,21 @@ def render_design2_html(
         if validity_display
         else ""
     )
-    veh_plate = _get_val(draft_fields, "vehicle_no", "ABC 1234")
-    insurer = _get_val(draft_fields, "insurance_company", "ETIQA GENERAL INSURANCE BERHAD")
+    raw_veh_plate = _get_val(draft_fields, "vehicle_no", "")
+    fallback_chassis_or_engine = _get_val(draft_fields, "chassis_no", "") or _get_val(draft_fields, "engine_no", "")
+    veh_plate = raw_veh_plate or fallback_chassis_or_engine or ("ABC 1234" if is_sample else "")
+    insurer = _get_val(draft_fields, "insurance_company", "ETIQA GENERAL INSURANCE BERHAD" if is_sample else "")
     agency_acc_name = escape(_get_val(draft_fields, "agency_account_name") or template_config.get("agency_account_name") or "RISKLOCKER SDN. BHD.")
     bank_name = escape(_get_val(draft_fields, "bank_name") or template_config.get("bank_name") or "Hong Leong Bank")
     bank_acc = escape(_get_val(draft_fields, "bank_account_no") or template_config.get("bank_account_no") or "12300318500")
-    car_model = _get_val(draft_fields, "car_model", "Tesla Model 3 Performance")
-    period = _get_val(draft_fields, "cover_period", "04-06-2026 TO 03-06-2027")
-    cov_type = _get_val(draft_fields, "coverage_type", "Comprehensive")
-    ncd_raw = _get_val(draft_fields, "ncd_percent", "25.00%")
-    ncd = ncd_raw if "%" in ncd_raw else f"{ncd_raw}%"
-    val_type = _get_val(draft_fields, "valuation_type", "Market Value")
+    car_model = _get_val(draft_fields, "car_model", "Tesla Model 3 Performance" if is_sample else "")
+    period = _get_val(draft_fields, "cover_period", "04-06-2026 TO 03-06-2027" if is_sample else "")
+    cov_type = _get_val(draft_fields, "coverage_type", "Comprehensive" if is_sample else "")
+    ncd_raw = _get_val(draft_fields, "ncd_percent", "25.00%" if is_sample else "")
+    ncd = (ncd_raw if "%" in ncd_raw else f"{ncd_raw}%") if ncd_raw else ""
+    val_type = _get_val(draft_fields, "valuation_type", "Market Value" if is_sample else "")
     excess = _get_val(draft_fields, "excess_amount", "RM 0.00")
-    sum_insured = _get_val(draft_fields, "coverage_amount", "RM 198,000.00")
+    sum_insured = _get_val(draft_fields, "coverage_amount", "RM 198,000.00" if is_sample else "RM 0.00")
 
     disp_opts = render_context.get("display_options") or {}
     lang_mode = str(
@@ -156,11 +159,11 @@ def render_design2_html(
     inc_rt = disp_opts.get("include_road_tax") is not False and _get_val(draft_fields, "include_road_tax", "true").lower() not in {"false", "0", "no"}
     inc_rf = disp_opts.get("include_runner_fee") is not False and _get_val(draft_fields, "include_runner_fee", "true").lower() not in {"false", "0", "no"}
 
-    premium = _get_val(draft_fields, "premium", "RM 5,328.10")
-    roadtax = _get_val(draft_fields, "roadtax", "RM 40.00") if inc_rt else "0.00"
+    premium = _get_val(draft_fields, "premium", "RM 5,328.10" if is_sample else "RM 0.00")
+    roadtax = _get_val(draft_fields, "roadtax", "RM 40.00" if is_sample else "RM 0.00") if inc_rt else "0.00"
     runner = _get_val(draft_fields, "runner_fee", "RM 0.00") if inc_rf else "0.00"
     ctx_adjusted_total = str(render_context.get("total_premium_adjusted") or "").strip()
-    total_payable = ctx_adjusted_total or _get_val(draft_fields, "total_amount", "RM 5,447.30")
+    total_payable = ctx_adjusted_total or _get_val(draft_fields, "total_amount", "RM 5,447.30" if is_sample else "RM 0.00")
 
     from decimal import Decimal
     from app.domain.motor.discount_calculator import calculate_motor_discount
@@ -552,7 +555,7 @@ body {{
                     <div>
                         <div style="background: #E52320; color: #FFFFFF; height: 40px; padding: 0 15px; font-size: 12.2px; font-weight: 700; display: flex; align-items: center; gap: 9px;">
                             {gift_svg}
-                            <span><span style="text-transform: uppercase;">{escape(insurer.split(' ')[0])}</span> Free Added Coverage</span>
+                            <span>{(f'<span style="text-transform: uppercase;">{escape(insurer.split(" ")[0])}</span> ' if insurer else '')}Free Added Coverage</span>
                         </div>
                         <div style="padding: 14px 14px 10px 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; align-content: start;">
                             {free_items_html}

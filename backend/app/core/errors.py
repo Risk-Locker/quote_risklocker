@@ -84,6 +84,16 @@ _CONSTRAINT_MESSAGES: list[tuple[str, str]] = [
     ("uq_catalog_context", "A catalog already exists for this company, product, and tier."),
     ("uq_global_benefit_profile_concept_asset", "An artwork assignment already exists for this concept in this profile."),
     ("uq_customer_id_number", "A customer account with this NRIC / Business Reg. No. already exists."),
+    ("uq_draft_benefit_selection_key", "This benefit selection is already recorded on the quotation."),
+    ("uq_draft_benefit_selection_concept", "This benefit is already selected on the quotation."),
+    ("uq_tracked_vehicles_real_plate", "Another tracked vehicle already uses this registration plate."),
+    ("uq_tracked_vehicles_chassis", "Another tracked vehicle already uses this chassis number."),
+    ("uq_tracked_vehicles_engine", "Another tracked vehicle already uses this engine number."),
+    ("ck_tracked_vehicles_chassis_no_valid", "Chassis number formatting did not match standard vehicle registry rules."),
+    ("ck_tracked_vehicles_engine_no_valid", "Engine number formatting did not match standard vehicle registry rules."),
+    ("uq_customer_accounts", "A customer profile with this NRIC or BRN already exists."),
+    ("uq_insurance_tenures", "A ledger tenure record already exists for this vehicle and period."),
+    ("uq_comparison_entries", "An entry for this insurer slot already exists in the comparison."),
 ]
 
 _UNIQUE_RE = re.compile(r"unique constraint [\"']?([a-z0-9_]+)[\"']?", re.IGNORECASE)
@@ -117,20 +127,13 @@ def _integrity_message(exc: IntegrityError) -> tuple[str, int]:
     if "unique" in orig_text:
         return "A record with this value already exists.", status.HTTP_409_CONFLICT
 
-    # Transparent fallback with diagnostic details if available
-    detail = getattr(diag, "message_detail", None) or getattr(diag, "message_primary", None) if diag else None
-    table = getattr(diag, "table_name", None) if diag else None
-    if table or detail or constraint_name:
-        parts = []
-        if table:
-            parts.append(f"table: {table}")
-        if constraint_name:
-            parts.append(f"constraint: {constraint_name}")
-        if detail:
-            parts.append(detail)
-        return f"Database constraint violation ({'; '.join(parts)}).", status.HTTP_409_CONFLICT
+    if "value too long" in orig_text or "character varying" in orig_text or "string data right truncation" in orig_text:
+        return "One of the text inputs is longer than the allowed limit. Please shorten it slightly and try again.", status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    return "Database constraint violation.", status.HTTP_409_CONFLICT
+    return (
+        "Could not save one of the details because of a formatting or duplicate conflict. Your document changes are safe — please review the field and try again.",
+        status.HTTP_409_CONFLICT,
+    )
 
 
 def register_error_handlers(app: FastAPI) -> None:

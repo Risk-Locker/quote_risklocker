@@ -12,6 +12,7 @@ coverage periods, and shared fixed fees across:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -274,6 +276,7 @@ def _sync_tenure_vehicle(
     )
 
     clean_chassis = normalize_chassis(chassis_no)
+    clean_engine = re.sub(r"[^A-Z0-9]", "", (engine_no or "").upper().strip())
     norm_plate = normalize_plate(vehicle_no.strip()) if (vehicle_no and vehicle_no.strip()) else None
     has_valid_plate = bool(
         norm_plate
@@ -284,6 +287,13 @@ def _sync_tenure_vehicle(
     )
     if not has_valid_plate and is_valid_chassis(clean_chassis):
         norm_plate = clean_chassis
+    elif (
+        not has_valid_plate
+        and not (vehicle_no and vehicle_no.strip())
+        and len(clean_engine) >= 5
+        and not is_blocked_vehicle_field_value(clean_engine)
+    ):
+        norm_plate = clean_engine
 
     if norm_plate:
         tenure.vehicle_no = norm_plate
@@ -344,11 +354,8 @@ def _sync_tenure_vehicle(
                 vehicle_type=vehicle_type or tv.vehicle_type,
                 allow_bare_number=True,
             )
-            if parsed_cap is None:
-                raise ValueError(
-                    "Invalid engine capacity. Enter a valid number with CC, kW, W, KG, or TON, or leave blank."
-                )
-            tv.engine_cc = parsed_cap.format_canonical()
+            if parsed_cap is not None:
+                tv.engine_cc = parsed_cap.format_canonical()
     if car_model and car_model.strip():
         tv.car_model = car_model.strip()
         if not (car_brand and car_brand.strip()):
@@ -933,20 +940,55 @@ def sync_tenure_identity_transaction(
         quotation_discount=quotation_discount,
         motor_discount_pct=motor_discount_pct,
     )
-    cust = _sync_tenure_customer(db, tenure, customer_name, ic_or_brn)
-    tv = _sync_tenure_vehicle(
-        db,
-        tenure,
-        vehicle_no=vehicle_no,
-        car_brand=car_brand,
-        car_model=car_model,
-        engine_cc=engine_cc,
-        manufacture_year=manufacture_year,
-        chassis_no=chassis_no,
-        engine_no=engine_no,
-        powertrain=powertrain,
-        vehicle_type=vehicle_type,
-    )
+    # Always persist explicit display values on tenure first (non-blocking)
+    if customer_name is not None and customer_name.strip():
+        tenure.customer_name = customer_name.strip()
+    if vehicle_no is not None and vehicle_no.strip():
+        tenure.vehicle_no = vehicle_no.strip()
+
+    sync_warnings: list[str] = []
+    cust = tenure.customer or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
+    try:
+        sp_cust = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+        with sp_cust:
+            cust = _sync_tenure_customer(db, tenure, customer_name, ic_or_brn)
+            db.flush()
+    except (IntegrityError, ValueError) as exc:
+        logger.warning("Non-blocking customer registry sync skip for tenure %s: %s", tenure_id, exc)
+        sync_warnings.append("Customer master registry did not update due to custom text or duplicate ID.")
+
+    tv = tenure.tracked_vehicle or (db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None)
+    try:
+        sp_veh = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+        with sp_veh:
+            tv = _sync_tenure_vehicle(
+                db,
+                tenure,
+                vehicle_no=vehicle_no,
+                car_brand=car_brand,
+                car_model=car_model,
+                engine_cc=engine_cc,
+                manufacture_year=manufacture_year,
+                chassis_no=chassis_no,
+                engine_no=engine_no,
+                powertrain=powertrain,
+                vehicle_type=vehicle_type,
+            )
+            db.flush()
+    except (IntegrityError, ValueError) as exc:
+        logger.warning("Non-blocking vehicle registry sync skip for tenure %s: %s", tenure_id, exc)
+        sync_warnings.append("Vehicle master registry did not update due to custom text or duplicate identifier.")
+
+    if sync_warnings:
+        rec_json = dict(getattr(tenure, "recommended_sum_insured_json", None) or {})
+        rec_json["_sync_warnings"] = sync_warnings
+        tenure.recommended_sum_insured_json = rec_json
+        flag_modified(tenure, "recommended_sum_insured_json")
+    elif isinstance(getattr(tenure, "recommended_sum_insured_json", None), dict) and "_sync_warnings" in tenure.recommended_sum_insured_json:
+        rec_json = dict(tenure.recommended_sum_insured_json)
+        rec_json.pop("_sync_warnings", None)
+        tenure.recommended_sum_insured_json = rec_json
+        flag_modified(tenure, "recommended_sum_insured_json")
 
     dt_start = _parse_date(coverage_start_date)
     dt_end = _parse_date(coverage_end_date)

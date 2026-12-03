@@ -620,9 +620,11 @@ export function CanvasElementView({
             const prefix = element.prefix || "";
             const isInsurer = (element.componentRole === "header_insurer_name" || eid === "header_insurer_name");
             let val = raw !== null ? formatVariableValue(raw, "", element.suffix || "") : "";
-            if (!val && (element.componentRole === "ref_val" || eid === "ref_val")) val = "QT-SAMPLE-001";
-            else if (!val && (element.componentRole === "vehicle_no_val" || eid === "vehicle_no_val")) val = "ABC 1234";
-            else if (!val && (element.componentRole === "header_insurer_name" || eid === "header_insurer_name")) val = "QBE INSURANCE (MALAYSIA) BERHAD";
+            if (!readOnly) {
+              if (!val && (element.componentRole === "ref_val" || eid === "ref_val")) val = "QT-SAMPLE-001";
+              else if (!val && (element.componentRole === "vehicle_no_val" || eid === "vehicle_no_val")) val = "ABC 1234";
+              else if (!val && (element.componentRole === "header_insurer_name" || eid === "header_insurer_name")) val = "QBE INSURANCE (MALAYSIA) BERHAD";
+            }
             return (
               <div className="w-full h-full flex items-center justify-end text-right overflow-hidden whitespace-nowrap">
                 <span className="text-[10px] font-medium text-slate-500 mr-1 shrink-0">{prefix}</span>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 from sqlalchemy import and_, func, or_, select, String
 from sqlalchemy.orm import Session, defer, joinedload, object_session
@@ -287,7 +288,7 @@ def list_sessions(
             base = base.order_by(SessionModel.created_at.desc())
     elif sort_by == "edited_desc":
         base = base.order_by(
-            SessionModel.last_edited_at.desc().nullslast(),
+            func.coalesce(SessionModel.last_edited_at, SessionModel.updated_at, SessionModel.created_at).desc(),
             SessionModel.created_at.desc(),
         )
     elif sort_by == "date_asc":
@@ -328,6 +329,49 @@ def get_session(db: Session, session_id: str) -> SessionModel:
     if not session:
         raise AppError("Session not found.", 404)
     return session
+
+
+def touch_session_activity(
+    db: Session,
+    session_obj: SessionModel | None,
+    user: User | None,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Stamp last_edited_at / last_edited_by_id / updated_at on any user work action."""
+    if session_obj is None:
+        return
+    ts = now or datetime.now(timezone.utc)
+    session_obj.last_edited_at = ts
+    if user is not None and getattr(user, "id", None):
+        session_obj.last_edited_by_id = user.id
+    session_obj.updated_at = ts
+
+
+def touch_tenure_sessions_activity(
+    db: Session,
+    tenure_id: str | None,
+    user: User | None,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Stamp activity on every active session attached to `tenure_id` and the tenure itself."""
+    if not tenure_id:
+        return
+    ts = now or datetime.now(timezone.utc)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if tenure is not None:
+        tenure.updated_at = ts
+    sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure_id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    for sess in sessions:
+        touch_session_activity(db, sess, user, now=ts)
 
 
 def _safe_field_val(fields: Any, key: str) -> str:
@@ -422,8 +466,10 @@ def serialize_session(
         "created_by": created_by_name,
         "created_by_email": created_by_email,
         "last_edited_by": last_edited_by_name,
+        "last_edited_by_name": last_edited_by_name,
+        "last_edited_by_id": getattr(session, "last_edited_by_id", None),
         "last_edited_by_email": last_edited_by_email,
-        "last_edited_at": session.last_edited_at.isoformat() if session.last_edited_at else None,
+        "last_edited_at": session.last_edited_at.isoformat() if getattr(session, "last_edited_at", None) else None,
         "is_edited": session.last_edited_at is not None,
         "uploaded_file_id": session.uploaded_file_id,
         "draft_id": session.draft_id,
@@ -447,6 +493,8 @@ def serialize_session(
         "is_referred_case": is_ref,
         "needs_ledger_assignment": needs_assign,
         "unassigned_reason": opts.get("unassigned_reason") if isinstance(opts.get("unassigned_reason"), str) else None,
+        "candidate_tenure_ids": list(opts.get("candidate_tenure_ids") or []) if isinstance(opts.get("candidate_tenure_ids"), list) else [],
+        "detected_ref_plate": opts.get("detected_ref_plate") if isinstance(opts.get("detected_ref_plate"), str) else None,
         "converted_from_image": bool(opts.get("converted_from_image")),
         "policy_number": getattr(session, "policy_number", None),
         "miss_reason": session.miss_reason,

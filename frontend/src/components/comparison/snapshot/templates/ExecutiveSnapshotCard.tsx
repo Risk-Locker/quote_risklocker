@@ -339,7 +339,7 @@ export function ExecutiveSnapshotCard({
                       className="text-[10.5px] font-semibold leading-tight mt-0.5 whitespace-nowrap"
                       style={{ color: "#3F3F46" }}
                     >
-                      ({card.valuation_type === "agreed_value" ? "Agreed Value" : "Market Value"})
+                      ({card.valuation_type === "agreed_value" ? "Agreed Value" : card.valuation_type === "not_applicable" ? "Not Applicable" : "Market Value"})
                     </div>
                   )}
                 </div>

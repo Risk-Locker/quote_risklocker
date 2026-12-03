@@ -78,6 +78,7 @@ import type {
 import { ManualQuoteModal } from "./manual-quote-modal";
 import { FastQuoteModal } from "./components/FastQuoteModal";
 import { UnlinkCovernoteModal } from "./components/UnlinkCovernoteModal";
+import { LedgerReextractModal } from "./components/LedgerReextractModal";
 import { DetectionLogsModal } from "./components/DetectionLogsModal";
 import { NcdEntitlementModal } from "./components/NcdEntitlementModal";
 import { AdjustFeesModal } from "./components/AdjustFeesModal";
@@ -1006,12 +1007,17 @@ export function ComparisonMatrix({
     downloadingSnapshot,
     handleCopySnapshot,
     handleDownloadSnapshot,
-  } = useSnapshotExport(snapshotGridRef, data?.tenure?.vehicle_no, triggerStatus);
+  } = useSnapshotExport(snapshotGridRef, data?.tenure?.vehicle_no, triggerStatus, () => {
+    if (tenureId) {
+      api(`/comparison/${tenureId}/touch-activity`, { method: "POST" }).catch(() => {});
+    }
+  });
 
   // Edit state for Fixed Costs & Customer/Vehicle Specs
   const [editingFixedCosts, setEditingFixedCosts] = useState(false);
   const [amendPlateOpen, setAmendPlateOpen] = useState(false);
   const [refreshingLedger, setRefreshingLedger] = useState(false);
+  const [reextractModalOpen, setReextractModalOpen] = useState(false);
   const [customerNameInput, setCustomerNameInput] = useState("");
   const [icNoInput, setIcNoInput] = useState("");
   const [vehicleNoInput, setVehicleNoInput] = useState("");
@@ -1255,15 +1261,18 @@ export function ComparisonMatrix({
       ? "fixed_costs"
       : showEditCovernoteModal
         ? "covernote"
-        : editingTimelineCard
-          ? `timeline:${editingTimelineCard.tenure_id}`
-          : editingEntry
-            ? `entry:${editingEntry.id}`
-            : null;
+        : isManualModalOpen
+          ? "action:upload_quote"
+          : editingTimelineCard
+            ? `timeline:${editingTimelineCard.tenure_id}`
+            : editingEntry
+              ? `entry:${editingEntry.id}`
+              : null;
     realtime.reportFocus(focusKey);
   }, [
     editingFixedCosts,
     showEditCovernoteModal,
+    isManualModalOpen,
     editingTimelineCard?.tenure_id,
     editingEntry?.id,
   ]);
@@ -2052,6 +2061,9 @@ export function ComparisonMatrix({
         isRescanning={isRescanning}
         isReadOnly={isReadOnly}
         remoteFocus={realtime.primaryEditor?.field ?? null}
+        remoteEditorName={realtime.primaryEditor?.user_name || realtime.primaryEditor?.user_email || realtime.lockOwnerName}
+        recentChanges={realtime.recentChanges}
+        onHoverFocus={realtime.canEdit ? realtime.reportHoverFocus : undefined}
         onToggleHideEntry={handleToggleHideEntry}
         onSetManualRank={handleSetManualRank}
         onSetEditingRankEntryId={setEditingRankEntryId}
@@ -2283,59 +2295,6 @@ export function ComparisonMatrix({
             </div>
           </div>
         </div>
-
-        {/* Duplicate Quote Alert Banner */}
-        {data.duplicate_alerts && data.duplicate_alerts.length > 0 && (
-          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-xs space-y-3 no-print print:hidden">
-            <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
-              <WarningCircle size={18} weight="fill" className="text-amber-600" />
-              <span>Duplicate Quotation Version Detected</span>
-            </div>
-            <div className="space-y-2">
-              {data.duplicate_alerts.map((dup) => (
-                <div
-                  key={dup.session_id}
-                  className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-amber-200"
-                >
-                  <div className="text-xs text-neutral-800">
-                    <span className="font-bold">{dup.company_name}</span> · Quoted{" "}
-                    <strong className="font-mono">RM {Math.round(dup.total_payable || 0).toFixed(2)}</strong> (Date: {dup.quotation_date || "N/A"})
-                    <span className="ml-2 text-neutral-500 font-mono text-[11px]">[{dup.file_name || "Quotation.pdf"}]</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={resolvingDuplicateId === dup.session_id}
-                      onClick={() => handleResolveDuplicate(dup.session_id, "replace")}
-                      className="text-xs font-semibold hover:border-black"
-                    >
-                      Replace Previous
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={resolvingDuplicateId === dup.session_id}
-                      onClick={() => handleResolveDuplicate(dup.session_id, "keep")}
-                      className="text-xs font-semibold hover:border-black"
-                    >
-                      Keep Both
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={resolvingDuplicateId === dup.session_id}
-                      onClick={() => handleResolveDuplicate(dup.session_id, "remove")}
-                      className="text-xs font-semibold text-rose-600 hover:border-rose-300"
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
         {/* Extraction Needs-Review Bar (across Vehicle Ledger & Underwriter Quote Cards) */}
         {(() => {
@@ -2702,7 +2661,12 @@ export function ComparisonMatrix({
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setSnapshotModalOpen(true)}
+                onClick={() => {
+                  setSnapshotModalOpen(true);
+                  if (tenureId) {
+                    api(`/comparison/${tenureId}/touch-activity`, { method: "POST" }).catch(() => {});
+                  }
+                }}
                 icon={<Camera size={15} weight="bold" className="text-[#1b1717]" />}
                 className="border-transparent bg-white hover:bg-neutral-50 text-[#1b1717] font-semibold text-xs shadow-2xs"
                 title="Export high-resolution comparison snapshot grid"
@@ -2738,10 +2702,17 @@ export function ComparisonMatrix({
                 + Fast Quote
               </Button>
 
+              {isReadOnly && realtime.primaryEditor?.field === "action:upload_quote" && (
+                <span className="rounded-md bg-amber-100 border border-amber-300 px-2 py-1 text-[10px] font-bold text-amber-900">
+                  {(realtime.primaryEditor.user_name || realtime.lockOwnerName || "Editor").split(" ")[0]} opening upload...
+                </span>
+              )}
               <Button
                 variant="primary"
                 size="sm"
                 disabled={isReadOnly}
+                onMouseEnter={() => realtime.canEdit && realtime.reportHoverFocus("action:upload_quote")}
+                onMouseLeave={() => realtime.canEdit && !isManualModalOpen && realtime.reportHoverFocus(null)}
                 onClick={() => {
                   setEditingEntry(null);
                   setIsManualModalOpen(true);
@@ -3198,7 +3169,7 @@ export function ComparisonMatrix({
               editingFixedCosts={editingFixedCosts}
               setEditingFixedCosts={setEditingFixedCosts}
               refreshingLedger={refreshingLedger}
-              onRefreshLedger={handleRefreshLedger}
+              onRefreshLedger={() => setReextractModalOpen(true)}
               customerNameInput={customerNameInput}
               setCustomerNameInput={setCustomerNameInput}
               icNoInput={icNoInput}
@@ -3689,6 +3660,27 @@ export function ComparisonMatrix({
         />
       )}
 
+
+      {/* 3-Mode Customer & Vehicle Ledger Re-extract Modal */}
+      <LedgerReextractModal
+        isOpen={reextractModalOpen}
+        onClose={() => setReextractModalOpen(false)}
+        tenureId={tenureId}
+        entries={data.entries}
+        onApplied={(updated, sourceLabel) => {
+          setData(updated);
+          if (updated?.tenure) {
+            populateEditInputs(updated.tenure);
+          }
+          triggerStatus(
+            "success",
+            "Ledger Updated",
+            sourceLabel
+              ? `Updated Customer & Vehicle Ledger from ${sourceLabel}.`
+              : "Updated Customer & Vehicle Ledger."
+          );
+        }}
+      />
 
       {/* High-Resolution NxM Comparison Snapshot Grid Modal */}
       <SnapshotPreviewModal

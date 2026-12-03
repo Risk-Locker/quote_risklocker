@@ -9,6 +9,7 @@ import { TenureStageSelector } from "./TenureStageSelector";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { VehicleCustomerCell } from "./row-cells/VehicleCustomerCell";
 import { CoveragePeriodCell } from "./row-cells/CoveragePeriodCell";
+import { PolicyAnalysisCells } from "./row-cells/PolicyAnalysisCells";
 import { QuotesActivityCell } from "./row-cells/QuotesActivityCell";
 import { CreatedAtCell, SubagentCell } from "./row-cells/PicCell";
 import { RowActionsCell } from "./row-cells/RowActionsCell";
@@ -179,7 +180,17 @@ export function TenureRowComponent({
         </div>
       </td>
 
-      {/* 5. Latest Quote & Link */}
+      {/* 5. Policy Analysis (Excess | Premium | NCD) */}
+      {layout.showPolicyAnalysis && (
+        <PolicyAnalysisCells
+          analysis={mainTenure.policy_analysis}
+          isCompact={layout.isCompact}
+          cellPadding={layout.cellPadding}
+          subWidth={layout.widths.analysisSub}
+        />
+      )}
+
+      {/* 6. Latest Quote & Link */}
       {layout.showQuotes && (
         <td className={`${layout.cellPadding} ${layout.widths.quotes}`}>
           <QuotesActivityCell

@@ -54,6 +54,7 @@ interface SessionItem {
   created_by?: string;
   created_by_email?: string;
   last_edited_by?: string | null;
+  last_edited_by_name?: string | null;
   last_edited_by_email?: string | null;
   last_edited_at?: string | null;
   uploaded_file_id?: string | null;
@@ -183,6 +184,8 @@ function SessionsPageContent() {
   const [companyOptions, setCompanyOptions] = useState<string[]>([]);
   const [page, setPage] = useState(0);
   const [redetectingId, setRedetectingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
   const [purgingSandbox, setPurgingSandbox] = useState(false);
   const { openInNewTab, setOpenInNewTab } = useOpenInNewTabPreference();
@@ -686,6 +689,15 @@ function SessionsPageContent() {
                                 Uploaded <strong className="text-[var(--rl-text-strong)]">{timeInfo.relative}</strong> ({timeInfo.exact}) by{" "}
                                 <strong className="text-[var(--rl-text-strong)]">{s.created_by || "Staff"}</strong>
                               </span>
+                              {s.last_edited_at && (() => {
+                                const editTime = formatRelativeOrExactDate(s.last_edited_at);
+                                return (
+                                  <span title={editTime.exact} className="text-[var(--rl-text-strong)]">
+                                    · Last worked <strong>{editTime.relative}</strong> by{" "}
+                                    <strong>{s.last_edited_by_name || s.last_edited_by || "Staff"}</strong>
+                                  </span>
+                                );
+                              })()}
                               {s.filename && (
                                 <span className="font-mono text-[10px] text-[var(--rl-text-muted)] truncate max-w-[220px]" title={s.filename}>
                                   · {s.filename}
@@ -875,6 +887,22 @@ function SessionsPageContent() {
                                 <span>Source PDF</span>
                               </a>
                             )}
+
+                            {!isCoverNote && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={deletingId === s.id}
+                                icon={<Trash size={13} weight="bold" className="text-red-600" />}
+                                onClick={() => setDeleteTarget(s)}
+                                className="h-8 px-2.5 border-red-200 hover:bg-red-50 text-red-700"
+                                title="Permanently delete this session"
+                                aria-label={`Delete ${s.filename || vehicleDisplay}`}
+                              >
+                                Delete
+                              </Button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -923,6 +951,35 @@ function SessionsPageContent() {
           </div>
         )}
       </div>
+
+      {/* Radix Confirmation Dialog for Permanent Session Deletion */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingId) setDeleteTarget(null);
+        }}
+        title="Permanently Delete Session?"
+        description={`This will permanently delete "${deleteTarget?.filename || deleteTarget?.vehicle_plate || "this session"}" and its extracted records from the system.`}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          const target = deleteTarget;
+          try {
+            setDeletingId(target.id);
+            await api(`/sessions/${target.id}?permanent=true`, { method: "DELETE" });
+            setSessions((prev) => prev.filter((item) => item.id !== target.id));
+            setTotalCount((prev) => Math.max(0, prev - 1));
+            setDeleteTarget(null);
+            toast("Session permanently deleted.", "success");
+          } catch (err: any) {
+            toast(err?.message || "Failed to delete session.", "error");
+          } finally {
+            setDeletingId(null);
+          }
+        }}
+        confirmLabel="Delete Permanently"
+        confirmVariant="danger"
+        loading={Boolean(deletingId)}
+      />
 
       {/* Radix Confirmation Dialog for Emptying Test Sandbox */}
       <Dialog

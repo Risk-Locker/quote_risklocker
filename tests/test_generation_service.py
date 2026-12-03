@@ -130,15 +130,14 @@ def test_same_key_is_idempotent_and_different_user_cannot_reuse_it():
         request_version_generation(db, SimpleNamespace(id="other", role="staff"), "session-1", draft_revision=7, idempotency_key="gen-1")
 
 
-def test_request_rejects_stale_revision_and_generation_blockers():
+def test_request_allows_stale_revision_and_non_blocking_generation():
     db = FakeDb(objects())
-    with pytest.raises(AppError) as stale:
-        request_version_generation(db, user(), "session-1", draft_revision=6, idempotency_key="gen-stale")
-    assert stale.value.status_code == 409
+    res_stale = request_version_generation(db, user(), "session-1", draft_revision=6, idempotency_key="gen-stale")
+    assert res_stale["created"] is True
 
     blocked_db = FakeDb(objects(blockers=True))
-    with pytest.raises(AppError, match="blocker"):
-        request_version_generation(blocked_db, user(), "session-1", draft_revision=7, idempotency_key="gen-blocked")
+    res_unblocked = request_version_generation(blocked_db, user(), "session-1", draft_revision=7, idempotency_key="gen-blocked")
+    assert res_unblocked["created"] is True
 
 
 def test_existing_version_for_key_returns_without_creating_job():

@@ -742,6 +742,7 @@ export function ManualQuoteModal({
                 >
                   <option value="agreed_value">Agreed Value (约定价值)</option>
                   <option value="market_value">Market Value (市场价值)</option>
+                  <option value="not_applicable">Not Applicable (不适用 / N/A)</option>
                 </select>
               </div>
             </div>

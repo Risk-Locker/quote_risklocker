@@ -184,21 +184,42 @@ export function useLedgerState() {
     sortDir,
   ]);
 
-  const handleSort = (column: LedgerSortColumn) => {
-    if (sortBy === column) {
-      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
-    } else {
-      setSortBy(column);
-      setSortDir(
-        column === "customer_name" ||
-          column === "subagent" ||
-          column === "vehicle_no" ||
-          column === "coverage_period"
-          ? "asc"
-          : "desc"
-      );
-    }
-  };
+  const handleSort = useCallback(
+    (column: LedgerSortColumn, explicitDir?: "asc" | "desc") => {
+      if (explicitDir) {
+        setSortBy(column);
+        setSortDir(explicitDir);
+        return;
+      }
+      if (sortBy === column) {
+        setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      } else {
+        setSortBy(column);
+        setSortDir(
+          column === "customer_name" ||
+            column === "subagent" ||
+            column === "vehicle_no" ||
+            column === "car_model" ||
+            column === "created_by" ||
+            column === "coverage_period" ||
+            column === "coverage_end_date" ||
+            column === "coverage_start_date" ||
+            column === "policy_status" ||
+            column === "stage_order" ||
+            column === "insurer_name" ||
+            column === "quote_amount"
+            ? "asc"
+            : "desc"
+        );
+      }
+    },
+    [sortBy],
+  );
+
+  const resetSort = useCallback(() => {
+    setSortBy("last_activity");
+    setSortDir("desc");
+  }, []);
 
   // Load YoY stats
   const loadYoyStats = useCallback(async () => {
@@ -936,6 +957,7 @@ export function useLedgerState() {
     sortDir,
     setSortDir,
     handleSort,
+    resetSort,
     selectedTenureIds,
     setSelectedTenureIds,
     handleToggleSelectAll,

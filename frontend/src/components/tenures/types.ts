@@ -2,16 +2,47 @@ import type { SubagentAssignmentState, SubagentMode, SubagentScope } from "@/com
 
 export type LedgerSortColumn =
   | "customer_name"
-  | "subagent"
   | "vehicle_no"
+  | "car_model"
+  | "manufacture_year"
+  | "created_by"
+  | "subagent"
+  | "subagent_status"
+  | "coverage_end_date"
+  | "coverage_start_date"
   | "coverage_period"
+  | "policy_status"
+  | "stage_order"
+  | "days_in_stage"
   | "stage"
+  | "analysis_excess"
+  | "analysis_premium"
+  | "analysis_ncd"
   | "last_activity"
+  | "quote_amount"
+  | "insurer_name"
+  | "quote_count"
   | "created_at";
 
 export type LedgerDensity = "comfortable" | "compact";
-export type LedgerOptionalColumn = "last_activity" | "created_at";
+export type LedgerOptionalColumn = "policy_analysis" | "last_activity" | "created_at";
 export type LedgerAnchor = "all" | "expiring" | "starting";
+
+export interface PolicyAnalysisMetric {
+  flag: boolean | null;
+  tone: "good" | "bad" | "neutral";
+  current: string | null;
+  previous: string | null;
+  delta: string | null;
+}
+
+export interface PolicyAnalysisData {
+  status: "ready" | "prev_na" | "no_quotes";
+  rank1_company?: string | null;
+  excess: PolicyAnalysisMetric | null;
+  premium: PolicyAnalysisMetric | null;
+  ncd: PolicyAnalysisMetric | null;
+}
 
 export interface MonthSummaryByNum {
   month_num: number;
@@ -171,6 +202,7 @@ export interface TenureRow {
   is_business_account?: boolean;
   company_vehicles_count?: number;
   subagent?: SubagentAssignmentState;
+  policy_analysis?: PolicyAnalysisData | null;
 }
 
 export interface VehicleGroup {

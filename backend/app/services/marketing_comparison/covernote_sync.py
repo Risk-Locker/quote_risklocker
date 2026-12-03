@@ -455,13 +455,14 @@ def sync_and_update_covernote(
             elif tenure.won_premium is not None:
                 ce.motor_premium = max(_ZERO, (_q2(tenure.won_premium) - eff_rt - eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP))
             if sync_payload.get("agreed_value") is not None or sync_payload.get("valuation_type") is not None:
-                vt_raw = sync_payload.get("valuation_type")
-                if vt_raw is not None and str(vt_raw).strip() != "":
-                    is_ag = str(vt_raw).strip().lower() in {"agreed value", "agreed_value"}
-                else:
-                    is_ag = bool(sync_payload.get("agreed_value"))
+                from app.extraction.validators import normalize_valuation_code
+
+                vt_code, is_ag = normalize_valuation_code(
+                    str(sync_payload.get("valuation_type")) if sync_payload.get("valuation_type") is not None else None,
+                    bool(sync_payload.get("agreed_value")) if sync_payload.get("agreed_value") is not None else None,
+                )
                 ce.agreed_value = is_ag
-                ce.valuation_type = "agreed_value" if is_ag else "market_value"
+                ce.valuation_type = vt_code
             if sync_payload.get("excess") is not None:
                 ce.excess = _q2(sync_payload["excess"])
             if sync_payload.get("towing_limit") is not None:

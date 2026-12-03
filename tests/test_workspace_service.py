@@ -221,21 +221,19 @@ def test_keep_check_needed_remains_blocking_and_clear_is_explicit():
     assert draft.fields["customer_name"]["status"] == "ready"
 
 
-def test_stale_revision_returns_409_and_changes_nothing():
+def test_stale_revision_auto_rebases_and_applies_patch():
     db = FakeDb(objects())
     draft = db.get(QuotationDraft, "draft-1")
     assert draft is not None
-    original = dict(draft.fields["customer_name"])
 
-    with pytest.raises(AppError) as error:
-        apply_workspace_patch(
-            db, user(), "draft-1", base_revision=2,
-            operations=[{"op": "scalar_decision", "field": "customer_name", "decision": "clear"}],
-        )
+    result = apply_workspace_patch(
+        db, user(), "draft-1", base_revision=2,
+        operations=[{"op": "scalar_decision", "field": "customer_name", "decision": "clear"}],
+    )
 
-    assert error.value.status_code == 409
-    assert draft.fields["customer_name"] == original
-    assert db.commits == 0
+    assert result["revision"] == 4
+    assert draft.fields["customer_name"]["value"] is None
+    assert db.commits == 1
 
 
 def test_source_disposition_and_custom_selection_are_atomic_and_validated():

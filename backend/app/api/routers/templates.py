@@ -1275,6 +1275,7 @@ def _build_preview_profile_data(
         "available_addons": addon_cards,
         "extras": extras_data,
         "extras_mode": "itemized",
+        "is_sample": True,
     }
     draft_fields = {
         "quotation_reference": {"value": "QT-SAMPLE-001"},
@@ -1340,6 +1341,7 @@ def admin_template_preview_render(
                 render_context["extras"] = snap_extras
                 render_context["display_options"] = snap.get("display_options") or {}
                 render_context["total_premium_adjusted"] = snap.get("total_premium_adjusted")
+                render_context["is_sample"] = False
         except Exception:
             try:
                 db.rollback()

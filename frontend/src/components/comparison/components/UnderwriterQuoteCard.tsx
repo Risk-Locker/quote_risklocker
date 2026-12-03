@@ -23,6 +23,7 @@ import type {
   TenureSpec,
   RoundingMode,
 } from "../types";
+import type { RecentChangeMarker } from "@/hooks/useRealtimeSync";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { DynamicAddonsControl } from "./DynamicAddonsControl";
 
@@ -67,6 +68,9 @@ export interface UnderwriterQuoteCardProps {
   dynamicAddonCatalog?: DynamicAddonDefinition[];
   isReadOnly?: boolean;
   remoteFocus?: string | null;
+  remoteEditorName?: string | null;
+  recentChanges?: Record<string, RecentChangeMarker>;
+  onHoverFocus?: (focusKey: string | null) => void;
 }
 
 export function UnderwriterQuoteCard({
@@ -103,8 +107,39 @@ export function UnderwriterQuoteCard({
   dynamicAddonCatalog,
   isReadOnly = false,
   remoteFocus = null,
+  remoteEditorName = null,
+  recentChanges = {},
+  onHoverFocus,
 }: UnderwriterQuoteCardProps) {
-  const isRemoteFocused = remoteFocus === `entry:${entry.id}`;
+  const isRemoteFocused =
+    remoteFocus === `entry:${entry.id}` || (Boolean(remoteFocus) && remoteFocus!.startsWith(`entry:${entry.id}:`));
+  const renderLiveFieldMarker = (fieldKey: string) => {
+    const change = recentChanges?.[`entry:${entry.id}:${fieldKey}`];
+    if (change) {
+      return (
+        <span className="ml-1 inline-flex items-center rounded bg-emerald-100 border border-emerald-300 px-1 py-0.2 text-[9px] font-bold text-emerald-900 animate-pulse normal-case shrink-0">
+          Updated by {change.actorName.split(" ")[0]}
+        </span>
+      );
+    }
+    if (isReadOnly && remoteFocus === `entry:${entry.id}:${fieldKey}`) {
+      return (
+        <span className="ml-1 inline-flex items-center rounded bg-amber-100 border border-amber-300 px-1 py-0.2 text-[9px] font-bold text-amber-900 normal-case shrink-0">
+          {(remoteEditorName || "Editor").split(" ")[0]} viewing
+        </span>
+      );
+    }
+    return null;
+  };
+  const liveFieldRowCls = (fieldKey: string) => {
+    if (recentChanges?.[`entry:${entry.id}:${fieldKey}`]) {
+      return "ring-2 ring-emerald-400 bg-emerald-50/50 rounded-md px-1 -mx-1 transition-all duration-300";
+    }
+    if (isReadOnly && remoteFocus === `entry:${entry.id}:${fieldKey}`) {
+      return "ring-1 ring-amber-400 bg-amber-50/50 rounded-md px-1 -mx-1 transition-all duration-150";
+    }
+    return "";
+  };
   const isWinner = entry.is_recommended;
   const isRef = Boolean(entry.is_referred_case);
   const groupKey = group.groupKey || group.companyName;
@@ -147,7 +182,7 @@ export function UnderwriterQuoteCard({
     <div
       id={`comparison-entry-${entry.id}`}
       key={entry.id}
-      className={`w-[286px] shrink-0 rounded-2xl bg-white flex flex-col justify-between transition-all duration-300 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${
+      className={`w-[286px] shrink-0 rounded-2xl overflow-hidden bg-white flex flex-col justify-between transition-all duration-300 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${
         isRemoteFocused
           ? "border-2 border-amber-400 ring-4 ring-amber-300/35 shadow-lg"
           : isSpotlighted
@@ -161,7 +196,7 @@ export function UnderwriterQuoteCard({
     >
       {/* Equal Height Standardized Top Slot (h-8) for Perfect Grid Row Alignment */}
       {isSpotlighted ? (
-        <div className="h-8 bg-emerald-600 text-white text-xs font-bold px-3 flex items-center justify-between rounded-t-[6px] shrink-0">
+        <div className="h-8 bg-emerald-600 text-white text-xs font-bold px-3 flex items-center justify-between shrink-0">
           <span className="flex items-center gap-1.5">
             <ShieldCheck size={14} weight="fill" />
             REFERENCED BY COPILOT
@@ -169,7 +204,7 @@ export function UnderwriterQuoteCard({
           <span className="text-[10px] font-mono">Rank #{visibleRanksMap[entry.id] ?? entry.rank ?? 1}</span>
         </div>
       ) : isWinner ? (
-        <div className="h-8 bg-[#1b1717] text-white text-xs font-bold px-3 flex items-center justify-between rounded-t-[6px] shrink-0 print:bg-black print:text-white">
+        <div className="h-8 bg-[#1b1717] text-white text-xs font-bold px-3 flex items-center justify-between shrink-0 print:bg-black print:text-white">
           <span className="flex items-center gap-1.5">
             <Star weight="fill" size={13} className="text-amber-400" />
             RECOMMENDED WINNER
@@ -177,14 +212,14 @@ export function UnderwriterQuoteCard({
           <ShieldCheck size={15} weight="bold" />
         </div>
       ) : isRef ? (
-        <div className="h-8 bg-amber-50/90 text-amber-950 px-3 flex items-center justify-between rounded-t-[6px] shrink-0 border-b border-amber-200/80">
+        <div className="h-8 bg-amber-50/90 text-amber-950 px-3 flex items-center justify-between shrink-0 border-b border-amber-200/80">
           <span className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
             <span>Ref Quotation</span>
           </span>
           <span className="text-[10px] text-amber-800 font-mono">Rank #{visibleRanksMap[entry.id] ?? entry.rank ?? 1}</span>
         </div>
       ) : (
-        <div className="h-8 bg-[#f5f5f7]/80 text-[#6e6e73] px-3 flex items-center justify-between rounded-t-[6px] shrink-0 border-b border-[#e5e5ea]/60">
+        <div className="h-8 bg-[#f5f5f7]/80 text-[#6e6e73] px-3 flex items-center justify-between shrink-0 border-b border-[#e5e5ea]/60">
           <span className="text-[11px] font-semibold text-neutral-600">Quotation Option</span>
           <span className="text-[10px] text-neutral-400 font-mono">Rank #{visibleRanksMap[entry.id] ?? entry.rank ?? 1}</span>
         </div>
@@ -381,10 +416,18 @@ export function UnderwriterQuoteCard({
           <div className="mt-2 pt-1 border-t border-[#e5e5ea]/80 flex items-center justify-between gap-1.5 min-h-[22px]">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-xs text-[#6e6e73] font-medium">
-                {entry.valuation_type === "agreed_value" ? "Agreed Value" : "Market Value"}
+                {entry.valuation_type === "agreed_value"
+                  ? "Agreed Value"
+                  : entry.valuation_type === "not_applicable"
+                    ? "Not Applicable"
+                    : "Market Value"}
               </span>
               <span className="font-mono text-[10px] text-[#8e8e93]">
-                {entry.valuation_type === "agreed_value" ? "[A]" : "[M]"}
+                {entry.valuation_type === "agreed_value"
+                  ? "[A]"
+                  : entry.valuation_type === "not_applicable"
+                    ? "[N/A]"
+                    : "[M]"}
               </span>
             </div>
             <span
@@ -409,10 +452,15 @@ export function UnderwriterQuoteCard({
 
         {/* Numeric Figures Card with Exact Locked Heights */}
         <div className="px-4 py-3.5 space-y-3 border-b border-[#e5e5ea] bg-[#fafafa]/60">
-          <div className="h-[48px] flex flex-col justify-center">
+          <div
+            className={`h-[48px] flex flex-col justify-center ${liveFieldRowCls("sum_insured")}`}
+            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:sum_insured`)}
+            onMouseLeave={() => onHoverFocus?.(null)}
+          >
             <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
               <span>Sum Insured</span>
               {renderReviewFlag("sum_insured", "Sum Insured")}
+              {renderLiveFieldMarker("sum_insured")}
             </span>
             <div className="flex items-baseline gap-1.5">
               {onPatchEntryField ? (
@@ -433,15 +481,24 @@ export function UnderwriterQuoteCard({
                 </p>
               )}
               <span className="text-xs text-[#6e6e73]">
-                {entry.valuation_type === "agreed_value" ? "[A]" : "[M]"}
+                {entry.valuation_type === "agreed_value"
+                  ? "[A]"
+                  : entry.valuation_type === "not_applicable"
+                    ? "[N/A]"
+                    : "[M]"}
               </span>
             </div>
           </div>
 
-          <div className="min-h-[44px] flex flex-col justify-center">
+          <div
+            className={`min-h-[44px] flex flex-col justify-center ${liveFieldRowCls("motor_premium")}`}
+            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:motor_premium`)}
+            onMouseLeave={() => onHoverFocus?.(null)}
+          >
             <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
               <span>Motor Premium</span>
               {renderReviewFlag("motor_premium", "Motor Premium")}
+              {renderLiveFieldMarker("motor_premium")}
             </span>
             {(() => {
               const hasMotorDisc =
@@ -602,10 +659,15 @@ export function UnderwriterQuoteCard({
         {/* Feature Comparison Rows */}
         <div className="p-4 space-y-2 text-xs divide-y divide-[#e5e5ea]">
           {/* Towing Limit */}
-          <div className="h-8 flex items-center justify-between pt-1">
+          <div
+            className={`h-8 flex items-center justify-between pt-1 ${liveFieldRowCls("towing_limit")}`}
+            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:towing_limit`)}
+            onMouseLeave={() => onHoverFocus?.(null)}
+          >
             <span className="text-[#6e6e73] flex items-center gap-1">
               <span>Towing:</span>
               {renderReviewFlag("towing_limit", "Towing Limit")}
+              {renderLiveFieldMarker("towing_limit")}
             </span>
             {(() => {
               const rawTowVal = (entry.towing_limit || entry.towing_km || "").trim();
@@ -634,18 +696,43 @@ export function UnderwriterQuoteCard({
           </div>
 
           {/* Agreed Value */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73]">Agreed Value:</span>
+          <div
+            className={`h-8 flex items-center justify-between pt-2 ${liveFieldRowCls("agreed_value") || liveFieldRowCls("valuation_type")}`}
+            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:agreed_value`)}
+            onMouseLeave={() => onHoverFocus?.(null)}
+          >
+            <span className="text-[#6e6e73] flex items-center gap-1">
+              <span>Agreed Value:</span>
+              {renderLiveFieldMarker("agreed_value") || renderLiveFieldMarker("valuation_type")}
+            </span>
             {onPatchEntryField ? (
               <InlineComparisonFieldEditor
                 field="agreed_value"
-                label="Agreed Value"
-                currentValue={entry.agreed_value ? "Yes" : "No"}
+                label="Agreed Value / Valuation"
+                currentValue={
+                  entry.valuation_type === "agreed_value" || entry.agreed_value
+                    ? "Yes"
+                    : entry.valuation_type === "not_applicable"
+                      ? "Not Applicable"
+                      : "No"
+                }
                 isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
                 onSave={(patch) => onPatchEntryField(entry, patch)}
               >
-                <span className={`font-bold ${entry.agreed_value ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                  {entry.agreed_value ? "Yes" : "No"}
+                <span
+                  className={`font-bold ${
+                    entry.valuation_type === "agreed_value" || entry.agreed_value
+                      ? "text-emerald-700"
+                      : entry.valuation_type === "not_applicable"
+                        ? "text-slate-500"
+                        : "text-[#6e6e73]"
+                  }`}
+                >
+                  {entry.valuation_type === "agreed_value" || entry.agreed_value
+                    ? "Yes"
+                    : entry.valuation_type === "not_applicable"
+                      ? "Not Applicable"
+                      : "No"}
                 </span>
               </InlineComparisonFieldEditor>
             ) : (

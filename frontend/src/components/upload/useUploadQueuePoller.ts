@@ -21,6 +21,8 @@ export interface PollableBulkItem {
   ref?: string;
   error?: string;
   needsLedgerAssignment?: boolean;
+  unassignedReason?: string | null;
+  candidateTenureIds?: string[];
   isReferredCase?: boolean;
   hydrated?: boolean;
   estimatedTokens?: number;
@@ -104,6 +106,9 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
             document_type?: string;
             is_referred_case?: boolean;
             needs_ledger_assignment?: boolean;
+            unassigned_reason?: string | null;
+            candidate_tenure_ids?: string[];
+            detected_ref_plate?: string | null;
           };
         }>(`/sessions/${item.sessionId}`);
 
@@ -149,12 +154,16 @@ export function useUploadQueuePoller<T extends PollableBulkItem>({
                 ...curr,
                 status: "completed",
                 progress: 100,
-                plate: sRes?.session?.vehicle_plate || curr.plate,
+                plate: sRes?.session?.vehicle_plate || sRes?.session?.detected_ref_plate || curr.plate,
                 tenureId: resolvedTenureId || curr.tenureId,
                 insurer: sRes?.session?.detected_company || curr.insurer,
                 premium: sRes?.session?.total_premium || curr.premium,
                 ref: sRes?.session?.quotation_ref || curr.ref,
                 needsLedgerAssignment: Boolean(sRes?.session?.needs_ledger_assignment) && !resolvedTenureId,
+                unassignedReason: sRes?.session?.unassigned_reason || null,
+                candidateTenureIds: Array.isArray(sRes?.session?.candidate_tenure_ids)
+                  ? sRes.session.candidate_tenure_ids
+                  : [],
                 isReferredCase: Boolean(sRes?.session?.is_referred_case),
                 hydrated: true,
                 phase: undefined,

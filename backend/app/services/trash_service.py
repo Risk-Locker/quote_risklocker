@@ -358,77 +358,268 @@ def _require_admin_for_category(user) -> None:
         raise AppError("Only Admin can permanently delete these items.", 403)
 
 
+def hard_delete_session_graph(
+    db: Session,
+    *,
+    session_id: str | None = None,
+    uploaded_file_id: str | None = None,
+    storage=None,
+    protect_covernote: bool = True,
+    preserve_entry_id: str | None = None,
+) -> dict[str, object]:
+    """Permanently delete a session/upload and all dependent rows & storage PDFs.
+
+    Works for both active and soft-deleted/trashed records. Never deletes Cover Notes
+    when `protect_covernote=True`. Caller controls transaction commit.
+    """
+    from datetime import timezone
+    from sqlalchemy import func
+    from app.models.tables import (
+        Batch,
+        CorrectionMemory,
+        DraftBenefitSelection,
+        DraftSourceLineDecision,
+        ExtractionBenefitLine,
+        ExtractionRecord,
+        Job,
+        QuotationActivity,
+        VehicleOwnership,
+    )
+
+    session_obj = db.get(SessionModel, session_id) if session_id else None
+    if session_obj is None and uploaded_file_id:
+        session_obj = db.scalar(select(SessionModel).where(SessionModel.uploaded_file_id == uploaded_file_id))
+
+    resolved_uf_id = (
+        (session_obj.uploaded_file_id if session_obj else None)
+        or uploaded_file_id
+    )
+    uploaded = db.get(UploadedFile, resolved_uf_id) if resolved_uf_id else None
+    if session_obj is None and uploaded is None:
+        return {"deleted": False, "session_id": session_id, "uploaded_file_id": uploaded_file_id}
+
+    if protect_covernote and session_obj is not None:
+        is_cn = (getattr(session_obj, "document_type", None) or "").lower() == "covernote"
+        sealed_tenure = db.scalar(
+            select(InsuranceTenure.id).where(InsuranceTenure.covernote_session_id == session_obj.id)
+        )
+        if is_cn or sealed_tenure:
+            raise AppError(
+                "Issued Cover Notes cannot be replaced or deleted here. Unlink the Cover Note first.",
+                409,
+            )
+
+    target_session_ids: list[str] = []
+    if session_obj is not None:
+        target_session_ids.append(session_obj.id)
+    if uploaded is not None:
+        for sid in db.scalars(select(SessionModel.id).where(SessionModel.uploaded_file_id == uploaded.id)).all():
+            if sid not in target_session_ids:
+                target_session_ids.append(sid)
+
+    target_draft_ids: list[str] = []
+    if session_obj is not None and session_obj.draft_id:
+        target_draft_ids.append(session_obj.draft_id)
+    if uploaded is not None:
+        for did in db.scalars(select(QuotationDraft.id).where(QuotationDraft.uploaded_file_id == uploaded.id)).all():
+            if did not in target_draft_ids:
+                target_draft_ids.append(did)
+
+    # Cancel any active jobs cleanly before deleting rows
+    now_utc = datetime.now(timezone.utc)
+    if target_session_ids:
+        db.execute(
+            update(Job)
+            .where(
+                Job.session_id.in_(target_session_ids),
+                Job.state.in_(["queued", "processing", "paused_quota", "paused_user"]),
+                Job.cancelled_at.is_(None),
+            )
+            .values(state="cancelled", phase="deleted", cancelled_at=now_utc, completed_at=now_utc)
+        )
+
+    # Delete storage PDFs (best-effort; never block DB purge if storage file already gone)
+    if storage is not None and uploaded is not None:
+        if uploaded.storage_path:
+            try:
+                storage.delete_pdf(uploaded.storage_path)
+            except Exception as exc:
+                logger.warning("Could not delete source PDF %s during hard delete: %s", uploaded.storage_path, exc)
+        for version in db.scalars(
+            select(GeneratedPdfVersion)
+            .where(GeneratedPdfVersion.uploaded_file_id == uploaded.id)
+            .options(
+                defer(GeneratedPdfVersion.draft_snapshot),
+                defer(GeneratedPdfVersion.template_snapshot),
+                defer(GeneratedPdfVersion.render_context_snapshot),
+            )
+        ).all():
+            if version.storage_path:
+                try:
+                    storage.delete_pdf(version.storage_path)
+                except Exception as exc:
+                    logger.warning("Could not delete generated PDF %s during hard delete: %s", version.storage_path, exc)
+
+    if uploaded is not None:
+        client_ids = [
+            r.id for r in db.scalars(select(ClientRecord).where(ClientRecord.uploaded_file_id == uploaded.id)).all()
+        ]
+        if client_ids:
+            _remove_trash_entries(db, "client_record", client_ids)
+
+    # 1. Clean up draft-dependent child records
+    if target_draft_ids:
+        db.execute(delete(RenderSnapshot).where(RenderSnapshot.draft_id.in_(target_draft_ids)))
+        db.execute(delete(DraftSourceLineDecision).where(DraftSourceLineDecision.draft_id.in_(target_draft_ids)))
+        selection_ids_to_delete = select(DraftBenefitSelection.id).where(DraftBenefitSelection.draft_id.in_(target_draft_ids))
+        db.execute(delete(DraftSourceLineDecision).where(DraftSourceLineDecision.selection_id.in_(selection_ids_to_delete)))
+        db.execute(
+            update(DraftBenefitSelection)
+            .where(DraftBenefitSelection.draft_id.in_(target_draft_ids))
+            .values(superseded_by_id=None)
+        )
+        db.execute(delete(DraftBenefitSelection).where(DraftBenefitSelection.draft_id.in_(target_draft_ids)))
+
+    # 2. Clean up session-dependent references & comparison entries
+    if target_session_ids:
+        db.execute(
+            update(SessionModel)
+            .where(SessionModel.duplicate_of_session_id.in_(target_session_ids))
+            .values(duplicate_of_session_id=None)
+        )
+        db.execute(
+            update(InsuranceTenure)
+            .where(InsuranceTenure.covernote_session_id.in_(target_session_ids))
+            .values(covernote_session_id=None)
+        )
+        db.execute(
+            update(VehicleOwnership)
+            .where(VehicleOwnership.source_session_id.in_(target_session_ids))
+            .values(source_session_id=None)
+        )
+        entry_del = delete(TenureComparisonEntry).where(TenureComparisonEntry.session_id.in_(target_session_ids))
+        if preserve_entry_id:
+            entry_del = entry_del.where(TenureComparisonEntry.id != preserve_entry_id)
+        db.execute(entry_del)
+        if preserve_entry_id:
+            db.execute(
+                update(TenureComparisonEntry)
+                .where(
+                    TenureComparisonEntry.id == preserve_entry_id,
+                    TenureComparisonEntry.session_id.in_(target_session_ids),
+                )
+                .values(session_id=None)
+            )
+        db.execute(delete(QuotationActivity).where(QuotationActivity.session_id.in_(target_session_ids)))
+        db.execute(delete(Job).where(Job.session_id.in_(target_session_ids)))
+
+    batch_id = uploaded.batch_id if uploaded is not None else None
+    if uploaded is not None:
+        ext_ids = select(ExtractionRecord.id).where(ExtractionRecord.uploaded_file_id == uploaded.id)
+        db.execute(delete(ExtractionBenefitLine).where(ExtractionBenefitLine.extraction_record_id.in_(ext_ids)))
+        db.execute(delete(Job).where(Job.uploaded_file_id == uploaded.id))
+        db.execute(delete(ClientRecord).where(ClientRecord.uploaded_file_id == uploaded.id))
+        db.execute(delete(SessionModel).where(SessionModel.uploaded_file_id == uploaded.id))
+        db.execute(delete(CorrectionMemory).where(CorrectionMemory.uploaded_file_id == uploaded.id))
+        db.execute(delete(GeneratedPdfVersion).where(GeneratedPdfVersion.uploaded_file_id == uploaded.id))
+        db.execute(delete(ExtractionRecord).where(ExtractionRecord.uploaded_file_id == uploaded.id))
+        db.execute(delete(QuotationDraft).where(QuotationDraft.uploaded_file_id == uploaded.id))
+        _remove_trash_entries(db, "uploaded_file", [uploaded.id])
+        db.execute(delete(UploadedFile).where(UploadedFile.id == uploaded.id))
+    elif target_session_ids:
+        db.execute(delete(SessionModel).where(SessionModel.id.in_(target_session_ids)))
+        if target_draft_ids:
+            db.execute(delete(QuotationDraft).where(QuotationDraft.id.in_(target_draft_ids)))
+
+    if batch_id:
+        remaining = db.scalar(select(func.count(UploadedFile.id)).where(UploadedFile.batch_id == batch_id)) or 0
+        if remaining == 0:
+            db.execute(delete(Batch).where(Batch.id == batch_id))
+
+    db.flush()
+    return {
+        "deleted": True,
+        "session_ids": target_session_ids,
+        "uploaded_file_id": uploaded.id if uploaded else None,
+    }
+
+
+def replace_superseded_slot_sessions(
+    db: Session,
+    *,
+    tenure: InsuranceTenure,
+    session: SessionModel,
+    is_ref_case: bool,
+    storage=None,
+) -> list[str]:
+    """Permanently delete older non-covernote sessions occupying the same (company, is_ref) slot in `tenure`."""
+    from app.domain.quote_sync_engine import resolve_session_company_id
+    from app.extraction.referred_case import is_referred_case_session
+    from app.models.tables import InsuranceCompany
+
+    draft = getattr(session, "draft", None)
+    incoming_cid = resolve_session_company_id(session) or (str(draft.company_id) if (draft and draft.company_id) else None)
+    clean_comp = (session.detected_company or "").strip().lower()
+    if not clean_comp and incoming_cid:
+        comp_obj = db.get(InsuranceCompany, incoming_cid)
+        if comp_obj and comp_obj.name:
+            clean_comp = comp_obj.name.strip().lower()
+
+    if not (incoming_cid or clean_comp):
+        return []
+
+    existing_tenure_sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.id != session.id,
+                or_(
+                    SessionModel.document_type.is_(None),
+                    SessionModel.document_type.notin_(["covernote", "unlinked_covernote"]),
+                ),
+            )
+        ).all()
+    )
+    superseded_sessions: list[SessionModel] = []
+    for other_s in existing_tenure_sessions:
+        if tenure.covernote_session_id and other_s.id == tenure.covernote_session_id:
+            continue
+        other_is_ref = is_referred_case_session(other_s)
+        if bool(other_is_ref) != bool(is_ref_case):
+            continue
+        other_cid = resolve_session_company_id(other_s)
+        other_comp = (other_s.detected_company or "").strip().lower()
+        same_company = bool(
+            (incoming_cid and other_cid and str(incoming_cid) == str(other_cid))
+            or (clean_comp and other_comp and clean_comp == other_comp)
+        )
+        if same_company:
+            superseded_sessions.append(other_s)
+
+    replaced_ids: list[str] = []
+    for old_s in superseded_sessions:
+        replaced_ids.append(old_s.id)
+        hard_delete_session_graph(
+            db,
+            session_id=old_s.id,
+            storage=storage,
+            protect_covernote=True,
+        )
+    return replaced_ids
+
+
 def permanent_delete_session(db: Session, user, uploaded_file_id: str, storage) -> None:
     uploaded = db.get(UploadedFile, uploaded_file_id)
     if not uploaded or not uploaded.deleted_at:
         raise AppError("Trash record not found.", 404)
     if not can_view_owner_record(db, user, uploaded.owner_id):
         raise AppError("You do not have permission to delete this record.", 403)
-    if uploaded.storage_path:
-        try:
-            storage.delete_pdf(uploaded.storage_path)
-        except Exception as exc:
-            logger.warning("Could not delete source PDF %s during trash clear: %s", uploaded.storage_path, exc)
-    for version in db.scalars(select(GeneratedPdfVersion).where(GeneratedPdfVersion.uploaded_file_id == uploaded.id).options(defer(GeneratedPdfVersion.draft_snapshot), defer(GeneratedPdfVersion.template_snapshot), defer(GeneratedPdfVersion.render_context_snapshot))).all():
-        if version.storage_path:
-            try:
-                storage.delete_pdf(version.storage_path)
-            except Exception as exc:
-                logger.warning("Could not delete generated PDF %s during trash clear: %s", version.storage_path, exc)
-    # Some FKs lack ON DELETE CASCADE, so remove dependent rows explicitly before the parent.
-    from app.models.tables import (
-        CorrectionMemory,
-        DraftBenefitSelection,
-        DraftSourceLineDecision,
-        ExtractionRecord,
-        Job,
-        QuotationActivity,
-        QuotationDraft,
-        RenderSnapshot,
-        Session as SessionModel,
-        VehicleOwnership,
+    hard_delete_session_graph(
+        db,
+        uploaded_file_id=uploaded.id,
+        storage=storage,
+        protect_covernote=False,
     )
-
-    client_ids = [
-        r.id for r in db.scalars(select(ClientRecord).where(ClientRecord.uploaded_file_id == uploaded.id)).all()
-    ]
-    if client_ids:
-        _remove_trash_entries(db, "client_record", client_ids)
-
-    session_ids = list(
-        db.scalars(select(SessionModel.id).where(SessionModel.uploaded_file_id == uploaded.id)).all()
-    )
-    draft_ids = list(
-        db.scalars(select(QuotationDraft.id).where(QuotationDraft.uploaded_file_id == uploaded.id)).all()
-    )
-
-    # 1. Clean up draft-dependent child records (RenderSnapshot, decisions, selections)
-    if draft_ids:
-        db.execute(delete(RenderSnapshot).where(RenderSnapshot.draft_id.in_(draft_ids)))
-        db.execute(delete(DraftSourceLineDecision).where(DraftSourceLineDecision.draft_id.in_(draft_ids)))
-        selection_ids_to_delete = select(DraftBenefitSelection.id).where(DraftBenefitSelection.draft_id.in_(draft_ids))
-        db.execute(delete(DraftSourceLineDecision).where(DraftSourceLineDecision.selection_id.in_(selection_ids_to_delete)))
-        db.execute(delete(DraftBenefitSelection).where(DraftBenefitSelection.draft_id.in_(draft_ids)))
-
-    # 2. Clean up session-dependent child records (Activities, Jobs, Ownership references)
-    if session_ids:
-        db.execute(delete(QuotationActivity).where(QuotationActivity.session_id.in_(session_ids)))
-        db.execute(delete(Job).where(Job.session_id.in_(session_ids)))
-        db.execute(
-            update(VehicleOwnership)
-            .where(VehicleOwnership.source_session_id.in_(session_ids))
-            .values(source_session_id=None)
-        )
-
-    db.execute(delete(Job).where(Job.uploaded_file_id == uploaded.id))
-    db.execute(delete(ClientRecord).where(ClientRecord.uploaded_file_id == uploaded.id))
-    db.execute(delete(SessionModel).where(SessionModel.uploaded_file_id == uploaded.id))
-    db.execute(delete(CorrectionMemory).where(CorrectionMemory.uploaded_file_id == uploaded.id))
-    db.execute(delete(GeneratedPdfVersion).where(GeneratedPdfVersion.uploaded_file_id == uploaded.id))
-    db.execute(delete(ExtractionRecord).where(ExtractionRecord.uploaded_file_id == uploaded.id))
-    db.execute(delete(QuotationDraft).where(QuotationDraft.uploaded_file_id == uploaded.id))
-    _remove_trash_entries(db, "uploaded_file", [uploaded.id])
-    db.delete(uploaded)
     db.commit()
 
 
