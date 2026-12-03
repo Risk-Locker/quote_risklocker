@@ -460,6 +460,7 @@ export function TenureTimelineLedger() {
           hiddenColumns={state.hiddenColumns}
           search={state.search}
           onSort={state.handleSort}
+          onResetSort={state.resetSort}
           onToggleSelectAll={state.handleToggleSelectAll}
           onToggleSelectGroup={state.handleToggleSelectGroup}
           onDeleteTarget={(target) => modals.setDeleteConfirmTarget(target)}

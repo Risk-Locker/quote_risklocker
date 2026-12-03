@@ -89,6 +89,7 @@ export interface LedgerFiltersBarProps {
 }
 
 const OPTIONAL_COLUMNS = [
+  { id: "policy_analysis", label: "Policy Analysis (Excess / Prem / NCD)" },
   { id: "last_activity", label: "Latest Quotes & Activity" },
   { id: "created_at", label: "Date of Ledger Creation" },
 ];
@@ -601,7 +602,7 @@ export function LedgerFiltersBar({
                     className="fixed inset-0 z-30"
                     onClick={() => setColMenuOpen(false)}
                   />
-                  <div className="absolute right-0 top-full mt-1 w-52 bg-white rounded-lg border border-neutral-200 shadow-lg p-2 z-40 space-y-1 text-xs">
+                  <div className="absolute right-0 top-full mt-1 w-64 bg-white rounded-lg border border-neutral-200 shadow-lg p-2 z-40 space-y-1 text-xs">
                     <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400 border-b border-neutral-100">
                       Visible Columns
                     </div>
