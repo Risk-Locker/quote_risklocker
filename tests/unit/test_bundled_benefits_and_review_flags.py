@@ -980,3 +980,260 @@ def test_design2_html_and_pdf_rendering_with_unlimited_towing_bundle(hermetic_db
         assert len(pdf_bytes) > 5000
     except PdfRendererUnavailable:
         pytest.skip("Playwright Chromium browser binary unavailable in test environment")
+
+
+def test_etiqa_rejects_foreign_motor_pa_plus_and_maps_english_dpp(hermetic_db: Session):
+    """Ensure Etiqa drafts reject STMB's motor-pa-plus from Gemini and map to English-only Etiqa DPP."""
+    from app.models.tables import (
+        DraftSourceLineDecision,
+        ExtractionBenefitLine,
+        ExtractionRecord,
+    )
+    from app.services.catalog_review_service import auto_apply_extracted_benefits
+
+    db = hermetic_db
+    core = _seed_core(db)
+
+    etiqa = _create_company_catalog(
+        db,
+        core,
+        slug="etiqa",
+        name="Etiqa",
+        catalog_name="Comprehensive Private Car Insurance / Takaful",
+        base_towing_value="200 km",
+        bundle_concept_key="driver-passenger-protector",
+        bundle_concept_label="Driver Passenger Protector",
+        price_amount="65.00",
+    )
+    stmb = _create_company_catalog(
+        db,
+        core,
+        slug="takaful-malaysia",
+        name="Takaful Malaysia",
+        catalog_name="Takaful myMotor (Private Car)",
+        base_towing_value="50 km",
+        bundle_concept_key="motor-pa-plus",
+        bundle_concept_label="Motor PA Plus",
+        price_amount="75.00",
+    )
+
+    save_company_bundle(
+        db,
+        core.admin,
+        etiqa.comp.id,
+        {
+            "bundle_key": "etiqa-driver-passenger-protection",
+            "name": "Driver Passenger Protection",
+            "primary_concept_id": etiqa.bundle_c.id,
+            "match_aliases": [
+                "driver passenger protection",
+                "driver passenger",
+                "dppp",
+                "dpp",
+            ],
+            "force_box2": True,
+            "has_plan_tiers": True,
+            "tiers": [
+                {
+                    "tier_key": "plan_1",
+                    "label": "Plan 1",
+                    "display_title": "Driver Passenger Protection Plan 1",
+                    "display_description": "Death and Disability - RM 15,000 / Passenger\nMedical Expenses - RM 500 / Passenger\nFuneral Expenses - RM 1,000 / Passenger",
+                    "match_tokens": ["plan 1", "p1"],
+                    "is_default_fallback": True,
+                    "effects": [
+                        {
+                            "target_concept_id": core.towing_c.id,
+                            "effect_type": "upgrade_to_box2",
+                            "display_title": "Unlimited Towing Assistance",
+                            "display_value": "",
+                            "comparison_value": "Unlimited",
+                            "icon_hint": "unlimited_towing",
+                        }
+                    ],
+                },
+            ],
+        },
+        profile_id=core.prof.id,
+    )
+    save_company_bundle(
+        db,
+        core.admin,
+        stmb.comp.id,
+        {
+            "bundle_key": "stmb-motor-pa-plus",
+            "name": "Motor PA Plus",
+            "primary_concept_id": stmb.bundle_c.id,
+            "match_aliases": ["motor pa plus"],
+            "force_box2": True,
+            "has_plan_tiers": True,
+            "tiers": [
+                {
+                    "tier_key": "plan_2",
+                    "label": "Plan 2",
+                    "match_tokens": ["plan 2"],
+                    "is_default_fallback": True,
+                    "effects": [
+                        {
+                            "target_concept_id": core.towing_c.id,
+                            "effect_type": "upgrade_to_box2",
+                            "display_title": "Towing Assistance (200 km)",
+                            "comparison_value": "200 km",
+                        }
+                    ],
+                },
+            ],
+        },
+        profile_id=core.prof.id,
+    )
+
+    # 1. Etiqa draft where Gemini wrongly returned STMB's motor-pa-plus
+    up_e = new_id()
+    ext_e = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=up_e,
+    )
+    line_e = ExtractionBenefitLine(
+        id=new_id(),
+        extraction_record_id=ext_e.id,
+        line_id="etiqa-dpp-line-1",
+        raw_label="Basic Contribution (DRIVER PASSENGER)",
+        normalized_label="basic contribution driver passenger",
+        inclusion_state="selected",
+        candidate_mappings=[
+            {
+                "name": "Basic Contribution (DRIVER PASSENGER)",
+                "concept_id": stmb.bundle_c.id,
+                "concept_key": "motor-pa-plus",
+                "premium_cost": "65.00",
+                "is_detected": True,
+            }
+        ],
+    )
+    draft_e = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up_e,
+        owner_id=core.admin.id,
+        company_id=etiqa.comp.id,
+        product_id=etiqa.prod.id,
+        catalog_revision_id=etiqa.rev.id,
+        fields={},
+        scalar_decisions={},
+        display_options={},
+        revision=1,
+        updated_at=utcnow(),
+    )
+    db.add_all([ext_e, line_e, draft_e])
+    db.flush()
+    db.add_all([
+        DraftBenefitSelection(
+            id=new_id(),
+            draft_id=draft_e.id,
+            catalog_offering_id=etiqa.towing_off.id,
+            concept_id=core.towing_c.id,
+            selection_key="catalog:towing",
+            item_kind="catalog",
+            state="current",
+            cost_status="included",
+            sort_order=10,
+        ),
+        DraftSourceLineDecision(
+            id=new_id(),
+            draft_id=draft_e.id,
+            source_line_id=line_e.id,
+            disposition="unresolved",
+        ),
+    ])
+    db.flush()
+
+    auto_apply_extracted_benefits(db, draft_e)
+    db.flush()
+
+    e_sels = db.scalars(
+        select(DraftBenefitSelection).where(
+            DraftBenefitSelection.draft_id == draft_e.id,
+            DraftBenefitSelection.state == "current",
+        )
+    ).all()
+    e_cids = {s.concept_id for s in e_sels}
+    assert stmb.bundle_c.id not in e_cids
+    assert etiqa.bundle_c.id in e_cids
+
+    dpp_sel = next(s for s in e_sels if s.concept_id == etiqa.bundle_c.id)
+    assert dpp_sel.item_kind == "catalog"
+    assert dpp_sel.bundle_tier_id is not None
+
+    cards = resolve_benefit_cards(
+        selections=e_sels,
+        offerings=etiqa.offerings,
+        concepts=etiqa.concepts,
+        relations=[],
+        facets=[],
+        company_bundles=load_active_company_bundles(db, etiqa.comp.id, core.prof.id),
+        catalog_name=etiqa.cat.name,
+    )
+    matrix = build_unified_matrix_cards(cards["current_benefits"], cards["available_addons"])
+    titles = [m["title"] for m in matrix]
+    assert "Motor PA Plus" not in titles
+    assert "Driver Passenger Protection Plan 1" in titles
+    assert "Unlimited Towing Assistance" in titles
+
+    # 2. STMB draft with Motor PA Plus Plan 2 still maps cleanly to motor-pa-plus
+    up_s = new_id()
+    ext_s = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=up_s,
+    )
+    line_s = ExtractionBenefitLine(
+        id=new_id(),
+        extraction_record_id=ext_s.id,
+        line_id="stmb-pa-line-1",
+        raw_label="Motor PA Plus Plan 2",
+        normalized_label="motor pa plus plan 2",
+        inclusion_state="selected",
+        candidate_mappings=[
+            {
+                "name": "Motor PA Plus Plan 2",
+                "concept_id": stmb.bundle_c.id,
+                "concept_key": "motor-pa-plus",
+                "premium_cost": "75.00",
+                "plan_tier": "Plan 2",
+                "is_detected": True,
+            }
+        ],
+    )
+    draft_s = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up_s,
+        owner_id=core.admin.id,
+        company_id=stmb.comp.id,
+        product_id=stmb.prod.id,
+        catalog_revision_id=stmb.rev.id,
+        fields={},
+        scalar_decisions={},
+        display_options={},
+        revision=1,
+        updated_at=utcnow(),
+    )
+    db.add_all([ext_s, line_s, draft_s])
+    db.flush()
+    db.add(
+        DraftSourceLineDecision(
+            id=new_id(),
+            draft_id=draft_s.id,
+            source_line_id=line_s.id,
+            disposition="unresolved",
+        )
+    )
+    db.flush()
+
+    auto_apply_extracted_benefits(db, draft_s)
+    db.flush()
+
+    s_sels = db.scalars(
+        select(DraftBenefitSelection).where(
+            DraftBenefitSelection.draft_id == draft_s.id,
+            DraftBenefitSelection.state == "current",
+        )
+    ).all()
+    assert any(s.concept_id == stmb.bundle_c.id for s in s_sels)

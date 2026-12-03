@@ -784,7 +784,7 @@ export function ManualQuoteModal({
             <div className="space-y-3 pt-1">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#6e6e73] mb-1.5">
-                  Towing Limit (RM / KM / Unlimited)
+                  Towing Limit (RM / KM / Unlimited / Not Included)
                 </label>
                 <TowingLimitSelector value={towingLimit} onChange={setTowingLimit} compact />
               </div>

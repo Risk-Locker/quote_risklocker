@@ -1557,8 +1557,8 @@ def patch_comparison_entry(
     if payload.towing_limit is not None:
         clean_tow = payload.towing_limit.strip()
         if clean_tow.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
-            entry.towing_limit = "No towing"
-            entry.towing_km = "No towing"
+            entry.towing_limit = "Not Included"
+            entry.towing_km = "Not Included"
             edited_fields.append("towing_limit")
         elif clean_tow:
             entry.towing_limit = clean_tow

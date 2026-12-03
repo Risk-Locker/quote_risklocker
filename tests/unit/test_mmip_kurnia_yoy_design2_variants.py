@@ -192,12 +192,12 @@ def test_mmip_strict_tpo_lock_box1_only_two_benefits_and_empty_box2(hermetic_db:
     hermetic_db.refresh(draft)
     assert draft.fields["coverage_type"]["value"] == "Third Party"
 
-    # Box 1 strictly 2 benefits, Box 2 strictly empty, Towing = No towing
+    # Box 1 strictly 2 benefits, Box 2 strictly empty, Towing = Not Included
     box1 = extract_free_coverage_items([], insurer_name="MMIP")
     assert [i["title"] for i in box1] == ["Third Party Bodily Injury", "Third Party Property Damage"]
     box2 = build_unified_matrix_cards([], [], fill_to_slots=24, insurer_name="MMIP")
     assert box2 == []
-    assert resolve_insurer_towing_limit(company_name="MMIP") == "No towing"
+    assert resolve_insurer_towing_limit(company_name="MMIP") == "Not Included"
     assert get_company_logo_data_uri("MMIP").startswith("data:image/")
     assert get_company_logo_data_uri("Kurnia Insurans (Malaysia) Berhad").startswith("data:image/")
 

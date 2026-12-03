@@ -312,7 +312,7 @@ def sync_and_update_covernote(
         if "llp_llop" not in sync_payload:
             sync_payload["llp_llop"] = "Included" if ("LLP" in peril_set or "LLOP" in peril_set) else "Not Included"
         if "towing_limit" not in sync_payload and "TOWING" not in peril_set:
-            sync_payload["towing_limit"] = "No towing"
+            sync_payload["towing_limit"] = "Not Included"
         if "windscreen_sum_insured" not in sync_payload and "WINDSCREEN" not in peril_set:
             sync_payload["windscreen_sum_insured"] = _ZERO
         if "waiver_betterment" not in sync_payload and "betterment_rate" not in sync_payload and "betterment_mode" not in sync_payload:
@@ -356,7 +356,7 @@ def sync_and_update_covernote(
                 changed_ip = True
             if "towing_limit" in sync_payload:
                 tl_low = str(sync_payload["towing_limit"] or "").strip().lower()
-                _sync_tag("TOWING", bool(tl_low) and tl_low not in {"no towing", "none", "-", "0", "0 km", "rm 0"})
+                _sync_tag("TOWING", bool(tl_low) and tl_low not in {"no towing", "without towing", "not included", "none", "tiada", "nil", "-", "0", "0.0", "0 km", "rm 0"})
                 changed_ip = True
             if "waiver_betterment" in sync_payload:
                 _sync_tag("BETTERMENT", bool(sync_payload["waiver_betterment"]))
@@ -467,7 +467,7 @@ def sync_and_update_covernote(
             if sync_payload.get("towing_limit") is not None:
                 raw_tow_cn = str(sync_payload["towing_limit"]).strip()
                 if raw_tow_cn.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
-                    ce.towing_limit = "No towing"
+                    ce.towing_limit = "Not Included"
                 else:
                     ce.towing_limit = raw_tow_cn or "Unlimited"
                 ce.towing_km = ce.towing_limit

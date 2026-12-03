@@ -18,6 +18,7 @@ from app.models.tables import (
     BenefitPackage,
     BenefitPackagePlan,
     BenefitPackagePlanItem,
+    BenefitProfile,
     BenefitRelation,
     CatalogOffering,
     CompanyBenefitConfig,
@@ -842,6 +843,57 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
     company_bundles = load_active_company_bundles(db, getattr(draft, "company_id", None))
 
+    # Insurer-exclusive bundle/rider concept keys: never allow Gemini or global alias
+    # fallbacks to attach a foreign insurer's bundle (e.g. STMB's motor-pa-plus on Etiqa).
+    _insurer_exclusive_bundle_keys = frozenset({
+        "motor-pa-plus",
+        "private-car-365",
+        "sompo-motor-nhancer",
+        "smart-driver-pa",
+        "motorshield-bundle",
+        "auto-buddy-malaysia",
+        "motor-easy",
+        "takaful-cash-care-pa",
+        "oto-360",
+        "lonpac-ev-smart-pack",
+    })
+    allowed_company_concept_ids: set[str] = {
+        str(o.concept_id)
+        for o in offerings
+        if getattr(o, "concept_id", None) and getattr(o, "status", "active") == "active"
+    }
+    for _b in company_bundles:
+        if getattr(_b, "primary_concept_id", None):
+            allowed_company_concept_ids.add(str(_b.primary_concept_id))
+        for _tid in (getattr(_b, "trigger_concept_ids", None) or []):
+            if _tid:
+                allowed_company_concept_ids.add(str(_tid))
+    if getattr(draft, "company_id", None):
+        _active_prof = db.scalar(
+            select(BenefitProfile).where(BenefitProfile.is_active.is_(True)).order_by(BenefitProfile.created_at.desc())
+        )
+        _cfg_stmt = select(CompanyBenefitConfig).where(
+            CompanyBenefitConfig.company_id == draft.company_id,
+            CompanyBenefitConfig.is_enabled.is_(True),
+        )
+        if _active_prof is not None:
+            _cfg_stmt = _cfg_stmt.where(CompanyBenefitConfig.profile_id == _active_prof.id)
+        for _cfg in db.scalars(_cfg_stmt).all():
+            if getattr(_cfg, "concept_id", None):
+                allowed_company_concept_ids.add(str(_cfg.concept_id))
+
+    def _is_foreign_exclusive_concept(concept_id_or_obj: Any) -> bool:
+        if not allowed_company_concept_ids or concept_id_or_obj is None:
+            return False
+        if isinstance(concept_id_or_obj, BenefitConcept):
+            c_obj = concept_id_or_obj
+        else:
+            c_obj = all_concepts.get(str(concept_id_or_obj))
+        if c_obj is None:
+            return False
+        ckey = str(getattr(c_obj, "concept_key", "") or "").lower()
+        return ckey in _insurer_exclusive_bundle_keys and str(c_obj.id) not in allowed_company_concept_ids
+
     real_quotation_phrase_map: tuple[tuple[tuple[str, ...], str], ...] = (
         (("windscreen", "wndscrn", "w screen", "cermin", "cermin berlapis", "endorsement 89", "endt 89", "endorsement 97"), "windscreen"),
         (("any authorised driver", "any authorized driver", "all rider", "semua penunggang", "authorised driver", "pemandu yang diberi kuasa", "all driver", "endorsement 108"), "all-drivers"),
@@ -856,7 +908,7 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
         (("assessed repair time", "endorsement 112", "endt 112", "cart"), "repair-allowance"),
         (("ncd relief", "ncd protector", "endorsement 111", "endt 111"), "ncd-relief"),
         (("drive less save more", "pay as you drive"), "payd-telematics"),
-        (("motor pa plus", "smart driver pa"), "motor-pa-plus"),
+        (("motor pa plus",), "motor-pa-plus"),
         (("private car 365", "pc365", "pc 365", "365 plan"), "private-car-365"),
         (("takaful cash care pa", "takaful cash care", "cash care pa"), "takaful-cash-care-pa"),
         (("private car driver and passenger takaful", "driver and passenger takaful", "driver passenger protection", "dppp"), "driver-passenger-protector"),
@@ -897,6 +949,8 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
         if all_concepts and target_concept_id and str(target_concept_id) not in all_concepts:
             target_concept_id = None
+        if _is_foreign_exclusive_concept(target_concept_id):
+            target_concept_id = None
 
         # Never treat AmAssurance's base policy header (auto365 Comprehensive Lite/Plus/Premier) as Private Car 365 add-on
         raw_lbl_str = str(line.raw_label or "")
@@ -936,6 +990,22 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                 decision.disposition = "omitted"
             continue
 
+        line_full_text = f"{line.raw_label or ''} {ev_text} {plan_tier_raw or ''} {cov_limit or ''}".strip()
+        if not plan_tier_raw:
+            plan_tier_raw = extract_plan_tier_token(line_full_text)
+
+        matched_bundle = None
+        if not target_concept_id:
+            # Prefer company-scoped bundle match before generic global phrase/alias fallbacks
+            matched_bundle = match_bundle_for_text(
+                line_full_text,
+                company_bundles,
+                catalog_name=catalog_name,
+                concept_id=None,
+            )
+            if matched_bundle is not None:
+                target_concept_id = matched_bundle.primary_concept_id
+
         if not target_concept_id:
             line_norm = _norm(line.raw_label or line.normalized_label)
             is_llop_negligent_line = "negligent act" in line_norm or "llna" in line_norm
@@ -945,17 +1015,19 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     continue
                 if any(p in line_norm for p in phrases):
                     c_match = concepts_by_key.get(target_ckey)
-                    if c_match:
+                    if c_match and not _is_foreign_exclusive_concept(c_match):
                         target_concept_id = c_match.id
                         break
-            # 2. Exact or word-bounded match against 534 BenefitAlias rows & match_dataset
+            # 2. Exact or word-bounded match against active BenefitAlias rows & match_dataset
             if not target_concept_id and line_norm in alias_norm_to_concept:
                 cand_c = alias_norm_to_concept[line_norm]
-                if not (is_llop_negligent_line and cand_c.concept_key == "legal-liability-to-passengers"):
+                if not (is_llop_negligent_line and cand_c.concept_key == "legal-liability-to-passengers") and not _is_foreign_exclusive_concept(cand_c):
                     target_concept_id = cand_c.id
             if not target_concept_id:
                 for alias_k, c_obj in alias_norm_to_concept.items():
                     if is_llop_negligent_line and c_obj.concept_key == "legal-liability-to-passengers":
+                        continue
+                    if _is_foreign_exclusive_concept(c_obj):
                         continue
                     if len(alias_k) >= 5 and f" {alias_k} " in f" {line_norm} ":
                         target_concept_id = c_obj.id
@@ -965,21 +1037,21 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                 for norm_k, c_obj in concepts_by_norm.items():
                     if is_llop_negligent_line and c_obj.concept_key == "legal-liability-to-passengers":
                         continue
+                    if _is_foreign_exclusive_concept(c_obj):
+                        continue
                     if len(line_norm) >= 6 and (norm_k in line_norm or re.search(r"\b" + re.escape(line_norm) + r"\b", norm_k)):
                         if line_norm in {"total", "cover", "plan", "contribution", "premium", "driver", "vehicle", "basic", "gross"}:
                             continue
                         target_concept_id = c_obj.id
                         break
 
-        line_full_text = f"{line.raw_label or ''} {ev_text} {plan_tier_raw or ''} {cov_limit or ''}".strip()
-        if not plan_tier_raw:
-            plan_tier_raw = extract_plan_tier_token(line_full_text)
-        matched_bundle = match_bundle_for_text(
-            line_full_text,
-            company_bundles,
-            catalog_name=catalog_name,
-            concept_id=target_concept_id,
-        )
+        if matched_bundle is None:
+            matched_bundle = match_bundle_for_text(
+                line_full_text,
+                company_bundles,
+                catalog_name=catalog_name,
+                concept_id=target_concept_id,
+            )
         if not target_concept_id and matched_bundle is not None:
             target_concept_id = matched_bundle.primary_concept_id
 

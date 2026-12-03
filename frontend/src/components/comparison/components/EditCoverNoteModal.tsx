@@ -200,8 +200,8 @@ export function EditCoverNoteModal({
       setWindscreen("0");
     }
     if (!upperSet.has("TOWING")) {
-      setTowingLimit("No towing");
-    } else if (towingLimit.trim().toLowerCase() === "no towing") {
+      setTowingLimit("Not Included");
+    } else if (["no towing", "not included"].includes(towingLimit.trim().toLowerCase())) {
       setTowingLimit("Unlimited");
     }
     setExtraAddons((prev) => {
@@ -620,17 +620,17 @@ export function EditCoverNoteModal({
             </div>
           </div>
 
-          {/* 3-Option Towing Selector */}
+          {/* 4-Option Towing Selector */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
-              Towing Limit (RM / KM / Unlimited)
+              Towing Limit (RM / KM / Unlimited / Not Included)
             </label>
             <TowingLimitSelector
               value={towingLimit}
               onChange={(val) => {
                 setTowingLimit(val);
                 const low = val.trim().toLowerCase();
-                const active = Boolean(low) && low !== "no towing" && low !== "none";
+                const active = Boolean(low) && !["not included", "no towing", "none", "0", "0 km", "rm 0"].includes(low);
                 setIncludedPerils((prev) =>
                   active
                     ? Array.from(new Set([...prev, "TOWING"]))

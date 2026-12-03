@@ -225,48 +225,48 @@ def _seed_tenure_with_entries(db_session, admin_id: str):
 
 def test_no_towing_unit_resolvers():
     for raw in ("0", "0 km", "RM 0", "No towing", "Not Included", "none"):
-        assert normalize_towing_km(raw, company_name="QBE") == "No towing"
+        assert normalize_towing_km(raw, company_name="QBE") == "Not Included"
         assert resolve_insurer_towing_limit(
             company_name="AmAssurance",
             combined_text="Comprehensive policy",
             extracted_towing=raw,
-        ) == "No towing"
+        ) == "Not Included"
 
 
 def test_no_towing_persists_through_entry_and_covernote_patch(db_session):
     client, admin = _build_client(db_session)
     tenure, e1, _, cn_sess, q1_draft, cn_draft = _seed_tenure_with_entries(db_session, admin.id)
 
-    # Patch comparison entry towing_limit to "0" -> normalized to "No towing"
+    # Patch comparison entry towing_limit to "0" -> normalized to "Not Included"
     res = client.patch(
         f"/comparison/{tenure.id}/entries/{e1.id}",
         json={"towing_limit": "0"},
     )
     assert res.status_code == 200
-    assert res.json()["towing_limit"] == "No towing"
-    assert res.json()["towing_km"] == "No towing"
+    assert res.json()["towing_limit"] == "Not Included"
+    assert res.json()["towing_km"] == "Not Included"
 
-    # Extract benefits directly from draft with manual_override -> must preserve "No towing"
+    # Extract benefits directly from draft with manual_override -> must preserve "Not Included"
     db_session.refresh(q1_draft)
     b_res = _resolve_comparison_benefits(db_session, None, None, q1_draft.fields)
-    assert b_res["towing_limit"] == "No towing"
+    assert b_res["towing_limit"] == "Not Included"
 
-    # Patch cover note towing_limit to "No towing" -> must persist and read back as "No towing"
+    # Patch cover note towing_limit to "Not Included" -> must persist and read back as "Not Included"
     cn_res = client.patch(
         f"/comparison/{tenure.id}/covernote",
-        json={"towing_limit": "No towing"},
+        json={"towing_limit": "Not Included"},
     )
     assert cn_res.status_code == 200
     payload = cn_res.json()
-    assert payload["covernote_policy"]["towing_limit"] == "No towing"
+    assert payload["covernote_policy"]["towing_limit"] == "Not Included"
 
-    # GET comparison must still return "No towing" on both entry and covernote
+    # GET comparison must still return "Not Included" on both entry and covernote
     get_res = client.get(f"/comparison/{tenure.id}")
     assert get_res.status_code == 200
     comp = get_res.json()
     e1_out = next(x for x in comp["entries"] if x["id"] == e1.id)
-    assert e1_out["towing_limit"] == "No towing"
-    assert comp["covernote_policy"]["towing_limit"] == "No towing"
+    assert e1_out["towing_limit"] == "Not Included"
+    assert comp["covernote_policy"]["towing_limit"] == "Not Included"
 
 
 def test_motor_discount_pct_decimal_math_only_discounts_motor_insurance():
