@@ -29,7 +29,7 @@ DEFAULT_COMPANY_POLICY_RULES: dict[str, dict[str, Any]] = {
             "default_display": "No",
             "free_display": "No",
         },
-        "towing": {"metric": "none", "base_limit": "No towing"},
+        "towing": {"metric": "none", "base_limit": "Not Included"},
     },
     "qbe": {
         "betterment": {
@@ -83,6 +83,8 @@ DEFAULT_COMPANY_POLICY_RULES: dict[str, dict[str, Any]] = {
                 "driver and passenger takaful",
                 "driver & passenger takaful",
                 "driver passenger takaful",
+                "driver passenger",
+                "driver & passenger",
                 "dppp",
                 "dpp",
                 "driver plan 1",

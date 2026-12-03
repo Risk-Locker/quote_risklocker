@@ -372,6 +372,7 @@ def build_rag_system_prompt(
         "- Endorsement 112 / Compensation for Assessed Repair Time (CART) MUST map to 'repair-allowance'",
         "- Endorsement 113 / 030 / Waiver of Betterment / Make Vehicle (Aged 6-10) MUST map to 'betterment-protection'",
         "- Endorsement 02 / Vehicle Accessories Cover MUST map to 'vehicle-accessories'",
+        "- Insurer-exclusive PA bundles (CRITICAL — never cross-assign between insurers): 'motor-pa-plus' is strictly Takaful Malaysia (STMB) ONLY; 'private-car-365' is AmAssurance/Kurnia/Liberty ONLY; 'smart-driver-pa' is Lonpac ONLY. On Etiqa, 'Basic Contribution (DRIVER PASSENGER)', 'Driver Passenger Protection', 'Private Car Driver and Passenger Takaful', 'DPP', or 'DPPP' MUST map to 'driver-passenger-protector', and 'Takaful Cash Care PA' MUST map to 'takaful-cash-care-pa' (NEVER 'motor-pa-plus').",
     ]
     if db_aliases:
         for alias, target in db_aliases.items():

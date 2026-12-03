@@ -607,27 +607,30 @@ export function UnderwriterQuoteCard({
               <span>Towing:</span>
               {renderReviewFlag("towing_limit", "Towing Limit")}
             </span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="towing_limit"
-                label="Towing Limit"
-                currentValue={entry.towing_limit || entry.towing_km || "Unlimited"}
-                isOverridden={isFieldOverridden("towing_limit")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span className="font-bold text-[#1b1717]">
-                  {formatBenefitCoverage(
-                    entry.towing_limit || entry.towing_km || "Unlimited",
-                    undefined,
-                    isFieldOverridden("towing_limit") ? undefined : entry.company_name
-                  )}
-                </span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className="font-bold text-[#1b1717]">
-                {formatBenefitCoverage(entry.towing_limit || entry.towing_km || "Unlimited", undefined, entry.company_name)}
-              </span>
-            )}
+            {(() => {
+              const rawTowVal = (entry.towing_limit || entry.towing_km || "").trim();
+              const effectiveTowVal = !rawTowVal || rawTowVal === "-" || rawTowVal === "—" ? "Not Included" : rawTowVal;
+              const formattedTow = formatBenefitCoverage(
+                effectiveTowVal,
+                undefined,
+                isFieldOverridden("towing_limit") ? undefined : entry.company_name
+              );
+              const isTowExcluded = formattedTow === "Not Included";
+              const towTextCls = isTowExcluded ? "font-medium text-[#6e6e73]" : "font-bold text-[#1b1717]";
+              return onPatchEntryField ? (
+                <InlineComparisonFieldEditor
+                  field="towing_limit"
+                  label="Towing Limit"
+                  currentValue={effectiveTowVal}
+                  isOverridden={isFieldOverridden("towing_limit")}
+                  onSave={(patch) => onPatchEntryField(entry, patch)}
+                >
+                  <span className={towTextCls}>{formattedTow}</span>
+                </InlineComparisonFieldEditor>
+              ) : (
+                <span className={towTextCls}>{formattedTow}</span>
+              );
+            })()}
           </div>
 
           {/* Agreed Value */}

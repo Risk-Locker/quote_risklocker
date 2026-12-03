@@ -330,7 +330,7 @@ def normalize_towing_km(raw_towing: Any, combined_text: str = "", company_name: 
         r"(?i)(?<!\d)0(?:\.0+)?\s*km\b|\b(?:no towing|without towing|not included|tiada|nil)\b|^(?:none|no|0(?:\.0+)?|(?:rm|myr)\s*0(?:\.0+)?)$",
         val_str,
     ):
-        return "No towing"
+        return "Not Included"
 
     # Preserve explicit Unlimited (or specific driver plan unlimited tiers)
     if val_str and "unlimited" in val_str.lower():

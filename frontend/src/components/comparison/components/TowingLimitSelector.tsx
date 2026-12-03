@@ -19,7 +19,7 @@ export interface TowingLimitSelectorProps {
 
 function parseTowingMode(raw: string): { mode: TowingMode; numberStr: string } {
   const s = (raw || "").trim();
-  if (/^(?:0(?:\.0+)?|(?:rm|myr)\s*0(?:\.0+)?|0(?:\.0+)?\s*km|no\s*towing|without\s*towing|not\s*included|none|no|tiada|nil)$/i.test(s)) {
+  if (!s || /^(?:0(?:\.0+)?|(?:rm|myr)\s*0(?:\.0+)?|0(?:\.0+)?\s*km|no\s*towing|without\s*towing|not\s*included|not\s*covered|none|no|tiada|nil|-|—)$/i.test(s)) {
     return { mode: "none", numberStr: "0" };
   }
   const rmMatch = s.match(/^(?:rm|myr)\s*([\d,]+)/i);
@@ -37,7 +37,7 @@ function parseTowingMode(raw: string): { mode: TowingMode; numberStr: string } {
 }
 
 /**
- * 3-mode towing limit picker: RM (cash), KM (distance), or Unlimited.
+ * 4-mode towing limit picker: RM (cash), KM (distance), Unlimited, or Not Included.
  * Uses uniform --rl-radius-sm controls without forcing underwriter defaults.
  */
 export function TowingLimitSelector({
@@ -61,7 +61,7 @@ export function TowingLimitSelector({
     setMode(nextMode);
     if (nextMode === "none") {
       setCustomNum("0");
-      onChange("No towing");
+      onChange("Not Included");
       return;
     }
     if (nextMode === "unlimited") {
@@ -85,7 +85,7 @@ export function TowingLimitSelector({
     if (!digits) return;
     if (Number(digits) === 0) {
       setMode("none");
-      onChange("No towing");
+      onChange("Not Included");
       return;
     }
     if (mode === "rm") {
@@ -115,8 +115,8 @@ export function TowingLimitSelector({
 
   return (
     <div className="space-y-2">
-      {/* Mode selector: strictly RM / KM / Unlimited */}
-      <div className="flex items-center gap-1.5" role="tablist" aria-label="Towing limit format">
+      {/* Mode selector: 2x2 grid for RM / KM / Unlimited / Not Included */}
+      <div className="grid grid-cols-2 gap-1.5" role="tablist" aria-label="Towing limit format">
         <button
           type="button"
           role="tab"
@@ -157,10 +157,10 @@ export function TowingLimitSelector({
           disabled={disabled}
           onClick={() => handleModeSwitch("none")}
           className={tabBtnClass(mode === "none")}
-          title="No towing / 0 coverage"
+          title="Towing not included (e.g. TPFT / TPO / MMIP)"
         >
           <Prohibit size={13} weight="bold" />
-          No (0)
+          Not Included
         </button>
       </div>
 
@@ -193,7 +193,7 @@ export function TowingLimitSelector({
               min={0}
               step={50}
               disabled={disabled}
-              placeholder="Custom RM (0 = No towing)"
+              placeholder="Custom RM (0 = Not Included)"
               value={customNum}
               onChange={(e) => {
                 setCustomNum(e.target.value);
@@ -252,7 +252,7 @@ export function TowingLimitSelector({
               min={0}
               step={10}
               disabled={disabled}
-              placeholder="Custom KM (0 = No towing)"
+              placeholder="Custom KM (0 = Not Included)"
               value={customNum}
               onChange={(e) => {
                 setCustomNum(e.target.value);
@@ -294,7 +294,7 @@ export function TowingLimitSelector({
       {mode === "none" && (
         <div className="flex items-center gap-2 rounded-[var(--rl-radius-sm)] border border-amber-200 bg-amber-50/70 px-2.5 py-2 text-[11px] font-semibold text-amber-900">
           <Prohibit size={13} weight="bold" className="shrink-0" />
-          <span>No towing coverage (0 / Not Included)</span>
+          <span>Towing coverage not included (e.g. TPFT / TPO / MMIP)</span>
         </div>
       )}
     </div>

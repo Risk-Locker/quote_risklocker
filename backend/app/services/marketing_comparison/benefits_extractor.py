@@ -1687,7 +1687,7 @@ def _resolve_comparison_benefits(
     if towing_manual_override and raw_towing:
         clean_towing = normalize_towing_km(raw_towing, combined_text="", company_name=comp_name_str)
     elif "towing" in disabled_domains and not towing_manual_override:
-        clean_towing = "No towing"
+        clean_towing = "Not Included"
     elif (
         bundle_towing_km
         and towing_uncertain

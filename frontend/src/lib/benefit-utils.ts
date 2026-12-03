@@ -28,9 +28,9 @@ export function formatBenefitCoverage(
     return str;
   }
 
-  // No towing check
-  if (/no towing|without towing|not included|none|tiada|nil|^0(?:\.0+)?(?:\s*km)?$|^(?:rm|myr)\s*0(?:\.0+)?$/i.test(str)) {
-    return "No Towing";
+  // Not Included / No towing check
+  if (/no towing|without towing|not included|not covered|none|tiada|nil|^0(?:\.0+)?(?:\s*km)?$|^(?:rm|myr)\s*0(?:\.0+)?$/i.test(str)) {
+    return "Not Included";
   }
 
   // Explicit user-entered KM limit always takes precedence over insurer defaults
@@ -63,9 +63,8 @@ export function formatBenefitCoverage(
     return str.replace(/\s+/g, "");
   }
 
-  // Guard: Preserve canonical Included / Not Included labels
+  // Guard: Preserve canonical Included label
   if (/^included$/i.test(str)) return "Included";
-  if (/^(?:not\s+included|not\s+covered)$/i.test(str)) return "Not Included";
 
   // Guard: If value already contains RM / MYR, ALWAYS format as currency regardless of requested format
   if (/^(?:RM|MYR)\s*[\d,]+/i.test(str)) {

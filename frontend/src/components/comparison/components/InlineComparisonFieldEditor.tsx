@@ -360,9 +360,9 @@ export function InlineComparisonFieldEditor({
     }
   };
 
-  const popoverWidthClass = isPerilsField
+  const popoverWidthClass = isPerilsField || isTowingField
     ? "w-80"
-    : isTowingField || isBettermentField || isFixedCostsField || isDatePeriodField
+    : isBettermentField || isFixedCostsField || isDatePeriodField
       ? "w-72"
       : "w-64";
 

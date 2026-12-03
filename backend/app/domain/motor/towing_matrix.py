@@ -56,7 +56,7 @@ def resolve_towing_entitlement(
     """Deterministically resolves towing limit into RM <amount>, <num> km, or Unlimited."""
     comp = (company_name or "").upper().strip()
     if "MMIP" in comp or "MOTOR INSURANCE POOL" in comp:
-        return TowingEntitlement(limit_type="RM", formatted="No towing", sort_weight=0.0)
+        return TowingEntitlement(limit_type="RM", formatted="Not Included", sort_weight=0.0)
     combined = " ".join([
         product_name or "",
         package_or_rider or "",
@@ -84,6 +84,8 @@ def resolve_towing_entitlement(
                 "driver and passenger takaful",
                 "driver & passenger takaful",
                 "driver passenger takaful",
+                "driver passenger",
+                "driver & passenger",
                 "dppp",
                 "dpp",
                 "driver plan",

@@ -85,6 +85,9 @@ export function formatVehicleSummary(tenure: TenureSpec): string {
 export function formatSnapshotTowing(raw: string): string {
   const trimmed = (raw || "").trim();
   if (!trimmed) return "Standard";
+  if (/^(?:not\s*included|not\s*covered|no\s*towing|without\s*towing|none|tiada|nil)$/i.test(trimmed)) {
+    return "Not Included";
+  }
   if (/^unlimited/i.test(trimmed)) return "Unlimited";
   return trimmed.replace(/^RM\s+/i, "MYR ").replace(/\s+km$/i, " KM");
 }
@@ -224,7 +227,7 @@ export function buildCardSpecRows(
     );
     const towingLabel = formatSnapshotTowing(rawTowing || "Standard");
     const isUnlimitedTowing = /^unlimited/i.test(towingLabel);
-    const isNoTowing = towingLabel === "No Towing";
+    const isNoTowing = towingLabel === "Not Included" || towingLabel === "No Towing";
     rows.push({
       key: "towing",
       label: "Towing Limit:",

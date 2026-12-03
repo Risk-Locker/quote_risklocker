@@ -95,15 +95,15 @@ def resolve_insurer_towing_limit(
     company_obj: Any = None,
     disabled_bundle_aliases: Sequence[str] = (),
 ) -> str:
-    """Resolve exact towing limit string (RM, km, Unlimited, or No towing) from DB policy_rules."""
+    """Resolve exact towing limit string (RM, km, Unlimited, or Not Included) from DB policy_rules."""
     comp = (company_name or getattr(company_obj, "name", None) or "").lower().strip()
     if "mmip" in comp or "motor insurance pool" in comp:
-        return "No towing"
+        return "Not Included"
     text = (combined_text or "").lower()
     raw_ext = str(extracted_towing or "").strip()
 
     if _is_explicit_no_towing(raw_ext):
-        return "No towing"
+        return "Not Included"
 
     is_tpft_premier = (
         any(tok in comp for tok in ("amassurance", "amgen", "kurnia", "liberty")) or "auto365" in text

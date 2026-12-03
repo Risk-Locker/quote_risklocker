@@ -2730,8 +2730,11 @@ def save_comparison_entry(
                         flag_modified(s_obj.draft, "fields")
                     s_obj.quotation_ref = clean_qno
     if "towing_limit" in payload:
-        entry.towing_limit = _safe_str(payload["towing_limit"])
-        entry.towing_km = _safe_str(payload["towing_limit"])  # Overwrite cached towing_km too
+        clean_tow = _safe_str(payload["towing_limit"]).strip()
+        if clean_tow.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
+            clean_tow = "Not Included"
+        entry.towing_limit = clean_tow
+        entry.towing_km = clean_tow  # Overwrite cached towing_km too
     if "agreed_value" in payload:
         entry.agreed_value = bool(payload["agreed_value"])
         if entry.agreed_value:
