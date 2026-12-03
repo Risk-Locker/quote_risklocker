@@ -681,10 +681,48 @@ def _workspace_extracted_benefits_section(
                 break
 
     raw_lines = extraction.benefit_lines if extraction and extraction.benefit_lines else []
-    selection_concepts = {str(s.concept_id): s for s in selections if s.state == "current"}
+    selection_concepts = {str(s.concept_id): s for s in selections if s.state == "current" and s.concept_id}
+    selection_by_id = {str(s.id): s for s in selections if s.state == "current"}
+    selection_by_source_line_id: dict[str, DraftBenefitSelection] = {}
+    for s in selections:
+        if s.state != "current":
+            continue
+        ev_s = s.evidence_snapshot if isinstance(s.evidence_snapshot, dict) else {}
+        src_lid = str(ev_s.get("source_line_id") or "").strip()
+        if src_lid:
+            selection_by_source_line_id[src_lid] = s
+    for d in decisions:
+        if d.selection_id and str(d.selection_id) in selection_by_id and d.source_line_id:
+            selection_by_source_line_id.setdefault(str(d.source_line_id), selection_by_id[str(d.selection_id)])
+
     all_concepts = concepts if concepts is not None else list(db.scalars(select(BenefitConcept)).all())
-    concepts_by_id = {c.id: c for c in all_concepts}
+    concepts_by_id = {str(c.id): c for c in all_concepts}
     concepts_by_key = {c.concept_key: c for c in all_concepts}
+
+    from app.services.bundle_plan_matcher import (
+        build_allowed_company_concept_ids,
+        is_foreign_exclusive_bundle_concept,
+        match_bundle_for_text,
+    )
+    from app.services.company_benefit_bundle_service import load_active_company_bundles
+
+    snap_catalog_name = None
+    snap_bundles: list[Any] = []
+    allowed_company_concept_ids: set[str] = set()
+    if raw_lines and getattr(draft, "company_id", None):
+        if getattr(draft, "catalog_revision_id", None):
+            snap_cat_rev = db.get(BenefitCatalogRevision, draft.catalog_revision_id)
+            if snap_cat_rev and getattr(snap_cat_rev, "catalog_id", None):
+                snap_cat_obj = db.get(BenefitCatalog, snap_cat_rev.catalog_id)
+                if snap_cat_obj and getattr(snap_cat_obj, "name", None):
+                    snap_catalog_name = str(snap_cat_obj.name)
+        snap_bundles = load_active_company_bundles(db, draft.company_id)
+        allowed_company_concept_ids = build_allowed_company_concept_ids(
+            db,
+            company_id=draft.company_id,
+            catalog_revision_id=getattr(draft, "catalog_revision_id", None),
+            company_bundles=snap_bundles,
+        )
 
     extras_list: list[dict] = []
     concept_index_by_key: dict[str, int] = {}
@@ -771,6 +809,31 @@ def _workspace_extracted_benefits_section(
         concept_id = first_map.get("concept_id")
         concept_key = first_map.get("concept_key") or ""
 
+        linked_cur_sel = selection_by_source_line_id.get(str(line_id or ""))
+        if linked_cur_sel is not None and linked_cur_sel.concept_id:
+            linked_c = concepts_by_id.get(str(linked_cur_sel.concept_id))
+            if linked_c is not None:
+                concept_id = linked_c.id
+                concept_key = linked_c.concept_key
+        elif is_foreign_exclusive_bundle_concept(
+            concept_id,
+            allowed_company_concept_ids,
+            concepts_by_id=concepts_by_id,
+            concept_key_hint=concept_key,
+        ):
+            remapped_bundle = match_bundle_for_text(label, snap_bundles, catalog_name=snap_catalog_name)
+            if remapped_bundle is not None and getattr(remapped_bundle, "primary_concept_id", None):
+                remapped_c = concepts_by_id.get(str(remapped_bundle.primary_concept_id))
+                if remapped_c is not None:
+                    concept_id = remapped_c.id
+                    concept_key = remapped_c.concept_key
+                else:
+                    concept_id = remapped_bundle.primary_concept_id
+                    concept_key = ""
+            else:
+                concept_id = None
+                concept_key = ""
+
         concept = concepts_by_id.get(str(concept_id)) if concept_id else concepts_by_key.get(concept_key)
         disp_ovr = (getattr(concept, "display_overrides", {}) or {}) if concept else {}
         show_cov = True
@@ -788,12 +851,12 @@ def _workspace_extracted_benefits_section(
 
         is_applied = False
         selection_id = None
-        if concept_id and str(concept_id) in selection_concepts:
+        if linked_cur_sel is not None:
+            is_applied = True
+            selection_id = linked_cur_sel.id
+        elif concept_id and str(concept_id) in selection_concepts:
             is_applied = True
             selection_id = selection_concepts[str(concept_id)].id
-        elif concept_id and bool(cost):
-            # Known benefit concept with purchased extra cost
-            is_applied = True
 
         is_optional = bool(line.get("is_optional_cover")) or line.get("section") == "Optional Covers" or bool(cost)
 

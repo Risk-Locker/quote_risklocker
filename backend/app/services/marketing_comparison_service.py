@@ -2666,6 +2666,7 @@ def save_comparison_entry(
         edited_override_fields = [
             k for k in payload.keys() if k in OVERRIDABLE_ENTRY_FIELDS and payload.get(k) is not None
         ]
+        sync_edited_fields = list(payload.keys())
     else:
         edited_override_fields = []
         for k in payload.keys():
@@ -2673,16 +2674,31 @@ def save_comparison_entry(
                 continue
             new_v = payload.get(k)
             old_v = getattr(entry, k, None)
-            if isinstance(old_v, (int, float, Decimal)) or k in ("sum_insured", "motor_premium", "excess", "windscreen_sum_insured"):
+            if isinstance(old_v, bool) or k in ("agreed_value", "waiver_betterment", "is_recommended", "is_hidden"):
+                if bool(new_v) != bool(old_v):
+                    edited_override_fields.append(k)
+            elif isinstance(old_v, (int, float, Decimal)) or k in ("sum_insured", "motor_premium", "excess", "windscreen_sum_insured"):
                 if abs(_to_float(new_v) - _to_float(old_v)) > Decimal("0.005"):
                     edited_override_fields.append(k)
-            elif isinstance(old_v, bool) or k in ("agreed_value", "waiver_betterment", "is_recommended", "is_hidden"):
-                if bool(new_v) != bool(old_v):
+            elif k == "extra_addons":
+                if dict(new_v or {}) != dict(old_v or {}):
+                    edited_override_fields.append(k)
+            elif k == "towing_limit":
+                norm_new = _safe_str(new_v).strip()
+                if norm_new.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
+                    norm_new = "Not Included"
+                norm_old = _safe_str(old_v).strip()
+                if norm_old.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
+                    norm_old = "Not Included"
+                if norm_new != norm_old:
                     edited_override_fields.append(k)
             else:
                 if _safe_str(new_v).strip() != _safe_str(old_v).strip():
                     edited_override_fields.append(k)
+        sync_edited_fields = list(edited_override_fields)
     clear_override_field = _safe_str(payload.get("clear_override_field")) or None
+    if clear_override_field and clear_override_field not in sync_edited_fields:
+        sync_edited_fields.append(clear_override_field)
     record_manual_overrides(entry, edited_fields=edited_override_fields, clear_field=clear_override_field)
 
     if "is_manual" in payload and is_new_entry:
@@ -2829,15 +2845,28 @@ def save_comparison_entry(
         if not entry.is_manual or entry.rate_percentage is None or to_decimal(entry.rate_percentage, ZERO) == ZERO or ("basic_figure_amount" not in payload and "basic_premium" not in payload and "motor_premium" in payload):
             entry.rate_percentage = q_rate((mp_dec / si_dec) * Decimal("100"), 4)
 
+    if not is_new_entry and b_mode:
+        for bf in ("waiver_betterment", "betterment_rate", "betterment_mode"):
+            if bf not in sync_edited_fields:
+                if b_mode == "auto" or bf in edited_override_fields or payload.get(bf) is not None:
+                    sync_edited_fields.append(bf)
+    if not is_new_entry and ("basic_figure_amount" in payload or "basic_premium" in payload):
+        if "basic_figure_amount" not in sync_edited_fields:
+            sync_edited_fields.append("basic_figure_amount")
+    if not is_new_entry and payload.get("source_quotation_no"):
+        if _safe_str(payload["source_quotation_no"]).strip() != _safe_str(getattr(entry, "quotation_ref", "")).strip():
+            if "source_quotation_no" not in sync_edited_fields:
+                sync_edited_fields.append("source_quotation_no")
+
     # Sync to linked QuotationDraft & DraftBenefitSelections (Task 1.1: Canonical Key Alignment)
-    if entry.session_id:
+    if entry.session_id and sync_edited_fields:
         from app.services.marketing_comparison.workspace_sync import sync_session_draft_from_comparison
 
         prem_delta_dec = sync_session_draft_from_comparison(
             db,
             tenure,
             entry.session_id,
-            edited_fields=list(payload.keys()),
+            edited_fields=sync_edited_fields,
             field_values={
                 "company_name": entry.company_name,
                 "sum_insured": entry.sum_insured,

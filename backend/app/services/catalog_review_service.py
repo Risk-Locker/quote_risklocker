@@ -826,8 +826,10 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
 
     from app.services.company_benefit_bundle_service import load_active_company_bundles
     from app.services.bundle_plan_matcher import (
+        build_allowed_company_concept_ids,
         extract_plan_tier_token,
         is_base_auto365_policy_label,
+        is_foreign_exclusive_bundle_concept,
         match_bundle_for_text,
         resolve_bundle_tier,
     )
@@ -842,57 +844,19 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
         catalog_name = None
 
     company_bundles = load_active_company_bundles(db, getattr(draft, "company_id", None))
-
-    # Insurer-exclusive bundle/rider concept keys: never allow Gemini or global alias
-    # fallbacks to attach a foreign insurer's bundle (e.g. STMB's motor-pa-plus on Etiqa).
-    _insurer_exclusive_bundle_keys = frozenset({
-        "motor-pa-plus",
-        "private-car-365",
-        "sompo-motor-nhancer",
-        "smart-driver-pa",
-        "motorshield-bundle",
-        "auto-buddy-malaysia",
-        "motor-easy",
-        "takaful-cash-care-pa",
-        "oto-360",
-        "lonpac-ev-smart-pack",
-    })
-    allowed_company_concept_ids: set[str] = {
-        str(o.concept_id)
-        for o in offerings
-        if getattr(o, "concept_id", None) and getattr(o, "status", "active") == "active"
-    }
-    for _b in company_bundles:
-        if getattr(_b, "primary_concept_id", None):
-            allowed_company_concept_ids.add(str(_b.primary_concept_id))
-        for _tid in (getattr(_b, "trigger_concept_ids", None) or []):
-            if _tid:
-                allowed_company_concept_ids.add(str(_tid))
-    if getattr(draft, "company_id", None):
-        _active_prof = db.scalar(
-            select(BenefitProfile).where(BenefitProfile.is_active.is_(True)).order_by(BenefitProfile.created_at.desc())
-        )
-        _cfg_stmt = select(CompanyBenefitConfig).where(
-            CompanyBenefitConfig.company_id == draft.company_id,
-            CompanyBenefitConfig.is_enabled.is_(True),
-        )
-        if _active_prof is not None:
-            _cfg_stmt = _cfg_stmt.where(CompanyBenefitConfig.profile_id == _active_prof.id)
-        for _cfg in db.scalars(_cfg_stmt).all():
-            if getattr(_cfg, "concept_id", None):
-                allowed_company_concept_ids.add(str(_cfg.concept_id))
+    allowed_company_concept_ids = build_allowed_company_concept_ids(
+        db,
+        company_id=getattr(draft, "company_id", None),
+        offerings=offerings,
+        company_bundles=company_bundles,
+    )
 
     def _is_foreign_exclusive_concept(concept_id_or_obj: Any) -> bool:
-        if not allowed_company_concept_ids or concept_id_or_obj is None:
-            return False
-        if isinstance(concept_id_or_obj, BenefitConcept):
-            c_obj = concept_id_or_obj
-        else:
-            c_obj = all_concepts.get(str(concept_id_or_obj))
-        if c_obj is None:
-            return False
-        ckey = str(getattr(c_obj, "concept_key", "") or "").lower()
-        return ckey in _insurer_exclusive_bundle_keys and str(c_obj.id) not in allowed_company_concept_ids
+        return is_foreign_exclusive_bundle_concept(
+            concept_id_or_obj,
+            allowed_company_concept_ids,
+            concepts_by_id=all_concepts,
+        )
 
     real_quotation_phrase_map: tuple[tuple[tuple[str, ...], str], ...] = (
         (("windscreen", "wndscrn", "w screen", "cermin", "cermin berlapis", "endorsement 89", "endt 89", "endorsement 97"), "windscreen"),
