@@ -768,6 +768,9 @@ def draft_update(
         layout_override=payload.layout_override,
     )
     sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
+    from app.services.workspace_value_verifier import verify_quotation_draft_values
+
+    verification_res = verify_quotation_draft_values(db, draft=draft, session=sess_rt)
     touch_session_activity(db, sess_rt, user)
     record_audit_event(
         db,
@@ -787,7 +790,7 @@ def draft_update(
         extra_scopes=("sessions", "comparison"),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
     )
-    return {"draft": serialize_draft(draft, db)}
+    return {"draft": serialize_draft(draft, db), "verification": verification_res}
 
 
 
@@ -1889,6 +1892,16 @@ def draft_workspace_patch(
         operations=payload.operations,
     )
     sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
+    from app.services.workspace_value_verifier import verify_quotation_draft_values
+
+    draft_obj = db.get(QuotationDraft, draft_id) if hasattr(db, "get") else None
+    verification_res = (
+        verify_quotation_draft_values(db, draft=draft_obj, session=sess_rt)
+        if draft_obj is not None
+        else {"status": "clean", "issue_count": 0, "blocking_count": 0, "warning_count": 0, "finding_ids": [], "issues": []}
+    )
+    if draft_obj is not None and hasattr(db, "commit"):
+        db.commit()
     changed_field_keys = list(
         dict.fromkeys(
             p.replace("fields.", "")
@@ -1907,7 +1920,7 @@ def draft_workspace_patch(
         changed_fields=changed_field_keys,
         action_kind="workspace_patch",
     )
-    result: dict[str, Any] = {"workspace": workspace}
+    result: dict[str, Any] = {"workspace": workspace, "verification": verification_res}
     if include_snapshot and sess_rt is not None:
         result["snapshot"] = build_workspace_snapshot(db, user, sess_rt.id)
     return result

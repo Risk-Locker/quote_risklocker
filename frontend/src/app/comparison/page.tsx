@@ -8,6 +8,7 @@ import { ArrowLeft, CalendarBlank } from "@phosphor-icons/react";
 import { AppShell } from "@/components/app-shell";
 import { ComparisonMatrix } from "@/components/comparison/comparison-matrix";
 import { GuidedTour } from "@/components/guided-tour";
+import { WorkspaceVerificationBar } from "@/components/verification/workspace-verification-bar";
 
 function ComparisonContent() {
   const searchParams = useSearchParams();
@@ -91,6 +92,8 @@ function ComparisonContent() {
           />
         </div>
       </div>
+
+      <WorkspaceVerificationBar tenureId={tenureId} scopeLabel="Comparison Workspace" />
 
       {/* Side-by-Side Comparison Matrix for this Tenure */}
       <ComparisonMatrix

@@ -1,0 +1,858 @@
+"""Tests for Stage 1 & 2: Dual-BRN Normalization, AI Verification Gate, and Conflict Resolution."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api import routes
+from app.api.deps import AuthContext, current_auth, current_user, settings_dep
+from app.core.errors import register_error_handlers
+from app.db.migrations import discover_migrations
+from app.db.session import get_db
+from app.models.enums import AccountStatus, RecordStatus, Role
+from app.models.tables import (
+    AIVerificationFinding,
+    AIPurityAuditRun,
+    AuthSession,
+    Base,
+    Batch,
+    CustomerAccount,
+    InsuranceTenure,
+    Job,
+    QuotationDraft,
+    Session as QuotationSession,
+    TenureComparisonEntry,
+    TrackedVehicle,
+    UploadedFile,
+    User,
+    VehicleOwnership,
+    new_id,
+)
+from app.services.ai_verification_gate_service import (
+    VerificationFindingPayload,
+    persist_verification_findings,
+    run_multimodal_pre_ledger_verification,
+)
+from app.services.customer_account_service import resolve_or_create_customer
+from app.services.identity_normalization_service import (
+    are_distinct_companies,
+    extract_dual_government_ids,
+    normalize_government_id,
+)
+from app.workers.extraction_worker import process_extraction_job
+
+
+def _make_sqlite_session():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def test_migration_118_discovered_and_orm_tables_exist(db_session):
+    """Migration 118 is monotonically numbered and ORM models map cleanly."""
+    migs = discover_migrations(Path("migrations"))
+    assert migs[-1].version == 118
+    assert migs[-1].name == "118_dual_brn_and_ai_verification_gate.sql"
+    assert hasattr(CustomerAccount, "new_brn")
+    assert hasattr(CustomerAccount, "old_brn")
+
+    run = AIPurityAuditRun(id=new_id(), mode="readonly_full", status="queued", total_targets=10)
+    finding = AIVerificationFinding(
+        id=new_id(),
+        scope="upload_gate",
+        status="open",
+        severity="blocking",
+        conflict_type="company_name_mismatch",
+        audit_run_id=run.id,
+        summary="Test mismatch",
+        evidence_json={"pdf_value": "ALPHA SDN BHD", "db_value": "YI DING SDN BHD"},
+    )
+    db_session.add_all([run, finding])
+    db_session.flush()
+    assert db_session.get(AIVerificationFinding, finding.id) is not None
+
+
+def test_dual_brn_normalization_and_placeholder_rejection():
+    """Combined New/Old BRNs split cleanly, pre-2019 corporate SSMs stay brn_new, and placeholders reject."""
+    parsed = extract_dual_government_ids(
+        "201401009536(New);1085614-T(Old)",
+        customer_name="XIN XIN TRAVEL SDN BHD",
+    )
+    assert parsed["primary_id"] == "201401009536"
+    assert parsed["id_type"] == "brn_new"
+    assert parsed["new_brn"] == "201401009536"
+    assert parsed["old_brn"] == "1085614T"
+
+    # Pre-2019 12-digit SSM number for a Sdn Bhd must NOT be misclassified as human NRIC
+    norm_id, id_t = normalize_government_id("200501013951", customer_name="SIN HUAT HENG ENTERPRISE SDN BHD")
+    assert norm_id == "200501013951"
+    assert id_t == "brn_new"
+
+    for bad in ("NOTSTATED", "Not Stated", "Non Stated", "N/A", "Unknown", "None"):
+        v, t = normalize_government_id(bad)
+        assert (v, t) == ("", "unknown")
+
+    assert are_distinct_companies("YI DING ENGINEERING SDN BHD", "XIN XIN TRAVEL SDN BHD") is True
+    assert are_distinct_companies("XIN XIN TRAVEL SDN. BHD.", "XIN XIN TRAVEL SDN BHD") is False
+
+
+def test_customer_brn_auto_upgrade_and_distinct_company_collision_guard(db_session):
+    """Same company auto-upgrades Old->New BRN preserving both; different company on same BRN hard-stops."""
+    existing, _ = resolve_or_create_customer(
+        db_session,
+        raw_name="M. A. TRANSPORTATION SDN BHD",
+        raw_id="1085614-T",
+    )
+    assert existing is not None
+    assert existing.id_type == "brn_old"
+    assert existing.old_brn == "1085614T"
+
+    # 1. Clean upgrade for the SAME company
+    upgraded, disc_up = resolve_or_create_customer(
+        db_session,
+        raw_name="M. A. TRANSPORTATION SDN. BHD.",
+        raw_id="201401009536(New);1085614-T(Old)",
+    )
+    assert upgraded is not None and upgraded.id == existing.id
+    assert upgraded.id_number == "201401009536"
+    assert upgraded.new_brn == "201401009536"
+    assert upgraded.old_brn == "1085614T"
+    assert upgraded.id_type == "brn_new"
+    assert any(d.get("conflict_type") == "old_to_new_brn_upgrade" and d.get("auto_applied") for d in disc_up)
+
+    # 2. Collision: a DIFFERENT company presenting the same BRN must NEVER merge or overwrite
+    collided, disc_col = resolve_or_create_customer(
+        db_session,
+        raw_name="XIN XIN TRAVEL SDN BHD",
+        raw_id="1085614-T",
+    )
+    assert collided is not None and collided.id == existing.id
+    assert collided.canonical_name == "M A TRANSPORTATION SDN BHD"
+    assert any(d.get("severity") == "blocking" and d.get("conflict_type") == "brn_owner_collision" for d in disc_col)
+
+
+def test_extraction_worker_normal_batch_upload_hard_stops_on_company_mismatch(monkeypatch):
+    """Standalone batch upload with different company on existing vehicle must NOT overwrite PDF name with corrupted ledger."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        user = User(id=new_id(), email="staff@risklocker.com", password_hash="x", role=Role.STAFF.value, status="active", created_at=now, updated_at=now)
+        yi_ding = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_new",
+            id_number="202001000111",
+            new_brn="202001000111",
+            canonical_name="YI DING ENGINEERING SDN BHD",
+            name_aliases=["YI DING ENGINEERING SDN BHD"],
+            is_fleet=True,
+        )
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="JXE3890",
+            customer_id=yi_ding.id,
+            vehicle_type="Car",
+            car_brand="TOYOTA",
+            car_model="HILUX",
+        )
+        ownership = VehicleOwnership(
+            id=new_id(),
+            vehicle_id=veh.id,
+            customer_name="YI DING ENGINEERING SDN BHD",
+            is_current=True,
+            sequence_order=1,
+        )
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=yi_ding.id,
+            vehicle_no="JXE3890",
+            customer_name="YI DING ENGINEERING SDN BHD",
+            coverage_start_date=now,
+            coverage_end_date=now + timedelta(days=364),
+            expiry_month=(now + timedelta(days=364)).strftime("%Y-%m"),
+            stage="Quotation",
+        )
+        pdf_bytes = b"%PDF-1.4 fake alpha logistics quote"
+        batch = Batch(id=new_id(), owner_id=user.id, name="Batch", status=RecordStatus.PREPARING.value)
+        uploaded = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=user.id,
+            original_filename="20261204_JXE3890_Quotation_Etiqa.pdf",
+            content_type="application/pdf",
+            storage_path="source/up-1.pdf",
+            storage_status="available",
+            storage_sha256=hashlib.sha256(pdf_bytes).hexdigest(),
+            security_scan={"result": "clean"},
+            size_bytes=len(pdf_bytes),
+            status=RecordStatus.PREPARING.value,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uploaded.id,
+            owner_id=user.id,
+            revision=1,
+            fields={},
+            scalar_decisions={},
+            warnings=[],
+            status=RecordStatus.PREPARING.value,
+        )
+        session = QuotationSession(
+            id=new_id(),
+            owner_id=user.id,
+            uploaded_file_id=uploaded.id,
+            draft_id=draft.id,
+            status="active",
+        )
+        job = Job(
+            id=new_id(),
+            owner_id=user.id,
+            session_id=session.id,
+            uploaded_file_id=uploaded.id,
+            job_type="extract_pdf",
+            idempotency_key="idem-1",
+            state="processing",
+            payload={"enhanced_reading": False},
+            result={},
+            safe_error={},
+            progress=0,
+            attempt=1,
+            max_attempts=3,
+            available_at=now,
+            lease_owner="worker-1",
+            lease_expires_at=now + timedelta(minutes=5),
+        )
+        db.add_all([user, yi_ding, veh, ownership, tenure, batch, uploaded, draft, session, job])
+        db.commit()
+
+        def _fake_extractor(*_args, **_kwargs):
+            return {
+                "full_record": {
+                    "method_summary": ["gemini_vision"],
+                    "raw_text": "ALPHA LOGISTICS SDN BHD 201901009999 JXE3890",
+                    "ocr_text": "",
+                    "page_text": [{"page": 1, "text": "ALPHA LOGISTICS SDN BHD"}],
+                    "words": [],
+                    "blocks": [],
+                    "tables": [],
+                    "images": [],
+                    "regions": [],
+                    "candidates": {},
+                    "benefit_lines": [],
+                    "warnings": [],
+                    "reading_quality": "ready",
+                },
+                "draft": {
+                    "fields": {
+                        "customer_name": {"value": "ALPHA LOGISTICS SDN BHD", "status": "ready"},
+                        "ic_or_brn": {"value": "201901009999", "status": "ready"},
+                        "new_brn": {"value": "201901009999", "status": "ready"},
+                        "vehicle_no": {"value": "JXE3890", "status": "ready"},
+                        "car_brand": {"value": "TOYOTA", "status": "ready"},
+                        "car_model": {"value": "HILUX", "status": "ready"},
+                        "insurance_company": {"value": "Etiqa", "status": "ready"},
+                        "coverage_type": {"value": "Comprehensive", "status": "ready"},
+                        "total_amount": {"value": "2500.00", "status": "ready"},
+                    },
+                    "warnings": [],
+                    "status": "Ready",
+                },
+            }
+
+        monkeypatch.setattr("app.services.vehicle_simplifier_service.simplify_vehicle_name_with_ai", lambda b, m, **_kw: (b, m, f"{b} {m}".strip()))
+        monkeypatch.setattr("app.services.realtime_hub.publish_realtime_update", lambda **_kw: None)
+
+        process_extraction_job(
+            db,
+            SimpleNamespace(app_env="test"),
+            job,
+            worker_id="worker-1",
+            storage=SimpleNamespace(download_bytes=lambda _p: pdf_bytes),
+            extractor=_fake_extractor,
+            context_loader=lambda *_a, **_kw: {
+                "db_aliases": {},
+                "db_brands": [],
+                "db_models": [],
+                "db_companies": [],
+                "db_benefit_concepts": [],
+                "db_packs": {},
+                "db_corrections": [],
+            },
+        )
+
+        # Fresh read-back verification
+        db.expire_all()
+        saved_draft = db.get(QuotationDraft, draft.id)
+        saved_sess = db.get(QuotationSession, session.id)
+        saved_tenure = db.get(InsuranceTenure, tenure.id)
+        findings = db.scalars(select(AIVerificationFinding).where(AIVerificationFinding.session_id == session.id)).all()
+
+        assert saved_draft.display_options.get("ai_verification_status") == "hold"
+        assert saved_draft.display_options.get("unassigned_reason") == "ai_verification_hold"
+        assert saved_sess.tenure_id is None  # Hard-stopped before joining YI DING tenure!
+        assert saved_draft.fields["customer_name"]["value"] == "ALPHA LOGISTICS SDN BHD"  # NEVER overwritten with YI DING!
+        assert saved_tenure.customer_name == "YI DING ENGINEERING SDN BHD"  # Existing ledger untouched
+        assert len(findings) >= 1
+        assert any(f.status == "open" and f.severity == "blocking" and f.conflict_type == "company_name_mismatch" for f in findings)
+    finally:
+        db.close()
+
+
+def test_verification_api_list_and_resolve_actions():
+    """Verification findings endpoints enforce RBAC/CSRF and resolve conflicts cleanly with DB persistence."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        staff = User(id=new_id(), email="staff@risklocker.com", password_hash="x", role=Role.STAFF.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(
+            id=new_id(),
+            user_id=staff.id,
+            token_hash="h",
+            last_activity_at=now,
+            idle_expires_at=now + timedelta(hours=8),
+            absolute_expires_at=now + timedelta(days=30),
+        )
+        cust_old = CustomerAccount(id=new_id(), entity_type="corporate", id_type="brn_old", id_number="1085614T", old_brn="1085614T", canonical_name="M A TRANSPORTATION SDN BHD", name_aliases=["M A TRANSPORTATION SDN BHD"], is_fleet=True)
+        batch = Batch(id=new_id(), owner_id=staff.id, name="B", status="ready")
+        up = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=staff.id, original_filename="x.pdf", content_type="application/pdf", storage_path="x.pdf", size_bytes=100, status="ready")
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=up.id,
+            owner_id=staff.id,
+            fields={"customer_name": {"value": "XIN XIN TRAVEL SDN BHD", "status": "ready"}},
+            display_options={"ai_verification_status": "hold"},
+        )
+        sess = QuotationSession(id=new_id(), owner_id=staff.id, uploaded_file_id=up.id, draft_id=draft.id, customer_id=cust_old.id, status="active")
+        db.add_all([staff, auth_sess, cust_old, batch, up, draft, sess])
+        db.flush()
+
+        saved = persist_verification_findings(
+            db,
+            scope="upload_gate",
+            findings=[
+                VerificationFindingPayload(
+                    conflict_type="company_name_mismatch",
+                    severity="blocking",
+                    field="customer_name",
+                    pdf_value="XIN XIN TRAVEL SDN BHD",
+                    db_value="M A TRANSPORTATION SDN BHD",
+                    customer_id=cust_old.id,
+                    summary="Company mismatch on XIN XIN TRAVEL SDN BHD",
+                )
+            ],
+            session_id=sess.id,
+            customer_id=cust_old.id,
+            verified_snapshot={
+                "verified_customer_name": "XIN XIN TRAVEL SDN BHD",
+                "verified_new_brn": "201401009536",
+                "verified_old_brn": "",
+            },
+        )
+        finding_id = saved[0].id
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(
+            app_env="test",
+            cors_origins=("http://localhost:3000",),
+            session_cookie_name="risklocker_session",
+            session_cookie_secure=False,
+        )
+        app.dependency_overrides[current_auth] = lambda: AuthContext(
+            user=staff,
+            session=auth_sess,
+            raw_token="raw-tok",
+        )
+        client = TestClient(app)
+
+        list_resp = client.get("/api/verification/findings?status=open")
+        assert list_resp.status_code == 200
+        body = list_resp.json()
+        assert body["open_blocking_count"] == 1
+        assert body["items"][0]["id"] == finding_id
+
+        # Untrusted Origin check must reject mutation
+        bad_origin = client.post(
+            f"/api/verification/findings/{finding_id}/resolve",
+            headers={"Origin": "https://untrusted.example"},
+            json={"action": "keep_separate"},
+        )
+        assert bad_origin.status_code == 403
+
+        # Valid Keep Separate resolution clears hold and creates separate CustomerAccount
+        ok_resp = client.post(
+            f"/api/verification/findings/{finding_id}/resolve",
+            headers={"Origin": "http://localhost:3000", "X-CSRF-Token": "csrf-123"},
+            json={"action": "keep_separate", "note": "Verified distinct entity"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["finding"]["status"] == "resolved"
+
+        db.expire_all()
+        updated_draft = db.get(QuotationDraft, draft.id)
+        updated_sess = db.get(QuotationSession, sess.id)
+        assert updated_draft.display_options["ai_verification_status"] == "verified"
+        assert updated_sess.customer_id != cust_old.id
+        new_cust = db.get(CustomerAccount, updated_sess.customer_id)
+        assert new_cust is not None and new_cust.canonical_name == "XIN XIN TRAVEL SDN BHD"
+        assert new_cust.new_brn == "201401009536"
+    finally:
+        db.close()
+
+
+@pytest.mark.live_gemini
+def test_live_gemini_multimodal_verification_gate_clean_vs_yiding_conflict(live_gemini_pacer, monkeypatch):
+    """Paced live Gemini verification against real QBE PDF: clean match vs simulated YI DING conflict."""
+    from dotenv import load_dotenv
+    from sqlalchemy import text
+    from app.core.config import get_settings
+    from app.db.session import SessionLocal
+    from app.extraction import gemini_extractor
+    from app.services import ai_fleet_gateway, gemini_account_service
+    from app.services.pdf_content import load_pdf_bytes
+
+    load_dotenv(".env")
+    gemini_account_service._account_manager = None
+    ai_fleet_gateway._GLOBAL_GATEWAY = None
+    pool = gemini_extractor.get_key_pool()
+
+    ro_db = SessionLocal()
+    try:
+        try:
+            ro_db.execute(text("SET TRANSACTION READ ONLY"))
+        except Exception as exc:
+            pytest.skip(f"Live PostgreSQL unreachable: {exc}")
+        if not pool.get_all_keys():
+            pool.sync_accounts(db=ro_db)
+        if not pool.get_all_keys():
+            pytest.skip("No Gemini API keys configured in local pool.")
+        monkeypatch.setattr(pool, "sync_accounts", lambda *_a, **_kw: None)
+
+        qbe_row = ro_db.scalars(
+            select(UploadedFile)
+            .where(UploadedFile.original_filename == "20261021_JTG7020_CoverNote_QBE.pdf")
+            .order_by(UploadedFile.created_at.desc())
+        ).first()
+        if not qbe_row:
+            pytest.skip("Real QBE PDF not in DB.")
+        pdf_bytes = load_pdf_bytes(qbe_row, get_settings())
+    finally:
+        ro_db.rollback()
+        ro_db.close()
+
+    extracted_qbe = {
+        "customer_name": "SIA MING YAN",
+        "ic_or_brn": "901029015635",
+        "new_brn": "",
+        "old_brn": "",
+        "vehicle_no": "JTG7020",
+        "insurance_company": "QBE",
+        "coverage_amount": "78000.00",
+        "basic_premium": "2692.24",
+        "ncd_percent": "55.00",
+        "gross_premium": "2022.81",
+        "total_amount": "2194.63",
+    }
+
+    # 1. Clean match against SIA MING YAN
+    live_gemini_pacer.acquire_slot("verification_gate_clean_qbe")
+    clean_cust = CustomerAccount(
+        id="c-clean",
+        entity_type="individual",
+        id_type="nric",
+        id_number="901029015635",
+        canonical_name="SIA MING YAN",
+        name_aliases=["SIA MING YAN"],
+    )
+    clean_res = run_multimodal_pre_ledger_verification(
+        pdf_bytes=pdf_bytes,
+        source_filename="20261021_JTG7020_CoverNote_QBE.pdf",
+        extracted=extracted_qbe,
+        candidate_customers=[clean_cust],
+        target_tenure_customer=clean_cust,
+        allow_live_ai=True,
+    )
+    print("\n[LIVE VERIFY CLEAN]", clean_res.verdict, clean_res.reasoning, clean_res.findings)
+    assert clean_res.ai_ran is True
+    assert clean_res.verdict == "VERIFIED"
+
+    # 2. Simulated corrupted ledger belonging to YI DING ENGINEERING SDN BHD
+    live_gemini_pacer.acquire_slot("verification_gate_yiding_conflict")
+    yiding_cust = CustomerAccount(
+        id="c-yiding",
+        entity_type="corporate",
+        id_type="brn_new",
+        id_number="202001000111",
+        new_brn="202001000111",
+        canonical_name="YI DING ENGINEERING SDN BHD",
+        name_aliases=["YI DING ENGINEERING SDN BHD"],
+    )
+    conflict_res = run_multimodal_pre_ledger_verification(
+        pdf_bytes=pdf_bytes,
+        source_filename="20261021_JTG7020_CoverNote_QBE.pdf",
+        extracted=extracted_qbe,
+        candidate_customers=[yiding_cust],
+        target_tenure_customer=yiding_cust,
+        allow_live_ai=True,
+    )
+    print("\n[LIVE VERIFY CONFLICT]", conflict_res.verdict, conflict_res.reasoning, conflict_res.findings)
+    assert conflict_res.ai_ran is True
+    assert conflict_res.verdict == "HOLD_CONFLICT"
+    assert any(f.conflict_type == "company_name_mismatch" and f.severity == "blocking" for f in conflict_res.findings)
+
+
+def test_cross_workspace_quotation_comparison_ledger_value_verification(monkeypatch):
+    """Stage 3: Editing values in Quotation Draft, Comparison Entry, or Ledger verifies math & parity live."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    monkeypatch.setattr("app.api.routers.sessions.publish_realtime_update", lambda **_kw: None)
+    monkeypatch.setattr("app.api.routers.comparison.publish_realtime_update", lambda **_kw: None)
+    monkeypatch.setattr("app.api.routers.tenures.publish_realtime_update", lambda **_kw: None)
+    try:
+        now = datetime.now(timezone.utc)
+        admin = User(id=new_id(), email="admin@risklocker.com", password_hash="x", role=Role.ADMIN.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(
+            id=new_id(),
+            user_id=admin.id,
+            token_hash="h-cw",
+            last_activity_at=now,
+            idle_expires_at=now + timedelta(hours=8),
+            absolute_expires_at=now + timedelta(days=30),
+        )
+        cust = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_new",
+            id_number="202001000222",
+            new_brn="202001000222",
+            canonical_name="ALPHA LOGISTICS SDN BHD",
+            name_aliases=["ALPHA LOGISTICS SDN BHD"],
+            is_fleet=True,
+        )
+        veh = TrackedVehicle(
+            id=new_id(),
+            vehicle_no="WXY1234",
+            customer_id=cust.id,
+            vehicle_type="Car",
+            car_brand="HONDA",
+            car_model="CIVIC",
+        )
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+            vehicle_no="WXY1234",
+            customer_name="ALPHA LOGISTICS SDN BHD",
+            coverage_start_date=now,
+            coverage_end_date=now + timedelta(days=364),
+            expiry_month=(now + timedelta(days=364)).strftime("%Y-%m"),
+            stage="Quotations",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="CW", status="ready")
+        up = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=admin.id,
+            original_filename="20261204_WXY1234_Quotation_QBE.pdf",
+            content_type="application/pdf",
+            storage_path="cw.pdf",
+            size_bytes=120,
+            status="ready",
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=up.id,
+            owner_id=admin.id,
+            revision=1,
+            fields={
+                "customer_name": {"value": "ALPHA LOGISTICS SDN BHD", "status": "ready"},
+                "vehicle_no": {"value": "WXY1234", "status": "ready"},
+                "coverage_type": {"value": "Comprehensive", "status": "ready"},
+                "coverage_amount": {"value": "80000.00", "status": "ready"},
+                "ncd_percent": {"value": "55.00", "status": "ready"},
+                "gross_premium": {"value": "2000.00", "status": "ready"},
+                "total_amount": {"value": "2170.00", "status": "ready"},
+                "coverage_start_date": {"value": now.strftime("%Y-%m-%d"), "status": "ready"},
+                "coverage_end_date": {"value": (now + timedelta(days=364)).strftime("%Y-%m-%d"), "status": "ready"},
+            },
+            scalar_decisions={},
+            warnings=[],
+            status="ready",
+        )
+        sess = QuotationSession(
+            id=new_id(),
+            owner_id=admin.id,
+            uploaded_file_id=up.id,
+            draft_id=draft.id,
+            customer_id=cust.id,
+            tracked_vehicle_id=veh.id,
+            tenure_id=tenure.id,
+            status="active",
+        )
+        entry = TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=tenure.id,
+            session_id=sess.id,
+            company_name="QBE",
+            sum_insured=Decimal("80000.00"),
+            motor_premium=Decimal("2170.00"),
+            total_payable=Decimal("2190.00"),
+        )
+        db.add_all([admin, auth_sess, cust, veh, tenure, batch, up, draft, sess, entry])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(
+            app_env="test",
+            cors_origins=("http://localhost:3000",),
+            session_cookie_name="risklocker_session",
+            session_cookie_secure=False,
+        )
+        app.dependency_overrides[current_auth] = lambda: AuthContext(
+            user=admin,
+            session=auth_sess,
+            raw_token="tok-cw",
+        )
+        app.dependency_overrides[current_user] = lambda: admin
+        client = TestClient(app)
+        hdrs = {"Origin": "http://localhost:3000"}
+
+        # 1. Quotation draft bad edits: bad NCD + swapped total > SI + inverted dates
+        bad_draft = client.patch(
+            f"/api/drafts/{draft.id}",
+            headers=hdrs,
+            json={
+                "fields": {
+                    "ncd_percent": "42",
+                    "total_amount": "95000.00",
+                    "coverage_end_date": (now - timedelta(days=5)).strftime("%Y-%m-%d"),
+                }
+            },
+        )
+        assert bad_draft.status_code == 200
+        dv = bad_draft.json()["verification"]
+        assert dv["status"] == "hold"
+        assert dv["blocking_count"] >= 1
+        assert dv["warning_count"] >= 2
+
+        # Fixing draft values auto-resolves prior workspace_input findings
+        good_draft = client.patch(
+            f"/api/drafts/{draft.id}",
+            headers=hdrs,
+            json={
+                "fields": {
+                    "ncd_percent": "55.00",
+                    "total_amount": "2170.00",
+                    "coverage_end_date": (now + timedelta(days=364)).strftime("%Y-%m-%d"),
+                }
+            },
+        )
+        assert good_draft.status_code == 200
+        assert good_draft.json()["verification"]["status"] == "clean"
+
+        # 2. Comparison entry abnormal motor rate > 25% of Sum Insured
+        bad_comp = client.patch(
+            f"/api/comparison/{tenure.id}/entries/{entry.id}",
+            headers=hdrs,
+            json={"motor_premium": 30000.0},
+        )
+        assert bad_comp.status_code == 200
+        cv = bad_comp.json()["verification"]
+        assert cv["status"] == "warning"
+        assert any(i["conflict_type"] == "pricing_or_benefit_drift" for i in cv["issues"])
+
+        # Revert comparison entry back to clean
+        good_comp = client.patch(
+            f"/api/comparison/{tenure.id}/entries/{entry.id}",
+            headers=hdrs,
+            json={"motor_premium": 2170.0},
+        )
+        assert good_comp.status_code == 200
+        assert good_comp.json()["verification"]["status"] == "clean"
+
+        # 3. Ledger update introducing customer mismatch & negative won_premium
+        bad_ledger = client.patch(
+            f"/api/tenures/{tenure.id}/ledger-fields",
+            headers=hdrs,
+            json={"customer_name": "YI DING ENGINEERING SDN BHD", "won_premium": -50.0},
+        )
+        assert bad_ledger.status_code == 200
+        lv = bad_ledger.json()["verification"]
+        assert lv["status"] == "hold"
+        assert any(i["conflict_type"] == "company_name_mismatch" for i in lv["issues"])
+        assert any(i["conflict_type"] == "pricing_or_benefit_drift" for i in lv["issues"])
+
+        # 4. Unified tenure verification endpoint sees active hold
+        uni = client.post(f"/api/verification/tenures/{tenure.id}/verify", headers=hdrs)
+        assert uni.status_code == 200
+        assert uni.json()["status"] == "hold"
+        assert uni.json()["open_blocking_count"] >= 1
+    finally:
+        db.close()
+
+
+def test_read_only_historical_purity_audit_and_api():
+    """Stage 4: Read-only historical purity audit flags defects, mutates 0 business rows, and deduplicates."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        admin = User(id=new_id(), email="admin@risklocker.com", password_hash="x", role=Role.ADMIN.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(
+            id=new_id(),
+            user_id=admin.id,
+            token_hash="h-pa",
+            last_activity_at=now,
+            idle_expires_at=now + timedelta(hours=8),
+            absolute_expires_at=now + timedelta(days=30),
+        )
+        # Defect 1: combined New;Old BRN string in legacy id_number
+        c1 = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_new",
+            id_number="201401009536(New);1085614-T(Old)",
+            canonical_name="XIN XIN TRAVEL SDN BHD",
+            name_aliases=["XIN XIN TRAVEL SDN BHD"],
+            is_fleet=True,
+        )
+        # Defect 2: duplicate CustomerAccount sharing normalized name
+        c2 = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_old",
+            id_number="1085614T",
+            old_brn="1085614T",
+            canonical_name="XIN XIN TRAVEL SDN BHD",
+            name_aliases=["XIN XIN TRAVEL SDN BHD"],
+            is_fleet=True,
+        )
+        # Clean customer for comparison mismatch check
+        c3 = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_new",
+            id_number="202001000888",
+            new_brn="202001000888",
+            canonical_name="YI DING ENGINEERING SDN BHD",
+            name_aliases=["YI DING ENGINEERING SDN BHD"],
+        )
+        veh = TrackedVehicle(id=new_id(), vehicle_no="JXE9999", customer_id=c3.id)
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=c3.id,
+            vehicle_no="JXE9999",
+            customer_name="YI DING ENGINEERING SDN BHD",
+            coverage_start_date=now,
+            coverage_end_date=now + timedelta(days=364),
+            expiry_month=(now + timedelta(days=364)).strftime("%Y-%m"),
+            stage="Quotations",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="PA", status="ready")
+        up = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=admin.id, original_filename="pa.pdf", content_type="application/pdf", storage_path="pa.pdf", size_bytes=100, status="ready")
+        # Defect 3: session/draft customer disagrees with tenure customer
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=up.id,
+            owner_id=admin.id,
+            fields={"customer_name": {"value": "XIN XIN TRAVEL SDN BHD", "status": "ready"}},
+        )
+        sess = QuotationSession(
+            id=new_id(),
+            owner_id=admin.id,
+            uploaded_file_id=up.id,
+            draft_id=draft.id,
+            customer_id=c1.id,
+            tracked_vehicle_id=veh.id,
+            tenure_id=tenure.id,
+            status="active",
+        )
+        # Defect 4: comparison drift (entry SI vs draft missing / excessive premium > SI)
+        entry = TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=tenure.id,
+            session_id=sess.id,
+            company_name="Allianz",
+            sum_insured=Decimal("10000.00"),
+            motor_premium=Decimal("15000.00"),
+            total_payable=Decimal("15020.00"),
+        )
+        db.add_all([admin, auth_sess, c1, c2, c3, veh, tenure, batch, up, draft, sess, entry])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(
+            app_env="test",
+            cors_origins=("http://localhost:3000",),
+            session_cookie_name="risklocker_session",
+            session_cookie_secure=False,
+        )
+        app.dependency_overrides[current_auth] = lambda: AuthContext(
+            user=admin,
+            session=auth_sess,
+            raw_token="tok-pa",
+        )
+        client = TestClient(app)
+        hdrs = {"Origin": "http://localhost:3000"}
+
+        run1 = client.post(
+            "/api/verification/audit-runs",
+            headers=hdrs,
+            json={"mode": "deterministic_only"},
+        )
+        assert run1.status_code == 202
+        body1 = run1.json()["run"]
+        assert body1["status"] == "completed"
+        assert body1["findings_count"] >= 4
+
+        # Strict read-only invariant: business tables remain untouched!
+        db.expire_all()
+        assert db.get(CustomerAccount, c1.id).id_number == "201401009536(New);1085614-T(Old)"
+        assert db.get(CustomerAccount, c1.id).new_brn is None
+        assert db.get(InsuranceTenure, tenure.id).customer_name == "YI DING ENGINEERING SDN BHD"
+        assert db.get(QuotationDraft, draft.id).fields["customer_name"]["value"] == "XIN XIN TRAVEL SDN BHD"
+
+        # Second run must create 0 duplicate open findings
+        run2 = client.post(
+            "/api/verification/audit-runs",
+            headers=hdrs,
+            json={"mode": "deterministic_only"},
+        )
+        assert run2.status_code == 202
+        assert run2.json()["run"]["findings_count"] == 0
+
+        list_runs = client.get("/api/verification/audit-runs")
+        assert list_runs.status_code == 200
+        assert len(list_runs.json()["items"]) == 2
+    finally:
+        db.close()

@@ -885,6 +885,20 @@ def upsert_entry(
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = save_comparison_entry(db, tenure_id, payload.model_dump())
+        tenure_obj = db.get(InsuranceTenure, tenure_id)
+        saved_entry = db.get(TenureComparisonEntry, payload.id) if payload.id else db.scalar(
+            select(TenureComparisonEntry)
+            .where(
+                TenureComparisonEntry.tenure_id == tenure_id,
+                TenureComparisonEntry.company_name == payload.company_name,
+            )
+            .order_by(TenureComparisonEntry.updated_at.desc())
+        )
+        verification_res = None
+        if tenure_obj is not None and saved_entry is not None:
+            from app.services.workspace_value_verifier import verify_comparison_entry_values
+
+            verification_res = verify_comparison_entry_values(db, tenure=tenure_obj, entry=saved_entry)
         record_audit_event(
             db,
             user.id,
@@ -895,6 +909,8 @@ def upsert_entry(
             request=request,
         )
         db.commit()
+        if verification_res is not None and isinstance(res, dict):
+            res["verification"] = verification_res
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
@@ -2362,7 +2378,14 @@ def patch_comparison_entry(
         auto_recommend_rank1=False,
     )
     from app.services.session_service import touch_tenure_sessions_activity
+    from app.services.workspace_value_verifier import verify_comparison_entry_values
+
     touch_tenure_sessions_activity(db, tenure_id, user)
+    verification_res = (
+        verify_comparison_entry_values(db, tenure=tenure, entry=entry)
+        if tenure is not None
+        else {"status": "clean", "issue_count": 0, "blocking_count": 0, "warning_count": 0, "finding_ids": [], "issues": []}
+    )
     db.commit()
     publish_realtime_update(
         scope="comparison",
@@ -2379,6 +2402,7 @@ def patch_comparison_entry(
     return {
         "status": "success",
         "entry_id": entry_id,
+        "verification": verification_res,
         "is_hidden": entry.is_hidden,
         "manual_rank": entry.manual_rank,
         "rank": entry.rank,

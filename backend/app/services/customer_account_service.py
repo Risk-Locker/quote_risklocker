@@ -19,6 +19,8 @@ from app.models.tables import (
     new_id,
 )
 from app.services.identity_normalization_service import (
+    are_distinct_companies,
+    extract_dual_government_ids,
     is_corporate_entity,
     normalize_canonical_name,
     normalize_government_id,
@@ -88,10 +90,52 @@ def merge_customer_accounts(
                 alt.append(entry)
     keeper.alternate_contacts = alt
 
+    if not keeper.new_brn and duplicate.new_brn:
+        keeper.new_brn = duplicate.new_brn
+    if not keeper.old_brn and duplicate.old_brn:
+        keeper.old_brn = duplicate.old_brn
+    if keeper.id_type == "brn_old" and keeper.new_brn:
+        if not keeper.old_brn and keeper.id_number and not str(keeper.id_number).upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+            keeper.old_brn = keeper.id_number
+        keeper.id_number = keeper.new_brn
+        keeper.id_type = "brn_new"
+    duplicate.new_brn = None
+    duplicate.old_brn = None
+
     db.flush()
     db.delete(duplicate)
     db.flush()
     return keeper
+
+
+def find_customer_by_government_ids(
+    db: Session,
+    *,
+    primary_id: str | None = None,
+    new_brn: str | None = None,
+    old_brn: str | None = None,
+) -> CustomerAccount | None:
+    """Locate a CustomerAccount matching id_number, new_brn, or old_brn."""
+    candidates = [
+        re.sub(r"[^A-Za-z0-9]", "", str(val).strip().upper())
+        for val in (new_brn, primary_id, old_brn)
+        if val and str(val).strip()
+    ]
+    seen: list[str] = []
+    for tok in candidates:
+        if tok and tok not in seen:
+            seen.append(tok)
+    if not seen:
+        return None
+    return db.scalar(
+        select(CustomerAccount).where(
+            or_(
+                func.upper(CustomerAccount.id_number).in_(seen),
+                func.upper(CustomerAccount.new_brn).in_(seen),
+                func.upper(CustomerAccount.old_brn).in_(seen),
+            )
+        )
+    )
 
 
 def resolve_or_create_customer(
@@ -101,14 +145,17 @@ def resolve_or_create_customer(
     phone: str | None = None,
     email: str | None = None,
     address: str | None = None,
+    *,
+    new_brn: str | None = None,
+    old_brn: str | None = None,
+    nric_or_passport: str | None = None,
+    auto_upgrade_brn: bool = True,
 ) -> tuple[CustomerAccount | None, list[dict[str, Any]]]:
     """
     Resolve an existing customer or register a new one.
-    - Matches primarily by immutable government ID (NRIC, Passport, SSM BRN).
-    - Falls back to canonical normalized name.
-    - Automatically enriches empty master profile fields.
-    - Detects and reports conflicting contact info without blind-overwriting.
-    - Appends raw name spelling to customer.name_aliases.
+    - Splits & preserves dual SSM BRNs (new_brn + old_brn) cleanly without gluing.
+    - Hard-guards against merging distinct companies that collide on a BRN/ID.
+    - Auto-upgrades Old -> New BRN only when the entity name matches cleanly.
     Returns:
         (CustomerAccount, list[DiscrepancyDict])
     """
@@ -117,21 +164,50 @@ def resolve_or_create_customer(
     if is_placeholder_customer_name(raw_name):
         raw_name = None
 
-    id_number, id_type = normalize_government_id(raw_id)
+    parsed_ids = extract_dual_government_ids(
+        raw_id,
+        new_brn=new_brn,
+        old_brn=old_brn,
+        nric_or_passport=nric_or_passport,
+        customer_name=raw_name,
+    )
+    id_number = parsed_ids["primary_id"]
+    id_type = parsed_ids["id_type"]
+    eff_new_brn = parsed_ids["new_brn"]
+    eff_old_brn = parsed_ids["old_brn"]
     canonical_name = normalize_canonical_name(raw_name)
     discrepancies: list[dict[str, Any]] = []
 
     customer: CustomerAccount | None = None
 
-    # 1. Primary lookup by normalized government ID
-    if id_number:
-        customer = db.scalar(
-            select(CustomerAccount).where(CustomerAccount.id_number == id_number)
+    # 1. Primary lookup by normalized government ID / new_brn / old_brn
+    if id_number or eff_new_brn or eff_old_brn:
+        customer = find_customer_by_government_ids(
+            db,
+            primary_id=id_number,
+            new_brn=eff_new_brn,
+            old_brn=eff_old_brn,
         )
 
-    # 2. Secondary lookup by canonical name:
-    #    - when no government ID was found, OR
-    #    - when existing record for same entity has PENDING-/AUTO-/TEMP- or same SSM BRN pair (old vs new 12-digit+old)
+    # 2. Hard collision guard: if ID matched a DIFFERENT company/entity, stop before merging/mutating!
+    if customer and canonical_name and are_distinct_companies(customer.canonical_name, canonical_name):
+        matched_id = eff_new_brn or eff_old_brn or id_number or customer.id_number
+        discrepancies.append({
+            "field": "brn_collision",
+            "severity": "blocking",
+            "conflict_type": "brn_owner_collision",
+            "current": customer.canonical_name,
+            "detected": canonical_name,
+            "matched_customer_id": customer.id,
+            "id_value": matched_id,
+            "message": (
+                f"ID/BRN '{matched_id}' already belongs to '{customer.canonical_name}', "
+                f"which conflicts with '{canonical_name}'."
+            ),
+        })
+        return customer, discrepancies
+
+    # 3. Secondary lookup by canonical name when no government ID matched:
     if not customer and canonical_name:
         name_candidates = list(
             db.scalars(
@@ -147,9 +223,8 @@ def resolve_or_create_customer(
                     customer = cand
                     break
 
-    # 3. Existing Customer Found -> Non-destructive enrichment & discrepancy check
+    # 4. Existing Customer Found -> Non-destructive enrichment, dual-BRN upgrade, & discrepancy check
     if customer:
-        # Check if there is another pending record with same canonical name to merge
         if id_number and canonical_name and not str(customer.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
             pending_duplicate = db.scalar(
                 select(CustomerAccount).where(
@@ -158,13 +233,12 @@ def resolve_or_create_customer(
                     CustomerAccount.id_number.like("PENDING-%"),
                 )
             )
-            if pending_duplicate:
+            if pending_duplicate and not are_distinct_companies(customer.canonical_name, pending_duplicate.canonical_name):
                 try:
                     customer = merge_customer_accounts(db, keeper=customer, duplicate=pending_duplicate)
                 except Exception:
                     pass
 
-        # Alias tracking: append new spelling variant if not already recorded
         raw_name_clean = (raw_name or "").strip()
         if raw_name_clean and raw_name_clean not in customer.name_aliases:
             aliases = list(customer.name_aliases or [])
@@ -172,7 +246,6 @@ def resolve_or_create_customer(
                 aliases.append(raw_name_clean)
                 customer.name_aliases = aliases
 
-        # Name variation alert (ignore punctuation/ampersand/whitespace differences via canonical normalization)
         if canonical_name and normalize_canonical_name(customer.canonical_name) != canonical_name:
             discrepancies.append({
                 "field": "name",
@@ -181,7 +254,6 @@ def resolve_or_create_customer(
                 "message": f"Alternative name spelling detected: '{canonical_name}'",
             })
 
-        # Phone: non-destructive fill or conflict recording
         if phone and phone.strip():
             clean_phone = phone.strip()
             if not customer.phone:
@@ -193,14 +265,12 @@ def resolve_or_create_customer(
                     "detected": clean_phone,
                     "message": f"New phone detected: {clean_phone} (existing: {customer.phone})",
                 })
-                # Store in alternate contacts
                 alt = list(customer.alternate_contacts or [])
                 existing_phones = {c.get("value") for c in alt if isinstance(c, dict) and c.get("type") == "phone"}
                 if clean_phone not in existing_phones:
                     alt.append({"type": "phone", "value": clean_phone, "source": "quotation"})
                     customer.alternate_contacts = alt
 
-        # Email: non-destructive fill or conflict recording
         if email and email.strip():
             clean_email = email.strip().lower()
             if not customer.email:
@@ -213,7 +283,6 @@ def resolve_or_create_customer(
                     "message": f"New email detected: {clean_email} (existing: {customer.email})",
                 })
 
-        # Address: non-destructive fill or conflict recording
         if address and address.strip():
             clean_addr = address.strip()
             if not customer.address:
@@ -226,37 +295,83 @@ def resolve_or_create_customer(
                     "message": "Updated address detected in quotation",
                 })
 
-        # If customer lacked government ID or only had short old BRN and incoming ID is fuller SSM BRN, upgrade or merge safely
+        # Preserve & safely populate both new_brn and old_brn without colliding on another company
+        if eff_old_brn and not customer.old_brn:
+            old_owner = find_customer_by_government_ids(db, old_brn=eff_old_brn)
+            if not old_owner or old_owner.id == customer.id:
+                customer.old_brn = eff_old_brn
+
         cur_cust_id_num = str(customer.id_number or "").strip()
-        should_upgrade_id = bool(
-            id_number
+        is_pending_id = cur_cust_id_num.upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+        is_old_to_new_upgrade = bool(
+            auto_upgrade_brn
+            and eff_new_brn
             and (
-                cur_cust_id_num.upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
-                or (
-                    is_same_ssm_brn_pair(cur_cust_id_num, id_number)
-                    and len(re.sub(r"[^A-Z0-9]", "", id_number.upper()))
-                    > len(re.sub(r"[^A-Z0-9]", "", cur_cust_id_num.upper()))
-                )
+                customer.id_type == "brn_old"
+                or (customer.old_brn and not customer.new_brn)
+                or (eff_old_brn and cur_cust_id_num.upper() == eff_old_brn.upper())
+                or is_same_ssm_brn_pair(cur_cust_id_num, eff_new_brn)
             )
+            and cur_cust_id_num.upper() != eff_new_brn.upper()
         )
+        should_upgrade_id = bool(id_number and (is_pending_id or is_old_to_new_upgrade))
+
         if should_upgrade_id:
-            existing_owner = db.scalar(
-                select(CustomerAccount).where(
-                    CustomerAccount.id_number == id_number,
-                    CustomerAccount.id != customer.id,
-                )
+            existing_owner = find_customer_by_government_ids(
+                db,
+                primary_id=id_number,
+                new_brn=eff_new_brn,
             )
-            if existing_owner:
+            if existing_owner and existing_owner.id != customer.id:
+                if are_distinct_companies(existing_owner.canonical_name, customer.canonical_name):
+                    discrepancies.append({
+                        "field": "brn_collision",
+                        "severity": "blocking",
+                        "conflict_type": "brn_owner_collision",
+                        "current": existing_owner.canonical_name,
+                        "detected": customer.canonical_name,
+                        "matched_customer_id": existing_owner.id,
+                        "id_value": eff_new_brn or id_number,
+                        "message": (
+                            f"Cannot upgrade BRN to '{eff_new_brn or id_number}': "
+                            f"already owned by '{existing_owner.canonical_name}'."
+                        ),
+                    })
+                    db.flush()
+                    return customer, discrepancies
                 customer = merge_customer_accounts(db, keeper=existing_owner, duplicate=customer)
             else:
+                prev_old = customer.old_brn or (cur_cust_id_num if not is_pending_id else None)
+                if prev_old and customer.id_type == "brn_old" and not customer.old_brn:
+                    customer.old_brn = re.sub(r"[^A-Za-z0-9]", "", prev_old.upper())
                 customer.id_number = id_number
                 if id_type:
                     customer.id_type = id_type
+                if eff_new_brn:
+                    customer.new_brn = eff_new_brn
+                if is_old_to_new_upgrade:
+                    discrepancies.append({
+                        "field": "brn_upgrade",
+                        "severity": "info",
+                        "conflict_type": "old_to_new_brn_upgrade",
+                        "auto_applied": True,
+                        "old_brn": customer.old_brn or prev_old,
+                        "new_brn": eff_new_brn,
+                        "customer_id": customer.id,
+                        "message": (
+                            f"Auto-upgraded {customer.canonical_name} from Old BRN "
+                            f"{customer.old_brn or prev_old} to New BRN {eff_new_brn} (both preserved)."
+                        ),
+                    })
+        elif eff_new_brn and not customer.new_brn:
+            new_owner = find_customer_by_government_ids(db, new_brn=eff_new_brn)
+            if not new_owner or new_owner.id == customer.id:
+                customer.new_brn = eff_new_brn
 
         db.flush()
         return customer, discrepancies
 
-    # 4. New Customer Registration
+    # 5. New Customer Registration
     if not id_number and not canonical_name:
         return None, []
 
@@ -273,6 +388,8 @@ def resolve_or_create_customer(
         entity_type="corporate" if is_corp else "individual",
         id_type=id_type,
         id_number=assigned_id_number,
+        new_brn=eff_new_brn,
+        old_brn=eff_old_brn,
         canonical_name=assigned_name,
         name_aliases=initial_aliases,
         phone=phone.strip() if phone else None,

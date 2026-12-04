@@ -322,7 +322,9 @@ def create_tenure(
                 tenure.tracked_vehicle.engine_no = norm_e
 
     from app.services.subagent_service import serialize_subagent_assignment
+    from app.services.workspace_value_verifier import verify_tenure_ledger_values
 
+    verification_res = verify_tenure_ledger_values(db, tenure=tenure)
     db.commit()
     db.refresh(tenure)
     publish_realtime_update(
@@ -346,6 +348,7 @@ def create_tenure(
         "coverage_start_date": tenure.coverage_start_date.isoformat(),
         "coverage_end_date": tenure.coverage_end_date.isoformat(),
         "subagent": serialize_subagent_assignment(tenure, tenure.tracked_vehicle, tenure.customer),
+        "verification": verification_res,
     }
 
 
@@ -1669,26 +1672,34 @@ def update_tenure_ledger_fields(
                 raise HTTPException(status_code=422, detail=str(e))
 
     # Customer Name / IC updates with full propagation across all tenures and drafts
+    # Guard against silently overwriting master CustomerAccount/sibling tenures when renaming to a distinct company
     clean_name = payload.customer_name.strip() if (payload.customer_name and payload.customer_name.strip()) else None
     clean_ic = payload.customer_ic_no.strip() if (payload.customer_ic_no and payload.customer_ic_no.strip()) else None
+    is_distinct_company_rename = False
     if clean_name or clean_ic:
+        cust = tenure.customer or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
+        prev_cust_name = (cust.canonical_name if cust else tenure.customer_name) or ""
+        if clean_name and prev_cust_name:
+            from app.services.identity_normalization_service import are_distinct_companies
+
+            is_distinct_company_rename = are_distinct_companies(clean_name, prev_cust_name)
+
         if clean_name:
             tenure.customer_name = clean_name
 
-        cust = tenure.customer or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
         if not cust and (clean_name or clean_ic):
             cust, _ = resolve_or_create_customer(
                 db,
                 raw_name=clean_name or tenure.customer_name,
                 raw_id=clean_ic,
             )
-        if cust:
+        if cust and not is_distinct_company_rename:
             tenure.customer_id = cust.id
             if clean_name:
                 cust.canonical_name = clean_name
             if clean_ic:
                 from app.services.identity_normalization_service import normalize_government_id
-                norm_id, norm_type = normalize_government_id(clean_ic)
+                norm_id, norm_type = normalize_government_id(clean_ic, customer_name=clean_name or cust.canonical_name)
                 cust.id_number = norm_id or clean_ic
                 if norm_type:
                     cust.id_type = norm_type
@@ -1701,10 +1712,11 @@ def update_tenure_ledger_fields(
                 .values(customer_name=cust.canonical_name)
             )
 
+    sync_cust_name = None if is_distinct_company_rename else clean_name
     has_shared_sync_fields = any(
         val is not None
         for val in (
-            clean_name,
+            sync_cust_name,
             clean_ic,
             payload.vehicle_no,
             payload.chassis_no,
@@ -1727,7 +1739,7 @@ def update_tenure_ledger_fields(
         sync_tenure_identity_transaction(
             db,
             tenure.id,
-            customer_name=clean_name,
+            customer_name=sync_cust_name,
             ic_or_brn=clean_ic,
             vehicle_no=None,
             car_brand=payload.car_brand,
@@ -1856,6 +1868,9 @@ def update_tenure_ledger_fields(
             {"vehicle_no": tenure.vehicle_no, "changes": diff, "dates_changed": dates_changed},
             request=request,
         )
+    from app.services.workspace_value_verifier import verify_tenure_ledger_values
+
+    verification_res = verify_tenure_ledger_values(db, tenure=tenure)
     db.commit()
     publish_realtime_update(
         scope="ledger",
@@ -1866,7 +1881,7 @@ def update_tenure_ledger_fields(
         targets=build_tenure_sync_targets(db, tenure.id),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
     )
-    return {"success": True, "id": tenure.id, "stage": tenure.stage, "is_main": tenure.is_main}
+    return {"success": True, "id": tenure.id, "stage": tenure.stage, "is_main": tenure.is_main, "verification": verification_res}
 
 
 @router.post("/bulk-confirm-hit")

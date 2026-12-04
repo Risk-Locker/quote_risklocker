@@ -62,6 +62,7 @@ const navSections: NavSection[] = [
       { href: "/client-records" as Route, label: "Client Records", icon: Users },
       { href: "/subagents" as Route, label: "Subagents", icon: UserCheck },
       { href: "/companies" as Route, label: "Companies & Fleets", icon: Buildings },
+      { href: "/verification" as Route, label: "AI Verification", icon: ShieldCheck },
       { href: "/copilot" as Route, label: "AI Copilot", icon: Robot },
     ],
   },
@@ -585,11 +586,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
         </aside>
-
         {/* Main Content Area */}
         <main className="min-w-0 w-full animate-fade-in">{children}</main>
       </div>
-
       {/* Global AI Copilot & Admin Live Follow Overlay */}
       <GlobalAiCopilot />
       <AdminFollowHud />

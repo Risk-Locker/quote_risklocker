@@ -28,6 +28,15 @@ _CORP_SUFFIX_REPLACEMENTS = [
 # Old SSM format: 5 to 9 digits followed by 1 letter (e.g. 123456-X, 001234567-T)
 _OLD_SSM_RE = re.compile(r"^\d{5,9}[A-Z]$")
 
+_PLACEHOLDER_IDS = frozenset({
+    "NOTSTATED", "NONSTATED", "NA", "NONE", "UNKNOWN", "NIL", "TBA", "TBC", "NULL", "BLANK",
+})
+
+_CORP_IDENTITY_NOISE = frozenset({
+    "SDN", "BHD", "BERHAD", "ENTERPRISE", "TRADING", "PLT", "LTD", "CORP", "CO",
+    "M", "MALAYSIA", "HOLDINGS", "GROUP", "SERVICES", "SON", "BIN", "BINTI", "AL", "AP",
+})
+
 # Insurer's own SSM registration numbers (often printed near company letterheads on cover notes/quotations)
 _INSURER_OWN_BRNS = frozenset({
     "197801007153",  # Liberty General Insurance / AmAssurance (formerly AmGeneral)
@@ -127,78 +136,202 @@ def parse_nric_details(nric: str | None) -> dict[str, Any]:
     }
 
 
-def normalize_government_id(raw_id: str | None) -> tuple[str, str]:
+def _classify_single_id(
+    raw_piece: str | None,
+    *,
+    customer_name: str | None = None,
+    hint: str | None = None,
+    has_paired_old_brn: bool = False,
+) -> tuple[str, str]:
+    """Classify one individual ID segment without ever gluing separate IDs together."""
+    if not raw_piece:
+        return "", "unknown"
+
+    raw_str = raw_piece.strip()
+    if not raw_str:
+        return "", "unknown"
+    upper_str = raw_str.upper()
+    if upper_str.startswith("PENDING-") or "PENDING-" in upper_str:
+        return "", "unknown"
+
+    has_brn_cue = bool(
+        re.search(r"(?i)\b(?:new|baru|old|lama|brn|roc|rob|ssm)\b", raw_str)
+        or hint in {"brn_new", "brn_old"}
+    )
+    cleaned_note = re.sub(r"(?i)\s*\((?:new|baru|old|lama|c|co|brn|roc|rob|ssm)\)\s*", " ", raw_str).strip()
+
+    # Check explicit hyphenated/spaced NRIC first when not explicitly labeled as a BRN
+    m_nric = re.search(r"\b(\d{6})[-\s](\d{2})[-\s](\d{4})\b", cleaned_note)
+    if m_nric and not has_brn_cue and not is_corporate_entity(customer_name):
+        nric_digits = f"{m_nric.group(1)}{m_nric.group(2)}{m_nric.group(3)}"
+        if nric_digits not in _INSURER_OWN_BRNS:
+            mm = int(nric_digits[2:4])
+            dd = int(nric_digits[4:6])
+            if 1 <= mm <= 12 and 1 <= dd <= 31:
+                return nric_digits, "nric"
+
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", cleaned_note.upper())
+    if not cleaned or cleaned in _PLACEHOLDER_IDS or cleaned in _INSURER_OWN_BRNS:
+        return "", "unknown"
+
+    if cleaned.startswith("LLP"):
+        return cleaned, "llp"
+
+    if len(cleaned) == 12 and cleaned.isdigit():
+        year_prefix = int(cleaned[0:4])
+        entity_code = cleaned[4:6]
+        month = int(cleaned[2:4])
+        day = int(cleaned[4:6])
+        valid_nric_mmdd = (1 <= month <= 12 and 1 <= day <= 31)
+        valid_ssm_struct = (1900 <= year_prefix <= 2035 and entity_code in {"01", "02", "03", "04", "05", "06"})
+        is_corp = is_corporate_entity(customer_name)
+        if valid_ssm_struct and (
+            is_corp
+            or hint == "brn_new"
+            or has_paired_old_brn
+            or has_brn_cue
+            or year_prefix >= 2019
+            or not valid_nric_mmdd
+        ):
+            return cleaned, "brn_new"
+        if valid_nric_mmdd or hint == "nric":
+            return cleaned, "nric"
+        return cleaned, "brn_new" if is_corp else "nric"
+
+    if _OLD_SSM_RE.match(cleaned):
+        return cleaned, "brn_old"
+
+    if cleaned[0].isalpha() and len(cleaned) >= 6:
+        return cleaned, "passport"
+
+    if cleaned[-1].isalpha() and cleaned[:-1].isdigit() and len(cleaned) >= 5:
+        return cleaned, "brn_old"
+
+    return cleaned, "unknown"
+
+
+def extract_dual_government_ids(
+    raw_id: str | None = None,
+    *,
+    new_brn: str | None = None,
+    old_brn: str | None = None,
+    nric_or_passport: str | None = None,
+    customer_name: str | None = None,
+) -> dict[str, Any]:
+    """Split and classify Malaysian NRIC, Passport, New 12-digit SSM BRN, and Old SSM BRN cleanly."""
+    pieces: list[tuple[str, str | None]] = []
+    if new_brn and str(new_brn).strip():
+        pieces.append((str(new_brn).strip(), "brn_new"))
+    if old_brn and str(old_brn).strip():
+        pieces.append((str(old_brn).strip(), "brn_old"))
+    if nric_or_passport and str(nric_or_passport).strip():
+        pieces.append((str(nric_or_passport).strip(), None))
+
+    if raw_id and str(raw_id).strip():
+        raw_str = str(raw_id).strip()
+        whole_clean = re.sub(r"[^A-Za-z0-9]", "", raw_str.upper())
+        if whole_clean not in _PLACEHOLDER_IDS:
+            split_ready = re.sub(r"(\((?:new|baru|old|lama)\))\s*(?=[A-Za-z0-9])", r"\1;", raw_str, flags=re.IGNORECASE)
+            for seg in re.split(r"[;/,|]+", split_ready):
+                seg_c = seg.strip()
+                if seg_c:
+                    paren_m = re.match(r"^([A-Za-z0-9\-\s]{6,20})\s*\(([^()]{5,20})\)\s*$", seg_c)
+                    if paren_m and not re.fullmatch(r"(?i)new|baru|old|lama|c|co|brn|roc|rob|ssm", paren_m.group(2).strip()):
+                        pieces.append((paren_m.group(1).strip(), None))
+                        pieces.append((paren_m.group(2).strip(), None))
+                    else:
+                        seg_alnum = re.sub(r"[^A-Za-z0-9]", "", seg_c.upper())
+                        glued_m = re.fullmatch(r"((?:19|20)\d{2}0[1-6]\d{6})(\d{5,9}[A-Z])", seg_alnum)
+                        if glued_m:
+                            pieces.append((glued_m.group(1), "brn_new"))
+                            pieces.append((glued_m.group(2), "brn_old"))
+                        else:
+                            pieces.append((seg_c, None))
+
+    has_old = any(
+        _OLD_SSM_RE.match(re.sub(r"[^A-Za-z0-9]", "", re.sub(r"(?i)\((?:new|baru|old|lama)\)", "", p).upper()))
+        for p, _ in pieces
+    )
+
+    out_new_brn: str | None = None
+    out_old_brn: str | None = None
+    out_nric: str | None = None
+    out_passport: str | None = None
+    out_llp: str | None = None
+    out_unknown: str | None = None
+
+    for piece, hint in pieces:
+        norm_val, id_type = _classify_single_id(
+            piece,
+            customer_name=customer_name,
+            hint=hint,
+            has_paired_old_brn=has_old,
+        )
+        if not norm_val:
+            continue
+        if id_type == "brn_new" and not out_new_brn:
+            out_new_brn = norm_val
+        elif id_type == "brn_old" and not out_old_brn:
+            out_old_brn = norm_val
+        elif id_type == "nric" and not out_nric:
+            out_nric = norm_val
+        elif id_type == "passport" and not out_passport:
+            out_passport = norm_val
+        elif id_type == "llp" and not out_llp:
+            out_llp = norm_val
+        elif id_type == "unknown" and not out_unknown:
+            out_unknown = norm_val
+
+    if out_new_brn:
+        primary_id, primary_type = out_new_brn, "brn_new"
+    elif out_llp:
+        primary_id, primary_type = out_llp, "llp"
+    elif out_old_brn:
+        primary_id, primary_type = out_old_brn, "brn_old"
+    elif out_nric:
+        primary_id, primary_type = out_nric, "nric"
+    elif out_passport:
+        primary_id, primary_type = out_passport, "passport"
+    elif out_unknown:
+        primary_id, primary_type = out_unknown, "unknown"
+    else:
+        primary_id, primary_type = "", "unknown"
+
+    return {
+        "primary_id": primary_id,
+        "id_type": primary_type,
+        "new_brn": out_new_brn,
+        "old_brn": out_old_brn,
+        "nric": out_nric,
+        "passport": out_passport,
+    }
+
+
+def normalize_government_id(raw_id: str | None, *, customer_name: str | None = None) -> tuple[str, str]:
     """
     Normalize an identification string (NRIC, Passport, or SSM BRN).
-    Strips hyphens, slashes, spaces, and punctuation.
+    Splits combined New/Old SSM strings instead of gluing them, and rejects placeholder tokens.
     Returns:
         (normalized_id, id_type)
         where id_type is one of: 'nric', 'passport', 'brn_new', 'brn_old', 'llp', 'unknown'
     """
-    if not raw_id:
-        return "", "unknown"
+    parsed = extract_dual_government_ids(raw_id, customer_name=customer_name)
+    return parsed["primary_id"], parsed["id_type"]
 
-    raw_str = raw_id.strip()
 
-    # Reject internal placeholder IDs
-    if raw_str.upper().startswith("PENDING-") or "PENDING-" in raw_str.upper():
-        return "", "unknown"
-
-    # Pre-clean common parenthetical annotations: (new), (baru), (old), (lama), etc.
-    cleaned_note = re.sub(r"(?i)\s*\((?:new|baru|old|lama|c|co)\)\s*", "", raw_str).strip()
-
-    # Direct 12-digit NRIC extraction if present anywhere (e.g. 700322-08-5316 or 700322085316)
-    m_nric = re.search(r"\b(\d{6})[-\s]?(\d{2})[-\s]?(\d{4})\b", cleaned_note)
-    if m_nric:
-        nric_digits = f"{m_nric.group(1)}{m_nric.group(2)}{m_nric.group(3)}"
-        mm = int(nric_digits[2:4])
-        dd = int(nric_digits[4:6])
-        if 1 <= mm <= 12 and 1 <= dd <= 31:
-            return nric_digits, "nric"
-
-    cleaned = re.sub(r"[^A-Za-z0-9]", "", cleaned_note.upper())
-    if not cleaned:
-        return "", "unknown"
-    if cleaned in _INSURER_OWN_BRNS:
-        return "", "unknown"
-
-    # 1. Limited Liability Partnership: starts with LLP
-    if cleaned.startswith("LLP"):
-        return cleaned, "llp"
-
-    # 2. Check for 12 digits: Could be New SSM (2019+) or Malaysian NRIC
-    if len(cleaned) == 12 and cleaned.isdigit():
-        year_prefix = int(cleaned[0:4])
-        entity_code = cleaned[4:6]
-        # New SSM company format starts with 2019..2035 with entity codes 01..06
-        if 2019 <= year_prefix <= 2035 and entity_code in {"01", "02", "03", "04", "05", "06"}:
-            return cleaned, "brn_new"
-
-        # Check if valid NRIC (Month 01-12, Day 01-31)
-        month = int(cleaned[2:4])
-        day = int(cleaned[4:6])
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            return cleaned, "nric"
-
-        # Default for 12 digits
-        return cleaned, "nric"
-
-    # 3. Old SSM Business Registration Number (e.g. 123456-X, 001234567-T)
-    if _OLD_SSM_RE.match(cleaned):
-        return cleaned, "brn_old"
-
-    # 4. Passport detection:
-    # Foreign passports almost always start with 1-2 letters followed by numbers (e.g. A12345678, E8765432, K1234567)
-    if cleaned[0].isalpha() and len(cleaned) >= 6:
-        # Check if it has letters inside but isn't just an old SSM
-        return cleaned, "passport"
-
-    # If it ends with a letter after numbers, it is likely an old SSM (e.g. 123456X)
-    if cleaned[-1].isalpha() and cleaned[:-1].isdigit():
-        return cleaned, "brn_old"
-
-    # Default fallback
-    return cleaned, "unknown"
+def are_distinct_companies(name_a: str | None, name_b: str | None) -> bool:
+    """Return True when two non-empty entity names clearly represent distinct organizations/people."""
+    norm_a = normalize_canonical_name(name_a)
+    norm_b = normalize_canonical_name(name_b)
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return False
+    tokens_a = {t for t in re.findall(r"[A-Z0-9]{2,}", norm_a) if t not in _CORP_IDENTITY_NOISE}
+    tokens_b = {t for t in re.findall(r"[A-Z0-9]{2,}", norm_b) if t not in _CORP_IDENTITY_NOISE}
+    if not tokens_a or not tokens_b:
+        return norm_a != norm_b
+    return len(tokens_a & tokens_b) == 0
 
 
 def normalize_canonical_name(name: str | None) -> str:

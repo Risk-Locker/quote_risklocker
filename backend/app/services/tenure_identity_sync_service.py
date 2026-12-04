@@ -286,11 +286,28 @@ def _sync_tenure_customer(
     if clean_cust_name:
         cust.canonical_name = clean_cust_name
     if clean_ic:
-        norm_id, norm_type = normalize_government_id(clean_ic)
-        target_id = norm_id or clean_ic
+        from app.services.identity_normalization_service import extract_dual_government_ids
+
+        parsed = extract_dual_government_ids(clean_ic, customer_name=clean_cust_name or cust.canonical_name)
+        target_id = parsed["primary_id"] or clean_ic
+        norm_type = parsed["id_type"] if parsed["primary_id"] else None
+        raw_alnum = re.sub(r"[^A-Za-z0-9]", "", clean_ic.upper())
+        toks = list(dict.fromkeys(
+            t for t in (
+                target_id.upper(),
+                (parsed["new_brn"] or "").upper(),
+                (parsed["old_brn"] or "").upper(),
+                raw_alnum,
+            )
+            if t
+        ))
         existing_owner = db.scalar(
             select(CustomerAccount).where(
-                CustomerAccount.id_number == target_id,
+                or_(
+                    func.upper(CustomerAccount.id_number).in_(toks),
+                    func.upper(CustomerAccount.new_brn).in_(toks),
+                    func.upper(CustomerAccount.old_brn).in_(toks),
+                ),
                 CustomerAccount.id != cust.id,
             )
         )
@@ -311,6 +328,10 @@ def _sync_tenure_customer(
                 cust = merge_customer_accounts(db, keeper=existing_owner, duplicate=cust)
                 if clean_cust_name:
                     cust.canonical_name = clean_cust_name
+                if parsed["new_brn"] and not cust.new_brn:
+                    cust.new_brn = parsed["new_brn"]
+                if parsed["old_brn"] and not cust.old_brn:
+                    cust.old_brn = parsed["old_brn"]
                 tenure.customer_id = cust.id
             else:
                 tenure.customer_id = existing_owner.id
@@ -320,6 +341,10 @@ def _sync_tenure_customer(
             cust.id_number = target_id
             if norm_type:
                 cust.id_type = norm_type
+            if parsed["new_brn"] and not cust.new_brn:
+                cust.new_brn = parsed["new_brn"]
+            if parsed["old_brn"] and not cust.old_brn:
+                cust.old_brn = parsed["old_brn"]
 
     db.execute(
         update(InsuranceTenure)

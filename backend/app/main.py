@@ -115,6 +115,27 @@ def create_app() -> FastAPI:
 
             worker_task = asyncio.create_task(_embedded_worker_pool())
 
+        purity_audit_task = None
+        if settings.app_env != "test" and os.getenv("ENABLE_ROUTINE_PURITY_AUDIT", "1") == "1":
+            from app.services.ai_purity_audit_service import maybe_run_routine_purity_audit
+
+            async def _routine_purity_loop():
+                await asyncio.sleep(900)
+                while True:
+                    try:
+                        def _tick():
+                            with SessionLocal() as db:
+                                return maybe_run_routine_purity_audit(db)
+
+                        await asyncio.to_thread(_tick)
+                    except asyncio.CancelledError:
+                        break
+                    except Exception:
+                        logger.warning("Routine deterministic purity audit tick skipped/failed")
+                    await asyncio.sleep(6 * 3600)
+
+            purity_audit_task = asyncio.create_task(_routine_purity_loop())
+
         pg_listener_stop = None
         try:
             from app.services.realtime_hub import realtime_hub
@@ -129,6 +150,12 @@ def create_app() -> FastAPI:
         finally:
             if pg_listener_stop is not None:
                 pg_listener_stop.set()
+            if purity_audit_task:
+                purity_audit_task.cancel()
+                try:
+                    await purity_audit_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if worker_task:
                 worker_task.cancel()
                 try:
