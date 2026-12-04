@@ -304,9 +304,13 @@ def extract_page1_primary_brand_signals(page1_text: str) -> dict[str, Any]:
     return {"winning_brand": winner, "scores": scores, "evidence": evidence}
 
 
+_ALLOWED_LIBERTY_BRANDS = {"liberty", "kurnia", "amassurance", "mmip"}
+_INVALID_BRAND_PLACEHOLDERS = {"other", "unknown", "n/a", "none", "not stated", "non stated", ""}
+
+
 def _match_canonical_brand(raw_brand: str, db_companies: Sequence[dict] | None) -> str:
     low = (raw_brand or "").strip().lower()
-    if not low:
+    if low in _INVALID_BRAND_PLACEHOLDERS:
         return ""
     if "mmip" in low or "motor insurance pool" in low:
         target_key = "mmip"
@@ -400,7 +404,13 @@ def verify_brand_logo_with_vision(
         parsed = json.loads(parts[0].get("text", "{}"))
         if not isinstance(parsed, dict):
             return None
-        parsed["canonical_company"] = _match_canonical_brand(str(parsed.get("insurance_company") or ""), db_companies)
+        raw_comp = str(parsed.get("insurance_company") or "").strip().lower()
+        if raw_comp in _INVALID_BRAND_PLACEHOLDERS or not any(b in raw_comp for b in _ALLOWED_LIBERTY_BRANDS):
+            return None
+        canon = _match_canonical_brand(str(parsed.get("insurance_company") or ""), db_companies)
+        if not canon or canon.strip().lower() in _INVALID_BRAND_PLACEHOLDERS:
+            return None
+        parsed["canonical_company"] = canon
         return parsed
 
     try:

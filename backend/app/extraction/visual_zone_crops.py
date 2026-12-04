@@ -8,7 +8,9 @@ text into Gemini Vision prompts.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Sequence
+
+from app.extraction.page_filter import score_operative_page
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +128,8 @@ def render_schedule_and_pricing_crops(
     dpi: int = 350,
     zoom_pricing_dpi: int = 400,
     include_pricing_zoom: bool = False,
+    max_pages: int = 3,
+    page_number_map: Sequence[int] | None = None,
 ) -> list[tuple[bytes, str]]:
     """Render high-DPI operative schedule images and optional 400-DPI pricing table zooms."""
     doc = _open_pdf_doc(pdf_bytes)
@@ -135,10 +139,53 @@ def render_schedule_and_pricing_crops(
     try:
         import fitz
 
-        max_pages = min(len(doc), 2)
-        for p_idx in range(max_pages):
+        page_count = len(doc)
+        if page_count < 1:
+            return []
+
+        def _orig_page_no(p_idx: int) -> int:
+            if page_number_map is not None and 0 <= p_idx < len(page_number_map):
+                try:
+                    return int(page_number_map[p_idx])
+                except (TypeError, ValueError):
+                    pass
+            return p_idx + 1
+
+        page_texts = [doc[i].get_text("text") or "" for i in range(page_count)]
+        scores = [score_operative_page(txt) for txt in page_texts]
+        limit = max(1, min(page_count, max_pages))
+
+        if page_count <= 2:
+            selected = list(range(page_count))
+        elif all(len(txt.strip()) < 40 for txt in page_texts):
+            selected = list(range(limit))
+        else:
+            selected_set: set[int] = set()
+            best_pricing = max(range(page_count), key=lambda i: (scores[i]["pricing"], scores[i]["total"], -i))
+            selected_set.add(best_pricing)
+            if len(selected_set) < limit:
+                best_vehicle = max(range(page_count), key=lambda i: (scores[i]["vehicle"], scores[i]["total"], -i))
+                selected_set.add(best_vehicle)
+            for idx in sorted(range(page_count), key=lambda i: (-scores[i]["total"], -scores[i]["pricing"], i)):
+                if len(selected_set) >= limit:
+                    break
+                selected_set.add(idx)
+            selected = sorted(selected_set)
+
+        if any(scores[i]["vehicle"] > 0 for i in selected):
+            vehicle_crop_idx = max(selected, key=lambda i: (scores[i]["vehicle"], scores[i]["total"], -i))
+        else:
+            vehicle_crop_idx = selected[0]
+
+        if len(selected) <= 2:
+            pricing_zoom_indices = set(selected)
+        else:
+            top_pricing = sorted(selected, key=lambda i: (-scores[i]["pricing"], -scores[i]["total"], i))[:2]
+            pricing_zoom_indices = set(top_pricing)
+
+        for p_idx in selected:
             page = doc[p_idx]
-            page_no = p_idx + 1
+            orig_pno = _orig_page_no(p_idx)
             rect = page.rect
             w, h = float(rect.width), float(rect.height)
             if w <= 10 or h <= 10:
@@ -149,18 +196,18 @@ def render_schedule_and_pricing_crops(
                 crops.append(
                     (
                         full_png,
-                        f"Operative Page {page_no} High-Resolution Scan ({dpi} DPI): inspect printed and handwritten values carefully.",
+                        f"Operative Page {orig_pno} High-Resolution Scan ({dpi} DPI): inspect printed and handwritten values carefully.",
                     )
                 )
 
-            if page_no == 1:
+            if p_idx == vehicle_crop_idx:
                 try:
-                    p1_blocks = page.get_text("blocks") or []
+                    p_blocks = page.get_text("blocks") or []
                 except Exception:
-                    p1_blocks = []
+                    p_blocks = []
                 v_ymins: list[float] = []
                 v_ymaxs: list[float] = []
-                for blk in p1_blocks:
+                for blk in p_blocks:
                     if len(blk) < 5:
                         continue
                     by0, by1, btext = blk[1], blk[3], str(blk[4] or "")
@@ -182,11 +229,11 @@ def render_schedule_and_pricing_crops(
                     crops.append(
                         (
                             spec_png,
-                            f"Page 1 Vehicle Specification & Capacity Crop ({dpi} DPI): read Registration No, Make/Model, Year, and exact Engine Capacity / BDM KG / Tonnage / EV kW or W verbatim — leave engine_cc empty if blank, never copy Seating Capacity / Tempat Duduk.",
+                            f"Page {orig_pno} Vehicle Specification & Capacity Crop ({dpi} DPI): read Registration No, Make/Model, Year, and exact Engine Capacity / BDM KG / Tonnage / EV kW or W verbatim — leave engine_cc empty if blank, never copy Seating Capacity / Tempat Duduk.",
                         )
                     )
 
-            if include_pricing_zoom:
+            if include_pricing_zoom and p_idx in pricing_zoom_indices:
                 y_mins: list[float] = []
                 y_maxs: list[float] = []
                 try:
@@ -217,7 +264,7 @@ def render_schedule_and_pricing_crops(
                     crops.append(
                         (
                             zoom_png,
-                            f"Page {page_no} Ultra-Sharp Pricing & Optional Riders Zoom ({zoom_pricing_dpi} DPI): read exact sen digits, Basic Premium, NCD, Riders, Gross, SST, Stamp Duty, and Final Insurer Payable.",
+                            f"Page {orig_pno} Ultra-Sharp Pricing & Optional Riders Zoom ({zoom_pricing_dpi} DPI): read exact sen digits, Basic Premium, NCD, Riders, Gross, SST, Stamp Duty, and Final Insurer Payable.",
                         )
                     )
     finally:

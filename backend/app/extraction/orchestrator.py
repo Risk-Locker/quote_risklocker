@@ -349,7 +349,7 @@ class ExtractionOrchestrator:
                             candidates[auth_key] = []
 
                 for key, val in gemini_res.items():
-                    if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number", "valid_until"} or val is None or str(val).strip() == "":
+                    if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number", "valid_until", "document_and_pricing_audit", "_accounting_verdict"} or val is None or str(val).strip() == "":
                         continue
                     clean_val = str(val).strip()
                     if key == "issue_date":
