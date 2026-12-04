@@ -71,12 +71,12 @@ def test_logical_value_reranker_promotes_superior_coverage_within_threshold():
     ranked = evaluate_logical_value_rerank([bare_cheapest, superior_qbe])
     assert ranked[0].company_name == "QBE"
     assert ranked[0].rank == 1
-    assert "Ranked #1 (Best Value Logic)" in ranked[0].notes
-    assert "Agreed Value" in ranked[0].notes
+    assert "Ranked #1 (Best Value):" in ranked[0].notes
+    assert "Unlimited towing" in ranked[0].notes
 
     assert ranked[1].company_name == "Etiqa"
     assert ranked[1].rank == 2
-    assert "Ranked #2 (Lowest Price)" in ranked[1].notes
+    assert "Ranked #2: Lowest price" in ranked[1].notes
 
 
 def test_deep_system_diagnostics_executes_all_probes_and_sitemap(db_session: Session):

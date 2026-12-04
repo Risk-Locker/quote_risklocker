@@ -305,6 +305,26 @@ def apply_gemini_result(
             fields=fields,
             raw_text=evidence_text,
         )
+        from app.services.vehicle_simplifier_service import simplify_vehicle_name_with_ai
+
+        _raw_brand_r = str((fields.get("car_brand") or {}).get("value") if isinstance(fields.get("car_brand"), dict) else (fields.get("car_brand") or "")).strip()
+        _raw_model_r = str((fields.get("car_model") or {}).get("value") if isinstance(fields.get("car_model"), dict) else (fields.get("car_model") or "")).strip()
+        _gem_clean_r = str(gemini_res.get("clean_vehicle_name") or "").strip() or None
+        simp_brand_r, simp_model_r, simp_combined_r = simplify_vehicle_name_with_ai(
+            _raw_brand_r,
+            _raw_model_r,
+            gemini_clean_name=_gem_clean_r,
+            allow_live_ai=True,
+            db=db,
+            filename=getattr(uploaded, "original_filename", None),
+        )
+        if simp_brand_r and not is_blocked_vehicle_field_value(simp_brand_r):
+            fields["car_brand"] = {"value": simp_brand_r, "status": "ready", "message": ""}
+        _final_model_r = simp_combined_r or simp_model_r
+        if _final_model_r and not is_blocked_vehicle_field_value(_final_model_r):
+            fields["car_model"] = {"value": _final_model_r, "status": "ready", "message": ""}
+            if "vehicle_model" in fields and isinstance(fields["vehicle_model"], dict):
+                fields["vehicle_model"]["value"] = _final_model_r
     if accounting_verdict.quarantine_reason:
         referee_notices = [
             *referee_notices,

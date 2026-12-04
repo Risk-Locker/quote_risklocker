@@ -107,7 +107,7 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "clean_vehicle_name": {
             "type": "string",
-            "description": "Concise, human-friendly canonical vehicle make and model name with registration filler removed ('OTHER COMMERCIAL MAKE', 'ALL MODELS (COMMERCIAL)', '(CKD)', '(CBU)', internal chassis codes like 'W222'/'F30', transmission noise). Preserve trims like 'S 400', 'G 350', '330i M Sport', 'H3000', 'NKR55UEEH' (e.g. 'SANY', 'Mercedes-Benz S 400 L Hybrid', 'BYD Dolphin Standard', 'Isuzu NKR55UEEH').",
+            "description": "Concise, fresh Core Brand + Core Model name ONLY (~2-3 words max for normal cars, e.g. 'Perodua Myvi', 'Honda Civic', 'Proton X50', 'Audi RS 4 Avant', 'Mercedes-AMG C 63 S', 'SANY'). Strip ALL engine litres/CC (1.5L, 4.0L, 4.2), turbo/cylinder/fuel badges (V8, Biturbo, FSI, TGDi, Hybrid, TC-P), trim levels (AV, SE, GL, Flagship, Standard, Premium), transmission/drivetrain (Auto, Manual, (A), (M), CVT, S tronic, SPEEDSHIFT, MCT, quattro, AWD, 4WD), body styles (Sedan, Hatchback, SUV), years, chassis codes (W222, F30), and PDF placeholder filler ('OTHER COMMERCIAL MAKE', 'ALL MODELS (COMMERCIAL)', '(CKD)', '(CBU)').",
         },
         "vehicle_type": {
             "type": "string",
@@ -310,6 +310,7 @@ GEMINI_EXTRACTION_SCHEMA = {
         "customer_name",
         "coverage_type",
         "vehicle_no",
+        "car_brand",
         "car_model",
         "insurance_company",
         "total_amount",
@@ -432,7 +433,7 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - MUST be normalized to 'Comprehensive', 'Third Party Fire & Theft', or 'Third Party'.
    - NEVER output 'Jenis Perlindungan' (which is simply the Malay translation of 'Cover Type').
 3. **VEHICLE MAKE, MODEL, CLASS & COMMERCIAL/EV INTELLIGENCE**:
-   - Extract the COMPLETE vehicle make and model in `car_model`, and provide a clean human-readable `clean_vehicle_name` stripping PDF placeholder filler (`OTHER COMMERCIAL MAKE`, `ALL MODELS (COMMERCIAL)`, `(CKD)`, internal chassis codes like `W222`/`F30`). NEVER drop meaningful model trims (`S 400`, `G 350`, `320i M-Sport`, `H3000`, `NKR55UEEH`).
+   - Extract the COMPLETE vehicle make and model in `car_model` (preserving technical schedule cues for EV/Lorry/CC classification), and provide a crisp **Core Brand + Core Model ONLY** string in `clean_vehicle_name` (~2–3 words max for everyday cars: `'Perodua Myvi'`, `'Honda Civic'`, `'Proton X50'`, `'Audi RS 4 Avant'`, `'Mercedes-AMG C 63 S'`, `'SANY'`), stripping engine litres/CC, turbo/hybrid badges, trims, Auto/Manual/CVT/drivetrain, body style, year, chassis codes (`W222`/`F30`), and PDF placeholder filler (`OTHER COMMERCIAL MAKE`, `ALL MODELS (COMMERCIAL)`, `(CKD)`).
    - Identify `vehicle_type`, `vehicle_class`, and `powertrain` from BOTH PDF schedule clues AND real-world automotive knowledge:
      - **Commercial Goods / Heavy Vehicles (`Lorry` or `EVCommercial`)**: Any vehicle showing `'A' PERMIT`, `'C' PERMIT`, `GOODS VEHICLE`, `KENDERAAN PERDAGANGAN`, `BDM`/`BTM`, concrete mixer, tipper, crane, prime mover, trailer, commercial van, bus, OR commercial OEM makes (`SANY`, `SHACMAN`, `HOHAN`, `SINOTRUK`, `HOWO`, `FAW`, `CAMC`, `DONGFENG`, `ISUZU NKR/NPR/NHR/ELF/FVR`, `HINO`, `FUSO`, `CANTER`, `SCANIA`, `UD TRUCKS`, `DAF`, `MAN`) MUST be classified `vehicle_type: "Lorry"` (never `'Car'` or `'CompanyCar'`).
      - **Electric Vehicles (`EVSaloonCar` / `EVNonSaloonCar` / `EVMotorcycle`)**: Pure EVs (BYD Dolphin/Atto 3/Seal/M6, Tesla Model 3/Y, Ora Good Cat, Volvo EX30, Zeekr, Deepal, Proton e.MAS 5/7, Neta V/X, Ioniq 5/6) MUST set `powertrain: "EV"`.

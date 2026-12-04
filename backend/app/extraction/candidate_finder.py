@@ -1002,7 +1002,10 @@ def _line_value(line: str, lines: list[str], index: int, *, field: str | None = 
     if ":" in line:
         tail = line.split(":", 1)[1].strip()
         if tail and not _is_subtitle_label(tail) and not (strict_single_line and _is_field_label_line(tail)):
-            parts = re.split(r"\s{2,}|(?i:\b(?:car|model|vehicle|chassis|engine|year|reg(?:ist|istration)?|premium|ncd|nvic|occupation|cubic|sum|period)\b[\s\-:])", tail)
+            if field == "car_model":
+                parts = re.split(r"\s{2,}|(?i:\b(?:vehicle|chassis|engine|year|reg(?:ist|istration)?|premium|ncd|nvic|occupation|cubic|sum|period)\b[\s\-:])", tail)
+            else:
+                parts = re.split(r"\s{2,}|(?i:\b(?:car|model|vehicle|chassis|engine|year|reg(?:ist|istration)?|premium|ncd|nvic|occupation|cubic|sum|period)\b[\s\-:])", tail)
             raw = parts[0].strip() if parts else tail
             if strict_single_line and _is_field_label_line(raw):
                 return ""
@@ -1468,10 +1471,11 @@ def _add_messy_compact_text(
     results: dict[str, list[CandidateValue]],
     vehicle_models: tuple[str, ...],
 ) -> None:
-    compact = re.sub(r"[^A-Za-z0-9.%/-]", "", text.upper())
+    upper_text = text.upper()
+    compact = re.sub(r"[^A-Za-z0-9.%/-]", "", upper_text)
     for model in sorted(vehicle_models, key=len, reverse=True):
         token = re.sub(r"[^A-Z0-9]", "", model)
-        if token and token in compact:
+        if token and re.search(rf"(?<![A-Z]){re.escape(token)}(?![A-Z])", compact):
             normalized = "SAGA BLM" if model in {"SAGA BLM", "BLM"} else model
             _add_static(results, "car_model", normalized, "messy_compact_window", 0.82, model, text, page_text)
             break
@@ -1770,7 +1774,10 @@ def find_candidates(
             pattern = re.compile(rf"(?i)\b{re.escape(alias)}\b[ \t]*[:\-]?[ \t]*(?P<value>[^\n\r]{{1,90}})")
             for match in pattern.finditer(text):
                 value = match.group("value")
-                value = re.split(r"\s{2,}|(?i:\b(vehicle|model|premium|total|road\s*tax|ncd|sum insured|cover)\b)", value)[0]
+                if field == "car_model":
+                    value = re.split(r"\s{2,}|(?i:\b(vehicle|premium|total|road\s*tax|ncd|sum insured|cover)\b)", value)[0]
+                else:
+                    value = re.split(r"\s{2,}|(?i:\b(vehicle|model|premium|total|road\s*tax|ncd|sum insured|cover)\b)", value)[0]
                 if field == "excess_amount":
                     prefix = text[max(0, match.start() - 20) : match.start()].lower()
                     if any(k in prefix for k in ["compulsory", "wajib", "mandatori"]):

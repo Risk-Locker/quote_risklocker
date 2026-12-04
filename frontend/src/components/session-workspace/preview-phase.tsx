@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ChatCircleDots,
   CheckCircle,
   DownloadSimple,
   Flask,
@@ -13,6 +14,7 @@ import {
   Sparkle,
   WarningCircle,
 } from "@phosphor-icons/react";
+import { WhatsAppTeaserModal } from "@/components/comparison/whatsapp-teaser/WhatsAppTeaserModal";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { toPng } from "html-to-image";
 import { SessionPhaseBar } from "@/components/session-phase-bar";
@@ -91,6 +93,7 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const leftPanelRef = useRef<PanelImperativeHandle>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [whatsappTeaserOpen, setWhatsappTeaserOpen] = useState(false);
 
   const canvasWidth = Number(template?.config?.canvas?.width || 794);
   const baseCanvasHeight = Number(template?.config?.canvas?.height || 1123);
@@ -346,6 +349,18 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
               Check Values
             </Button>
             
+            {workspace?.tenure_id && !workspace?.is_test ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<ChatCircleDots weight="bold" className="text-emerald-700" />}
+                onClick={() => setWhatsappTeaserOpen(true)}
+                title="Generate or copy WhatsApp teaser for this quotation"
+              >
+                WhatsApp Teaser
+              </Button>
+            ) : null}
+
             <Button
               variant="secondary"
               size="sm"
@@ -625,6 +640,16 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
         </Panel>
 
       </Group>
+
+      {workspace?.tenure_id && !workspace?.is_test ? (
+        <WhatsAppTeaserModal
+          open={whatsappTeaserOpen}
+          onOpenChange={setWhatsappTeaserOpen}
+          tenureId={workspace.tenure_id}
+          initialSessionId={id}
+          defaultCtaMode="pdf_attached"
+        />
+      ) : null}
     </section>
   );
 }

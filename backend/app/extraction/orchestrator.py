@@ -262,6 +262,12 @@ class ExtractionOrchestrator:
                                 and re.sub(r"\s+", " ", str(c.value)).strip().lower() in brand_lookup
                                 and not is_blocked_vehicle_field_value(c.value)
                             ]
+                        elif auth_key == "car_model":
+                            candidates[auth_key] = [
+                                c for c in existing_cands
+                                if getattr(c, "source_method", "") == "profile_vehicle"
+                                and not is_blocked_vehicle_field_value(c.value)
+                            ]
                         elif auth_key == "chassis_no":
                             candidates[auth_key] = [
                                 c for c in existing_cands

@@ -85,6 +85,7 @@ import { AdjustFeesModal } from "./components/AdjustFeesModal";
 import { EditCoverNoteModal } from "./components/EditCoverNoteModal";
 import { AmendPlateModal } from "@/components/vehicles/AmendPlateModal";
 import { SnapshotPreviewModal } from "./components/SnapshotPreviewModal";
+import { WhatsAppTeaserModal } from "./whatsapp-teaser/WhatsAppTeaserModal";
 import { useSnapshotExport } from "./hooks/useSnapshotExport";
 import {
   useComparisonUndoHistory,
@@ -329,6 +330,8 @@ export function ComparisonMatrix({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedWhatsapp, setCopiedWhatsapp] = useState(false);
+  const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
+  const [whatsappConfirmed, setWhatsappConfirmed] = useState(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [isFastQuoteModalOpen, setIsFastQuoteModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<ComparisonEntry | null>(null);
@@ -1636,10 +1639,18 @@ export function ComparisonMatrix({
 
   const handleCopyWhatsapp = async () => {
     try {
-      const json = await api<{ status: string; teaser_text: string }>(`/comparison/${tenureId}/whatsapp-teaser`);
+      const json = await api<{ status: string; teaser_text: string; is_confirmed?: boolean }>(
+        `/comparison/${tenureId}/whatsapp-teaser`
+      );
       await navigator.clipboard.writeText(json.teaser_text);
+      if (typeof json.is_confirmed === "boolean") {
+        setWhatsappConfirmed(json.is_confirmed);
+      }
       setCopiedWhatsapp(true);
       setTimeout(() => setCopiedWhatsapp(false), 3000);
+      if (tenureId) {
+        api(`/comparison/${tenureId}/touch-activity`, { method: "POST" }).catch(() => {});
+      }
     } catch (err: any) {
       triggerStatus("error", "Copy Summary Failed", err.message || String(err));
     }
@@ -2644,19 +2655,36 @@ export function ComparisonMatrix({
           <div className="flex items-center gap-2.5 flex-wrap no-print print:hidden shrink-0">
             {/* Group 1: Client Share & Export Actions */}
             <div className="flex items-center gap-1.5 bg-[#f5f5f7] p-1 rounded-xl border border-[#e5e5ea]">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleCopyWhatsapp}
-                icon={copiedWhatsapp ? <Check weight="bold" size={15} className="text-emerald-600" /> : <ChatCircleDots weight="bold" size={15} className="text-emerald-700" />}
-                className={`border-transparent text-xs font-semibold ${copiedWhatsapp
-                  ? "bg-emerald-50 text-emerald-800 border-emerald-300"
-                  : "bg-white hover:bg-neutral-50 text-[#1b1717] shadow-2xs"
+              <div className="inline-flex items-center rounded-lg overflow-hidden bg-white shadow-2xs border border-[#e5e5ea]">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setWhatsappModalOpen(true)}
+                  icon={<ChatCircleDots weight="bold" size={15} className="text-emerald-700" />}
+                  className="border-0 rounded-none bg-white hover:bg-neutral-50 text-[#1b1717] text-xs font-semibold shadow-none"
+                  title="Open WhatsApp Teaser Studio (single/multi, styles, AI rewrite & templates)"
+                >
+                  <span>WhatsApp Teaser</span>
+                  {whatsappConfirmed && (
+                    <span
+                      className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-600"
+                      title="Confirmed teaser fixed for this comparison"
+                    />
+                  )}
+                </Button>
+                <button
+                  type="button"
+                  onClick={handleCopyWhatsapp}
+                  title="Quick-copy confirmed or default WhatsApp teaser"
+                  className={`inline-flex items-center justify-center px-2 min-h-[32px] border-l border-[#e5e5ea] text-xs font-semibold transition-colors ${
+                    copiedWhatsapp
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-white hover:bg-neutral-50 text-neutral-600"
                   }`}
-                title="Copy WhatsApp comparison teaser text"
-              >
-                {copiedWhatsapp ? "Copied!" : "WhatsApp Teaser"}
-              </Button>
+                >
+                  {copiedWhatsapp ? <Check weight="bold" size={14} className="text-emerald-600" /> : <Copy weight="bold" size={14} />}
+                </button>
+              </div>
 
               <Button
                 variant="secondary"
@@ -3921,6 +3949,16 @@ export function ComparisonMatrix({
           onAmended={async () => {
             await fetchComparison(true);
           }}
+        />
+      )}
+
+      {tenureId && (
+        <WhatsAppTeaserModal
+          open={whatsappModalOpen}
+          onOpenChange={setWhatsappModalOpen}
+          tenureId={tenureId}
+          onConfirmedChange={(confirmed) => setWhatsappConfirmed(Boolean(confirmed))}
+          onNotify={triggerStatus}
         />
       )}
     </div>

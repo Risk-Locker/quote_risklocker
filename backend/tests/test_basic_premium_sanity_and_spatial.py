@@ -103,9 +103,9 @@ def test_comparison_service_exact_basic_figure_rejection_and_math():
     }
 
     bp, label = _extract_exact_basic_figure(f_obj, "QBE")
-    assert bp == 3060.07
+    assert bp == Decimal("3060.07")
     assert label == "Basic Premium"
 
     rate_str, rate_num = calculate_exact_rate(bp, 96000.0)
     assert rate_str == "0.031876"
-    assert abs(rate_num - 0.031876) < 1e-6
+    assert abs(float(rate_num) - 0.031876) < 1e-6

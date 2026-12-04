@@ -1074,7 +1074,12 @@ def _build_marketing_comparison_payload(
                         needs_commit = True
 
     # 5. Apply 4-tier Best Deal ranking
-    from app.domain.motor.winner_ranking_rules import build_underwriter_ranking_explanation
+    from app.domain.motor.winner_ranking_rules import (
+        build_comparative_facts,
+        compute_comparative_fingerprint,
+        format_comparative_explanation,
+    )
+    from app.services.ranking_explanation_ai import get_cached_ai_ranking_explanation
 
     rank_comparison_entries(
         entries,
@@ -1125,9 +1130,12 @@ def _build_marketing_comparison_payload(
     visible_for_reason = [e for e in entries if not getattr(e, "is_hidden", False)]
     ranking_explanations_map: dict[str, str] = {}
     for e in visible_for_reason:
-        ranking_explanations_map[e.id] = build_underwriter_ranking_explanation(
+        facts = build_comparative_facts(
             e, visible_for_reason, int(e.rank or 1), prev_policy=prev_policy_data
         )
+        fp = compute_comparative_fingerprint(facts)
+        cached_ai = get_cached_ai_ranking_explanation(e.id, fp)
+        ranking_explanations_map[e.id] = cached_ai or format_comparative_explanation(facts)
 
     # 4. Formulate Recommended Sum Insured matrix
     # 4. Formulate Recommended Sum Insured matrix (genuine underwriter figures only)
@@ -1565,15 +1573,11 @@ def _build_marketing_comparison_payload(
             needs_commit = True
 
     if veh_model:
-        from app.services.vehicle_simplifier_service import clean_vehicle_tokens_deterministic, CANONICAL_BRANDS
+        from app.services.vehicle_simplifier_service import combine_brand_and_model
+
         tb = veh_brand or (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None)
-        if tb and any(veh_model.upper().startswith(k) for k in CANONICAL_BRANDS.keys()):
-            pass_brand = None
-        else:
-            pass_brand = tb
-        _, _, simp_combined = clean_vehicle_tokens_deterministic(pass_brand, veh_model)
-        if simp_combined:
-            veh_model = simp_combined
+        safe_tb = tb.strip() if (tb and not is_blocked_vehicle_field_value(tb)) else None
+        veh_model = combine_brand_and_model(safe_tb, veh_model)
     # 4. Resolve NCD and In-Flight Jobs
     is_commercial_veh = resolved_vtype in ("CommercialVehicle", "Motorcycle", "EVMotorcycle") or "commercial" in (resolved_vtype or "").lower()
     cand_ncd: Decimal | None = None

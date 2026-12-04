@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from app.api.routers.comparison import UpdateComparisonEntryPatch, patch_comparison_entry
 from app.domain.motor.winner_ranking_rules import (
     _entry_strengths,
-    _format_prev_policy_yoy_insight,
+    build_underwriter_ranking_explanation,
     evaluate_logical_value_rerank,
 )
 from app.models.enums import AccountStatus, Role
@@ -305,9 +305,11 @@ def test_ranking_does_not_reward_bare_no_as_waiver():
 
     assert "Betterment Waiver (0%)" in _entry_strengths(waived)
     assert "Betterment Waiver (0%)" not in _entry_strengths(bare_no)
-    assert "Betterment Waiver (0%)" not in _format_prev_policy_yoy_insight(
+    assert "Betterment Waiver" not in build_underwriter_ranking_explanation(
         bare_no,
-        {"insurance_premium": 1300.0, "total_payable": 1300.0, "waiver_betterment": False},
+        [bare_no, waived],
+        2,
+        prev_policy={"insurance_premium": 1300.0, "total_payable": 1300.0, "waiver_betterment": False},
     )
 
     ranked = rank_comparison_entries([bare_no, waived], auto_recommend_rank1=False)
