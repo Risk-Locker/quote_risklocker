@@ -437,12 +437,13 @@ def run_multi_zoom_vision_pipeline(
         native_f = pass1.get("native_fields") or {}
         if len(str(pass1.get("raw_text") or "").strip()) >= 80 and isinstance(native_f, dict):
             hint_parts: list[str] = []
-            for hk, hlabel in (("vehicle_no", "Plate"), ("engine_cc", "Capacity"), ("chassis_no", "Chassis")):
+            from app.extraction.candidate_finder import is_blocked_vehicle_field_value
+            for hk, hlabel in (("vehicle_no", "Plate"), ("car_model", "Model"), ("engine_cc", "Capacity"), ("chassis_no", "Chassis")):
                 hv = str((native_f.get(hk) or {}).get("value") or "").strip()
-                if hv:
+                if hv and not is_blocked_vehicle_field_value(hv):
                     hint_parts.append(f"{hlabel}={hv}")
             if hint_parts:
-                spec_hint = "NATIVE PDF SPEC ANCHORS (verify visually): " + ", ".join(hint_parts[:3])[:200]
+                spec_hint = "NATIVE PDF SPEC ANCHORS (verify visually): " + ", ".join(hint_parts[:4])[:240]
                 brand_hint = f"{brand_hint}\n{spec_hint}".strip()
 
     telemetry_log: list[dict[str, Any]] = []

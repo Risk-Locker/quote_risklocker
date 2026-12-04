@@ -862,22 +862,31 @@ def process_extraction_job(
                     break
         effective_veh_no = clean_plate if is_valid_malaysian_plate(clean_plate) else "UNPLATED"
 
-    # AI Vehicle Brand & Model Simplification Job (uses Call 1 clean name or deterministic clean — zero extra HTTP call)
+    # AI Vehicle Brand & Model 2-Step Standardization (DB cache -> Gemini Fleet Gateway -> clean fallback)
     from app.services.vehicle_simplifier_service import combine_brand_and_model, simplify_vehicle_name_with_ai
-    _cand_clean_list = (values.get("candidates") or {}).get("clean_vehicle_name") or []
-    _gemini_clean_name = (
-        str(_cand_clean_list[0].get("value") or "").strip()
-        if _cand_clean_list and isinstance(_cand_clean_list[0], dict)
-        else ""
-    )
-    simp_brand, simp_model, simp_combined = simplify_vehicle_name_with_ai(
-        raw_brand,
-        raw_model,
-        gemini_clean_name=_gemini_clean_name or None,
-        allow_live_ai=False,
-    )
-    effective_brand = simp_brand or raw_brand or None
-    effective_model = simp_model or raw_model or None
+    if is_ref_case:
+        simp_brand, simp_model, simp_combined = "", "", ""
+        effective_brand = raw_brand or None
+        effective_model = raw_model or None
+    else:
+        _cand_clean_list = (values.get("candidates") or {}).get("clean_vehicle_name") or []
+        _gemini_clean_name = (
+            str(_cand_clean_list[0].get("value") or "").strip()
+            if _cand_clean_list and isinstance(_cand_clean_list[0], dict)
+            else ""
+        )
+        simp_brand, simp_model, simp_combined = simplify_vehicle_name_with_ai(
+            raw_brand,
+            raw_model,
+            gemini_clean_name=_gemini_clean_name or None,
+            allow_live_ai=True,
+            db=db,
+            job_id=job_id,
+            upload_run_id=upload_run_id,
+            filename=source_filename,
+        )
+        effective_brand = simp_brand or raw_brand or None
+        effective_model = simp_combined or simp_model or raw_model or None
     if effective_brand and is_blocked_vehicle_field_value(effective_brand):
         effective_brand = None
     if effective_model and is_blocked_vehicle_field_value(effective_model):
@@ -1080,6 +1089,12 @@ def process_extraction_job(
                     if ext_tokens and led_tokens and not (ext_tokens & led_tokens):
                         mismatched_fields.append({"field": "Customer Name", "extracted": customer, "ledger": led_cust_name})
 
+                def _norm_brand_family(val: str) -> str:
+                    compact = normalize_plate(val)
+                    if compact.startswith("MERCEDES"):
+                        return "MERCEDES"
+                    return compact
+
                 led_brand = str(veh.car_brand or "").strip()
                 if (
                     effective_brand
@@ -1087,8 +1102,8 @@ def process_extraction_job(
                     and not is_blocked_vehicle_field_value(effective_brand)
                     and not is_blocked_vehicle_field_value(led_brand)
                 ):
-                    norm_eb = normalize_plate(effective_brand)
-                    norm_lb = normalize_plate(led_brand)
+                    norm_eb = _norm_brand_family(effective_brand)
+                    norm_lb = _norm_brand_family(led_brand)
                     if norm_eb and norm_lb and norm_eb != norm_lb and norm_eb not in norm_lb and norm_lb not in norm_eb:
                         mismatched_fields.append({
                             "field": "Vehicle Brand / Model",

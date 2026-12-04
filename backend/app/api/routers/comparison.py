@@ -26,9 +26,20 @@ from app.db.session import get_db
 from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
 from app.models.enums import Role
 from app.models.tables import DraftBenefitSelection, InsuranceCompany, InsuranceTenure, Session as SessionModel, TenureComparisonEntry, UploadedFile, User, new_id
+from app.services.marketing_comparison.whatsapp_teaser_service import (
+    clear_confirmed_tenure_whatsapp_teaser,
+    compile_style_to_template,
+    confirm_tenure_whatsapp_teaser,
+    create_whatsapp_teaser_template,
+    delete_whatsapp_teaser_template,
+    get_quick_whatsapp_teaser,
+    get_whatsapp_teaser_studio_state,
+    list_whatsapp_teaser_templates,
+    render_teaser_for_comparison,
+    update_whatsapp_teaser_template,
+)
 from app.services.marketing_comparison_service import (
     delete_comparison_entry,
-    format_whatsapp_teaser,
     generate_all_quotations,
     generate_quotation_for_entry,
     get_marketing_comparison,
@@ -374,6 +385,152 @@ def delete_snapshot_betterment_version_route(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+class WhatsAppTeaserTemplateCompileRequest(BaseModel):
+    tenure_id: str = Field(..., min_length=1)
+    sample_text: str = Field(..., min_length=1, max_length=6000)
+    selected_entry_ids: list[str] | None = None
+    options: dict[str, Any] | None = None
+
+
+class WhatsAppTeaserTemplateCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str | None = Field(None, max_length=240)
+    quote_mode: Literal["single", "multi", "both"] = "both"
+    scope: Literal["personal", "team"] = "team"
+    is_default_single: bool = False
+    is_default_multi: bool = False
+    render_mode: Literal["deterministic", "ai_styled", "hybrid"] = "hybrid"
+    template_body: str = Field(..., min_length=1, max_length=8000)
+    entry_block_body: str = Field("", max_length=4000)
+    style_config: dict[str, Any] | None = None
+    example_output: str | None = Field(None, max_length=6000)
+
+
+class WhatsAppTeaserTemplateUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=80)
+    description: str | None = Field(None, max_length=240)
+    quote_mode: Literal["single", "multi", "both"] | None = None
+    scope: Literal["personal", "team"] | None = None
+    is_default_single: bool | None = None
+    is_default_multi: bool | None = None
+    render_mode: Literal["deterministic", "ai_styled", "hybrid"] | None = None
+    template_body: str | None = Field(None, min_length=1, max_length=8000)
+    entry_block_body: str | None = Field(None, max_length=4000)
+    style_config: dict[str, Any] | None = None
+    example_output: str | None = Field(None, max_length=6000)
+
+
+class WhatsAppTeaserRenderRequest(BaseModel):
+    selected_entry_ids: list[str] | None = None
+    template_id: str | None = None
+    builtin_style_id: str | None = None
+    options: dict[str, Any] | None = None
+    use_ai: bool = False
+    instruction: str = Field("", max_length=800)
+    current_draft: str | None = Field(None, max_length=6000)
+    previous_variants: list[str] | None = None
+    regenerate: bool = False
+
+
+class WhatsAppTeaserConfirmRequest(BaseModel):
+    teaser_text: str = Field(..., min_length=1, max_length=8000)
+    selected_entry_ids: list[str] | None = None
+    template_id: str | None = None
+    builtin_style_id: str | None = None
+    options: dict[str, Any] | None = None
+    source_mode: Literal["deterministic", "ai", "manual_edit", "saved_template"] = "deterministic"
+
+
+@router.get("/whatsapp-teaser-templates")
+def list_whatsapp_teaser_templates_route(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """List personal & team-shared cross-ledger WhatsApp teaser templates (read-only)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    return {"templates": list_whatsapp_teaser_templates(db, user)}
+
+
+@router.post("/whatsapp-teaser-templates/compile-preview")
+def compile_whatsapp_teaser_template_preview_route(
+    payload: WhatsAppTeaserTemplateCompileRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Compile a liked WhatsApp teaser into a parameterized cross-ledger template preview (read-only)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        from app.services.marketing_comparison.whatsapp_teaser_service import build_teaser_fact_pack
+
+        data = read_marketing_comparison(db, payload.tenure_id)
+        fact_pack = build_teaser_fact_pack(data, selected_entry_ids=payload.selected_entry_ids)
+        return compile_style_to_template(
+            payload.sample_text,
+            fact_pack,
+            options=payload.options,
+            actor_user_id=user.id,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg) from exc
+
+
+@router.post("/whatsapp-teaser-templates", status_code=status.HTTP_201_CREATED)
+def create_whatsapp_teaser_template_route(
+    payload: WhatsAppTeaserTemplateCreateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Create a reusable cross-ledger WhatsApp teaser template."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return create_whatsapp_teaser_template(db, user, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put("/whatsapp-teaser-templates/{template_id}")
+def update_whatsapp_teaser_template_route(
+    template_id: str,
+    payload: WhatsAppTeaserTemplateUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Update a saved WhatsApp teaser template or default flags."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return update_whatsapp_teaser_template(
+            db,
+            user,
+            template_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.delete("/whatsapp-teaser-templates/{template_id}")
+def delete_whatsapp_teaser_template_route(
+    template_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Soft-delete a saved WhatsApp teaser template."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return delete_whatsapp_teaser_template(db, user, template_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @router.get("/{tenure_id}")
@@ -890,10 +1047,9 @@ def get_whatsapp_teaser(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Generate executive Malaysian WhatsApp teaser text for client messaging (pure read-only)."""
+    """Return confirmed WhatsApp teaser if locked for this comparison, else default template output (pure read-only)."""
     try:
-        teaser_text = format_whatsapp_teaser(db, tenure_id)
-        return {"status": "success", "teaser_text": teaser_text}
+        return get_quick_whatsapp_teaser(db, tenure_id, read_marketing_comparison, user=user)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -902,8 +1058,129 @@ def get_whatsapp_teaser(
     except Exception as e:
         logger.exception("Failed to generate WhatsApp teaser for tenure %s: %s", tenure_id, e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to format teaser")
-        logger.exception("Failed to generate WhatsApp teaser for tenure %s: %s", tenure_id, e)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to format teaser")
+
+
+@router.get("/{tenure_id}/whatsapp-teaser/state")
+def get_whatsapp_teaser_studio_state_route(
+    tenure_id: str,
+    session_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Bootstrap WhatsApp Teaser Studio state (confirmed teaser, quotes, templates, initial preview)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        return get_whatsapp_teaser_studio_state(
+            db,
+            user,
+            tenure_id,
+            read_marketing_comparison,
+            initial_session_id=session_id,
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+    except Exception as e:
+        logger.exception("Failed to load WhatsApp teaser studio state for tenure %s: %s", tenure_id, e)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load WhatsApp teaser studio")
+
+
+@router.post("/{tenure_id}/whatsapp-teaser/render")
+def render_whatsapp_teaser_route(
+    tenure_id: str,
+    payload: WhatsAppTeaserRenderRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Render, AI-rewrite, or regenerate a WhatsApp teaser preview without mutating DB state."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        data = read_marketing_comparison(db, tenure_id)
+        return render_teaser_for_comparison(
+            db,
+            user,
+            data,
+            selected_entry_ids=payload.selected_entry_ids,
+            template_id=payload.template_id,
+            builtin_style_id=payload.builtin_style_id,
+            options=payload.options,
+            use_ai=payload.use_ai,
+            instruction=payload.instruction,
+            current_draft=payload.current_draft,
+            previous_variants=payload.previous_variants,
+            regenerate=payload.regenerate,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+    except Exception as e:
+        logger.exception("Failed to render WhatsApp teaser for tenure %s: %s", tenure_id, e)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to render WhatsApp teaser")
+
+
+@router.post("/{tenure_id}/whatsapp-teaser/confirm")
+def confirm_whatsapp_teaser_route(
+    tenure_id: str,
+    payload: WhatsAppTeaserConfirmRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Confirm and lock the generated WhatsApp teaser for this comparison until replaced."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        data = read_marketing_comparison(db, tenure_id)
+        res = confirm_tenure_whatsapp_teaser(db, user, tenure_id, data, payload.model_dump())
+        publish_realtime_update(
+            scope="comparison",
+            resource_id=tenure_id,
+            actor=user,
+            summary="WhatsApp teaser confirmed",
+            extra_scopes=("ledger",),
+            targets=build_tenure_sync_targets(db, tenure_id),
+            origin_tab_id=x_client_tab_id,
+        )
+        return res
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)
+    except Exception as e:
+        logger.exception("Failed to confirm WhatsApp teaser for tenure %s: %s", tenure_id, e)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to confirm WhatsApp teaser")
+
+
+@router.delete("/{tenure_id}/whatsapp-teaser/confirm")
+def clear_confirmed_whatsapp_teaser_route(
+    tenure_id: str,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Unlock/clear the confirmed WhatsApp teaser for this comparison."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    try:
+        res = clear_confirmed_tenure_whatsapp_teaser(db, user, tenure_id)
+        publish_realtime_update(
+            scope="comparison",
+            resource_id=tenure_id,
+            actor=user,
+            summary="WhatsApp teaser unlocked",
+            extra_scopes=("ledger",),
+            targets=build_tenure_sync_targets(db, tenure_id),
+            origin_tab_id=x_client_tab_id,
+        )
+        return res
+    except Exception as e:
+        logger.exception("Failed to unlock WhatsApp teaser for tenure %s: %s", tenure_id, e)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to unlock WhatsApp teaser")
 
 
 @router.post("/{tenure_id}/upload-quote")
@@ -2129,10 +2406,63 @@ def rerank_deal_entries(
     """Re-rank visible comparison entries using Underwriter Value & Logical Risk Analysis."""
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
     _require_comparison_edit_lock(tenure_id, user)
-    from app.domain.motor.winner_ranking_rules import evaluate_logical_value_rerank
+    from app.domain.motor.winner_ranking_rules import (
+        build_comparative_facts,
+        compute_comparative_fingerprint,
+        evaluate_logical_value_rerank,
+        format_comparative_explanation,
+    )
+    from app.services.marketing_comparison.policy_timeline import (
+        build_tenure_policy_card,
+        resolve_vehicle_tenure_chain,
+    )
+    from app.services.ranking_explanation_ai import polish_ranking_explanations_batch
 
     entries = list(db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure_id)).all())
-    ranked = evaluate_logical_value_rerank(entries)
+
+    prev_policy_data: dict[str, Any] | None = None
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if tenure is not None:
+        prev_tenures_chain, _ = resolve_vehicle_tenure_chain(db, tenure)
+        if prev_tenures_chain:
+            tv = getattr(tenure, "tracked_vehicle", None)
+            vtype = getattr(tv, "vehicle_type", None) if tv else None
+            is_comp_private = (
+                vtype in ("Car", "NonSaloonCar", "EVSaloonCar", "EVNonSaloonCar")
+                if vtype
+                else True
+            )
+            prev_policy_data = build_tenure_policy_card(
+                db,
+                prev_tenures_chain[0],
+                role="previous",
+                step_offset=-1,
+                is_comp_private=is_comp_private,
+            )
+
+    ranked = evaluate_logical_value_rerank(entries, prev_policy=prev_policy_data)
+
+    visible_ranked = [e for e in ranked if not getattr(e, "is_hidden", False)]
+    if visible_ranked:
+        facts_by_id: dict[str, dict[str, Any]] = {}
+        fallback_by_id: dict[str, str] = {}
+        fingerprints_by_id: dict[str, str] = {}
+        for e in visible_ranked:
+            facts = build_comparative_facts(
+                e, visible_ranked, int(e.rank or 1), prev_policy=prev_policy_data
+            )
+            facts_by_id[e.id] = facts
+            fallback_by_id[e.id] = e.notes or format_comparative_explanation(facts)
+            fingerprints_by_id[e.id] = compute_comparative_fingerprint(facts)
+
+        polished = polish_ranking_explanations_batch(
+            facts_by_id=facts_by_id,
+            fallback_by_id=fallback_by_id,
+            fingerprints_by_id=fingerprints_by_id,
+        )
+        for e in visible_ranked:
+            e.notes = polished.get(e.id, e.notes)
+
     from app.services.session_service import touch_tenure_sessions_activity
     touch_tenure_sessions_activity(db, tenure_id, user)
     db.commit()
@@ -2150,7 +2480,7 @@ def rerank_deal_entries(
     return {
         "status": "success",
         "ranked_count": len(ranked),
-        "explanations": {e.id: e.notes for e in ranked if not getattr(e, "is_hidden", False)},
+        "explanations": {e.id: e.notes for e in visible_ranked},
     }
 
 

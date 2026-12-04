@@ -160,7 +160,8 @@ def reconcile_vehicle_capacity_and_fees(
 
     car_brand_val = (fields.get("car_brand") or {}).get("value")
     clean_name_cand = _hint("clean_vehicle_name")
-    car_model_val = clean_name_cand or (fields.get("car_model") or {}).get("value")
+    raw_model_val = (fields.get("car_model") or {}).get("value") or clean_name_cand
+    car_model_val = raw_model_val
     if car_model_val:
         car_model_val = normalize_vehicle_model_text(car_model_val, car_brand_val)
         fields["car_model"] = {"value": car_model_val, "status": "ready", "warnings": [], "message": ""}

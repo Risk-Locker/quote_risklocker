@@ -366,11 +366,11 @@ def test_rescan_apply_gemini_result_clears_stale_hallucinations_and_uses_chassis
         assert reloaded_draft.fields["vehicle_no"]["value"] == "LRWYHCEK6TC667999"
         assert reloaded_draft.fields["car_brand"]["value"] == ""
         assert reloaded_draft.fields["engine_no"]["value"] == ""
-        assert reloaded_draft.fields["car_model"]["value"] == "EEKR 7X AWD PERFORMANCE"
+        assert reloaded_draft.fields["car_model"]["value"] == "Eekr 7X"
         assert reloaded_tv.vehicle_no == "LRWYHCEK6TC667999"
         assert reloaded_tv.car_brand is None
         assert reloaded_tv.engine_no is None
-        assert reloaded_tv.car_model == "EEKR 7X AWD PERFORMANCE"
+        assert reloaded_tv.car_model == "Eekr 7X"
         assert reloaded_tenure.vehicle_no == "LRWYHCEK6TC667999"
 
 

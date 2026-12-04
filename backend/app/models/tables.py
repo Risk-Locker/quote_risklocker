@@ -1853,3 +1853,73 @@ class IpGeoCache(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class VehicleNameCache(Base):
+    __tablename__ = "vehicle_name_cache"
+
+    raw_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    raw_input: Mapped[str] = mapped_column(Text, nullable=False)
+    standardized_brand: Mapped[str] = mapped_column(String(120), nullable=False)
+    standardized_model: Mapped[str] = mapped_column(String(160), nullable=False)
+    combined_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    source: Mapped[str] = mapped_column(String(40), nullable=False, default="gemini_ai", server_default=text("'gemini_ai'"))
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class WhatsAppTeaserTemplate(Base, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "whatsapp_teaser_templates"
+    __table_args__ = (
+        Index("ix_wa_teaser_templates_scope_user", "scope", "created_by_user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    quote_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="both", server_default=text("'both'"))
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="team", server_default=text("'team'"))
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    is_default_single: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    is_default_multi: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    render_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="hybrid", server_default=text("'hybrid'"))
+    template_body: Mapped[str] = mapped_column(Text, nullable=False)
+    entry_block_body: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    style_config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    example_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+
+    created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_user_id])
+
+
+class TenureWhatsAppTeaser(Base):
+    __tablename__ = "tenure_whatsapp_teasers"
+    __table_args__ = (
+        Index("ix_tenure_whatsapp_teasers_template_id", "template_id"),
+    )
+
+    tenure_id: Mapped[str] = mapped_column(
+        ForeignKey("insurance_tenures.id", ondelete="CASCADE"), primary_key=True
+    )
+    teaser_text: Mapped[str] = mapped_column(Text, nullable=False)
+    quote_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="multi", server_default=text("'multi'"))
+    selected_entry_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    template_id: Mapped[str | None] = mapped_column(
+        ForeignKey("whatsapp_teaser_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    builtin_style_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    options_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    pricing_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="deterministic", server_default=text("'deterministic'"))
+    confirmed_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    tenure: Mapped["InsuranceTenure"] = relationship(foreign_keys=[tenure_id])
+    template: Mapped["WhatsAppTeaserTemplate | None"] = relationship(foreign_keys=[template_id])
+    confirmed_by: Mapped["User | None"] = relationship(foreign_keys=[confirmed_by_user_id])
+
+

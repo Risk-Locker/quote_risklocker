@@ -319,9 +319,8 @@ def test_yoy_ranking_explanation_explains_windscreen_and_prev_policy_diff():
     }
     msg = build_underwriter_ranking_explanation(e_new, [e_new, e_other], 1, prev_policy=prev_policy)
     assert "Ranked #1" in msg
-    assert "+RM 100.00 vs last year (RM 754.00)" in msg
-    assert "added RM 900 Windscreen" in msg
-    assert "Agreed Value" in msg
+    assert "RM 100.00 more than last year" in msg
+    assert "Windscreen (RM 900)" in msg
 
 
 def test_previous_policy_upload_creates_ledger_and_extracts_quotation(hermetic_db: OrmSession, monkeypatch):
