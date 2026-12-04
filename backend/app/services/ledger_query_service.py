@@ -24,6 +24,22 @@ from app.models.tables import (
 
 LedgerAnchor = Literal["all", "expiring", "starting"]
 PolicyStatusFilter = Literal["all", "issued", "pending"]
+PlateFilter = Literal["all", "plated", "unplated"]
+
+_UNPLATED_TOKENS = (
+    "",
+    "N/A",
+    "NA",
+    "TBA",
+    "TBD",
+    "UNKNOWN",
+    "UNPLATED",
+    "NONE",
+    "PENDING",
+    "UNREGISTERED",
+    "NOTSTATED",
+    "MISSING",
+)
 
 
 @dataclass(frozen=True)
@@ -35,6 +51,7 @@ class LedgerFilterSpec:
     stage: str | None = None
     status: str | None = None
     policy_status: PolicyStatusFilter = "all"
+    plate_filter: PlateFilter = "all"
     sub_agent: str | None = None
     subagent_filter: str | None = None
     search: str | None = None
@@ -66,6 +83,40 @@ def normalize_policy_status(policy_status: Any) -> PolicyStatusFilter:
     if val in ("issued", "pending", "all"):
         return val  # type: ignore[return-value]
     return "all"
+
+
+def normalize_plate_filter(plate_filter: Any) -> PlateFilter:
+    raw = _unwrap_param(plate_filter, "all")
+    val = (str(raw) if raw is not None else "all").strip().lower()
+    if val in ("plated", "unplated", "all"):
+        return val  # type: ignore[return-value]
+    return "all"
+
+
+def is_unplated_tenure_expr():
+    """SQL expression identifying tenures/vehicles missing a car plate (N/A / provisional)."""
+    clean_v = func.upper(func.trim(func.coalesce(InsuranceTenure.vehicle_no, "")))
+    return or_(
+        clean_v.in_(_UNPLATED_TOKENS),
+        clean_v.like("UNPLATED%"),
+        exists(
+            select(TrackedVehicle.id).where(
+                TrackedVehicle.id == InsuranceTenure.tracked_vehicle_id,
+                or_(
+                    and_(
+                        TrackedVehicle.chassis_no.is_not(None),
+                        TrackedVehicle.chassis_no != "",
+                        func.upper(func.replace(InsuranceTenure.vehicle_no, " ", "")) == TrackedVehicle.chassis_no,
+                    ),
+                    and_(
+                        TrackedVehicle.engine_no.is_not(None),
+                        TrackedVehicle.engine_no != "",
+                        func.upper(func.replace(InsuranceTenure.vehicle_no, " ", "")) == TrackedVehicle.engine_no,
+                    ),
+                ),
+            )
+        ),
+    )
 
 
 def parse_year_month(year: Any, month: Any) -> tuple[int | None, int | None]:
@@ -303,6 +354,12 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
     elif spec.policy_status == "pending":
         query = query.where(~is_issued_policy_expr())
 
+    pf = normalize_plate_filter(spec.plate_filter)
+    if pf == "unplated":
+        query = query.where(is_unplated_tenure_expr())
+    elif pf == "plated":
+        query = query.where(~is_unplated_tenure_expr())
+
     if sub_agent and str(sub_agent).strip():
         query = query.where(InsuranceTenure.sub_agent_name.ilike(f"%{str(sub_agent).strip()}%"))
 
@@ -445,6 +502,7 @@ def compute_stage_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, int]
         stage=None,
         status=spec.status,
         policy_status=spec.policy_status,
+        plate_filter=spec.plate_filter,
         sub_agent=spec.sub_agent,
         subagent_filter=spec.subagent_filter,
         search=spec.search,
@@ -486,6 +544,7 @@ def _load_aggregation_rows(
         stage=spec.stage,
         status=spec.status,
         policy_status=spec.policy_status,
+        plate_filter=spec.plate_filter,
         sub_agent=spec.sub_agent,
         subagent_filter=spec.subagent_filter,
         search=spec.search,

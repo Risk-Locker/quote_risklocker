@@ -628,6 +628,7 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
                 <Design2CanvasView
                   fields={design2Fields}
                   config={template?.config}
+                  displayOptions={dispOpts}
                   height={design2CanvasH}
                   currentBenefits={currentBenefits}
                   availableAddons={addonBenefits}

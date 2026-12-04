@@ -35,7 +35,12 @@ from app.models.tables import (
 from app.services.customer_account_service import is_same_ssm_brn_pair, merge_customer_accounts
 from app.services.identity_normalization_service import normalize_canonical_name, normalize_government_id
 from app.services.vehicle_simplifier_service import CANONICAL_BRANDS
-from app.services.vehicle_tracking_service import normalize_plate, sanitize_manual_vehicle_identifier
+from app.services.vehicle_tracking_service import (
+    is_provisional_plate_value,
+    is_unplated_or_provisional,
+    normalize_plate,
+    sanitize_manual_vehicle_identifier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,20 +145,26 @@ def _apply_tenure_fees_and_ncd(
         if prev_t is None and tenure.coverage_start_date is not None:
             from sqlalchemy import or_ as _or
 
-            prev_clauses = [InsuranceTenure.vehicle_no == tenure.vehicle_no]
+            prev_clauses = []
             if tenure.tracked_vehicle_id:
                 prev_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
-            prev_t = db.scalar(
-                select(InsuranceTenure)
-                .where(
-                    _or(*prev_clauses),
-                    InsuranceTenure.id != tenure.id,
-                    InsuranceTenure.coverage_start_date < tenure.coverage_start_date,
-                    InsuranceTenure.is_discarded.is_(False),
-                    InsuranceTenure.deleted_at.is_(None),
+            if tenure.vehicle_no and not is_unplated_or_provisional(tenure.vehicle_no):
+                prev_clauses.append(InsuranceTenure.vehicle_no == tenure.vehicle_no)
+            prev_t = (
+                db.scalar(
+                    select(InsuranceTenure)
+                    .where(
+                        _or(*prev_clauses),
+                        InsuranceTenure.id != tenure.id,
+                        InsuranceTenure.coverage_start_date < tenure.coverage_start_date,
+                        InsuranceTenure.is_discarded.is_(False),
+                        InsuranceTenure.deleted_at.is_(None),
+                    )
+                    .order_by(InsuranceTenure.coverage_start_date.desc())
+                    .limit(1)
                 )
-                .order_by(InsuranceTenure.coverage_start_date.desc())
-                .limit(1)
+                if prev_clauses
+                else None
             )
             if prev_t is not None and not tenure.previous_tenure_id:
                 tenure.previous_tenure_id = prev_t.id
@@ -277,26 +288,29 @@ def _sync_tenure_vehicle(
 
     clean_chassis = normalize_chassis(chassis_no)
     clean_engine = re.sub(r"[^A-Z0-9]", "", (engine_no or "").upper().strip())
-    norm_plate = normalize_plate(vehicle_no.strip()) if (vehicle_no and vehicle_no.strip()) else None
+    raw_vno = vehicle_no.strip() if vehicle_no is not None else None
+    norm_plate = normalize_plate(raw_vno) if raw_vno else None
+    is_explicit_unplate = bool(
+        vehicle_no is not None
+        and (
+            not raw_vno
+            or is_provisional_plate_value(raw_vno)
+        )
+    )
     has_valid_plate = bool(
         norm_plate
+        and not is_explicit_unplate
         and (
             is_valid_malaysian_plate(norm_plate)
             or is_valid_manual_plate(norm_plate, chassis_no=clean_chassis)[0]
         )
     )
-    if not has_valid_plate and is_valid_chassis(clean_chassis):
-        norm_plate = clean_chassis
-    elif (
-        not has_valid_plate
-        and not (vehicle_no and vehicle_no.strip())
-        and len(clean_engine) >= 5
-        and not is_blocked_vehicle_field_value(clean_engine)
-    ):
-        norm_plate = clean_engine
-
-    if norm_plate:
+    if has_valid_plate and norm_plate:
         tenure.vehicle_no = norm_plate
+    elif is_explicit_unplate:
+        tenure.vehicle_no = "N/A"
+    elif is_provisional_plate_value(tenure.vehicle_no):
+        tenure.vehicle_no = "N/A"
 
     tv = tenure.tracked_vehicle or (
         db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
@@ -316,21 +330,26 @@ def _sync_tenure_vehicle(
         if chassis_tv:
             tv = chassis_tv
 
-    target_plate = normalize_plate(norm_plate or tenure.vehicle_no)
-    if target_plate and not tv:
+    target_plate = norm_plate if has_valid_plate else (
+        normalize_plate(tenure.vehicle_no)
+        if tenure.vehicle_no and not is_provisional_plate_value(tenure.vehicle_no)
+        else ""
+    )
+    if target_plate and not is_explicit_unplate and not tv:
         existing_tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == target_plate))
         if existing_tv:
             ex_chassis = normalize_chassis(existing_tv.chassis_no)
             if not clean_chassis or not ex_chassis or ex_chassis == clean_chassis:
                 tv = existing_tv
-        if not tv:
-            norm_init_chassis = sanitize_manual_vehicle_identifier(chassis_no, field_label="chassis number")
-            tv = TrackedVehicle(
-                vehicle_no=target_plate,
-                chassis_no=norm_init_chassis,
-            )
-            db.add(tv)
-            db.flush()
+    if not tv:
+        norm_init_chassis = sanitize_manual_vehicle_identifier(chassis_no, field_label="chassis number")
+        tv = TrackedVehicle(
+            vehicle_no=target_plate if (has_valid_plate and target_plate) else None,
+            is_provisional=not (has_valid_plate and target_plate),
+            chassis_no=norm_init_chassis,
+        )
+        db.add(tv)
+        db.flush()
 
     if not tv:
         return None
@@ -394,8 +413,8 @@ def _sync_tenure_vehicle(
                 other_chassis = normalize_chassis(other.chassis_no)
                 if other_chassis and tv_chassis_norm and other_chassis != tv_chassis_norm:
                     _close_open_plate_history(db, other.id)
-                    other.vehicle_no = other_chassis
-                    other.is_provisional = is_provisional_plate_value(other_chassis)
+                    other.vehicle_no = None
+                    other.is_provisional = True
                     db.flush()
                 else:
                     tv = merge_tracked_vehicles(db, tv, other)
@@ -408,9 +427,20 @@ def _sync_tenure_vehicle(
             source_tenure_id=tenure.id,
             allow_manual=True,
         )
-    elif is_valid_chassis(clean_chassis) and not is_valid_malaysian_plate(tv.vehicle_no):
-        tv.vehicle_no = clean_chassis
-        tenure.vehicle_no = clean_chassis
+    elif is_explicit_unplate or (
+        tv.vehicle_no is not None
+        and (
+            is_provisional_plate_value(tv.vehicle_no)
+            or (clean_chassis and normalize_plate(tv.vehicle_no) == clean_chassis)
+            or (clean_engine and len(clean_engine) >= 5 and normalize_plate(tv.vehicle_no) == clean_engine)
+        )
+    ):
+        if is_valid_malaysian_plate(tv.vehicle_no):
+            _close_open_plate_history(db, tv.id)
+        tv.vehicle_no = None
+        tv.is_provisional = True
+        if is_explicit_unplate or not is_valid_malaysian_plate(tenure.vehicle_no):
+            tenure.vehicle_no = "N/A"
 
     return tv
 
@@ -428,25 +458,32 @@ def _update_single_draft_fields(
     eff_rt: Decimal,
     eff_rf: Decimal,
     clear_engine_cc: bool = False,
+    respect_manual_decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return updated draft fields dictionary with canonical identity and fee totals."""
     f = dict(fields)
+    decisions = respect_manual_decisions or {}
+
+    def _is_manual(key: str) -> bool:
+        d = decisions.get(key)
+        return isinstance(d, dict) and d.get("decision") in ("clear", "edit")
+
     canonical_name = cust.canonical_name if cust else tenure.customer_name
-    if canonical_name:
+    if canonical_name and not _is_manual("customer_name"):
         _set_draft_field(f, "customer_name", canonical_name)
         _update_existing_aliases(f, ("insured_name", "policyholder_name", "client_name"), canonical_name)
-    if cust and cust.id_number:
+    if cust and cust.id_number and not _is_manual("ic_or_brn"):
         _set_draft_field(f, "ic_or_brn", cust.id_number)
         _update_existing_aliases(f, ("customer_ic_no", "ic_no", "nric_no", "id_number"), cust.id_number)
-    if tenure.vehicle_no:
+    if tenure.vehicle_no and not _is_manual("vehicle_no"):
         _set_draft_field(f, "vehicle_no", tenure.vehicle_no)
         _update_existing_aliases(f, ("registration_no", "veh_reg_no"), tenure.vehicle_no)
 
     if tv:
-        if tv.car_brand:
+        if tv.car_brand and not _is_manual("car_brand"):
             _set_draft_field(f, "car_brand", tv.car_brand)
             _update_existing_aliases(f, ("make",), tv.car_brand)
-        if tv.car_model:
+        if tv.car_model and not _is_manual("car_model"):
             _set_draft_field(f, "car_model", tv.car_model)
             _update_existing_aliases(f, ("vehicle_model",), tv.car_model)
         if clear_engine_cc:
@@ -533,6 +570,7 @@ def apply_canonical_ledger_identity_to_fields(
     cust: CustomerAccount | None,
     sync_plate: bool = True,
     overwrite_existing: bool = True,
+    respect_manual_decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Overlay constant customer & vehicle identity from the Comparison Table Left Ledger
@@ -548,12 +586,19 @@ def apply_canonical_ledger_identity_to_fields(
     )
 
     f = dict(fields or {})
+    decisions = respect_manual_decisions or {}
+
+    def _has_manual_decision(key: str) -> bool:
+        d = decisions.get(key)
+        return isinstance(d, dict) and d.get("decision") in ("clear", "edit")
 
     def _current_str(key: str) -> str:
         cur = f.get(key)
         return str(cur.get("value") or "").strip() if isinstance(cur, dict) else str(cur or "").strip()
 
     def _set_identity_value(key: str, val: str, *, aliases: tuple[str, ...] = (), is_cust: bool = False) -> None:
+        if _has_manual_decision(key):
+            return
         if overwrite_existing:
             cur = f.get(key)
             if isinstance(cur, dict):
@@ -602,23 +647,49 @@ def apply_canonical_ledger_identity_to_fields(
         )
 
     if sync_plate:
-        plate = str(
-            (getattr(tenure, "vehicle_no", None) if tenure else None)
-            or (getattr(tv, "vehicle_no", None) if tv else None)
-            or ""
-        ).strip()
-        if plate and not is_blocked_vehicle_field_value(plate) and not is_provisional_plate_value(plate):
-            cur_plate = _current_str("vehicle_no")
-            same_norm_plate = bool(
-                cur_plate
-                and not is_blocked_vehicle_field_value(cur_plate)
-                and not is_provisional_plate_value(cur_plate)
-                and _norm_plate_cmp(cur_plate) == _norm_plate_cmp(plate)
+        raw_t_plate = str(getattr(tenure, "vehicle_no", None) or "").strip() if tenure else ""
+        raw_tv_plate = str(getattr(tv, "vehicle_no", None) or "").strip() if tv else ""
+        is_tv_unplated = bool(tv and (tv.vehicle_no is None or is_provisional_plate_value(raw_tv_plate)))
+        canonical_chassis = normalize_chassis_strict(getattr(tv, "chassis_no", None)) if tv else None
+        canonical_engine = normalize_engine_strict(getattr(tv, "engine_no", None)) if tv else None
+
+        plate = raw_tv_plate if (raw_tv_plate and not is_provisional_plate_value(raw_tv_plate)) else raw_t_plate
+        if is_tv_unplated or (plate and is_provisional_plate_value(plate)):
+            plate = "N/A"
+
+        cur_plate = _current_str("vehicle_no")
+        cur_plate_norm = _norm_plate_cmp(cur_plate)
+        cur_is_chassis_or_engine = bool(
+            cur_plate_norm
+            and (
+                (canonical_chassis and cur_plate_norm == canonical_chassis)
+                or (canonical_engine and cur_plate_norm == canonical_engine)
             )
-            if not same_norm_plate:
+        )
+        if not _has_manual_decision("vehicle_no"):
+            if cur_is_chassis_or_engine:
                 _set_identity_value(
                     "vehicle_no",
-                    plate,
+                    plate or "N/A",
+                    aliases=("registration_no", "veh_reg_no"),
+                )
+            elif plate and plate != "N/A" and not is_blocked_vehicle_field_value(plate):
+                same_norm_plate = bool(
+                    cur_plate
+                    and not is_blocked_vehicle_field_value(cur_plate)
+                    and not is_provisional_plate_value(cur_plate)
+                    and cur_plate_norm == _norm_plate_cmp(plate)
+                )
+                if not same_norm_plate:
+                    _set_identity_value(
+                        "vehicle_no",
+                        plate,
+                        aliases=("registration_no", "veh_reg_no"),
+                    )
+            elif plate == "N/A" and (not cur_plate or is_provisional_plate_value(cur_plate) or is_blocked_vehicle_field_value(cur_plate)):
+                _set_identity_value(
+                    "vehicle_no",
+                    "N/A",
                     aliases=("registration_no", "veh_reg_no"),
                 )
 
@@ -691,9 +762,14 @@ def _sync_vehicle_spec_draft_fields(
     """Update only physical vehicle specifications on a draft (never dates/fees)."""
     f = dict(fields)
     if tv:
-        if sync_plate and tv.vehicle_no:
-            _set_draft_field(f, "vehicle_no", tv.vehicle_no)
-            _update_existing_aliases(f, ("registration_no", "veh_reg_no"), tv.vehicle_no)
+        if sync_plate:
+            target_plate_display = (
+                tv.vehicle_no
+                if (tv.vehicle_no and not is_provisional_plate_value(tv.vehicle_no))
+                else "N/A"
+            )
+            _set_draft_field(f, "vehicle_no", target_plate_display)
+            _update_existing_aliases(f, ("registration_no", "veh_reg_no"), target_plate_display)
         if tv.car_brand:
             _set_draft_field(f, "car_brand", tv.car_brand)
             _update_existing_aliases(f, ("make",), tv.car_brand)
@@ -794,6 +870,7 @@ def _propagate_to_session_drafts(
                     eff_rt=eff_rt,
                     eff_rf=eff_rf,
                     clear_engine_cc=clear_engine_cc,
+                    respect_manual_decisions=(s.draft.scalar_decisions or {}) if (source_draft_id is not None and s.draft.id == source_draft_id) else None,
                 )
                 s.draft.fields = updated
                 flag_modified(s.draft, "fields")
@@ -943,8 +1020,12 @@ def sync_tenure_identity_transaction(
     # Always persist explicit display values on tenure first (non-blocking)
     if customer_name is not None and customer_name.strip():
         tenure.customer_name = customer_name.strip()
-    if vehicle_no is not None and vehicle_no.strip():
-        tenure.vehicle_no = vehicle_no.strip()
+    if vehicle_no is not None:
+        stripped_vno = vehicle_no.strip()
+        if not stripped_vno or is_unplated_or_provisional(stripped_vno):
+            tenure.vehicle_no = "N/A"
+        else:
+            tenure.vehicle_no = stripped_vno
 
     sync_warnings: list[str] = []
     cust = tenure.customer or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)

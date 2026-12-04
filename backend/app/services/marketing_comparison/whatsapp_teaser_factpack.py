@@ -485,8 +485,11 @@ def build_teaser_fact_pack(
             yoy_direction = "higher"
 
     rec_winners = [e for e in entry_facts if e["is_recommended"]]
+    raw_plate = str(tenure.get("vehicle_no") or "").strip()
+    is_undetected = bool(tenure.get("is_plate_undetected"))
+    display_plate = "N/A" if (is_undetected or not raw_plate or raw_plate.upper() in {"UNPLATED", "UNKNOWN", "NONE", "NA", "N/A"}) else raw_plate
     fp_payload = {
-        "plate": str(tenure.get("vehicle_no") or ""),
+        "plate": display_plate,
         "fixed_total": str(fixed_total),
         "eff_rt": str(eff_rt),
         "eff_rf": str(eff_rf),
@@ -509,7 +512,7 @@ def build_teaser_fact_pack(
 
     fact_pack: dict[str, Any] = {
         "tenure_id": str(tenure.get("id") or ""),
-        "plate": str(tenure.get("vehicle_no") or "").strip(),
+        "plate": display_plate,
         "customer_name": str(tenure.get("customer_name") or "").strip(),
         "vehicle_model": str(tenure.get("vehicle_model") or "Motor Vehicle").strip(),
         "engine_cc": raw_cc,

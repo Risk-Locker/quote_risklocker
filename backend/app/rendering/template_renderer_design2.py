@@ -66,10 +66,56 @@ def _get_val(fields: dict, key: str, fallback: str = "") -> str:
     return fallback
 
 
+_FIELD_VISIBILITY_ALIASES: dict[str, tuple[str, ...]] = {
+    "customer_name": ("customer_name", "insured_name", "policyholder_name", "client_name"),
+    "quotation_reference": ("quotation_reference", "quotation_ref", "quote_ref", "reference_no", "quote_no"),
+    "valid_until": ("valid_until", "quotation_validity", "validity_date", "expiry_date"),
+    "vehicle_no": ("vehicle_no", "vehicle_plate", "car_plate", "plate_no", "registration_no"),
+    "insurance_company": ("insurance_company", "company_name", "insurer_name"),
+    "car_model": ("car_model", "vehicle_model"),
+    "cover_period": ("cover_period",),
+    "coverage_type": ("coverage_type",),
+    "ncd_percent": ("ncd_percent", "ncd_percentage"),
+    "valuation_type": ("valuation_type", "valuation_basis", "sum_insured_type"),
+    "excess_amount": ("excess_amount", "policy_excess", "excess"),
+    "coverage_amount": ("coverage_amount", "sum_insured", "market_value", "agreed_value"),
+    "premium": ("premium", "coverage_premium", "basic_premium_vehicle"),
+    "roadtax": ("roadtax", "road_tax_amount"),
+    "runner_fee": ("runner_fee", "service_fee"),
+    "quotation_discount": ("quotation_discount", "motor_discount_pct", "discount_amount", "effective_discount"),
+    "total_amount": ("total_amount", "total_premium_adjusted", "gross_premium"),
+}
+
+
+def _get_field_visibility(field_visibility: dict[str, Any] | None, key: str) -> tuple[bool, bool]:
+    """Return (hide_row, hide_value) for a quotation field key or any of its aliases."""
+    if not isinstance(field_visibility, dict):
+        return False, False
+    for alias in _FIELD_VISIBILITY_ALIASES.get(key, (key,)):
+        rule = field_visibility.get(alias)
+        if isinstance(rule, dict):
+            return bool(rule.get("hide_row")), bool(rule.get("hide_value"))
+    return False, False
+
+
+def _has_explicit_empty(fields: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    for k in keys:
+        if k in fields:
+            entry = fields.get(k)
+            val = entry.get("value") if isinstance(entry, dict) else entry
+            if val is not None and str(val).strip() == "":
+                return True
+            if isinstance(entry, dict) and entry.get("value") is None and entry.get("source") in {"manual", "manual_clear"}:
+                return True
+    return False
+
+
 def _format_money(val: Any) -> str:
     if val is None or val == "":
-        return "RM 0.00"
+        return ""
     s = str(val).strip()
+    if s.upper() in {"N/A", "NA", "TBA", "TBD", "NIL", "-"}:
+        return "N/A" if s.upper() == "NA" else s.upper()
     if s.upper().startswith("RM"):
         cleaned = re.sub(r"[^0-9.]", "", s)
         if cleaned:
@@ -77,7 +123,7 @@ def _format_money(val: Any) -> str:
         return s
     clean = re.sub(r"[^0-9.]", "", s)
     if not clean:
-        return "RM 0.00"
+        return s
     return f"RM {q2(clean):,.2f}"
 
 
@@ -117,17 +163,29 @@ def render_design2_html(
     quote_ref = _get_val(draft_fields, "quotation_reference", "QT-PREVIEW" if is_sample else "")
     from app.domain.motor.quotation_validity import format_quotation_validity_display
 
+    disp_opts = render_context.get("display_options") or {}
+    field_vis = disp_opts.get("field_visibility") if isinstance(disp_opts.get("field_visibility"), dict) else {}
+
+    def _vis_pair(k: str) -> tuple[bool, bool]:
+        return _get_field_visibility(field_vis, k)
+
     raw_valid = _get_val(draft_fields, "valid_until", "")
-    validity_display = format_quotation_validity_display(raw_valid) if raw_valid else ""
+    validity_display = (
+        raw_valid.upper()
+        if raw_valid.strip().upper() in {"N/A", "TBA"}
+        else (format_quotation_validity_display(raw_valid) if raw_valid else "")
+    )
+    valid_hide_row, valid_hide_val = _vis_pair("valid_until")
     validity_header_row_html = (
-        f'<span style="font-weight: 600; color: #334155;">Validity :</span>'
-        f'<span style="font-weight: 700; color: #010000;">{escape(validity_display)}</span>'
-        if validity_display
-        else ""
+        ""
+        if (valid_hide_row or not validity_display)
+        else (
+            f'<span style="font-weight: 600; color: #334155;">Validity :</span>'
+            f'<span style="font-weight: 700; color: #010000;">{"" if valid_hide_val else escape(validity_display)}</span>'
+        )
     )
     raw_veh_plate = _get_val(draft_fields, "vehicle_no", "")
-    fallback_chassis_or_engine = _get_val(draft_fields, "chassis_no", "") or _get_val(draft_fields, "engine_no", "")
-    veh_plate = raw_veh_plate or fallback_chassis_or_engine or ("ABC 1234" if is_sample else "")
+    veh_plate = raw_veh_plate or ("ABC 1234" if is_sample else "")
     insurer = _get_val(draft_fields, "insurance_company", "ETIQA GENERAL INSURANCE BERHAD" if is_sample else "")
     agency_acc_name = escape(_get_val(draft_fields, "agency_account_name") or template_config.get("agency_account_name") or "RISKLOCKER SDN. BHD.")
     bank_name = escape(_get_val(draft_fields, "bank_name") or template_config.get("bank_name") or "Hong Leong Bank")
@@ -136,12 +194,20 @@ def render_design2_html(
     period = _get_val(draft_fields, "cover_period", "04-06-2026 TO 03-06-2027" if is_sample else "")
     cov_type = _get_val(draft_fields, "coverage_type", "Comprehensive" if is_sample else "")
     ncd_raw = _get_val(draft_fields, "ncd_percent", "25.00%" if is_sample else "")
-    ncd = (ncd_raw if "%" in ncd_raw else f"{ncd_raw}%") if ncd_raw else ""
+    ncd = (
+        ncd_raw
+        if ("%" in ncd_raw or ncd_raw.strip().upper() in {"N/A", "NA", "TBA", "-"})
+        else f"{ncd_raw}%"
+    ) if ncd_raw else ""
     val_type = _get_val(draft_fields, "valuation_type", "Market Value" if is_sample else "")
-    excess = _get_val(draft_fields, "excess_amount", "RM 0.00")
-    sum_insured = _get_val(draft_fields, "coverage_amount", "RM 198,000.00" if is_sample else "RM 0.00")
-
-    disp_opts = render_context.get("display_options") or {}
+    excess_cleared = _has_explicit_empty(draft_fields, ("excess_amount", "policy_excess", "excess"))
+    excess = _get_val(draft_fields, "excess_amount", "" if excess_cleared else "RM 0.00")
+    sum_cleared = _has_explicit_empty(draft_fields, ("coverage_amount", "sum_insured", "market_value", "agreed_value"))
+    sum_insured = _get_val(
+        draft_fields,
+        "coverage_amount",
+        "" if sum_cleared else ("RM 198,000.00" if is_sample else "RM 0.00"),
+    )
     lang_mode = str(
         template_config.get("language_mode")
         or disp_opts.get("language_mode")
@@ -173,9 +239,10 @@ def render_design2_html(
     disc_bd = calculate_motor_discount(premium, disc_pct_raw or 0, disc_flat_raw or 0)
     has_discount = disc_bd.effective_discount > Decimal("0.00")
     prem_label_width = "214px" if has_discount else "186px"
+    disc_hide_row, disc_hide_val = _vis_pair("quotation_discount")
     discount_row_html = ""
-    if has_discount:
-        discount_display = _format_money(f"{disc_bd.effective_discount:.2f}")
+    if has_discount and not disc_hide_row:
+        discount_display = "" if disc_hide_val else _format_money(f"{disc_bd.effective_discount:.2f}")
         discount_label = "Discount" if is_english_only else "Discount / 折扣"
         discount_row_html = (
             f'<div class="spec-row"><div class="spec-label" style="width: {prem_label_width};">{escape(discount_label)}</div>'
@@ -380,6 +447,50 @@ def render_design2_html(
         </div>
     """
 
+    def _header_pair(lbl: str, val: str, vis_key: str, *, upper: bool = False) -> str:
+        hr, hv = _vis_pair(vis_key)
+        if hr:
+            return ""
+        extra_css = "; text-transform: uppercase;" if upper else ""
+        shown = "" if hv else escape(val)
+        return (
+            f'<span style="font-weight: 600; color: #334155;">{escape(lbl)}</span>'
+            f'<span style="font-weight: 700; color: #010000;{extra_css}">{shown}</span>'
+        )
+
+    def _spec_row(lbl: str, val: str, vis_key: str, *, label_width: str = "") -> str:
+        hr, hv = _vis_pair(vis_key)
+        if hr:
+            return ""
+        w_style = f' style="width: {label_width};"' if label_width else ""
+        shown = "" if hv else escape(val)
+        return f'<div class="spec-row"><div class="spec-label"{w_style}>{lbl}</div><div class="spec-colon">:</div><div class="spec-value">{shown}</div></div>'
+
+    rt_hr, rt_hv = _vis_pair("roadtax")
+    rf_hr, rf_hv = _vis_pair("runner_fee")
+    rt_row_hidden = rt_hr or rf_hr
+    rt_val_hidden = rt_hv or rf_hv
+    roadtax_row_html = (
+        ""
+        if rt_row_hidden
+        else (
+            f'<div class="spec-row"><div class="spec-label" style="width: {prem_label_width};">{lbl_roadtax_runner}</div>'
+            f'<div class="spec-colon">:</div>'
+            f'<div class="spec-value">{"" if rt_val_hidden else escape(rt_combined)}</div></div>'
+        )
+    )
+    tot_hr, tot_hv = _vis_pair("total_amount")
+    total_row_html = (
+        ""
+        if tot_hr
+        else (
+            f'<div style="display: flex; align-items: baseline; gap: 8px; margin-top: 12px;">'
+            f'<div style="font-size: 13.8px; font-weight: 700; color: #E52320; white-space: nowrap;">{lbl_total_payable}</div>'
+            f'<div style="font-size: 22px; font-weight: 800; color: #E52320; letter-spacing: -0.4px; line-height: 1; white-space: nowrap;">{"" if tot_hv else escape(_format_money(total_payable))}</div>'
+            f'</div>'
+        )
+    )
+
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -498,13 +609,10 @@ body {{
                         <span style="color: #E52320; font-weight: 800;">Quotation</span>
                     </div>
                     <div style="display: grid; grid-template-columns: auto auto; justify-content: end; column-gap: 6px; row-gap: 1px; margin-top: 3px; font-size: 9.2px; line-height: 1.3;">
-                        <span style="font-weight: 600; color: #334155;">Quotation Ref :</span>
-                        <span style="font-weight: 700; color: #010000;">{escape(quote_ref)}</span>
+                        {_header_pair("Quotation Ref :", quote_ref, "quotation_reference")}
                         {validity_header_row_html}
-                        <span style="font-weight: 600; color: #334155;">Vehicle No :</span>
-                        <span style="font-weight: 700; color: #010000;">{escape(veh_plate)}</span>
-                        <span style="font-weight: 600; color: #334155;">Insurer :</span>
-                        <span style="font-weight: 700; color: #010000; text-transform: uppercase;">{escape(insurer)}</span>
+                        {_header_pair("Vehicle No :", veh_plate, "vehicle_no")}
+                        {_header_pair("Insurer :", insurer, "insurance_company", upper=True)}
                     </div>
                 </div>
                 <div style="display: flex; align-items: center; justify-content: flex-end;">{insurer_badge_html}</div>
@@ -522,14 +630,14 @@ body {{
                     <div style="font-size: 15.0px; font-weight: 700; color: #E52320; margin-bottom: 5px; line-height: 1.2;">
                         {lbl_veh_title}
                     </div>
-                    <div class="spec-row"><div class="spec-label">{lbl_customer}</div><div class="spec-colon">:</div><div class="spec-value">{escape(cust_name)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_period}</div><div class="spec-colon">:</div><div class="spec-value">{escape(period)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_cov_type}</div><div class="spec-colon">:</div><div class="spec-value">{escape(cov_type)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_car_model}</div><div class="spec-colon">:</div><div class="spec-value">{escape(car_model)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_ncd}</div><div class="spec-colon">:</div><div class="spec-value">{escape(ncd)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_val_type}</div><div class="spec-colon">:</div><div class="spec-value">{escape(val_type)}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_excess}</div><div class="spec-colon">:</div><div class="spec-value">{escape(_format_money(excess))}</div></div>
-                    <div class="spec-row"><div class="spec-label">{lbl_sum_insured}</div><div class="spec-colon">:</div><div class="spec-value">{escape(_format_money(sum_insured))}</div></div>
+                    {_spec_row(lbl_customer, cust_name, "customer_name")}
+                    {_spec_row(lbl_period, period, "cover_period")}
+                    {_spec_row(lbl_cov_type, cov_type, "coverage_type")}
+                    {_spec_row(lbl_car_model, car_model, "car_model")}
+                    {_spec_row(lbl_ncd, ncd, "ncd_percent")}
+                    {_spec_row(lbl_val_type, val_type, "valuation_type")}
+                    {_spec_row(lbl_excess, _format_money(excess), "excess_amount")}
+                    {_spec_row(lbl_sum_insured, _format_money(sum_insured), "coverage_amount")}
                 </div>
 
                 <div style="margin-top: 10px;">
@@ -537,12 +645,9 @@ body {{
                         {lbl_prem_title}
                     </div>
                     {discount_row_html}
-                    <div class="spec-row"><div class="spec-label" style="width: {prem_label_width};">{lbl_ins_prem}</div><div class="spec-colon">:</div><div class="spec-value">{escape(_format_money(displayed_premium))}</div></div>
-                    <div class="spec-row"><div class="spec-label" style="width: {prem_label_width};">{lbl_roadtax_runner}</div><div class="spec-colon">:</div><div class="spec-value">{escape(rt_combined)}</div></div>
-                    <div style="display: flex; align-items: baseline; gap: 8px; margin-top: 12px;">
-                        <div style="font-size: 13.8px; font-weight: 700; color: #E52320; white-space: nowrap;">{lbl_total_payable}</div>
-                        <div style="font-size: 22px; font-weight: 800; color: #E52320; letter-spacing: -0.4px; line-height: 1; white-space: nowrap;">{escape(_format_money(total_payable))}</div>
-                    </div>
+                    {_spec_row(lbl_ins_prem, _format_money(displayed_premium), "premium", label_width=prem_label_width)}
+                    {roadtax_row_html}
+                    {total_row_html}
                 </div>
             </div>
 

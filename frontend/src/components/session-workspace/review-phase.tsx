@@ -20,6 +20,7 @@ import { useSubagentDirectory } from "@/components/subagents/useSubagentDirector
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api, fileUrl } from "@/lib/api";
+import { sanitizeDownloadToken } from "@/lib/quotation-field-visibility";
 
 import { ReviewHeaderCard } from "./review-components/ReviewHeaderCard";
 import { useReviewWorkspaceState } from "./review-components/useReviewWorkspaceState";
@@ -286,7 +287,8 @@ export function ReviewPhase({
                       className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
                       onClick={() => {
                         const srcUrl = fileUrl(`/uploaded-files/${workspace.uploaded_file_id}/content?download=true`);
-                        exports.triggerDownload(srcUrl, `source_quotation_${formValues.vehicle_no || id}.pdf`);
+                        const dlToken = sanitizeDownloadToken(formValues.vehicle_no || id, id.slice(0, 8));
+                        exports.triggerDownload(srcUrl, `source_quotation_${dlToken}.pdf`);
                       }}
                       title="Download original uploaded PDF"
                     >
@@ -430,6 +432,8 @@ export function ReviewPhase({
               pinCatalog={catalog.pinCatalog}
               highlightedFieldKey={highlightedFieldKey}
               onConfirmField={approveFieldAndPersist}
+              fieldVisibility={state.fieldVisibility}
+              onToggleFieldVisibility={state.toggleFieldVisibility}
               isReadOnly={Boolean(realtime && !realtime.canEdit)}
               remoteFocus={realtime?.primaryEditor?.field ?? null}
               remoteEditorName={realtime?.primaryEditor?.user_name || realtime?.primaryEditor?.user_email || realtime?.lockOwnerName || null}
@@ -486,7 +490,7 @@ export function ReviewPhase({
             companies={catalog.companies}
             workspace={workspace}
             balancedElements={catalog.balancedElements}
-            displayOptions={workspace.display_options}
+            displayOptions={state.effectiveDisplayOptions}
             conceptAssets={{}}
             handleOpenNewQuotationTab={exports.handleOpenNewQuotationTab}
             openingPreviewTab={exports.openingPreviewTab}

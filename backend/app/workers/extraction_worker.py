@@ -809,31 +809,13 @@ def process_extraction_job(
     cover_end = _fval("cover_end_date") or _fval("valid_until")
 
     # Plate resolution priority:
-    # 1) Valid PDF plate -> 2) PDF chassis_no -> 3) PDF engine_no -> 4) Valid plate in filename -> 5) Internal "UNPLATED"
+    # 1) Valid PDF plate -> 2) Valid plate in filename -> 3) Explicit "N/A" (never substitute chassis/engine into plate)
     clean_plate = normalize_plate(raw_plate) if raw_plate else ""
     clean_chassis = normalize_chassis(raw_chassis) if (raw_chassis and not is_blocked_vehicle_field_value(raw_chassis)) else ""
     clean_engine = re.sub(r"[^A-Z0-9]", "", raw_engine.upper().strip()) if (raw_engine and not is_blocked_vehicle_field_value(raw_engine)) else ""
 
     if is_valid_malaysian_plate(clean_plate):
         effective_veh_no = clean_plate
-    elif is_valid_chassis(clean_chassis):
-        effective_veh_no = clean_chassis
-        if isinstance(draft.fields, dict):
-            prev_vno = draft.fields.get("vehicle_no")
-            if isinstance(prev_vno, dict):
-                draft.fields["vehicle_no"] = {**prev_vno, "value": clean_chassis, "status": "ready", "message": ""}
-            else:
-                draft.fields["vehicle_no"] = {"value": clean_chassis, "status": "ready", "message": ""}
-            fields_mutated = True
-    elif len(clean_engine) >= 5 and not is_blocked_vehicle_field_value(clean_engine):
-        effective_veh_no = clean_engine
-        if isinstance(draft.fields, dict):
-            prev_vno = draft.fields.get("vehicle_no")
-            if isinstance(prev_vno, dict):
-                draft.fields["vehicle_no"] = {**prev_vno, "value": clean_engine, "status": "ready", "message": ""}
-            else:
-                draft.fields["vehicle_no"] = {"value": clean_engine, "status": "ready", "message": ""}
-            fields_mutated = True
     else:
         if uploaded.original_filename:
             clean_fn = uploaded.original_filename.upper().replace("_", " ").replace("-", " ")
@@ -860,7 +842,14 @@ def process_extraction_job(
                         draft.fields["vehicle_no"] = {"value": compact_cand, "status": "ready", "source": "filename"}
                         fields_mutated = True
                     break
-        effective_veh_no = clean_plate if is_valid_malaysian_plate(clean_plate) else "UNPLATED"
+        effective_veh_no = clean_plate if is_valid_malaysian_plate(clean_plate) else "N/A"
+        if effective_veh_no == "N/A" and isinstance(draft.fields, dict):
+            prev_vno = draft.fields.get("vehicle_no")
+            if isinstance(prev_vno, dict):
+                draft.fields["vehicle_no"] = {**prev_vno, "value": "N/A", "status": "ready", "message": ""}
+            else:
+                draft.fields["vehicle_no"] = {"value": "N/A", "status": "ready", "message": ""}
+            fields_mutated = True
 
     # AI Vehicle Brand & Model 2-Step Standardization (DB cache -> Gemini Fleet Gateway -> clean fallback)
     from app.services.vehicle_simplifier_service import combine_brand_and_model, simplify_vehicle_name_with_ai
@@ -1329,7 +1318,7 @@ def process_extraction_job(
         if not tenure:
             if is_ref_case:
                 quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger"} else "ref_no_matching_ledger"
-            elif effective_veh_no == "UNPLATED" and not customer:
+            elif effective_veh_no == "N/A" and not clean_chassis and len(clean_engine) < 5 and not customer:
                 quarantine_reason = "missing_vehicle_and_customer"
 
         if quarantine_reason is not None:

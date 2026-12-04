@@ -1568,6 +1568,7 @@ def assign_session_ledger(
     from app.services.marketing_comparison.materialize import materialize_comparison_entries
     from app.services.vehicle_tracking_service import (
         get_or_create_vehicle_tracking,
+        is_unplated_or_provisional,
         normalize_chassis_strict,
         normalize_plate,
     )
@@ -1594,7 +1595,8 @@ def assign_session_ledger(
             else (db.get(CustomerAccount, veh.customer_id) if (veh and veh.customer_id) else None)
         )
     else:
-        norm_plate = normalize_plate(payload.vehicle_no) if payload.vehicle_no else ""
+        raw_vno = (payload.vehicle_no or "").strip()
+        norm_plate = "" if is_unplated_or_provisional(raw_vno) else normalize_plate(raw_vno)
         strict_chassis = normalize_chassis_strict(payload.chassis_no) if payload.chassis_no else None
         if payload.chassis_no and payload.chassis_no.strip() and not strict_chassis:
             raw_clean = re.sub(r"[^A-Z0-9]", "", payload.chassis_no.strip().upper())
@@ -1610,7 +1612,7 @@ def assign_session_ledger(
 
         veh, _ = get_or_create_vehicle_tracking(
             db=db,
-            vehicle_no=norm_plate or strict_chassis,
+            vehicle_no=norm_plate or None,
             customer_name=cust_name or None,
             validity_date=payload.coverage_start_date or None,
             session_id=session.id,
@@ -1624,7 +1626,7 @@ def assign_session_ledger(
             veh.manufacture_year = payload.manufacture_year
         target_tenure = resolve_or_create_tenure(
             db=db,
-            vehicle_no=norm_plate or strict_chassis or "UNPLATED",
+            vehicle_no=norm_plate or "N/A",
             customer_name=cust_name or "Valued Client",
             start_date=payload.coverage_start_date or None,
             end_date=None,

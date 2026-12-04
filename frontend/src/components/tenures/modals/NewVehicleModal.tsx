@@ -12,6 +12,8 @@ export interface AddCustomVehicleModalProps {
   onClose: () => void;
   newVehPlate: string;
   setNewVehPlate: (val: string) => void;
+  newVehChassis: string;
+  setNewVehChassis: (val: string) => void;
   newVehCustomerName: string;
   setNewVehCustomerName: (val: string) => void;
   newVehIcNo: string;
@@ -44,6 +46,8 @@ export function AddCustomVehicleModal({
   onClose,
   newVehPlate,
   setNewVehPlate,
+  newVehChassis,
+  setNewVehChassis,
   newVehCustomerName,
   setNewVehCustomerName,
   newVehIcNo,
@@ -108,22 +112,55 @@ export function AddCustomVehicleModal({
         <div className="p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold text-neutral-800 mb-1">
-                Vehicle Reg. No (Plate) <span className="text-rose-500">*</span>
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-neutral-800">
+                  Vehicle Reg. No (Plate){" "}
+                  {(!newVehPlate.trim() || newVehPlate.trim().toUpperCase() === "N/A") ? null : (
+                    <span className="text-rose-500">*</span>
+                  )}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setNewVehPlate("N/A")}
+                  className="text-[10px] font-bold px-1.5 py-0.5 rounded-sm border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 transition-colors cursor-pointer"
+                >
+                  No Plate (N/A)
+                </button>
+              </div>
               <input
                 type="text"
                 value={newVehPlate}
                 onChange={(e) => setNewVehPlate(e.target.value.toUpperCase().replace(/\s+/g, ""))}
-                placeholder="e.g. WVV1234 or JDR2263"
+                placeholder="e.g. WVV1234 or N/A"
                 className="w-full px-3 py-2 text-xs font-mono font-bold uppercase rounded-[var(--rl-radius-sm)] border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
                 autoFocus
               />
               <span className="text-[10px] text-neutral-400 mt-0.5 block">
-                Spaces are automatically trimmed and capitalized.
+                Use <span className="font-semibold text-neutral-600">N/A</span> with Chassis / VIN below if plate is not yet registered.
               </span>
             </div>
 
+            <div>
+              <label className="block text-xs font-bold text-neutral-800 mb-1">
+                Chassis / VIN{" "}
+                {(!newVehPlate.trim() || newVehPlate.trim().toUpperCase() === "N/A") && (
+                  <span className="text-rose-500">*</span>
+                )}
+              </label>
+              <input
+                type="text"
+                value={newVehChassis}
+                onChange={(e) => setNewVehChassis(e.target.value.toUpperCase().replace(/\s+/g, ""))}
+                placeholder="e.g. PM2B200S003123456"
+                className="w-full px-3 py-2 text-xs font-mono uppercase rounded-[var(--rl-radius-sm)] border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
+              />
+              <span className="text-[10px] text-neutral-400 mt-0.5 block">
+                Required anchor when car plate is N/A or unavailable.
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-neutral-800 mb-1">
                 Customer / Policyholder Name <span className="text-rose-500">*</span>
@@ -139,9 +176,7 @@ export function AddCustomVehicleModal({
                 Individual policyholder or commercial enterprise name.
               </span>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-neutral-800 mb-1">
                 IC / Passport / Company Reg No.
@@ -154,7 +189,9 @@ export function AddCustomVehicleModal({
                 className="w-full px-3 py-2 text-xs rounded-[var(--rl-radius-sm)] border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
               />
             </div>
+          </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-neutral-800 mb-1">
                 Brand / Manufacturer

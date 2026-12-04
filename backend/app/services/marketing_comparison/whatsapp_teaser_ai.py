@@ -263,8 +263,9 @@ def _deterministic_compile_template(sample_text: str, fact_pack: dict[str, Any])
     tpl = sample_text.strip()
     replacements: list[tuple[str, str]] = []
 
-    if fact_pack["plate"]:
-        replacements.append((fact_pack["plate"], "{{plate}}"))
+    raw_plate_val = str(fact_pack["plate"] or "").strip()
+    if raw_plate_val and raw_plate_val.upper() not in {"N/A", "NA", "TBA", "TBD", "NONE", "UNPLATED", "UNKNOWN"}:
+        replacements.append((raw_plate_val, "{{plate}}"))
     if fact_pack["customer_name"]:
         replacements.append((fact_pack["customer_name"], "{{customer_name}}"))
     if fact_pack["vehicle_model"]:
@@ -334,7 +335,7 @@ def _scrub_leaked_identifiers(text: str, fact_pack: dict[str, Any]) -> str:
     out = text
     plate = str(fact_pack.get("plate") or "").strip()
     cust = str(fact_pack.get("customer_name") or "").strip()
-    if plate and len(plate) >= 3:
+    if plate and len(plate) >= 3 and plate.upper() not in {"N/A", "NA", "TBA", "TBD", "NONE", "UNPLATED", "UNKNOWN"}:
         out = re.sub(re.escape(plate), "{{plate}}", out, flags=re.IGNORECASE)
     if cust and len(cust) >= 3:
         out = re.sub(re.escape(cust), "{{customer_name}}", out, flags=re.IGNORECASE)

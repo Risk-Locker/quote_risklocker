@@ -37,6 +37,8 @@ from app.models.tables import (
     new_id,
 )
 from app.services.vehicle_tracking_service import (
+    is_provisional_plate_value,
+    is_unplated_or_provisional,
     is_valid_malaysian_plate,
     is_valid_manual_plate,
     normalize_chassis_strict,
@@ -138,6 +140,9 @@ def compute_quotation_content_hash(
 
     norm_company = _val("insurance_company").lower()
     norm_plate = normalize_plate(_val("vehicle_no") or _val("vehicle_number"))
+    norm_chassis = normalize_chassis(_val("chassis_no") or _val("chassis_number"))
+    if is_unplated_or_provisional(norm_plate):
+        norm_plate = f"NA:{norm_chassis}" if norm_chassis else "NA"
     norm_premium = _clean_num(_val("premium") or _val("insurance_premium"))
     norm_total = _clean_num(_val("total_amount") or _val("total_payable") or _val("final_payable"))
     norm_sum_insured = _clean_num(_val("sum_insured") or _val("coverage_amount"))
@@ -280,17 +285,10 @@ def resolve_or_create_tenure(
 
     if has_valid_plate:
         primary_veh_no = norm_plate
-    elif has_valid_chassis:
-        # Unregistered cars use bare uppercase chassis_no (e.g. LRWYHCEK6TC667999)
-        primary_veh_no = clean_chassis
-        norm_plate = clean_chassis
-    elif not is_placeholder_plate and norm_plate:
+    elif not is_placeholder_plate and norm_plate and not has_valid_chassis and norm_plate != clean_engine:
         primary_veh_no = norm_plate
-    elif clean_engine:
-        primary_veh_no = clean_engine
-        norm_plate = clean_engine
     else:
-        primary_veh_no = ""
+        primary_veh_no = "N/A"
 
     start_dt, end_dt, expiry_month = normalize_tenure_dates(start_date, end_date)
 
@@ -332,14 +330,16 @@ def resolve_or_create_tenure(
         primary_veh_no = normalize_plate(veh.vehicle_no)
         norm_plate = primary_veh_no
         has_valid_plate = True
+    elif veh and veh.vehicle_no is None and (not primary_veh_no or is_placeholder_plate):
+        primary_veh_no = "N/A"
 
     vehicle_id = veh.id if veh else new_id()
 
-    # 2. Query matching tenure for this vehicle
+    # 2. Query matching tenure for this vehicle (never match across unplated 'N/A' rows by plate)
     vehicle_match_clauses = [InsuranceTenure.tracked_vehicle_id == vehicle_id]
     if veh and is_valid_malaysian_plate(veh.vehicle_no):
         vehicle_match_clauses.append(InsuranceTenure.vehicle_no == veh.vehicle_no)
-    if primary_veh_no:
+    if has_valid_plate and primary_veh_no and not is_unplated_or_provisional(primary_veh_no):
         vehicle_match_clauses.append(InsuranceTenure.vehicle_no == primary_veh_no)
 
     # Priority 1: Open Planning / Renewal Window Match (-90..+300 days around coverage_start_date)
@@ -422,8 +422,8 @@ def resolve_or_create_tenure(
             if has_valid_plate and normalize_plate(existing_tenure.vehicle_no) != norm_plate:
                 existing_tenure.vehicle_no = norm_plate
                 pending_plate_assignment = True
-            elif not is_valid_malaysian_plate(existing_tenure.vehicle_no) and has_valid_chassis:
-                existing_tenure.vehicle_no = clean_chassis
+            elif not is_valid_malaysian_plate(existing_tenure.vehicle_no) and existing_tenure.vehicle_no != "N/A":
+                existing_tenure.vehicle_no = "N/A"
         if pending_plate_assignment and veh is not None and has_valid_plate:
             record_vehicle_plate_history(
                 db,
@@ -479,12 +479,16 @@ def resolve_or_create_tenure(
     from app.services.admin_service import get_runner_fee_default
 
     # 3. Create new InsuranceTenure
+    effective_tenure_plate = (
+        (veh.vehicle_no if (veh and veh.vehicle_no and not is_unplated_or_provisional(veh.vehicle_no)) else None)
+        or (primary_veh_no if (primary_veh_no and not is_unplated_or_provisional(primary_veh_no)) else "N/A")
+    )
     tenure = InsuranceTenure(
         id=new_id(),
         tracked_vehicle_id=vehicle_id,
         ownership_id=ownership_id,
         customer_id=customer_id,
-        vehicle_no=primary_veh_no or (veh.vehicle_no if veh else vehicle_no),
+        vehicle_no=effective_tenure_plate,
         customer_name=customer_name.strip() or "Valued Client",
         coverage_start_date=start_dt,
         coverage_end_date=end_dt,
@@ -980,18 +984,24 @@ def create_next_year_renewal_tenure(
     expiry_month = end_date.strftime("%Y-%m")
 
     # Check if vehicle already has an active tenure covering this start_date window
-    veh_clauses = [InsuranceTenure.vehicle_no == tenure.vehicle_no]
+    veh_clauses = []
     if tenure.tracked_vehicle_id:
         veh_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
-    vehicle_match = db.scalar(
-        select(InsuranceTenure).where(
-            or_(*veh_clauses),
-            InsuranceTenure.id != tenure.id,
-            InsuranceTenure.coverage_start_date >= start_date - timedelta(days=60),
-            InsuranceTenure.coverage_start_date <= start_date + timedelta(days=60),
-            InsuranceTenure.deleted_at.is_(None),
-            InsuranceTenure.is_discarded == False,
+    if tenure.vehicle_no and not is_unplated_or_provisional(tenure.vehicle_no):
+        veh_clauses.append(InsuranceTenure.vehicle_no == tenure.vehicle_no)
+    vehicle_match = (
+        db.scalar(
+            select(InsuranceTenure).where(
+                or_(*veh_clauses),
+                InsuranceTenure.id != tenure.id,
+                InsuranceTenure.coverage_start_date >= start_date - timedelta(days=60),
+                InsuranceTenure.coverage_start_date <= start_date + timedelta(days=60),
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded == False,
+            )
         )
+        if veh_clauses
+        else None
     )
     if vehicle_match:
         if not vehicle_match.previous_tenure_id:
@@ -1063,15 +1073,20 @@ def ensure_next_year_renewal_tenures(
     target_end_cutoff = datetime(target_year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
     # 1. Gather all vehicles that ALREADY have an active tenure in target_year
-    existing_in_target = set(
-        db.scalars(
-            select(InsuranceTenure.vehicle_no).where(
-                InsuranceTenure.coverage_start_date.between(target_cutoff, target_end_cutoff),
-                InsuranceTenure.deleted_at.is_(None),
-                InsuranceTenure.is_discarded == False,
-            )
-        ).all()
-    )
+    existing_rows = db.execute(
+        select(InsuranceTenure.tracked_vehicle_id, InsuranceTenure.vehicle_no).where(
+            InsuranceTenure.coverage_start_date.between(target_cutoff, target_end_cutoff),
+            InsuranceTenure.deleted_at.is_(None),
+            InsuranceTenure.is_discarded == False,
+        )
+    ).all()
+    existing_in_target: set[str] = set()
+    for tv_id, v_str in existing_rows:
+        if tv_id:
+            existing_in_target.add(f"TV:{tv_id}")
+        norm_v = (v_str or "").strip().upper()
+        if norm_v and not is_unplated_or_provisional(norm_v):
+            existing_in_target.add(f"PL:{norm_v}")
 
     # 2. Query all active tenures before target_cutoff that have an actual policy issued (won, bound, covernote, or policy number)
     candidates = list(
@@ -1091,27 +1106,34 @@ def ensure_next_year_renewal_tenures(
         ).all()
     )
 
-    # Group candidates by vehicle_no and take the latest active tenure
+    # Group candidates by physical tracked_vehicle_id (or real plate) and take the latest active tenure
     latest_by_vehicle: dict[str, InsuranceTenure] = {}
     for t in candidates:
         v_no = (t.vehicle_no or "").strip().upper()
-        if not v_no or v_no in ("UNPLATED", "UNKNOWN"):
+        if t.tracked_vehicle_id:
+            key = f"TV:{t.tracked_vehicle_id}"
+        elif v_no and not is_unplated_or_provisional(v_no):
+            key = f"PL:{v_no}"
+        else:
             chassis = (getattr(t.tracked_vehicle, "chassis_no", None) or "").strip().upper()
             if chassis:
-                v_no = chassis
+                key = f"CH:{chassis}"
             else:
                 continue
-        if v_no not in latest_by_vehicle:
-            latest_by_vehicle[v_no] = t
+        if key not in latest_by_vehicle:
+            latest_by_vehicle[key] = t
 
     created_tenures: list[InsuranceTenure] = []
-    for v_no, prev_tenure in latest_by_vehicle.items():
-        if v_no in existing_in_target:
+    for key, prev_tenure in latest_by_vehicle.items():
+        v_no_norm = (prev_tenure.vehicle_no or "").strip().upper()
+        if key in existing_in_target or (v_no_norm and not is_unplated_or_provisional(v_no_norm) and f"PL:{v_no_norm}" in existing_in_target):
             continue
         new_t = create_next_year_renewal_tenure(db, prev_tenure, user_id=user_id)
         if new_t is not None:
             created_tenures.append(new_t)
-            existing_in_target.add(v_no)
+            existing_in_target.add(key)
+            if v_no_norm and not is_unplated_or_provisional(v_no_norm):
+                existing_in_target.add(f"PL:{v_no_norm}")
 
     if created_tenures:
         db.flush()

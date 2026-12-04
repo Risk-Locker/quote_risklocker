@@ -10,6 +10,7 @@ import type { WorkspaceField } from "@/components/session-workspace/types";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { formatValidityDisplayDate } from "@/lib/quotation-date";
+import type { FieldVisibilityMap } from "@/lib/quotation-field-visibility";
 import {
   FORM_FIELDS,
   type FieldKind,
@@ -46,8 +47,12 @@ export function formatCoverPeriod(raw: string | null | undefined): string {
 
 export function displayValue(kind: FieldKind, value: string | null | undefined): string {
   if (value === null || value === undefined || String(value).trim() === "") return "";
-  if (kind === "money" || kind === "total") return formatMoney(value);
-  if (kind === "date") return formatDate(value);
+  const trimmed = String(value).trim();
+  const upper = trimmed.toUpperCase();
+  if (upper === "N/A" || upper === "NA") return "N/A";
+  if (upper === "TBA" || upper === "TBD" || upper === "NIL" || upper === "-") return upper;
+  if (kind === "money" || kind === "total") return formatMoney(trimmed);
+  if (kind === "date") return formatDate(trimmed);
   return String(value);
 }
 
@@ -103,6 +108,10 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     if (mode === "none" || mode === "lump_sum" || mode === "itemized") return mode;
     return "itemized";
   });
+  const [fieldVisibility, setFieldVisibility] = useState<FieldVisibilityMap>(() => {
+    const raw = (workspace?.display_options as Record<string, unknown> | undefined)?.field_visibility;
+    return raw && typeof raw === "object" ? (raw as FieldVisibilityMap) : {};
+  });
 
   const previousValuesRef = useRef<Record<string, string>>({});
   const lastSyncedRevisionRef = useRef<number | null>(null);
@@ -130,9 +139,51 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
             setExtrasDisplayMode(mode);
           }
         }
+        if ("field_visibility" in workspace.display_options) {
+          const rawFv = (workspace.display_options as Record<string, unknown>).field_visibility;
+          setFieldVisibility(rawFv && typeof rawFv === "object" ? (rawFv as FieldVisibilityMap) : {});
+        } else {
+          setFieldVisibility({});
+        }
       }
     }
   }, [workspace?.display_options, workspace?.revision]);
+
+  const toggleFieldVisibility = useCallback(
+    (fieldKey: string, mode: "hide_row" | "hide_value") => {
+      setFieldVisibility((prev) => {
+        const current = prev[fieldKey] || {};
+        const nextRule = {
+          hide_row: mode === "hide_row" ? !Boolean(current.hide_row) : Boolean(current.hide_row),
+          hide_value: mode === "hide_value" ? !Boolean(current.hide_value) : Boolean(current.hide_value),
+        };
+        const nextMap: FieldVisibilityMap = { ...prev };
+        if (nextRule.hide_row || nextRule.hide_value) {
+          nextMap[fieldKey] = nextRule;
+        } else {
+          delete nextMap[fieldKey];
+        }
+        queueOperation(
+          { op: "update_display_options", options: { field_visibility: nextMap } },
+          "display_options"
+        );
+        scheduleSave();
+        return nextMap;
+      });
+    },
+    [queueOperation, scheduleSave]
+  );
+
+  const effectiveDisplayOptions = useMemo(
+    () => ({
+      ...((workspace?.display_options as Record<string, unknown> | undefined) || {}),
+      round_total: roundTotal,
+      include_benefit_schedule: showDesign2Schedule,
+      extras_mode: extrasDisplayMode,
+      field_visibility: fieldVisibility,
+    }),
+    [workspace?.display_options, roundTotal, showDesign2Schedule, extrasDisplayMode, fieldVisibility]
+  );
 
   const handleExtrasDisplayModeChange = useCallback(
     (mode: "itemized" | "lump_sum" | "none") => {
@@ -204,69 +255,87 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
         fields[name] = String(field?.value ?? "");
       }
     }
-    // Overlay real-time active form values on every keystroke
+    // Overlay real-time active form values on every keystroke (including explicit empty clears "")
     for (const [name, val] of Object.entries(formValues)) {
-      if (name === "valid_until") {
-        if (val !== undefined && val !== null) {
-          fields[name] = String(val);
-        }
-        continue;
-      }
-      if (val !== undefined && val !== null && String(val).trim() !== "") {
+      if (val !== undefined && val !== null) {
         fields[name] = String(val);
       }
     }
 
     // Quotation reference aliases
-    const qref = formValues["quotation_reference"] || fields["quotation_reference"] || formValues["quotation_ref"] || fields["quotation_ref"] || "";
-    if (qref) {
-      fields["quotation_reference"] = qref;
-      fields["quotation_ref"] = qref;
-      fields["quote_ref"] = qref;
-      fields["reference_no"] = qref;
+    const qref =
+      formValues["quotation_reference"] !== undefined
+        ? String(formValues["quotation_reference"])
+        : fields["quotation_reference"] || fields["quotation_ref"] || "";
+    fields["quotation_reference"] = qref;
+    fields["quotation_ref"] = qref;
+    fields["quote_ref"] = qref;
+    fields["reference_no"] = qref;
+
+    // Validity date aliases
+    if (formValues["valid_until"] !== undefined) {
+      const vDate = String(formValues["valid_until"]);
+      fields["valid_until"] = vDate;
+      fields["quotation_validity"] = vDate;
+      fields["validity_date"] = vDate;
     }
 
-    // Vehicle plate aliases
-    const plate = formValues["vehicle_no"] || fields["vehicle_no"] || "";
-    if (plate) {
-      fields["vehicle_no"] = plate;
-      fields["vehicle_plate"] = plate;
-      fields["car_plate"] = plate;
-      fields["plate_no"] = plate;
+    // Vehicle plate aliases (never suppress empty clears or 'N/A' / custom text)
+    const plate = formValues["vehicle_no"] !== undefined ? String(formValues["vehicle_no"]) : (fields["vehicle_no"] || "");
+    fields["vehicle_no"] = plate;
+    fields["vehicle_plate"] = plate;
+    fields["car_plate"] = plate;
+    fields["plate_no"] = plate;
+
+    // Customer & excess aliases
+    if (formValues["customer_name"] !== undefined) {
+      fields["customer_name"] = String(formValues["customer_name"]);
+      fields["insured_name"] = String(formValues["customer_name"]);
+    }
+    if (formValues["excess_amount"] !== undefined) {
+      const ex = String(formValues["excess_amount"]);
+      fields["excess_amount"] = ex;
+      fields["policy_excess"] = ex;
+      fields["excess"] = ex;
     }
 
     // Insurer name aliases
     const companyName = workspace?.pinned_names?.company_name || "";
-    const effectiveCompany = formValues["insurance_company"] || fields["insurance_company"] || companyName;
-    if (effectiveCompany) {
-      const upperCompany = effectiveCompany.toUpperCase();
-      fields["insurance_company"] = upperCompany;
-      fields["insurance_name"] = upperCompany;
-      fields["company_name"] = upperCompany;
-      fields["insurer_name"] = upperCompany;
-    }
+    const effectiveCompany =
+      formValues["insurance_company"] !== undefined
+        ? String(formValues["insurance_company"])
+        : (fields["insurance_company"] || companyName);
+    const upperCompany = effectiveCompany.toUpperCase();
+    fields["insurance_company"] = upperCompany;
+    fields["insurance_name"] = upperCompany;
+    fields["company_name"] = upperCompany;
+    fields["insurer_name"] = upperCompany;
 
     // Sum insured / coverage amount
-    const sumIns = formValues["sum_insured"] || fields["sum_insured"] || formValues["coverage_amount"] || fields["coverage_amount"] || "";
-    if (sumIns) {
-      fields["sum_insured"] = sumIns;
-      fields["coverage_amount"] = sumIns;
+    const sumIns =
+      formValues["sum_insured"] !== undefined
+        ? String(formValues["sum_insured"])
+        : (fields["sum_insured"] || fields["coverage_amount"] || "");
+    fields["sum_insured"] = sumIns;
+    fields["coverage_amount"] = sumIns;
+    if (formValues["sum_insured"] === "") {
+      fields["market_value"] = "";
+      fields["agreed_value"] = "";
     }
 
     // Engine CC aliases
-    const cc = formValues["engine_cc"] || fields["engine_cc"] || "";
-    if (cc) {
-      fields["engine_cc"] = cc;
-      fields["vehicle_cc"] = cc;
-      fields["engine_capacity"] = cc;
-    }
+    const cc = formValues["engine_cc"] !== undefined ? String(formValues["engine_cc"]) : (fields["engine_cc"] || "");
+    fields["engine_cc"] = cc;
+    fields["vehicle_cc"] = cc;
+    fields["engine_capacity"] = cc;
 
     // NCD aliases
-    const ncd = formValues["ncd_percent"] || fields["ncd_percent"] || formValues["ncd_percentage"] || fields["ncd_percentage"] || "";
-    if (ncd) {
-      fields["ncd_percent"] = ncd;
-      fields["ncd_percentage"] = ncd;
-    }
+    const ncd =
+      formValues["ncd_percent"] !== undefined
+        ? String(formValues["ncd_percent"])
+        : (fields["ncd_percent"] || fields["ncd_percentage"] || "");
+    fields["ncd_percent"] = ncd;
+    fields["ncd_percentage"] = ncd;
 
     // Premium aliases
     const prem = formValues["premium"] || fields["premium"] || formValues["coverage_premium"] || fields["coverage_premium"] || "";
@@ -684,6 +753,9 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     extrasDisplayMode,
     setExtrasDisplayMode,
     handleExtrasDisplayModeChange,
+    fieldVisibility,
+    toggleFieldVisibility,
+    effectiveDisplayOptions,
     previousValuesRef,
     scheduleSave,
     saveAndCheckLearning,

@@ -119,13 +119,14 @@ export function resolveCardRef(card: ComparisonEntry): string {
 
 export function resolveHeaderVehicleField(tenure: TenureSpec): { label: string; value: string } {
   const isUndetected = Boolean(
-    tenure.is_plate_undetected || !tenure.vehicle_no || tenure.vehicle_no === "N/A"
+    tenure.is_plate_undetected ||
+      !tenure.vehicle_no ||
+      ["N/A", "NA", "TBA", "TBD", "UNKNOWN", "UNPLATED"].includes(
+        String(tenure.vehicle_no).trim().toUpperCase()
+      )
   );
   if (isUndetected) {
-    if (tenure.chassis_no) {
-      return { label: "Chassis No :", value: tenure.chassis_no.toUpperCase() };
-    }
-    return { label: "Vehicle No :", value: "Unregistered Vehicle" };
+    return { label: "Vehicle No :", value: "N/A" };
   }
   return { label: "Vehicle No :", value: tenure.vehicle_no.toUpperCase() };
 }

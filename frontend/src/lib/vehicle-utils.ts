@@ -1,34 +1,66 @@
 /**
- * Utility helper to format vehicle display names with fallback to chassis numbers.
+ * Utility helpers to format vehicle display names with 'N/A' for unplated cars
+ * (never leaking chassis or engine numbers into the vehicle plate position).
  */
+
+const UNPLATED_TOKENS = new Set([
+  "",
+  "N/A",
+  "NA",
+  "TBA",
+  "TBD",
+  "NONE",
+  "NIL",
+  "UNKNOWN",
+  "UNPLATED",
+  "UNREGISTERED",
+  "NOTSTATED",
+  "NOT STATED",
+  "PENDING",
+  "MISSING",
+  "-",
+  "--",
+]);
+
+export function isUnplatedVehicle(
+  vehicleNo?: string | null,
+  isProvisional?: boolean | null,
+  chassisNo?: string | null,
+  engineNo?: string | null
+): boolean {
+  if (isProvisional) return true;
+  const raw = String(vehicleNo || "").trim();
+  if (!raw) return true;
+  const upper = raw.toUpperCase();
+  if (
+    UNPLATED_TOKENS.has(upper) ||
+    upper.startsWith("UNPLATED") ||
+    upper.startsWith("CHASSIS:") ||
+    upper.startsWith("ENGINE:") ||
+    upper.startsWith("NO-PLATE")
+  ) {
+    return true;
+  }
+  const compact = upper.replace(/[^A-Z0-9]/g, "");
+  if (chassisNo && compact === chassisNo.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")) {
+    return true;
+  }
+  if (engineNo && compact === engineNo.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")) {
+    return true;
+  }
+  return false;
+}
 
 export function getVehicleDisplayName(
   vehicleNo?: string | null,
   chassisNo?: string | null,
-  engineNo?: string | null
+  engineNo?: string | null,
+  isProvisional?: boolean | null
 ): string {
-  if (
-    vehicleNo &&
-    vehicleNo.trim() &&
-    vehicleNo !== "UNPLATED" &&
-    !vehicleNo.startsWith("CHASSIS:") &&
-    !vehicleNo.startsWith("ENGINE:")
-  ) {
-    return vehicleNo.trim();
+  if (isUnplatedVehicle(vehicleNo, isProvisional, chassisNo, engineNo)) {
+    return "N/A";
   }
-  if (chassisNo && chassisNo.trim()) {
-    return `Chassis: ${chassisNo.trim()}`;
-  }
-  if (vehicleNo && vehicleNo.startsWith("CHASSIS:")) {
-    return `Chassis: ${vehicleNo.replace("CHASSIS:", "").trim()}`;
-  }
-  if (engineNo && engineNo.trim()) {
-    return `Engine: ${engineNo.trim()}`;
-  }
-  if (vehicleNo && vehicleNo.startsWith("ENGINE:")) {
-    return `Engine: ${vehicleNo.replace("ENGINE:", "").trim()}`;
-  }
-  return "No Plate (Blank)";
+  return String(vehicleNo || "").trim();
 }
 
 /**

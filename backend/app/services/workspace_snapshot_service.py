@@ -466,6 +466,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
                 cust=cust_obj,
                 sync_plate=not is_historical_or_closed,
                 overwrite_existing=True,
+                respect_manual_decisions=draft.scalar_decisions,
             )
         if is_ref_workspace:
             ledger_vals = _collect_ledger_identity_values(tenure_obj, veh_obj, cust_obj)
@@ -481,25 +482,35 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
                 if not cur_ms or is_blocked_vehicle_field_value(cur_ms):
                     raw_fields["manufacture_year"] = {"value": ledger_vals["vehicle_year"], "status": "ready", "message": ""}
 
-    # Automatic chassis_no -> engine_no -> blank fallback for unregistered/unplated vehicles
+    # Keep vehicle_no decoupled from chassis_no / engine_no: normalize missing/chassis plates to 'N/A'
+    # unless the user made an explicit manual decision (edit or clear) in this quotation workspace.
     def _extract_raw_val(k: str) -> str:
         entry = raw_fields.get(k)
         return str(entry.get("value") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
 
+    from app.services.vehicle_tracking_service import is_unplated_or_provisional, normalize_plate
+
+    vno_decision = (draft.scalar_decisions or {}).get("vehicle_no")
+    has_manual_vno_decision = isinstance(vno_decision, dict) and vno_decision.get("decision") in ("clear", "edit")
     _cur_vno = _extract_raw_val("vehicle_no")
-    _vno_upper = _cur_vno.upper()
-    if (
-        not _cur_vno
-        or _vno_upper in {"N/A", "NA", "TBD", "MISSING", "UNPLATED", "NONE", "-", "--"}
-        or _vno_upper.startswith("CHASSIS:")
-        or _vno_upper.startswith("NO-PLATE")
+    _cur_vno_norm = normalize_plate(_cur_vno)
+    _chs_norm = normalize_plate(_extract_raw_val("chassis_no"))
+    _eng_norm = normalize_plate(_extract_raw_val("engine_no"))
+    _vno_is_chassis_or_engine = bool(
+        _cur_vno_norm and ((_chs_norm and _cur_vno_norm == _chs_norm) or (_eng_norm and _cur_vno_norm == _eng_norm))
+    )
+    if not has_manual_vno_decision and (
+        _vno_is_chassis_or_engine
+        or is_unplated_or_provisional(_cur_vno)
+        or _cur_vno.upper().startswith(("CHASSIS:", "NO-PLATE"))
         or is_blocked_vehicle_field_value(_cur_vno)
     ):
-        _fb_vno = _extract_raw_val("chassis_no") or _extract_raw_val("engine_no")
-        if _fb_vno and not is_blocked_vehicle_field_value(_fb_vno):
-            raw_fields["vehicle_no"] = {"value": _fb_vno, "status": "ready", "message": ""}
-        elif _vno_upper in {"UNPLATED", "N/A", "TBD"} or _vno_upper.startswith("NO-PLATE"):
-            raw_fields["vehicle_no"] = {"value": "", "status": "check_needed", "message": ""}
+        if _cur_vno or _chs_norm or _eng_norm or (tenure_obj is not None and tenure_obj.vehicle_no == "N/A"):
+            raw_fields["vehicle_no"] = {"value": "N/A", "status": "ready", "message": ""}
+    if "chassis_no" not in raw_fields:
+        raw_fields["chassis_no"] = {"value": "", "status": "ready", "message": ""}
+    if "engine_no" not in raw_fields:
+        raw_fields["engine_no"] = {"value": "", "status": "ready", "message": ""}
 
     comp_veh_cnt = 0
     if tenure_obj is not None:

@@ -273,6 +273,16 @@ def _format_price_badge(item: dict[str, Any]) -> tuple[str, str]:
     return ("OPTIONAL ADD-ON", "background:#F8FAFC;color:#475569;border:1px solid #E2E8F0;")
 
 
+def _sched_vis(field_vis: dict[str, Any] | None, aliases: tuple[str, ...]) -> tuple[bool, bool]:
+    if not isinstance(field_vis, dict):
+        return False, False
+    for a in aliases:
+        rule = field_vis.get(a)
+        if isinstance(rule, dict):
+            return bool(rule.get("hide_row")), bool(rule.get("hide_value"))
+    return False, False
+
+
 def _render_schedule_header(
     rl_logo_uri: str,
     insurer_logo_uri: str,
@@ -282,7 +292,23 @@ def _render_schedule_header(
     cust_name: str,
     page_num: int,
     total_pages: int,
+    field_vis: dict[str, Any] | None = None,
 ) -> str:
+    q_hr, q_hv = _sched_vis(field_vis, ("quotation_reference", "quotation_ref", "quote_ref"))
+    c_hr, c_hv = _sched_vis(field_vis, ("customer_name", "insured_name", "client_name"))
+    v_hr, v_hv = _sched_vis(field_vis, ("vehicle_no", "vehicle_plate", "car_plate", "plate_no"))
+    i_hr, i_hv = _sched_vis(field_vis, ("insurance_company", "company_name", "insurer_name"))
+
+    meta_parts: list[str] = []
+    if not c_hr:
+        meta_parts.append(f'Client: <strong style="color:#0F172A;">{"" if c_hv else escape(cust_name)}</strong>')
+    if not v_hr:
+        meta_parts.append(f'Vehicle: <strong style="color:#0F172A;">{"" if v_hv else escape(veh_plate)}</strong>')
+    if not i_hr:
+        meta_parts.append(f'Insurer: <strong style="color:#0F172A;">{"" if i_hv else escape(insurer.upper())}</strong>')
+    meta_parts.append(f"Sheet {page_num}/{total_pages}")
+    ref_segment = "" if q_hr else f'<span style="color: #E52320;"> | {"" if q_hv else escape(quote_ref)}</span>'
+
     return f"""
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1.5px solid #E2E8F0; padding-bottom: 8px;">
         <div style="display: flex; align-items: center; gap: 10px;">
@@ -291,10 +317,10 @@ def _render_schedule_header(
         <div style="text-align: right; flex-grow: 1; padding: 0 12px;">
             <div style="font-size: 13px; font-weight: 900; letter-spacing: -0.2px;">
                 <span style="color: #0F172A;">Benefits &amp; Endorsements Schedule</span>
-                <span style="color: #E52320;"> | {escape(quote_ref)}</span>
+                {ref_segment}
             </div>
             <div style="font-size: 8px; font-weight: 600; color: #475569; margin-top: 2px;">
-                Client: <strong style="color:#0F172A;">{escape(cust_name)}</strong> · Vehicle: <strong style="color:#0F172A;">{escape(veh_plate)}</strong> · Insurer: <strong style="color:#0F172A;">{escape(insurer.upper())}</strong> · Sheet {page_num}/{total_pages}
+                {" · ".join(meta_parts)}
             </div>
         </div>
         <div>
@@ -319,13 +345,10 @@ def render_design2_schedule_pages(
     template_config = template_config or {}
     render_context = render_context or {}
     is_sample = bool(render_context.get("is_sample"))
+    disp_opts = render_context.get("display_options") or {}
+    field_vis = disp_opts.get("field_visibility") if isinstance(disp_opts.get("field_visibility"), dict) else {}
     quote_ref = _extract_field(draft_fields, ("quotation_reference", "quotation_ref", "quote_ref"), "QT-PREVIEW" if is_sample else "").rstrip(" -:_/")
-    veh_plate = (
-        _extract_field(draft_fields, ("vehicle_no", "vehicle_plate", "car_plate"), "")
-        or _extract_field(draft_fields, ("chassis_no", "chassis_number"), "")
-        or _extract_field(draft_fields, ("engine_no", "engine_number"), "")
-        or ("ABC 1234" if is_sample else "")
-    )
+    veh_plate = _extract_field(draft_fields, ("vehicle_no", "vehicle_plate", "car_plate"), "ABC 1234" if is_sample else "")
     cust_name = _extract_field(draft_fields, ("customer_name", "insured_name"), "VALUED CLIENT" if is_sample else "")
     insurer = _extract_field(draft_fields, ("insurance_company", "company_name", "insurer_name"), "ETIQA GENERAL INSURANCE BERHAD" if is_sample else "")
 
@@ -557,7 +580,7 @@ def render_design2_schedule_pages(
     page1_sched = f"""
     <div class="d2-page">
         <div class="d2-main">
-            {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num, total_pages)}
+            {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num, total_pages, field_vis=field_vis)}
             {overflow_html}
             {active_section}
             {opt_section}

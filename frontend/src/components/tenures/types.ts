@@ -27,6 +27,7 @@ export type LedgerSortColumn =
 export type LedgerDensity = "comfortable" | "compact";
 export type LedgerOptionalColumn = "policy_analysis" | "last_activity" | "created_at";
 export type LedgerAnchor = "all" | "expiring" | "starting";
+export type PlateFilter = "all" | "plated" | "unplated";
 
 export interface PolicyAnalysisMetric {
   flag: boolean | null;
@@ -110,6 +111,8 @@ export interface TenureRow {
   id: string;
   tracked_vehicle_id?: string | null;
   vehicle_no: string;
+  is_plate_undetected?: boolean;
+  is_provisional?: boolean;
   plate_history?: string[];
   customer_name: string;
   coverage_start_date: string;

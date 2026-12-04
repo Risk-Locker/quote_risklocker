@@ -75,6 +75,7 @@ export function useLedgerState() {
   const [focusedTenureIds, setFocusedTenureIds] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [policyFilter, setPolicyFilter] = useState<"all" | "issued" | "pending">("all");
+  const [plateFilter, setPlateFilter] = useState<"all" | "plated" | "unplated">("all");
   const [subagentFilter, setSubagentFilter] = useState<string>("all");
 
   // Debounce search input by 300ms to eliminate server pressure and race conditions
@@ -178,6 +179,7 @@ export function useLedgerState() {
     focusedTenureIds,
     statusFilter,
     policyFilter,
+    plateFilter,
     subagentFilter,
     showHidden,
     sortBy,
@@ -235,6 +237,7 @@ export function useLedgerState() {
       if (stageFilter && stageFilter !== "all") params.set("stage", stageFilter);
       if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
       if (policyFilter !== "all") params.set("policy_status", policyFilter);
+      if (plateFilter !== "all") params.set("plate_filter", plateFilter);
       if (subagentFilter && subagentFilter !== "all") params.set("subagent_filter", subagentFilter);
       if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (showHidden) params.set("show_hidden", "true");
@@ -253,7 +256,7 @@ export function useLedgerState() {
     } finally {
       if (seq === yoySeqRef.current) setLoadingYoy(false);
     }
-  }, [anchor, category, stageFilter, statusFilter, policyFilter, subagentFilter, debouncedSearch, showHidden]);
+  }, [anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, debouncedSearch, showHidden]);
 
   // Load Subagents directory
   const loadSubagents = useCallback(async () => {
@@ -279,6 +282,7 @@ export function useLedgerState() {
       if (stageFilter && stageFilter !== "all") params.set("stage", stageFilter);
       if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
       if (policyFilter !== "all") params.set("policy_status", policyFilter);
+      if (plateFilter !== "all") params.set("plate_filter", plateFilter);
       if (subagentFilter && subagentFilter !== "all") params.set("subagent_filter", subagentFilter);
       if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (showHidden) params.set("show_hidden", "true");
@@ -296,7 +300,7 @@ export function useLedgerState() {
     } finally {
       if (seq === monthsSeqRef.current) setLoadingMonths(false);
     }
-  }, [anchor, category, stageFilter, statusFilter, policyFilter, subagentFilter, debouncedSearch, showHidden]);
+  }, [anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, debouncedSearch, showHidden]);
 
   // Load 5-Stage KPI Summary
   const loadStageSummary = useCallback(async () => {
@@ -322,6 +326,7 @@ export function useLedgerState() {
       }
       if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (policyFilter !== "all") params.set("policy_status", policyFilter);
+      if (plateFilter !== "all") params.set("plate_filter", plateFilter);
       if (subagentFilter && subagentFilter !== "all") params.set("subagent_filter", subagentFilter);
       if (showHidden) params.set("show_hidden", "true");
       const data = await api<StageSummary>(`/tenures/stage-summary?${params.toString()}`, {
@@ -336,7 +341,7 @@ export function useLedgerState() {
     } finally {
       if (seq === summarySeqRef.current) setLoadingSummary(false);
     }
-  }, [selectedYear, selectedMonth, anchor, category, debouncedSearch, policyFilter, subagentFilter, showHidden]);
+  }, [selectedYear, selectedMonth, anchor, category, debouncedSearch, policyFilter, plateFilter, subagentFilter, showHidden]);
 
   // Load Tenures
   const loadTenures = useCallback(async () => {
@@ -366,6 +371,9 @@ export function useLedgerState() {
       }
       if (policyFilter !== "all") {
         params.set("policy_status", policyFilter);
+      }
+      if (plateFilter !== "all") {
+        params.set("plate_filter", plateFilter);
       }
       if (subagentFilter && subagentFilter !== "all") {
         params.set("subagent_filter", subagentFilter);
@@ -416,6 +424,7 @@ export function useLedgerState() {
     category,
     stageFilter,
     policyFilter,
+    plateFilter,
     subagentFilter,
     debouncedSearch,
     focusedTenureIds,
@@ -611,11 +620,12 @@ export function useLedgerState() {
       stageFilter !== "all" ||
       statusFilter !== "all" ||
       policyFilter !== "all" ||
+      plateFilter !== "all" ||
       subagentFilter !== "all" ||
       searchInput.trim() !== "" ||
       focusedTenureIds.length > 0 ||
       showHidden,
-    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, subagentFilter, searchInput, focusedTenureIds, showHidden]
+    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, searchInput, focusedTenureIds, showHidden]
   );
 
   const resetFilters = useCallback(() => {
@@ -626,6 +636,7 @@ export function useLedgerState() {
     setStageFilter("all");
     setStatusFilter("all");
     setPolicyFilter("all");
+    setPlateFilter("all");
     setSubagentFilter("all");
     setSearchInput("");
     setDebouncedSearch("");
@@ -817,7 +828,7 @@ export function useLedgerState() {
   // 1 row per policy term (never collapse 2026 & 2027 terms into one hidden row under All Years)
   const vehicleGroups = useMemo(() => {
     const groups: VehicleGroup[] = tenures.map((t) => ({
-      vehicle_no: (t.vehicle_no || t.chassis_no || t.id).trim().toUpperCase(),
+      vehicle_no: (t.vehicle_no || "N/A").trim().toUpperCase(),
       customer_name: t.customer_name,
       customer_ic_no: t.customer_ic_no,
       car_brand: t.car_brand,
@@ -952,6 +963,8 @@ export function useLedgerState() {
     setStatusFilter,
     policyFilter,
     setPolicyFilter,
+    plateFilter,
+    setPlateFilter,
     sortBy,
     setSortBy,
     sortDir,

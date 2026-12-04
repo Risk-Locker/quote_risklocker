@@ -397,8 +397,17 @@ export function CustomerVehicleLedgerPane({
                   </span>
                   <div className="flex items-center gap-1.5">
                     {tenure.is_plate_undetected || tenure.vehicle_no === "N/A" ? (
-                      <span className="font-mono font-bold text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                        N/A (Undetected)
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="font-mono font-bold text-xs text-[#1b1717]">N/A</span>
+                        {tenure.chassis_no ? (
+                          <span className="font-sans text-[10px] font-bold text-amber-900 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                            Chassis Used
+                          </span>
+                        ) : (
+                          <span className="font-sans text-[10px] font-bold text-neutral-700 bg-neutral-100 px-1.5 py-0.5 rounded border border-neutral-200">
+                            No Plate
+                          </span>
+                        )}
                       </span>
                     ) : (
                       <span className="font-mono font-bold text-[#1b1717]">{tenure.vehicle_no}</span>

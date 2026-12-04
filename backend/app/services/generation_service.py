@@ -518,6 +518,7 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
                 cust=cust_obj,
                 sync_plate=not is_historical_or_closed,
                 overwrite_existing=True,
+                respect_manual_decisions=draft.scalar_decisions,
             )
 
     resolved_company = company or (db.get(InsuranceCompany, draft.company_id) if getattr(draft, "company_id", None) else None)

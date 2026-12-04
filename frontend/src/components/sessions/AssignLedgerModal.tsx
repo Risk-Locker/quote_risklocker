@@ -358,14 +358,23 @@ export function AssignLedgerModal({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-bold text-[#1b1717] mb-1">
-                Vehicle Plate No. <span className="text-[var(--rl-text-muted)] font-normal">(or Chassis below)</span>
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-[11px] font-bold text-[#1b1717]">
+                  Vehicle Plate No. <span className="text-[var(--rl-text-muted)] font-normal">(or Chassis below)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setVehicleNo("N/A")}
+                  className="rounded border border-[var(--rl-border)] bg-neutral-50 hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-[#1b1717] cursor-pointer"
+                >
+                  Set N/A
+                </button>
+              </div>
               <input
                 type="text"
                 value={vehicleNo}
                 onChange={(e) => setVehicleNo(e.target.value)}
-                placeholder="e.g. TJA7706"
+                placeholder="e.g. TJA7706 or N/A"
                 className="w-full h-9 px-3 text-xs font-mono uppercase rounded-lg border border-[var(--rl-border)] bg-white focus:outline-none focus:border-[#1b1717]"
               />
             </div>

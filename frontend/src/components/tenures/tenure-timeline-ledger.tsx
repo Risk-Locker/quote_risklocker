@@ -380,6 +380,8 @@ export function TenureTimelineLedger() {
         onSelectCategory={state.setCategory}
         policyFilter={state.policyFilter}
         onSelectPolicyFilter={state.setPolicyFilter}
+        plateFilter={state.plateFilter}
+        onSelectPlateFilter={state.setPlateFilter}
         stageFilter={state.stageFilter}
         onClearStageFilter={() => state.setStageFilter("all")}
         tenuresCount={state.activeTenuresTotal}

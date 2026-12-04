@@ -91,7 +91,7 @@ def _resolve_lookup_vehicle(
                 if tv:
                     return tv
             t_plate = normalize_plate(tenure.vehicle_no)
-            if t_plate:
+            if t_plate and not is_provisional_plate_value(tenure.vehicle_no):
                 matches = _find_vehicles_by_plate(db, t_plate)
                 if matches:
                     return matches[0]
@@ -107,7 +107,7 @@ def _resolve_lookup_vehicle(
             return tv
 
     q_plate = normalize_plate(q_clean)
-    if q_plate:
+    if q_plate and not is_provisional_plate_value(q_clean):
         matches = _find_vehicles_by_plate(db, q_plate)
         if matches:
             return matches[0]
@@ -206,21 +206,14 @@ def _resolve_plate_collisions(
         other_chassis = normalize_chassis_strict(other.chassis_no)
         if other_chassis and tv_chassis and other_chassis != tv_chassis:
             _close_open_plate_history(db, other.id)
-            chassis_taken = db.scalar(
-                select(TrackedVehicle.id).where(
-                    TrackedVehicle.id != other.id,
-                    TrackedVehicle.vehicle_no == other_chassis,
-                )
-            )
-            fallback_vno = other_chassis if not chassis_taken else f"UNPLATED{other.id[:6].upper()}"
-            other.vehicle_no = fallback_vno
-            other.is_provisional = is_provisional_plate_value(fallback_vno)
+            other.vehicle_no = None
+            other.is_provisional = True
             db.flush()
             detached_vehicles.append(
                 {
                     "vehicle_id": other.id,
                     "chassis_no": other_chassis,
-                    "fallback_vehicle_no": fallback_vno,
+                    "fallback_vehicle_no": "N/A",
                 }
             )
         else:
@@ -331,7 +324,7 @@ def _propagate_amended_plate_to_sessions(
     if latest_session is not None:
         summary = (
             f"Plate amended ({mode}) for chassis {tv.chassis_no or 'N/A'}: "
-            f"{old_plate or 'UNPLATED'} -> {norm_plate}"
+            f"{old_plate or 'N/A'} -> {norm_plate}"
         )
         if notes and notes.strip():
             summary = f"{summary} ({notes.strip()})"
@@ -365,11 +358,16 @@ def amend_vehicle_plate_by_chassis(
     if chassis_no and chassis_no.strip() and normalize_chassis_strict(chassis_no) is None:
         raise ValueError("Invalid chassis number format (must be at least 8 alphanumeric characters).")
 
-    valid, err_msg = is_valid_manual_plate(new_plate, chassis_no=chassis_no)
-    if not valid:
-        raise ValueError(err_msg or "Invalid vehicle plate number.")
+    raw_new_plate = (new_plate or "").strip()
+    is_unplating = not raw_new_plate or is_provisional_plate_value(raw_new_plate)
 
-    norm_plate = normalize_plate(new_plate)
+    if not is_unplating:
+        valid, err_msg = is_valid_manual_plate(raw_new_plate, chassis_no=chassis_no)
+        if not valid:
+            raise ValueError(err_msg or "Invalid vehicle plate number.")
+        norm_plate = normalize_plate(raw_new_plate)
+    else:
+        norm_plate = None
     norm_chassis = normalize_chassis_strict(chassis_no)
 
     tv_by_chassis = _find_vehicle_by_chassis(db, norm_chassis) if norm_chassis else None
@@ -385,11 +383,10 @@ def amend_vehicle_plate_by_chassis(
             tv_ctx = db.get(TrackedVehicle, anchor_tenure.tracked_vehicle_id)
         if tv_ctx is None and anchor_tenure.vehicle_no:
             t_chassis = normalize_chassis_strict(anchor_tenure.vehicle_no)
-            tv_ctx = (
-                _find_vehicle_by_chassis(db, t_chassis)
-                if t_chassis
-                else (_find_vehicles_by_plate(db, normalize_plate(anchor_tenure.vehicle_no)) or [None])[0]
-            )
+            if t_chassis:
+                tv_ctx = _find_vehicle_by_chassis(db, t_chassis)
+            elif not is_provisional_plate_value(anchor_tenure.vehicle_no):
+                tv_ctx = (_find_vehicles_by_plate(db, normalize_plate(anchor_tenure.vehicle_no)) or [None])[0]
 
     if tv_ctx is not None:
         ctx_chassis = normalize_chassis_strict(tv_ctx.chassis_no)
@@ -398,14 +395,15 @@ def amend_vehicle_plate_by_chassis(
                 f"Chassis mismatch: this vehicle record has chassis {ctx_chassis}, not {norm_chassis}."
             )
 
-    resolved_chassis = norm_chassis or (
-        normalize_chassis_strict(tv_ctx.chassis_no)
-        if tv_ctx
-        else (normalize_chassis_strict(tv_by_chassis.chassis_no) if tv_by_chassis else None)
+    resolved_chassis = (
+        norm_chassis
+        or (normalize_chassis_strict(tv_by_chassis.chassis_no) if tv_by_chassis else None)
+        or (normalize_chassis_strict(tv_ctx.chassis_no) if tv_ctx else None)
     )
-    valid2, err_msg2 = is_valid_manual_plate(new_plate, chassis_no=resolved_chassis)
-    if not valid2:
-        raise ValueError(err_msg2 or "Invalid vehicle plate number.")
+    if not is_unplating:
+        valid2, err_msg2 = is_valid_manual_plate(raw_new_plate, chassis_no=resolved_chassis)
+        if not valid2:
+            raise ValueError(err_msg2 or "Invalid vehicle plate number.")
 
     if tv_by_chassis is not None and tv_ctx is not None and tv_by_chassis.id != tv_ctx.id:
         tv = merge_tracked_vehicles(db, tv_by_chassis, tv_ctx)
@@ -422,50 +420,60 @@ def amend_vehicle_plate_by_chassis(
         anchor_tenure.tracked_vehicle = tv
         anchor_tenure.tracked_vehicle_id = tv.id
 
-    tv, detached_vehicles, merged_vehicle_ids = _resolve_plate_collisions(db, tv, norm_plate)
-
     old_plate = tv.vehicle_no
-    tv.vehicle_no = norm_plate
-    tv.is_provisional = False
-    db.flush()
-
     now_utc = datetime.now(timezone.utc)
-    if (
-        mode == "interchange"
-        and old_plate
-        and normalize_plate(old_plate) != norm_plate
-        and normalize_plate(old_plate) != normalize_chassis_strict(tv.chassis_no)
-        and not is_provisional_plate_value(old_plate)
-    ):
-        has_old_history = db.scalar(
-            select(VehiclePlateHistory.id).where(
-                VehiclePlateHistory.tracked_vehicle_id == tv.id,
-                func.upper(VehiclePlateHistory.plate_no) == normalize_plate(old_plate),
-            )
-        )
-        if not has_old_history:
-            db.add(
-                VehiclePlateHistory(
-                    id=new_id(),
-                    tracked_vehicle_id=tv.id,
-                    chassis_no=normalize_chassis_strict(tv.chassis_no),
-                    plate_no=normalize_plate(old_plate),
-                    effective_from=tv.created_at or now_utc,
-                    effective_to=now_utc,
-                    source_tenure_id=tenure_id,
+    if is_unplating:
+        detached_vehicles = []
+        merged_vehicle_ids = []
+        if old_plate and not is_provisional_plate_value(old_plate):
+            _close_open_plate_history(db, tv.id)
+        tv.vehicle_no = None
+        tv.is_provisional = True
+        db.flush()
+    else:
+        assert norm_plate is not None
+        tv, detached_vehicles, merged_vehicle_ids = _resolve_plate_collisions(db, tv, norm_plate)
+        tv.vehicle_no = norm_plate
+        tv.is_provisional = False
+        db.flush()
+
+        if (
+            mode == "interchange"
+            and old_plate
+            and normalize_plate(old_plate) != norm_plate
+            and normalize_plate(old_plate) != normalize_chassis_strict(tv.chassis_no)
+            and not is_provisional_plate_value(old_plate)
+        ):
+            has_old_history = db.scalar(
+                select(VehiclePlateHistory.id).where(
+                    VehiclePlateHistory.tracked_vehicle_id == tv.id,
+                    func.upper(VehiclePlateHistory.plate_no) == normalize_plate(old_plate),
                 )
             )
-            db.flush()
+            if not has_old_history:
+                db.add(
+                    VehiclePlateHistory(
+                        id=new_id(),
+                        tracked_vehicle_id=tv.id,
+                        chassis_no=normalize_chassis_strict(tv.chassis_no),
+                        plate_no=normalize_plate(old_plate),
+                        effective_from=tv.created_at or now_utc,
+                        effective_to=now_utc,
+                        source_tenure_id=tenure_id,
+                    )
+                )
+                db.flush()
 
-    record_vehicle_plate_history(
-        db,
-        tracked_vehicle=tv,
-        new_plate=norm_plate,
-        source_tenure_id=tenure_id,
-        effective_at=now_utc,
-        allow_manual=True,
-    )
+        record_vehicle_plate_history(
+            db,
+            tracked_vehicle=tv,
+            new_plate=norm_plate,
+            source_tenure_id=tenure_id,
+            effective_at=now_utc,
+            allow_manual=True,
+        )
 
+    display_plate_val = norm_plate if norm_plate else "N/A"
     all_tenures = list(
         db.scalars(
             select(InsuranceTenure).where(
@@ -478,12 +486,12 @@ def amend_vehicle_plate_by_chassis(
         all_tenures, mode=mode, anchor_tenure=anchor_tenure
     )
     for t in tenures_to_update:
-        t.vehicle_no = norm_plate
+        t.vehicle_no = display_plate_val
 
     updated_sessions_count = _propagate_amended_plate_to_sessions(
         db,
         tv=tv,
-        norm_plate=norm_plate,
+        norm_plate=display_plate_val,
         tenures_to_update=tenures_to_update,
         mode=mode,
         old_plate=old_plate,
@@ -507,8 +515,8 @@ def amend_vehicle_plate_by_chassis(
     return {
         "success": True,
         "mode": mode,
-        "old_plate": old_plate,
-        "new_plate": norm_plate,
+        "old_plate": old_plate or "N/A",
+        "new_plate": display_plate_val,
         "chassis_no": tv.chassis_no,
         "tracked_vehicle_id": tv.id,
         "updated_tenure_ids": [t.id for t in tenures_to_update],

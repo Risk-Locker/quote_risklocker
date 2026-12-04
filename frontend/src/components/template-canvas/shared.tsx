@@ -175,6 +175,10 @@ type TemplateConfig = {
   cards?: Record<string, { title?: string }>;
   assets?: Record<string, string>;
   canvas?: { width?: number; height?: number };
+  display_options?: {
+    field_visibility?: Record<string, { hide_row?: boolean; hide_value?: boolean }>;
+    [key: string]: unknown;
+  };
 };
 
 export const shapeRadii: Record<string, string> = {
@@ -601,6 +605,16 @@ export function CanvasElementView({
       {element.type === "variable" ? (
         (() => {
           let raw = resolveVariableValue(variableValues, element.variableId);
+          const rawVisMap =
+            (variableValues?._field_visibility as Record<string, { hide_row?: boolean; hide_value?: boolean }> | undefined) ||
+            (config?.display_options?.field_visibility as Record<string, { hide_row?: boolean; hide_value?: boolean }> | undefined);
+          const visRule = element.variableId && rawVisMap ? rawVisMap[element.variableId] : undefined;
+          if (visRule?.hide_row) {
+            return null;
+          }
+          if (visRule?.hide_value) {
+            raw = "";
+          }
           if (raw === null && (element.variableId === "excess_amount" || element.variableId === "excess" || element.variableId === "compulsory_excess")) {
             raw = "0.00";
           }
@@ -609,7 +623,7 @@ export function CanvasElementView({
           }
           if (element.variableId === "engine_cc" && raw !== null) {
             const vType = String(variableValues?.vehicle_type || "");
-            const displayValue = formatVehicleCapacityForPdf(String(raw), vType);
+            const displayValue = visRule?.hide_value ? "" : formatVehicleCapacityForPdf(String(raw), vType);
             return (
               <span className="text-[var(--rl-red)]">
                 {displayValue}
@@ -619,8 +633,8 @@ export function CanvasElementView({
           if (((element.componentRole === "ref_val" || eid === "ref_val") || (element.componentRole === "vehicle_no_val" || eid === "vehicle_no_val") || (element.componentRole === "header_insurer_name" || eid === "header_insurer_name")) && element.style?.textAlign === "right") {
             const prefix = element.prefix || "";
             const isInsurer = (element.componentRole === "header_insurer_name" || eid === "header_insurer_name");
-            let val = raw !== null ? formatVariableValue(raw, "", element.suffix || "") : "";
-            if (!readOnly) {
+            let val = visRule?.hide_value ? "" : (raw !== null ? formatVariableValue(raw, "", element.suffix || "") : "");
+            if (!readOnly && !visRule?.hide_value) {
               if (!val && (element.componentRole === "ref_val" || eid === "ref_val")) val = "QT-SAMPLE-001";
               else if (!val && (element.componentRole === "vehicle_no_val" || eid === "vehicle_no_val")) val = "ABC 1234";
               else if (!val && (element.componentRole === "header_insurer_name" || eid === "header_insurer_name")) val = "QBE INSURANCE (MALAYSIA) BERHAD";
@@ -637,7 +651,7 @@ export function CanvasElementView({
           if (raw !== null) {
             return (
               <span className="text-[var(--rl-red)]">
-                {formatVariableValue(raw, element.prefix || "", element.suffix || "")}
+                {visRule?.hide_value ? "" : formatVariableValue(raw, element.prefix || "", element.suffix || "")}
               </span>
             );
           }

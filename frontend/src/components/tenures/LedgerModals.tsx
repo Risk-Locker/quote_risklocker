@@ -160,6 +160,8 @@ export function LedgerModalsContainer({
         onClose={() => modals.setAddVehicleModalOpen(false)}
         newVehPlate={modals.newVehPlate}
         setNewVehPlate={modals.setNewVehPlate}
+        newVehChassis={modals.newVehChassis}
+        setNewVehChassis={modals.setNewVehChassis}
         newVehCustomerName={modals.newVehCustomerName}
         setNewVehCustomerName={modals.setNewVehCustomerName}
         newVehIcNo={modals.newVehIcNo}

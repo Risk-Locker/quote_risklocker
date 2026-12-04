@@ -317,8 +317,24 @@ export function EditCustomerVehicleModal({
             <div className="space-y-3 bg-[#f5f5f7] p-4 rounded-xl border border-[#e5e5ea]">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-semibold text-[#454545] block mb-1">Registration No</label>
-                  <input type="text" value={vehicleNoInput} onChange={(e) => setVehicleNoInput(e.target.value)} className={`${INPUT_CLS} font-mono font-bold`} />
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] font-semibold text-[#454545]">Registration No</label>
+                    <button
+                      type="button"
+                      onClick={() => setVehicleNoInput("N/A")}
+                      className="rounded border border-[#e5e5ea] bg-white hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-[#454545] cursor-pointer"
+                      title="Set car plate to N/A (unplated, tracked by chassis)"
+                    >
+                      Set N/A
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={vehicleNoInput}
+                    onChange={(e) => setVehicleNoInput(e.target.value.toUpperCase())}
+                    placeholder="e.g. JYH8773 or N/A"
+                    className={`${INPUT_CLS} font-mono font-bold`}
+                  />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold text-[#454545] block mb-1">Vehicle Type</label>

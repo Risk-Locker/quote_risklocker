@@ -65,7 +65,8 @@ def test_unplated_new_car_tracked_by_chassis(db_session: Session):
     assert veh1 is not None
     assert veh1.chassis_no == "LC0CE4BC9P0123456"
     assert veh1.engine_no == "TZ200XSK"
-    assert veh1.vehicle_no == "LC0CE4BC9P0123456"
+    assert veh1.vehicle_no is None
+    assert veh1.is_provisional is True
     db_session.commit()
 
     # Second quotation uploaded for same new car while still unplated
@@ -95,7 +96,9 @@ def test_plate_assigned_to_previously_unplated_car(db_session: Session):
     )
     db_session.commit()
     assert veh1 is not None
-    assert veh1.vehicle_no == "PL1S70XXXX12345"
+    assert veh1.vehicle_no is None
+    assert veh1.is_provisional is True
+    assert veh1.chassis_no == "PL1S70XXXX12345"
 
     # Registration plate is officially assigned later: WXY 8888
     veh2, _ = get_or_create_vehicle_tracking(
@@ -252,7 +255,9 @@ def test_true_plate_interchange_detaches_old_chassis_without_merging(db_session:
     db_session.refresh(veh_old)
     assert veh_new.vehicle_no == "WAA1234"
     assert veh_new.chassis_no == "CHASSISNEW222222"
-    assert veh_old.vehicle_no == "CHASSISOLD111111"
+    assert veh_old.vehicle_no is None
+    assert veh_old.is_provisional is True
+    assert veh_old.chassis_no == "CHASSISOLD111111"
 
     hist = list(
         db_session.scalars(
@@ -276,11 +281,7 @@ def test_zero_fingerprint_creates_clean_alphanumeric_provisional_vehicle(db_sess
     db_session.commit()
     assert veh is not None
     assert veh.is_provisional is True
-    assert veh.vehicle_no is not None
-    assert veh.vehicle_no.startswith("UNPLATED")
-    assert veh.vehicle_no.isalnum()
-    assert "-" not in veh.vehicle_no
-    assert "/" not in veh.vehicle_no
+    assert veh.vehicle_no is None
 
 
 def _make_api_client(db_session: Session, user: User) -> TestClient:
@@ -578,7 +579,10 @@ def test_amend_plate_by_chassis_interchange_preserves_closed_history_and_detache
 
     db_session.expire_all()
     assert db_session.get(TrackedVehicle, target_tv.id).vehicle_no == "MALAYSIA2026"
-    assert db_session.get(TrackedVehicle, other_tv.id).vehicle_no == other_chassis
+    detached_other = db_session.get(TrackedVehicle, other_tv.id)
+    assert detached_other.vehicle_no is None
+    assert detached_other.is_provisional is True
+    assert detached_other.chassis_no == other_chassis
     assert db_session.get(InsuranceTenure, closed_2025.id).vehicle_no == "WAA8888"
     assert db_session.get(InsuranceTenure, open_2026.id).vehicle_no == "MALAYSIA2026"
 
