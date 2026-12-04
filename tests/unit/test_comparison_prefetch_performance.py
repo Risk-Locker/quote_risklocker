@@ -95,10 +95,26 @@ def test_prefetched_comparison_benefits_match_direct_query_without_extra_sql():
         ext_line = ExtractionBenefitLine(
             id=new_id(),
             extraction_record_id=ext_rec.id,
-            line_id="line_ws_1",
+            line_id="gemini_ws_1",
             raw_label="Windscreen Cover",
             normalized_label="Windscreen",
             candidate_mappings=[{"coverage_limit": "2000"}],
+        )
+        ext_line_sp = ExtractionBenefitLine(
+            id=new_id(),
+            extraction_record_id=ext_rec.id,
+            line_id="gemini_sp_1",
+            raw_label="Special Perils (Flood & Storm)",
+            normalized_label="special perils",
+            candidate_mappings=[{"concept_key": "special-perils"}],
+        )
+        ext_line_llp = ExtractionBenefitLine(
+            id=new_id(),
+            extraction_record_id=ext_rec.id,
+            line_id="gemini_llp_1",
+            raw_label="Legal Liability to Passengers (LLP)",
+            normalized_label="legal liability to passengers",
+            candidate_mappings=[{"concept_key": "legal-liability-to-passengers"}],
         )
         tv = TrackedVehicle(id=new_id(), vehicle_no="VPY3366")
         tenure = InsuranceTenure(
@@ -123,7 +139,7 @@ def test_prefetched_comparison_benefits_match_direct_query_without_extra_sql():
             document_type="quotation",
             quotation_status="ready",
         )
-        db.add_all([user, comp, batch, uf, concept, draft, sel, ext_rec, ext_line, tv, tenure, session])
+        db.add_all([user, comp, batch, uf, concept, draft, sel, ext_rec, ext_line, ext_line_sp, ext_line_llp, tv, tenure, session])
         db.commit()
 
         direct = _resolve_comparison_benefits(db, session, comp.id, draft.fields, 2000.0)

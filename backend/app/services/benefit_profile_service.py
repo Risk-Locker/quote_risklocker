@@ -378,6 +378,7 @@ def clone_benefit_profile(db, user, profile_id: str, payload: dict) -> dict:
                         display_description=eff.display_description,
                         icon_hint=eff.icon_hint,
                         comparison_value=eff.comparison_value,
+                        show_unchecked_in_box2=bool(getattr(eff, "show_unchecked_in_box2", False)),
                         sort_order=eff.sort_order,
                         created_at=utcnow(),
                         updated_at=utcnow(),

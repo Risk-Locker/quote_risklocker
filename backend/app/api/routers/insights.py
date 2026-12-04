@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -27,8 +27,8 @@ from app.api.schemas import (
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import get_db
-from app.models.tables import User
-from app.services.realtime_hub import publish_realtime_update
+from app.models.tables import InsuranceTenure, User
+from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update
 from app.services.client_dossier_service import get_client_dossiers
 from app.services.client_record_service import (
     delete_view as delete_record_view,
@@ -232,6 +232,7 @@ def insights_calendar(
 def create_session_activity(
     session_id: str,
     payload: QuotationActivityCreateRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
@@ -244,6 +245,9 @@ def create_session_activity(
             "action_type": payload.action_type,
             "sent_to_client": payload.sent_to_client,
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tenure_stage": None,
+            "tenure_checked_at": None,
+            "tenure_checked_by": None,
         }
     activity = log_quotation_activity(
         db=db,
@@ -259,7 +263,43 @@ def create_session_activity(
         miss_reason=payload.miss_reason,
         notes=payload.notes,
     )
+    tenure_stage: str | None = None
+    tenure_checked_at: str | None = None
+    tenure_checked_by: str | None = None
+    advanced_tenure = False
+    linked_tenure: InsuranceTenure | None = None
+    if (
+        payload.sent_to_client
+        and session.tenure_id
+        and getattr(session, "document_type", "quotation") != "covernote"
+    ):
+        linked_tenure = db.get(InsuranceTenure, session.tenure_id)
+        if linked_tenure and linked_tenure.deleted_at is None:
+            from app.services.insurance_tenure_service import mark_tenure_sent_to_client
+
+            advanced_tenure = mark_tenure_sent_to_client(
+                db,
+                linked_tenure,
+                user=user,
+                session_id=session.id,
+            )
+            tenure_stage = linked_tenure.stage
+            tenure_checked_at = linked_tenure.checked_at.isoformat() if linked_tenure.checked_at else None
+            if linked_tenure.checked_by_id:
+                cb_user = linked_tenure.checked_by or db.get(User, linked_tenure.checked_by_id)
+                tenure_checked_by = cb_user.name if cb_user else None
+
     db.commit()
+    if advanced_tenure and linked_tenure is not None:
+        publish_realtime_update(
+            scope="ledger",
+            resource_id=linked_tenure.id,
+            actor=user,
+            summary="Quotation sent to client",
+            extra_scopes=("comparison", "workspace"),
+            targets=build_session_sync_targets(session),
+            origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        )
     if not activity:
         return {
             "id": "test",
@@ -267,6 +307,9 @@ def create_session_activity(
             "action_type": payload.action_type,
             "sent_to_client": payload.sent_to_client,
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "tenure_stage": tenure_stage,
+            "tenure_checked_at": tenure_checked_at,
+            "tenure_checked_by": tenure_checked_by,
         }
     return {
         "id": activity.id,
@@ -274,6 +317,9 @@ def create_session_activity(
         "action_type": activity.action_type,
         "sent_to_client": activity.sent_to_client,
         "timestamp": activity.timestamp.isoformat() if activity.timestamp else None,
+        "tenure_stage": tenure_stage,
+        "tenure_checked_at": tenure_checked_at,
+        "tenure_checked_by": tenure_checked_by,
     }
 
 

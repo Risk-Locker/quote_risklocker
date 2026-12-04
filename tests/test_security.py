@@ -422,3 +422,80 @@ def test_telemetry_ua_fingerprint_private_geo_and_health_sanitization():
     assert "supabase_url" not in body
     assert "database_host" not in body
 
+
+def test_admin_live_follow_rbac_and_admin_only_sse_broadcast():
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import current_user
+    from app.api.routers import realtime as realtime_router
+    from app.core.errors import register_error_handlers
+    from app.services.realtime_hub import realtime_hub
+
+    realtime_hub.reset_for_tests()
+    loop = asyncio.new_event_loop()
+    try:
+        sub_staff, q_staff = realtime_hub.subscribe("staff-1", loop, user_email="staff@rl.test", user_role="staff")
+        sub_admin, q_admin = realtime_hub.subscribe("admin-1", loop, user_email="admin@rl.test", user_role="admin")
+        sub_super, q_super = realtime_hub.subscribe("super-1", loop, user_email="super@rl.test", user_role="super_admin")
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(realtime_router.router, prefix="/api")
+        actor = {"user": SimpleNamespace(id="staff-1", email="staff@rl.test", name="Staff One", role="staff")}
+        app.dependency_overrides[current_user] = lambda: actor["user"]
+        tc = TestClient(app)
+
+        # Staff reports current screen activity
+        post_res = tc.post(
+            "/api/realtime/activity",
+            json={
+                "tab_id": "tab-a",
+                "route": "/comparison/t-1",
+                "page_kind": "comparison",
+                "page_label": "Comparison Workspace",
+                "vehicle_no": "QBG1431",
+            },
+        )
+        assert post_res.status_code == 200
+        assert post_res.json()["activity"]["vehicle_no"] == "QBG1431"
+
+        # Non-admins cannot read /realtime/live-staff
+        assert tc.get("/api/realtime/live-staff").status_code == 403
+        actor["user"] = SimpleNamespace(id="dev-1", email="dev@rl.test", name="Dev One", role="dev")
+        assert tc.get("/api/realtime/live-staff").status_code == 403
+
+        # Admin & Super Admin can read /realtime/live-staff
+        actor["user"] = SimpleNamespace(id="admin-1", email="admin@rl.test", name="Admin One", role="admin")
+        live_res = tc.get("/api/realtime/live-staff")
+        assert live_res.status_code == 200
+        staff_list = live_res.json()["staff"]
+        assert len(staff_list) == 1
+        assert staff_list[0]["user_id"] == "staff-1"
+        assert staff_list[0]["route"] == "/comparison/t-1"
+
+        actor["user"] = SimpleNamespace(id="super-1", email="super@rl.test", name="Super One", role="super_admin")
+        assert tc.get("/api/realtime/live-staff").status_code == 200
+
+        # SSE user_activity events are pushed ONLY to admin and super_admin queues
+        loop.run_until_complete(asyncio.sleep(0))
+        assert q_staff.empty()
+        assert not q_admin.empty()
+        assert not q_super.empty()
+
+        # Staff leaves / closes tab
+        actor["user"] = SimpleNamespace(id="staff-1", email="staff@rl.test", name="Staff One", role="staff")
+        leave_res = tc.post("/api/realtime/activity/leave", json={"tab_id": "tab-a"})
+        assert leave_res.status_code == 200
+        actor["user"] = SimpleNamespace(id="admin-1", email="admin@rl.test", name="Admin One", role="admin")
+        assert tc.get("/api/realtime/live-staff").json()["staff"] == []
+
+        realtime_hub.unsubscribe(sub_staff)
+        realtime_hub.unsubscribe(sub_admin)
+        realtime_hub.unsubscribe(sub_super)
+    finally:
+        realtime_hub.reset_for_tests()
+        loop.close()
+
+

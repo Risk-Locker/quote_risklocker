@@ -9,7 +9,7 @@ import { fileUrl } from "@/lib/api";
 import type { BenefitCardSummary } from "../types";
 
 const isRealOfferingId = (id?: string | null): boolean =>
-  Boolean(id && !/^(?:custom:|pending:|bundle_eff:)/.test(String(id)));
+  Boolean(id && !/^(?:custom:|pending:|bundle_eff:|bundle_preview:)/.test(String(id)));
 
 export function IncludedCard({
   card,
@@ -413,8 +413,15 @@ export function IncludedCard({
               </button>
             </div>
           )}
-          {card.is_detected ? (
+          {card.is_detected || card.value_source === "detected" ? (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[12px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">★ Detected</span>
+          ) : card.value_source === "auto_calc" && Boolean(card.value) ? (
+            <span
+              className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 shrink-0 cursor-help"
+              title={card.auto_calc_detail || "Auto-calculated from Windscreen2U price list"}
+            >
+              (auto calc.)
+            </span>
           ) : null}
           {(card.cost_status === "unknown" || card.plan_tier_uncertain || Boolean(card.needs_review_reason)) ? (
             <span
@@ -977,8 +984,15 @@ export function AddonCard({
               </button>
             </div>
           )}
-          {card.is_detected ? (
+          {card.is_detected || card.value_source === "detected" ? (
             <span className="rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">★ Detected</span>
+          ) : card.value_source === "auto_calc" && Boolean(card.value) ? (
+            <span
+              className="rounded bg-sky-50 border border-sky-200 px-1 py-0.5 text-[9px] font-semibold text-sky-700 shrink-0 cursor-help"
+              title={card.auto_calc_detail || "Auto-calculated from Windscreen2U price list"}
+            >
+              (auto calc.)
+            </span>
           ) : null}
           {(card.cost_status === "unknown" || card.plan_tier_uncertain || Boolean(card.needs_review_reason)) ? (
             <span
@@ -1468,6 +1482,9 @@ export function MatrixAddonCard({
   const handleRemove = () => setConfirmRemoveAddonOpen(true);
 
   const isBundleEffect = Boolean(card.is_bundle_effect || card.cost_status === "bundle_included");
+  const isBundlePreview = Boolean(card.is_bundle_preview);
+  const canUncheckViaParent = Boolean(card.bundle_parent_selection_id || card.parent_offering_id || card.parent_bundle_id);
+  const isCheckboxDisabled = isBundleEffect && !canUncheckViaParent;
   const serialStr = String(index + 1).padStart(2, "0");
 
   return (
@@ -1481,21 +1498,25 @@ export function MatrixAddonCard({
             : "border-[var(--rl-border)] bg-[var(--rl-surface)] hover:border-[var(--rl-border-strong)]"
       }`}
     >
-      {/* 1. Design 2 Checkbox (Click to toggle Selected / Ticked; locked when managed by parent bundle) */}
+      {/* 1. Design 2 Checkbox (Click to toggle Selected / Ticked; bidirectional link on bundle effects/previews) */}
       <button
         type="button"
-        disabled={isBundleEffect}
+        disabled={isCheckboxDisabled}
         onClick={() => {
-          if (!isBundleEffect) onToggleSelect(!isSelected);
+          if (!isCheckboxDisabled) onToggleSelect(!isSelected);
         }}
-        className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md transition-transform ${isBundleEffect ? "cursor-default opacity-90" : "hover:scale-105 cursor-pointer"
+        className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md transition-transform ${isCheckboxDisabled ? "cursor-default opacity-90" : "hover:scale-105 cursor-pointer"
           }`}
         title={
           isBundleEffect
-            ? "Included automatically with active bundled benefit — remove or untick the parent bundle to restore Box 1 towing"
-            : isSelected
-              ? "Ticked on Quote (Click to untick)"
-              : "Unticked (Click to tick and push to top #01)"
+            ? canUncheckViaParent
+              ? `Included with ${card.bundle_parent_label || card.parent_bundle_name || "bundle"} — click to untick both`
+              : "Included automatically with active bundled benefit — remove or untick the parent bundle to restore Box 1 towing"
+            : isBundlePreview
+              ? `Linked to ${card.bundle_parent_label || card.parent_bundle_name || "bundle"} — click to tick both`
+              : isSelected
+                ? "Ticked on Quote (Click to untick)"
+                : "Unticked (Click to tick and push to top #01)"
         }
       >
         {isSelected ? (
@@ -1551,14 +1572,16 @@ export function MatrixAddonCard({
               <h4 className="text-[20px] font-bold text-[var(--rl-text-strong)] leading-snug break-words whitespace-pre-line">
                 {card.label}
               </h4>
-              <button
-                type="button"
-                onClick={() => setIsEditingTitle(true)}
-                className="opacity-70 group-hover/title:opacity-100 p-1 rounded text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-opacity cursor-pointer shrink-0"
-                title="Edit title"
-              >
-                <PencilSimple size={15} />
-              </button>
+              {!isBundlePreview && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingTitle(true)}
+                  className="opacity-70 group-hover/title:opacity-100 p-1 rounded text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-opacity cursor-pointer shrink-0"
+                  title="Edit title"
+                >
+                  <PencilSimple size={15} />
+                </button>
+              )}
             </div>
           )}
 
@@ -1568,15 +1591,26 @@ export function MatrixAddonCard({
             </span>
           )}
 
-          {card.is_detected && (
+          {(card.is_detected || card.value_source === "detected") ? (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[12px] font-bold text-amber-800 shrink-0">
               ★ Detected
             </span>
-          )}
+          ) : card.value_source === "auto_calc" && Boolean(card.value) ? (
+            <span
+              className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 shrink-0 cursor-help"
+              title={card.auto_calc_detail || "Auto-calculated from Windscreen2U price list"}
+            >
+              (auto calc.)
+            </span>
+          ) : null}
 
           {card.is_bundle_effect || card.cost_status === "bundle_included" ? (
             <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[11px] font-bold text-emerald-700 shrink-0">
               Upgraded Benefit
+            </span>
+          ) : isBundlePreview ? (
+            <span className="rounded bg-neutral-100 border border-[var(--rl-border)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--rl-text-muted)] shrink-0">
+              Linked: {card.bundle_parent_label || card.parent_bundle_name || "Bundle"}
             </span>
           ) : null}
 
@@ -1654,73 +1688,77 @@ export function MatrixAddonCard({
         {/* Coverage Limit & Price Row (Spacious & Clean) */}
         <div className="flex items-center gap-4 flex-wrap text-[18px]">
           {/* Coverage Limit */}
-          <div className="flex items-center gap-1.5 text-[18px] flex-wrap">
-            <span className="font-semibold text-[var(--rl-text-muted)]">Coverage:</span>
-            {isEditingLimit ? (
-              <input
-                type="text"
-                placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage Limit (e.g. RM 1,000)"}
-                value={limitInput}
-                autoFocus
-                onChange={(e) => setLimitInput(e.target.value)}
-                onBlur={() => handleLimitCommit(limitInput)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleLimitCommit(limitInput);
-                  if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
-                }}
-                className="h-8 w-52 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
-              />
-            ) : displayLimitVal && !["", "Included standard cover", "Included", "FOC", "As quoted", "Optional", "Standard"].includes(displayLimitVal) ? (
-              <div className="group/limit flex items-center gap-1.5 flex-wrap">
+          {( !isBundlePreview || (displayLimitVal && !["", "Included standard cover", "Included", "FOC", "As quoted", "Optional", "Standard"].includes(displayLimitVal)) ) && (
+            <div className="flex items-center gap-1.5 text-[18px] flex-wrap">
+              <span className="font-semibold text-[var(--rl-text-muted)]">Coverage:</span>
+              {isBundlePreview ? (
+                <span className="font-bold text-[#5ABA00] break-words">{displayLimitVal}</span>
+              ) : isEditingLimit ? (
+                <input
+                  type="text"
+                  placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage Limit (e.g. RM 1,000)"}
+                  value={limitInput}
+                  autoFocus
+                  onChange={(e) => setLimitInput(e.target.value)}
+                  onBlur={() => handleLimitCommit(limitInput)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleLimitCommit(limitInput);
+                    if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
+                  }}
+                  className="h-8 w-52 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
+                />
+              ) : displayLimitVal && !["", "Included standard cover", "Included", "FOC", "As quoted", "Optional", "Standard"].includes(displayLimitVal) ? (
+                <div className="group/limit flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLimit(true)}
+                    className={`font-bold break-words text-left transition-colors cursor-pointer hover:underline ${isLimitHidden ? "text-[var(--rl-text-muted)] line-through" : "text-[#5ABA00]"}`}
+                    title="Click to edit coverage limit"
+                  >
+                    {displayLimitVal}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLimit(true)}
+                    className="p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-colors cursor-pointer"
+                    title="Edit coverage limit"
+                  >
+                    <PencilSimple size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleCoverageVisibility}
+                    className={`p-1 rounded transition-colors cursor-pointer ${isLimitHidden ? "text-amber-600 bg-amber-50 hover:bg-amber-100" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] hover:bg-neutral-200/60"}`}
+                    title={isLimitHidden ? "Coverage is hidden on quotation (click to show)" : "Hide coverage on quotation"}
+                  >
+                    {isLimitHidden ? <EyeSlash size={16} weight="bold" /> : <Eye size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRemoveCoverage}
+                    className="p-1 rounded text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] transition-colors cursor-pointer"
+                    title="Remove coverage amount"
+                    aria-label="Remove coverage amount"
+                  >
+                    <X size={15} weight="bold" />
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setIsEditingLimit(true)}
-                  className={`font-bold break-words text-left transition-colors cursor-pointer hover:underline ${isLimitHidden ? "text-[var(--rl-text-muted)] line-through" : "text-[#5ABA00]"}`}
-                  title="Click to edit coverage limit"
+                  onClick={() => { setLimitInput(""); setIsEditingLimit(true); }}
+                  className="text-[16px] font-medium text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Set coverage amount"
                 >
-                  {displayLimitVal}
+                  <Plus size={14} weight="bold" />
+                  <span>Add coverage</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setIsEditingLimit(true)}
-                  className="p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-colors cursor-pointer"
-                  title="Edit coverage limit"
-                >
-                  <PencilSimple size={15} />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleToggleCoverageVisibility}
-                  className={`p-1 rounded transition-colors cursor-pointer ${isLimitHidden ? "text-amber-600 bg-amber-50 hover:bg-amber-100" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] hover:bg-neutral-200/60"}`}
-                  title={isLimitHidden ? "Coverage is hidden on quotation (click to show)" : "Hide coverage on quotation"}
-                >
-                  {isLimitHidden ? <EyeSlash size={16} weight="bold" /> : <Eye size={16} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRemoveCoverage}
-                  className="p-1 rounded text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] transition-colors cursor-pointer"
-                  title="Remove coverage amount"
-                  aria-label="Remove coverage amount"
-                >
-                  <X size={15} weight="bold" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => { setLimitInput(""); setIsEditingLimit(true); }}
-                className="text-[16px] font-medium text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] flex items-center gap-1 transition-colors cursor-pointer"
-                title="Set coverage amount"
-              >
-                <Plus size={14} weight="bold" />
-                <span>Add coverage</span>
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
-          {/* Premium Price (hidden for unlocked side-by-side bundle benefit cards — price lives only on parent bundle) */}
-          {!(card.is_bundle_effect || card.cost_status === "bundle_included") && (
+          {/* Premium Price (hidden for unlocked side-by-side bundle benefit cards & linked previews — price lives only on parent bundle) */}
+          {!(isBundleEffect || isBundlePreview) && (
             <div className="flex items-center gap-1.5 text-[16px]">
               <span className="font-semibold text-[var(--rl-text-muted)]">Price:</span>
               {isEditingPrice ? (
@@ -1799,16 +1837,18 @@ export function MatrixAddonCard({
             <p className="text-[17px] text-[var(--rl-text-muted)] leading-relaxed break-words whitespace-pre-line flex-1">
               {card.description}
             </p>
-            <button
-              type="button"
-              onClick={() => setIsEditingDesc(true)}
-              className="opacity-70 group-hover/desc:opacity-100 p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-opacity shrink-0 cursor-pointer"
-              title="Edit description"
-            >
-              <PencilSimple size={15} />
-            </button>
+            {!isBundlePreview && (
+              <button
+                type="button"
+                onClick={() => setIsEditingDesc(true)}
+                className="opacity-70 group-hover/desc:opacity-100 p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-black)] transition-opacity shrink-0 cursor-pointer"
+                title="Edit description"
+              >
+                <PencilSimple size={15} />
+              </button>
+            )}
           </div>
-        ) : (
+        ) : !isBundlePreview ? (
           <button
             type="button"
             onClick={() => setIsEditingDesc(true)}
@@ -1818,11 +1858,11 @@ export function MatrixAddonCard({
             <Plus size={14} weight="bold" />
             <span>Add description</span>
           </button>
-        )}
+        ) : null}
       </div>
 
-      {/* 4. Action Button: Delete (hidden on bundle-included effects so parent bundle controls Box 1 restoration) */}
-      {!isBundleEffect && (
+      {/* 4. Action Button: Delete (hidden on bundle-included effects and linked previews so parent bundle controls restoration) */}
+      {!isBundleEffect && !isBundlePreview && (
         <div className="flex items-center gap-1 shrink-0 self-start">
           <button
             type="button"

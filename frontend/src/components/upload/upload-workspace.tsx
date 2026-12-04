@@ -35,6 +35,7 @@ import { useUploadQueuePoller } from "@/components/upload/useUploadQueuePoller";
 import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { apiErrorMessage } from "@/lib/errors";
 import { OpenInNewTabToggle, openTargetRoute, useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
 import {
@@ -246,6 +247,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, loading: authLoading } = useAuth();
+  const { reportActivity } = useAdminFollow();
   const canManageAiSettings = Boolean(user && ["super_admin", "admin", "dev"].includes(user.role));
   const existingTenureId = searchParams.get("tenure_id");
 
@@ -254,6 +256,21 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   useEffect(() => {
     setMode(defaultMode);
   }, [defaultMode]);
+
+  useEffect(() => {
+    const modeLabel =
+      mode === "comparison"
+        ? "Marketing Comparison Upload"
+        : mode === "single"
+        ? "Single Quotation Upload"
+        : "Fleet Bulk Upload";
+    reportActivity({
+      page_kind: "upload",
+      page_label: "Upload Screen",
+      resource_scope: "upload",
+      action_label: modeLabel,
+    });
+  }, [mode, reportActivity]);
 
   const handleTabChange = (newMode: UploadMode) => {
     setMode(newMode);

@@ -32,6 +32,7 @@ from app.models.tables import (
     Session as SessionModel,
     TenureComparisonEntry,
     TrackedVehicle,
+    User,
     VehicleOwnership,
     VehiclePlateHistory,
     new_id,
@@ -784,6 +785,11 @@ def get_tenure_timeline(db: Session, tenure_id: str) -> dict[str, Any] | None:
         "status": tenure.status,
         "stage": tenure.stage or "Quotations",
         "stage_updated_at": tenure.stage_updated_at.isoformat() if tenure.stage_updated_at else None,
+        "stage_history": tenure.stage_history or {},
+        "checked_at": tenure.checked_at.isoformat() if tenure.checked_at else None,
+        "checked_by_id": tenure.checked_by_id,
+        "checked_by_name": tenure.checked_by.name if tenure.checked_by else None,
+        "checked_session_id": tenure.checked_session_id,
         "is_main": tenure.is_main,
         "is_projected": tenure.is_projected,
         "reminder_window_start": tenure.reminder_window_start.isoformat() if tenure.reminder_window_start else None,
@@ -925,14 +931,100 @@ def mark_tenure_lapsed(
     return tenure
 
 
-def record_stage_timestamp(tenure: InsuranceTenure, stage: str) -> None:
+def record_stage_timestamp(
+    tenure: InsuranceTenure,
+    stage: str,
+    *,
+    now: datetime | None = None,
+    update_stage_updated_at: bool = True,
+) -> None:
     """Record an ISO timestamp for a stage update into tenure.stage_history."""
-    now = datetime.now(timezone.utc)
+    ts = now or datetime.now(timezone.utc)
     history = dict(tenure.stage_history or {})
-    history[stage] = now.isoformat()
+    history[stage] = ts.isoformat()
     tenure.stage_history = history
-    tenure.stage_updated_at = now
-    tenure.last_activity_at = now
+    flag_modified(tenure, "stage_history")
+    if update_stage_updated_at:
+        tenure.stage_updated_at = ts
+    tenure.last_activity_at = ts
+
+
+_CHECKED_LOCKED_STAGES = frozenset({"Issue Policy", "Close - Win", "Close - Lose"})
+_PRE_CHECKED_STAGES = frozenset({"", "draft", "Prospecting", "Quotations"})
+
+
+def mark_tenure_checked(
+    db: Session,
+    tenure: InsuranceTenure,
+    *,
+    user: User,
+    session_id: str | None = None,
+    advance_stage: bool = True,
+    now: datetime | None = None,
+) -> bool:
+    """Stamp Checked metadata on a tenure and advance stage to 'Checked' if pre-Checked.
+
+    Never regresses tenures already at 'Material to Client', 'Issue Policy', 'Close - Win',
+    or 'Close - Lose', and never blocks further editing.
+    """
+    if tenure.covernote_session_id or tenure.stage in _CHECKED_LOCKED_STAGES:
+        return False
+
+    ts = now or datetime.now(timezone.utc)
+    current_stage = tenure.stage or "Quotations"
+    will_advance = advance_stage and current_stage in _PRE_CHECKED_STAGES
+
+    tenure.checked_at = ts
+    tenure.checked_by_id = user.id
+    if session_id:
+        tenure.checked_session_id = session_id
+
+    record_stage_timestamp(
+        tenure,
+        "Checked",
+        now=ts,
+        update_stage_updated_at=will_advance,
+    )
+    if will_advance:
+        tenure.stage = "Checked"
+
+    db.flush()
+    return True
+
+
+def mark_tenure_sent_to_client(
+    db: Session,
+    tenure: InsuranceTenure,
+    *,
+    user: User,
+    session_id: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Auto-complete Checked (if not yet stamped) and advance timeline stage to 'Material to Client'."""
+    if tenure.deleted_at is not None or tenure.covernote_session_id or tenure.stage in _CHECKED_LOCKED_STAGES:
+        return False
+
+    ts = now or datetime.now(timezone.utc)
+    history = dict(tenure.stage_history or {})
+    if not tenure.checked_at or "Checked" not in history:
+        if not tenure.checked_at:
+            tenure.checked_at = ts
+        if not tenure.checked_by_id:
+            tenure.checked_by_id = user.id
+        if session_id and not tenure.checked_session_id:
+            tenure.checked_session_id = session_id
+        record_stage_timestamp(tenure, "Checked", now=ts, update_stage_updated_at=False)
+
+    should_update_stage_ts = tenure.stage != "Material to Client"
+    tenure.stage = "Material to Client"
+    record_stage_timestamp(
+        tenure,
+        "Material to Client",
+        now=ts,
+        update_stage_updated_at=should_update_stage_ts,
+    )
+    db.flush()
+    return True
 
 
 def create_next_year_renewal_tenure(

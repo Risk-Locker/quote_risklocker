@@ -189,6 +189,11 @@ export interface TenureRow {
   is_main?: boolean;
   stage_history?: Record<string, string>;
   stage_updated_at?: string;
+  checked_at?: string | null;
+  checked_by_id?: string | null;
+  checked_by_name?: string | null;
+  checked_session_id?: string | null;
+  checked_company_name?: string | null;
   last_activity_at?: string | null;
   is_discarded?: boolean;
   external_policy_start_date?: string | null;
@@ -247,6 +252,7 @@ export type CalendarEvent =
 
 export interface StageSummary {
   quotations: number;
+  checked: number;
   material_to_client: number;
   close_win: number;
   issue_policy: number;
@@ -265,6 +271,13 @@ export const STAGE_CONFIGS: Record<
     text: "text-blue-900",
     border: "border-blue-200",
     badge: "bg-blue-100 text-blue-800 border-blue-200",
+  },
+  Checked: {
+    label: "Checked",
+    bg: "bg-teal-50/60",
+    text: "text-teal-900",
+    border: "border-teal-200",
+    badge: "bg-teal-100 text-teal-800 border-teal-200",
   },
   "Material to Client": {
     label: "Material to Client",
@@ -299,6 +312,7 @@ export const STAGE_CONFIGS: Record<
 
 export const STAGE_ORDER = [
   "Quotations",
+  "Checked",
   "Material to Client",
   "Close - Win",
   "Issue Policy",

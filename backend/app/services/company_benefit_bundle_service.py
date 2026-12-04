@@ -83,6 +83,7 @@ def serialize_bundle(bundle: CompanyBenefitBundle) -> dict[str, Any]:
                         "display_description": e.display_description,
                         "icon_hint": e.icon_hint,
                         "comparison_value": e.comparison_value,
+                        "show_unchecked_in_box2": bool(getattr(e, "show_unchecked_in_box2", False)),
                         "sort_order": int(e.sort_order or 0),
                     }
                     for e in sorted(
@@ -266,6 +267,7 @@ def save_company_bundle(
             disp_desc = str(eff_raw.get("display_description") or "").strip() or None
             icon_hint = str(eff_raw.get("icon_hint") or "").strip() or None
             comp_val = str(eff_raw.get("comparison_value") or "").strip() or None
+            show_unchecked = False if eff_type == "hide_from_box1" else bool(eff_raw.get("show_unchecked_in_box2", False))
             norm_effects.append(
                 {
                     "id": str(eff_raw.get("id") or "").strip() or None,
@@ -276,6 +278,7 @@ def save_company_bundle(
                     "display_description": disp_desc,
                     "icon_hint": icon_hint,
                     "comparison_value": comp_val,
+                    "show_unchecked_in_box2": show_unchecked,
                     "sort_order": max(0, int(eff_raw.get("sort_order") if eff_raw.get("sort_order") is not None else eff_idx)),
                 }
             )
@@ -409,6 +412,7 @@ def save_company_bundle(
                     display_description=eff_data["display_description"],
                     icon_hint=eff_data["icon_hint"],
                     comparison_value=eff_data["comparison_value"],
+                    show_unchecked_in_box2=bool(eff_data.get("show_unchecked_in_box2", False)),
                     sort_order=eff_data["sort_order"],
                     created_at=utcnow(),
                     updated_at=utcnow(),

@@ -471,53 +471,15 @@ def build_draft(
     if "quotation_validity" in fields:
         fields["quotation_validity"] = dict(neutral_valid)
 
-    # Determine Valuation Type / Basis: "Agreed Value" or "Market Value"
+    # Determine Valuation Type / Basis strictly from AI-extracted field ("Agreed Value" or "Market Value")
     raw_val_type = str(fields.get("valuation_type", {}).get("value") or "").strip().lower()
+    if "agreed" in raw_val_type:
+        final_val_type = "Agreed Value"
+    elif "market" in raw_val_type:
+        final_val_type = "Market Value"
+    else:
+        final_val_type = "Market Value"
 
-    all_text_snippets: list[str] = []
-    for cand_list in (candidates or {}).values():
-        for c in cand_list:
-            if getattr(c, "evidence", None):
-                all_text_snippets.append(c.evidence.lower())
-            if getattr(c, "value", None):
-                all_text_snippets.append(c.value.lower())
-    if benefit_lines:
-        for bl in benefit_lines:
-            if isinstance(bl, dict):
-                all_text_snippets.append(str(bl.get("line_text") or bl.get("label") or "").lower())
-
-    joined_evidence = " ".join(all_text_snippets)
-
-    # Negative qualifiers take strict precedence:
-    # "agreed value : no / tidak / false" means Market Value!
-    has_agreed_no = bool(re.search(r"(?i)\bagreed\s*value\s*[:=\-]?\s*(?:no|tidak|false|0)\b", joined_evidence))
-    has_market_no = bool(re.search(r"(?i)\bmarket\s*value\s*[:=\-]?\s*(?:no|tidak|false|0)\b", joined_evidence))
-    has_agreed_yes = bool(re.search(r"(?i)\bagreed\s*value\s*[:=\-]?\s*(?:yes|ya|true|1|\bx\b|\[x\])", joined_evidence))
-    has_market_yes = bool(re.search(r"(?i)\bmarket\s*value\s*[:=\-]?\s*(?:yes|ya|true|1|\bx\b|\[x\])", joined_evidence))
-
-    is_agreed = False
-    is_market = False
-
-    if has_agreed_no:
-        is_agreed = False
-        is_market = True
-    elif has_market_no:
-        is_agreed = True
-        is_market = False
-    elif has_agreed_yes:
-        is_agreed = True
-    elif has_market_yes:
-        is_market = True
-    elif "agreed" in raw_val_type and not has_agreed_no:
-        is_agreed = True
-    elif "market" in raw_val_type and not has_market_no:
-        is_market = True
-    elif ("endorsement 89" in joined_evidence or "nilai yang dipersetujui" in joined_evidence or "agreed value" in joined_evidence) and not has_agreed_no:
-        is_agreed = True
-    elif "market value" in joined_evidence or "nilai pasaran" in joined_evidence:
-        is_market = True
-
-    final_val_type = "Agreed Value" if is_agreed else "Market Value"
     if "valuation_type" not in fields:
         fields["valuation_type"] = {"value": final_val_type, "status": "ready", "warnings": [], "message": ""}
     else:
@@ -709,7 +671,7 @@ def build_draft(
     if "special_perils" not in fields:
         try:
             from app.services.marketing_comparison.special_perils import resolve_special_perils
-            sp_status = resolve_special_perils(text=raw_text or "", benefit_lines=benefit_lines or (), fields=fields)
+            sp_status = resolve_special_perils(text="", benefit_lines=benefit_lines or (), fields=fields)
             fields["special_perils"] = {
                 "value": sp_status,
                 "detected_value": sp_status,

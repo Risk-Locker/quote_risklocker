@@ -46,6 +46,7 @@ function emptyEffect(concepts: Concept[]): CompanyBenefitBundleEffect {
     display_description: "24/7 unlimited emergency towing assistance nationwide.",
     icon_hint: "unlimited_towing",
     comparison_value: "Unlimited",
+    show_unchecked_in_box2: false,
     sort_order: 0,
   };
 }
@@ -161,6 +162,7 @@ export function BundleEditorDialog({
             display_description: e.display_description?.trim() || null,
             icon_hint: e.icon_hint?.trim() || null,
             comparison_value: e.comparison_value?.trim() || null,
+            show_unchecked_in_box2: Boolean(e.show_unchecked_in_box2),
           })),
         })),
       });
@@ -551,6 +553,29 @@ export function BundleEditorDialog({
                               </option>
                             ))}
                           </select>
+                        </div>
+                        <div className="md:col-span-4 pt-1">
+                          <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--rl-text-strong)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(eff.show_unchecked_in_box2)}
+                              onChange={(e) =>
+                                setTiers((prev) =>
+                                  prev.map((row, i) =>
+                                    i === tIdx
+                                      ? {
+                                          ...row,
+                                          effects: row.effects.map((ef, j) =>
+                                            j === eIdx ? { ...ef, show_unchecked_in_box2: e.target.checked } : ef
+                                          ),
+                                        }
+                                      : row
+                                  )
+                                )
+                              }
+                            />
+                            <span>Show unchecked in Box 2 initially (vice-versa linked with bundle)</span>
+                          </label>
                         </div>
                       </div>
                     )}

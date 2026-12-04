@@ -7,7 +7,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.extraction.page_filter import is_pds_page_text
+from app.extraction.page_filter import is_pds_page_text, is_policy_wording_page_text
 from app.services.bundle_plan_matcher import is_base_auto365_policy_label
 
 
@@ -391,9 +391,9 @@ def _normalized(value: str) -> str:
     value = re.sub(r"\s+(?:(?:rm|myr|premium|limit|sum\s+insured)\s*[\d,.]+|[\d,.]+\s*(?:km|kilometres?|days?|times?|years?|months?)).*$", "", value, flags=re.IGNORECASE)
     # Strip any trailing parens with money like (RM 2,650.00)
     value = re.sub(r"\s*\(\s*(?:rm|myr)?\s*[\d,.]+\s*\)\s*$", "", value, flags=re.IGNORECASE)
-    # Strip trailing colon or standalone number at the end
-    value = re.sub(r"\s*[:\-]\s*(?:rm|myr)?\s*[\d,.]+\s*$", "", value, flags=re.IGNORECASE)
-    value = re.sub(r"\s+[\d,]+(?:\.\d{1,2})?\s*$", "", value)
+    # Strip trailing decimal/comma-grouped money amounts only (never strip product numbers like 'Private Car 365' or 'Plan 1')
+    value = re.sub(r"\s*[:\-]\s*(?:rm|myr)?\s*[\d,]+(?:\.\d{1,2})?\s*$", "", value, flags=re.IGNORECASE)
+    value = re.sub(r"\s+(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{2})\s*$", "", value)
     return value.strip(" :-;.")[:500]
 
 
@@ -851,7 +851,7 @@ def extract_benefit_lines(
     for page in sorted(page_text, key=lambda item: int(item.get("page", 0))):
         page_number = int(page.get("page") or 1)
         raw_page_text = str(page.get("text") or "")
-        if is_pds_page_text(raw_page_text, page_number=page_number):
+        if is_pds_page_text(raw_page_text, page_number=page_number) or is_policy_wording_page_text(raw_page_text, page_number=page_number):
             scope, section_state = "outside", "unknown"
             section_label = None
             continue

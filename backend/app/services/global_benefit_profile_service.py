@@ -56,15 +56,23 @@ def get_active_visual_profile(db: Session) -> GlobalBenefitProfile | None:
 
 def get_active_visual_profile_asset_map(db: Session) -> dict[str, str]:
     """Returns a map of concept_id -> asset_id for the active visual profile."""
-    active_profile = get_active_visual_profile(db)
-    if not active_profile:
-        return {}
-    rows = db.scalars(
-        select(GlobalBenefitProfileAsset).where(
-            GlobalBenefitProfileAsset.profile_id == active_profile.id
-        )
-    ).all()
-    return {r.concept_id: r.asset_id for r in rows}
+    import os
+    from app.core.cache import get_or_set
+
+    def _compute() -> dict[str, str]:
+        active_profile = get_active_visual_profile(db)
+        if not active_profile:
+            return {}
+        rows = db.scalars(
+            select(GlobalBenefitProfileAsset).where(
+                GlobalBenefitProfileAsset.profile_id == active_profile.id
+            )
+        ).all()
+        return {r.concept_id: r.asset_id for r in rows}
+
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return _compute()
+    return dict(get_or_set("global_visual_profile_asset_map", _compute, ttl_seconds=60.0))
 
 
 def list_global_benefit_profiles(db: Session, user: Any) -> list[dict]:
@@ -305,6 +313,8 @@ def activate_global_benefit_profile(db: Session, user: Any, profile_id: str) -> 
     target.updated_at = utcnow()
     _audit(db, user, "business.visual_profile.activate", "global_benefit_profile", target.id, {"name": target.name})
     db.commit()
+    from app.core.cache import invalidate_cache
+    invalidate_cache("global_visual_profile_asset_map")
     db.refresh(target)
     return get_global_benefit_profile_detail(db, user, target.id)
 
@@ -320,6 +330,8 @@ def delete_global_benefit_profile(db: Session, user: Any, profile_id: str) -> No
     _audit(db, user, "business.visual_profile.delete", "global_benefit_profile", target.id, {"name": target.name})
     db.delete(target)
     db.commit()
+    from app.core.cache import invalidate_cache
+    invalidate_cache("global_visual_profile_asset_map")
 
 
 def auto_assign_category_assets(db: Session, user: Any, profile_id: str) -> dict:
@@ -480,5 +492,7 @@ def save_global_benefit_profile_assets(
     profile.updated_at = utcnow()
     _audit(db, user, "business.visual_profile.save_assets", "global_benefit_profile", profile.id, {"items_count": len(items)})
     db.commit()
+    from app.core.cache import invalidate_cache
+    invalidate_cache("global_visual_profile_asset_map")
     db.refresh(profile)
     return get_global_benefit_profile_detail(db, user, profile.id)

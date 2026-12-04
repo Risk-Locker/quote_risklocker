@@ -48,6 +48,7 @@ export const VEHICLE_INFO_FIELDS: FormField[] = [
 
 export const AUXILIARY_VEHICLE_FIELDS: FormField[] = [
   { name: "vehicle_type", label: "Vehicle Scope & Category", kind: "vehicle_type" },
+  { name: "car_brand", label: "Brand / Make", kind: "text" },
   { name: "engine_cc", label: "Engine CC / Capacity", kind: "text" },
   { name: "ic_or_brn", label: "NRIC / Business Reg. No.", kind: "text" },
   { name: "vehicle_year", label: "Year of Make", kind: "text" },

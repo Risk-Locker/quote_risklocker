@@ -59,6 +59,8 @@ interface CustomerVehicleLedgerPaneProps {
   setVehicleModelInput: (v: string) => void;
   vehicleTypeInput: string;
   setVehicleTypeInput: (v: string) => void;
+  coverageTypeInput: string;
+  setCoverageTypeInput: (v: string) => void;
   manufactureYearInput: string;
   setManufactureYearInput: (v: string) => void;
   startDateInput: string;
@@ -115,6 +117,8 @@ export function CustomerVehicleLedgerPane({
   setVehicleModelInput,
   vehicleTypeInput,
   setVehicleTypeInput,
+  coverageTypeInput,
+  setCoverageTypeInput,
   manufactureYearInput,
   setManufactureYearInput,
   startDateInput,
@@ -524,13 +528,27 @@ export function CustomerVehicleLedgerPane({
                   <span className="font-mono text-[#1b1717]">{tenure.chassis_no}</span>
                 </div>
               )}
-              <div className="flex justify-between">
+              <div className="flex justify-between items-center gap-2">
                 <span className="text-[#6e6e73]">Target Windscreen:</span>
-                <span className="font-mono font-bold text-[#1b1717]">
-                  {tenure.windscreen_target && tenure.windscreen_target > 0
-                    ? `RM ${tenure.windscreen_target.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                    : "None (RM 0.00)"}
-                </span>
+                {tenure.windscreen_target && tenure.windscreen_target > 0 ? (
+                  <span className="font-mono font-bold text-[#1b1717]">
+                    {`RM ${tenure.windscreen_target.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}
+                  </span>
+                ) : tenure.windscreen_auto_calc_amount ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-[#1b1717]">
+                      {`RM ${tenure.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}
+                    </span>
+                    <span
+                      className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
+                      title={`Auto-calculated from Windscreen2U (${tenure.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(tenure.windscreen_auto_calc_premium ?? tenure.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
+                    >
+                      (auto calc.)
+                    </span>
+                  </span>
+                ) : (
+                  <span className="font-mono text-[#6e6e73]">None</span>
+                )}
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-[#6e6e73]">Motor Discount (%):</span>
@@ -638,6 +656,8 @@ export function CustomerVehicleLedgerPane({
         setVehicleModelInput={setVehicleModelInput}
         vehicleTypeInput={vehicleTypeInput}
         setVehicleTypeInput={setVehicleTypeInput}
+        coverageTypeInput={coverageTypeInput}
+        setCoverageTypeInput={setCoverageTypeInput}
         manufactureYearInput={manufactureYearInput}
         setManufactureYearInput={setManufactureYearInput}
         engineCcInput={engineCcInput}

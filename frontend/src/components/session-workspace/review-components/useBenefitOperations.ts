@@ -100,6 +100,7 @@ export function useBenefitOperations({
     return workspace.benefit_cards.available_addons
       .filter((card) => !isExcludedForVehicle(card))
       .filter((card) => {
+        if (card.is_bundle_preview || card.is_upgrade_edge) return true;
         if (card.concept_id && currentConceptIds.has(String(card.concept_id))) return false;
         if (card.concept_key && currentConceptKeys.has(String(card.concept_key))) return false;
         if (card.label && currentLabels.has(String(card.label).trim().toLowerCase())) return false;

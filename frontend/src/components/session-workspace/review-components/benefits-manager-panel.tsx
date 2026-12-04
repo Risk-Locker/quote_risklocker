@@ -142,9 +142,84 @@ export function BenefitsManagerPanel({
     }) || null;
 
   const isRealOfferingId = (id?: string | null) =>
-    Boolean(id && !/^(?:custom:|pending:|bundle_eff:)/.test(String(id)));
+    Boolean(id && !/^(?:custom:|pending:|bundle_eff:|bundle_preview:)/.test(String(id)));
 
   const handleToggleSelect = (card: BenefitCardSummary, willSelect: boolean) => {
+    if (willSelect && card.is_bundle_preview) {
+      const parentCard =
+        addonCards.find(
+          (c) =>
+            (card.parent_offering_id && c.offering_id === card.parent_offering_id) ||
+            (card.parent_concept_id && c.concept_id === card.parent_concept_id)
+        ) || null;
+      const parentSel = parentCard ? findSelectionForCard(parentCard) : null;
+      const parentSelId =
+        (parentSel && typeof parentSel === "object" && "id" in parentSel ? String(parentSel.id) : parentCard?.selection_id) ||
+        card.bundle_parent_selection_id ||
+        null;
+      const parentPending = !parentSelId || String(parentSelId).startsWith("pending:");
+      const parentOfferId = parentCard?.offering_id || card.parent_offering_id || null;
+      const parentPrice = parentCard?.price || (parentCard as any)?.optional_price || null;
+      const tierFields = card.parent_bundle_tier_id ? { bundle_tier_id: card.parent_bundle_tier_id } : {};
+      if (parentSelId && !parentPending) {
+        onQueue(
+          {
+            op: "benefit_update",
+            selection_id: parentSelId,
+            state: "current",
+            cost_status: "paid",
+            is_extra: true,
+            ...tierFields,
+            ...(parentPrice ? { price: parentPrice } : {}),
+          },
+          `benefits.${parentSelId}.state`
+        );
+      } else if (isRealOfferingId(parentOfferId)) {
+        onQueue(
+          {
+            op: "select_catalog_offering",
+            offering_id: parentOfferId,
+            state: "current",
+            cost_status: "paid",
+            is_extra: true,
+            ...tierFields,
+            ...(parentPrice ? { price: parentPrice } : {}),
+          },
+          `benefits.offer.${parentOfferId}.state`
+        );
+      }
+      return;
+    }
+
+    if (!willSelect && (card.is_bundle_effect || card.cost_status === "bundle_included")) {
+      const parentCard =
+        currentCards.find(
+          (c) =>
+            (card.bundle_parent_selection_id && (c.selection_id === card.bundle_parent_selection_id || c.card_key === card.bundle_parent_selection_id)) ||
+            (card.parent_bundle_id && c.bundle_id === card.parent_bundle_id) ||
+            (card.parent_offering_id && c.offering_id === card.parent_offering_id)
+        ) || null;
+      const parentSel = parentCard ? findSelectionForCard(parentCard) : null;
+      const parentSelId =
+        card.bundle_parent_selection_id ||
+        (parentSel && typeof parentSel === "object" && "id" in parentSel ? String(parentSel.id) : parentCard?.selection_id) ||
+        null;
+      const parentPending = !parentSelId || String(parentSelId).startsWith("pending:");
+      const parentOfferId = parentCard?.offering_id || card.parent_offering_id || null;
+      if (parentSelId && !parentPending) {
+        onQueue(
+          { op: "benefit_update", selection_id: parentSelId, state: "available_addon", cost_status: "paid", is_extra: false },
+          `benefits.${parentSelId}.state`
+        );
+      } else if (isRealOfferingId(parentOfferId)) {
+        onQueue(
+          { op: "select_catalog_offering", offering_id: parentOfferId, state: "available_addon", cost_status: "paid", is_extra: false },
+          `benefits.offer.${parentOfferId}.state`
+        );
+      }
+      return;
+    }
+
     const selection = findSelectionForCard(card);
     const selectionId =
       selection && typeof selection === "object" && "id" in selection

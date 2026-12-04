@@ -950,6 +950,7 @@ def prefetch_comparison_benefit_context(
                     ExtractionRecord.ocr_text,
                     ExtractionRecord.page_text,
                     ExtractionRecord.benefit_lines,
+                    ExtractionRecord.method_summary,
                 )
             )
             .where(ExtractionRecord.uploaded_file_id.in_(file_ids))
@@ -1193,6 +1194,18 @@ def _resolve_comparison_benefits(
     ext_rec = None
     ext_lines: list[ExtractionBenefitLine] = []
     operative_txt = ""
+    _excluded_states = {"not_selected", "omitted", "rejected", "excluded", "declined"}
+    _excluded_scopes = {"quotation_available", "pds"}
+
+    def _is_active_ext_line(item: Any) -> bool:
+        if isinstance(item, dict):
+            inc = str(item.get("inclusion_state") or "").strip().lower()
+            sc = str(item.get("source_scope") or "").strip().lower()
+        else:
+            inc = str(getattr(item, "inclusion_state", "") or "").strip().lower()
+            sc = str(getattr(item, "source_scope", "") or "").strip().lower()
+        return inc not in _excluded_states and sc not in _excluded_scopes
+
     if session and session.uploaded_file_id:
         if prefetched is not None:
             ext_lines = list(prefetched["ext_lines_by_file"].get(session.uploaded_file_id, ()))
@@ -1215,16 +1228,21 @@ def _resolve_comparison_benefits(
                         ExtractionRecord.ocr_text,
                         ExtractionRecord.page_text,
                         ExtractionRecord.benefit_lines,
+                        ExtractionRecord.method_summary,
                     )
                 )
                 .where(ExtractionRecord.uploaded_file_id == session.uploaded_file_id)
             )
         operative_txt, pds_pages = _get_operative_ext_text_and_pds_pages(ext_rec)
-        if pds_pages and ext_lines:
-            ext_lines = [
-                el for el in ext_lines
-                if getattr(el, "page_number", None) is None or int(el.page_number) not in pds_pages
-            ]
+        ext_lines = [
+            el for el in ext_lines
+            if _is_active_ext_line(el)
+            and (
+                not pds_pages
+                or getattr(el, "page_number", None) is None
+                or int(el.page_number) not in pds_pages
+            )
+        ]
         for el in ext_lines:
             if el.raw_label:
                 tokens.append(el.raw_label)
@@ -1235,21 +1253,37 @@ def _resolve_comparison_benefits(
                 structured_tokens.append(el.normalized_label)
                 has_structured_benefits = True
 
-        if ext_rec:
-            if operative_txt:
-                tokens.append(operative_txt)
-            if isinstance(ext_rec.benefit_lines, list):
-                for bl in ext_rec.benefit_lines:
-                    if isinstance(bl, dict):
-                        bl_page = bl.get("page_number") or bl.get("page")
-                        if bl_page is not None and int(bl_page) in pds_pages:
-                            continue
-                        for bk in ("raw_label", "normalized_label", "label", "benefit_name", "description"):
-                            if bl.get(bk):
-                                val_str = str(bl[bk])
-                                tokens.append(val_str)
-                                structured_tokens.append(val_str)
-                                has_structured_benefits = True
+        if ext_rec and isinstance(ext_rec.benefit_lines, list):
+            for bl in ext_rec.benefit_lines:
+                if isinstance(bl, dict):
+                    if not _is_active_ext_line(bl):
+                        continue
+                    bl_page = bl.get("page_number") or bl.get("page")
+                    if bl_page is not None and pds_pages and int(bl_page) in pds_pages:
+                        continue
+                    for bk in ("raw_label", "normalized_label", "label", "benefit_name", "description"):
+                        if bl.get(bk):
+                            val_str = str(bl[bk])
+                            tokens.append(val_str)
+                            structured_tokens.append(val_str)
+                            has_structured_benefits = True
+
+    is_ai_extracted = bool(
+        selections
+        or any(str(getattr(el, "line_id", "") or "").startswith(("gemini_", "rescan_gemini_")) for el in ext_lines)
+        or (
+            ext_rec is not None
+            and (
+                any("gemini" in str(m or "").lower() for m in (getattr(ext_rec, "method_summary", None) or ()))
+                or any(
+                    isinstance(bl, dict) and str(bl.get("line_id") or "").startswith(("gemini_", "rescan_gemini_"))
+                    for bl in (getattr(ext_rec, "benefit_lines", None) or ())
+                )
+            )
+        )
+    )
+    if not is_ai_extracted and ext_rec and operative_txt and not is_covernote_session:
+        tokens.append(operative_txt)
 
     # 3. Add clean scalar fields text (ignore raw JSON/evidence blocks)
     scalar_tokens: list[str] = []
@@ -1273,30 +1307,29 @@ def _resolve_comparison_benefits(
     tokens.extend(scalar_tokens)
     structured_tokens.extend(scalar_tokens)
 
-    # For cover notes / issued policies, NEVER dump raw multi-page policy wording text into peril detection
-    # when structured schedule lines/selections exist. If zero structured lines exist, use Page 1 only.
+    # Never dump raw multi-page PDF text into peril/towing detection on AI-extracted sessions.
+    # Keep raw fallback ONLY for legacy pre-AI sessions that have zero structured benefits/selections.
     perils_used_raw_fallback = False
-    if is_covernote_session:
-        if has_structured_benefits:
-            peril_tokens = list(structured_tokens)
-        else:
-            peril_tokens = list(structured_tokens)
-            p1_txt = ""
-            if ext_rec and isinstance(getattr(ext_rec, "page_text", None), list) and ext_rec.page_text:
-                first_pg = ext_rec.page_text[0]
-                if isinstance(first_pg, dict):
-                    p1_txt = str(first_pg.get("text") or "")
-            elif operative_txt:
-                p1_txt = operative_txt
-            if p1_txt:
-                p1_cut = re.split(
-                    r"(?im)^\s*(?:section\s+a\s*[:\-]|general\s+exceptions|important\s+notice|endorsement\s+wording)\b",
-                    p1_txt,
-                    maxsplit=1,
-                )[0].strip()
-                if p1_cut:
-                    peril_tokens.append(p1_cut)
-                    perils_used_raw_fallback = True
+    if is_ai_extracted or has_structured_benefits:
+        peril_tokens = list(structured_tokens)
+    elif is_covernote_session:
+        peril_tokens = list(structured_tokens)
+        p1_txt = ""
+        if ext_rec and isinstance(getattr(ext_rec, "page_text", None), list) and ext_rec.page_text:
+            first_pg = ext_rec.page_text[0]
+            if isinstance(first_pg, dict):
+                p1_txt = str(first_pg.get("text") or "")
+        elif operative_txt:
+            p1_txt = operative_txt
+        if p1_txt:
+            p1_cut = re.split(
+                r"(?im)^\s*(?:section\s+a\s*[:\-]|general\s+exceptions|important\s+notice|endorsement\s+wording)\b",
+                p1_txt,
+                maxsplit=1,
+            )[0].strip()
+            if p1_cut:
+                peril_tokens.append(p1_cut)
+                perils_used_raw_fallback = True
     else:
         peril_tokens = list(tokens)
 
@@ -1764,7 +1797,7 @@ def _resolve_comparison_benefits(
         # Also fallback to ext_rec.benefit_lines if ext_lines was empty
         if not detailed_perils and ext_rec and isinstance(ext_rec.benefit_lines, list):
             for bl in ext_rec.benefit_lines:
-                if not isinstance(bl, dict):
+                if not isinstance(bl, dict) or not _is_active_ext_line(bl):
                     continue
                 lbl = bl.get("raw_label") or bl.get("label") or bl.get("benefit_name") or bl.get("description")
                 if not lbl:
@@ -2177,7 +2210,7 @@ def _is_valid_extracted_qno(candidate: str | None) -> bool:
     if len(cand) < 4:
         return False
     cu = cand.upper()
-    if cu.startswith("RL26") or cu.startswith("RL-"):
+    if re.match(r"^RL(?:\d{2}|-)", cu):
         return False
     _stopwords = {
         "INSURED", "LIBERTY", "TAKAFUL", "POLICYHOLDER", "TOTAL", "PREMIUM",

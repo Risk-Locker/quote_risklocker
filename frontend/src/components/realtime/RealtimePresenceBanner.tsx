@@ -37,6 +37,7 @@ interface RealtimePresenceBannerProps {
   onRequestControl?: () => Promise<void> | void;
   onDismissLockRequest?: (requesterId: string) => Promise<void> | void;
   onForceTakeover?: () => Promise<void> | void;
+  observerOnly?: boolean;
   className?: string;
 }
 
@@ -82,15 +83,16 @@ export function RealtimePresenceBanner({
   onRequestControl,
   onDismissLockRequest,
   onForceTakeover,
+  observerOnly = false,
   className = "",
 }: RealtimePresenceBannerProps) {
   const [handoverOpen, setHandoverOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const effectiveCanEdit = canEdit ?? isPrimaryEditor;
+  const effectiveCanEdit = observerOnly ? false : (canEdit ?? isPrimaryEditor);
 
   // Calm solo UI: render nothing when nobody else is here and no update/request is pending
-  if (otherEditors.length === 0 && !pendingUpdate && pendingLockRequests.length === 0 && effectiveCanEdit) {
+  if (!observerOnly && otherEditors.length === 0 && !pendingUpdate && pendingLockRequests.length === 0 && effectiveCanEdit) {
     return null;
   }
 
@@ -111,7 +113,23 @@ export function RealtimePresenceBanner({
   return (
     <div className={`flex flex-col gap-2 ${className}`}>
       <div className="flex flex-wrap items-center gap-2">
-        {!effectiveCanEdit ? (
+        {observerOnly ? (
+          <div
+            role="status"
+            className="inline-flex flex-wrap items-center gap-2 rounded-[var(--rl-radius-sm)] border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-950"
+          >
+            <Eye size={14} weight="bold" className="text-emerald-700 shrink-0" />
+            <span>
+              Observing Live · View-Only
+              {primaryEditor ? ` · Watching ${primaryName}` : ""}
+            </span>
+            {focusLabel && (
+              <span className="rounded bg-white border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                Active on: {focusLabel}
+              </span>
+            )}
+          </div>
+        ) : !effectiveCanEdit ? (
           <div
             role="status"
             className="inline-flex flex-wrap items-center gap-2 rounded-[var(--rl-radius-sm)] border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950"

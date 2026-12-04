@@ -2285,6 +2285,165 @@ def test_toggle_fees_and_recalculation(db_session: Session):
         assert entry["total_payable"] == round(entry["motor_premium"] + Decimal("10.00"), 2)
 
 
+def test_shared_ledger_coverage_type_fee_toggle_preservation_and_peril_isolation(db_session: Session):
+    """Verify ledger coverage_type + preserved fee toggles sync across branches while perils stay isolated."""
+    from fastapi import Request
+    from app.api.routers.tenures import UpdateTenureLedgerRequest, update_tenure_ledger_fields
+    from app.models.tables import DraftBenefitSelection
+    from app.rendering.render_context import adjusted_total_text
+
+    tenure, s1, s2, owner = _seed_tenure_with_sessions(db_session)
+    d1 = db_session.get(QuotationDraft, s1.draft_id)
+    d2 = db_session.get(QuotationDraft, s2.draft_id)
+    assert d1 is not None and d2 is not None
+    # Give Draft 1 a canonical premium field so adjusted_total_text exercises road_tax/runner_fee + JPJ fallback logic
+    d1.fields = {**dict(d1.fields), "premium": {"value": "1000.00", "status": "ready"}}
+    initial_rev1 = d1.revision
+    initial_rev2 = d2.revision
+
+    # Add a quotation-specific benefit (e.g. LLP) only on Branch 1
+    llp_sel = DraftBenefitSelection(
+        id=new_id(),
+        draft_id=d1.id,
+        selection_key="llp_branch1_only",
+        item_kind="benefit",
+        label_override="Legal Liability of Passengers",
+        state="current",
+        cost_status="included",
+    )
+    db_session.add(llp_sel)
+    db_session.commit()
+
+    def _fval(f: dict, k: str):
+        v = f.get(k)
+        return v.get("value") if isinstance(v, dict) else v
+
+    # 1. Updating shared coverage_type on Comparison syncs to Tenure and both Quote Branches
+    res_cov = update_tenure_fixed_costs(
+        db_session,
+        tenure.id,
+        road_tax=70.0,
+        runner_fee=50.0,
+        coverage_type="Third Party Fire & Theft",
+    )
+    assert res_cov["tenure"]["coverage_type"].startswith("Third Party Fire & Theft")
+    assert res_cov["tenure"]["coverage_type_code"] == "Third Party Fire & Theft"
+    db_session.refresh(d1)
+    db_session.refresh(d2)
+    assert _fval(d1.fields, "coverage_type") == "Third Party Fire & Theft"
+    assert _fval(d2.fields, "coverage_type") == "Third Party Fire & Theft"
+    assert d1.revision > initial_rev1
+    assert d2.revision > initial_rev2
+
+    # Branch 1 peril selection stayed strictly isolated from Branch 2
+    branch1_keys = [
+        sel.selection_key
+        for sel in db_session.query(DraftBenefitSelection).filter_by(draft_id=d1.id).all()
+    ]
+    branch2_keys = [
+        sel.selection_key
+        for sel in db_session.query(DraftBenefitSelection).filter_by(draft_id=d2.id).all()
+    ]
+    assert "llp_branch1_only" in branch1_keys
+    assert "llp_branch1_only" not in branch2_keys
+
+    # 2. Excluding fees zeroes effective totals and avoids JPJ fallback, while preserving stored 70 / 50
+    res_excl = update_tenure_fixed_costs(
+        db_session,
+        tenure.id,
+        road_tax=70.0,
+        runner_fee=50.0,
+        include_road_tax=False,
+        include_runner_fee=False,
+    )
+    assert float(res_excl["tenure"]["road_tax"]) == 70.0
+    assert float(res_excl["tenure"]["runner_fee"]) == 50.0
+    db_session.refresh(d1)
+    db_session.refresh(d2)
+    assert d1.display_options.get("include_road_tax") is False
+    assert d1.display_options.get("include_runner_fee") is False
+    assert _fval(d2.fields, "include_road_tax") == "false"
+    assert _fval(d2.fields, "include_runner_fee") == "false"
+    assert _fval(d2.fields, "roadtax") == "70.00"
+    assert _fval(d2.fields, "service_fee") == "50.00"
+
+    assert (
+        adjusted_total_text(
+            d1.fields,
+            [],
+            round_total=False,
+            include_road_tax=False,
+            include_runner_fee=False,
+        )
+        == "1,000"
+    )
+
+    # Re-enabling without changing stored amounts restores exact 70 / 50
+    res_restored = update_tenure_fixed_costs(
+        db_session,
+        tenure.id,
+        road_tax=float(res_excl["tenure"]["road_tax"]),
+        runner_fee=float(res_excl["tenure"]["runner_fee"]),
+        include_road_tax=True,
+        include_runner_fee=True,
+    )
+    assert float(res_restored["tenure"]["road_tax"]) == 70.0
+    assert float(res_restored["tenure"]["runner_fee"]) == 50.0
+    db_session.refresh(d1)
+    assert _fval(d1.fields, "roadtax") == "70.00"
+    assert _fval(d1.fields, "service_fee") == "50.00"
+
+    # Explicit RM 0.00 runner_fee & road_tax stay 0.00 even when included (no JPJ auto-fill)
+    update_tenure_fixed_costs(
+        db_session,
+        tenure.id,
+        road_tax=0.0,
+        runner_fee=0.0,
+        include_road_tax=True,
+        include_runner_fee=True,
+    )
+    db_session.refresh(d1)
+    assert _fval(d1.fields, "roadtax") == "0.00"
+    assert _fval(d1.fields, "service_fee") == "0.00"
+    assert (
+        adjusted_total_text(
+            d1.fields,
+            [],
+            round_total=False,
+            include_road_tax=True,
+            include_runner_fee=True,
+        )
+        == "1,000"
+    )
+
+    # 3. Renewal Ledger PATCH /tenures/{id}/ledger-fields propagates to quotation drafts + bumps revision
+    rev_before_ledger = d1.revision
+    fake_req = Request({"type": "http", "headers": [], "method": "PATCH", "path": f"/api/tenures/{tenure.id}/ledger-fields"})
+    out = update_tenure_ledger_fields(
+        tenure_id=tenure.id,
+        payload=UpdateTenureLedgerRequest(
+            customer_name="TEY SIOK BEE SDN BHD",
+            road_tax=Decimal("110.00"),
+            runner_fee=Decimal("35.00"),
+            coverage_type="Third Party",
+        ),
+        x_client_tab_id=None,
+        request=fake_req,
+        db=db_session,
+        user=owner,
+    )
+    assert out["success"] is True
+    db_session.refresh(d1)
+    db_session.refresh(d2)
+    assert d1.revision > rev_before_ledger
+    assert _fval(d1.fields, "customer_name") == "TEY SIOK BEE SDN BHD"
+    assert _fval(d1.fields, "roadtax") == "110.00"
+    assert _fval(d1.fields, "service_fee") == "35.00"
+    assert _fval(d1.fields, "coverage_type") == "Third Party"
+    assert _fval(d2.fields, "coverage_type") == "Third Party"
+
+
+
 
 
 

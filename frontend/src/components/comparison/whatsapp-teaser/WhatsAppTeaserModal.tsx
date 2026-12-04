@@ -67,14 +67,14 @@ export function WhatsAppTeaserModal({
                 </div>
                 <div className="min-w-0">
                   <DialogPrimitive.Title className="text-[16px] font-bold text-[var(--rl-text-strong)] truncate">
-                    WhatsApp Teaser Studio {s.studio?.tenure.vehicle_no ? `— ${s.studio.tenure.vehicle_no}` : ""}
+                    WhatsApp Teaser {s.studio?.tenure.vehicle_no ? `— ${s.studio.tenure.vehicle_no}` : ""}
                   </DialogPrimitive.Title>
                   <DialogPrimitive.Description className="text-[12px] text-[var(--rl-text-muted)] truncate">
                     {s.studio
                       ? `${s.studio.tenure.customer_name} · ${s.studio.tenure.vehicle_model} · ${
                           s.quoteMode === "single"
-                            ? "Single Quotation Mode"
-                            : `Multi-Quote Comparison (${s.selectedEntryIds.length})`
+                            ? "Single Quotation"
+                            : `Comparing ${s.selectedEntryIds.length} Quotes`
                         }`
                       : "Loading comparison data..."}
                   </DialogPrimitive.Description>
@@ -89,7 +89,7 @@ export function WhatsAppTeaserModal({
                   <button
                     type="button"
                     className="rounded-lg p-1.5 text-[var(--rl-text-muted)] hover:bg-black/5 transition-colors"
-                    aria-label="Close WhatsApp Teaser Studio"
+                    aria-label="Close WhatsApp Teaser"
                   >
                     <X size={17} weight="bold" />
                   </button>
@@ -115,17 +115,17 @@ export function WhatsAppTeaserModal({
                   <span>
                     {s.studio.confirmed.is_stale ? (
                       <>
-                        <strong>Pricing changed</strong> since this teaser was confirmed
-                        {s.studio.confirmed.confirmed_by_name ? ` by ${s.studio.confirmed.confirmed_by_name}` : ""}. Generate a new one to reflect updated figures.
+                        <strong>Pricing changed</strong> since confirmation
+                        {s.studio.confirmed.confirmed_by_name ? ` by ${s.studio.confirmed.confirmed_by_name}` : ""}. Generate a new one to update.
                       </>
                     ) : s.isViewingConfirmed ? (
                       <>
-                        <strong>Confirmed & Fixed</strong> for this comparison
-                        {s.studio.confirmed.confirmed_by_name ? ` by ${s.studio.confirmed.confirmed_by_name}` : ""}. Quick-copy will reuse this exact message until you confirm a new one.
+                        <strong>Confirmed & Fixed</strong> for this comparison — old drafts cleared
+                        {s.studio.confirmed.confirmed_by_name ? ` (${s.studio.confirmed.confirmed_by_name})` : ""}.
                       </>
                     ) : (
                       <>
-                        Drafting new version (previous confirmed teaser remains locked until you click <strong>Confirm & Fix</strong>).
+                        Editing new draft (confirmed teaser stays locked until you click <strong>Confirm & Fix</strong>).
                       </>
                     )}
                   </span>
@@ -161,7 +161,7 @@ export function WhatsAppTeaserModal({
             {s.loading || !s.studio ? (
               <div className="flex-1 flex items-center justify-center gap-2 text-[13px] text-[var(--rl-text-muted)]">
                 <SpinnerGap size={20} className="animate-spin text-[var(--rl-red)]" />
-                <span>Preparing WhatsApp Teaser Studio...</span>
+                <span>Preparing WhatsApp Teaser...</span>
               </div>
             ) : s.studio.entries.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center">
@@ -200,9 +200,8 @@ export function WhatsAppTeaserModal({
                   previewMode={s.previewMode}
                   setPreviewMode={s.setPreviewMode}
                   currentDraft={s.currentDraft}
-                  historyCount={s.history.length}
-                  historyIdx={s.historyIdx}
-                  setHistoryIdx={s.setHistoryIdx}
+                  canUndo={s.canUndo}
+                  onUndo={s.handleUndo}
                   rendering={s.rendering}
                   recipientLabel={
                     s.options.audience === "subagent" && s.studio.whatsapp_contacts.subagent_name
@@ -231,7 +230,7 @@ export function WhatsAppTeaserModal({
                     s.setSaveDialogOpen(true);
                   }}
                 >
-                  Save Style as Template
+                  Save as Template
                 </Button>
               </div>
 
@@ -319,23 +318,11 @@ export function WhatsAppTeaserModal({
           onOpenChange={s.setSaveDialogOpen}
           tenureId={tenureId}
           sampleText={s.currentDraft.text}
-          quoteMode={s.quoteMode}
           selectedEntryIds={s.selectedEntryIds}
           options={s.options}
           allowedTokens={s.studio.allowed_tokens}
           editingTemplate={s.editingTemplate}
-          onSaved={(savedTpl) => {
-            s.setStudio((prev) => {
-              if (!prev) return prev;
-              const exists = prev.templates.some((t) => t.id === savedTpl.id);
-              const updatedList = exists
-                ? prev.templates.map((t) => (t.id === savedTpl.id ? savedTpl : t))
-                : [savedTpl, ...prev.templates];
-              return { ...prev, templates: updatedList };
-            });
-            s.setActiveTemplateId(savedTpl.id);
-            onNotify?.("success", "Template Saved", `"${savedTpl.name}" is now ready across all ledgers.`);
-          }}
+          onSaved={s.handleTemplateSaved}
         />
       )}
     </>

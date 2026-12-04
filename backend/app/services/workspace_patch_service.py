@@ -1942,7 +1942,9 @@ def apply_workspace_patch(
 
                 sync_field_paths = {
                     "fields.roadtax",
+                    "fields.road_tax_amount",
                     "fields.service_fee",
+                    "fields.runner_fee",
                     "fields.customer_name",
                     "fields.insured_name",
                     "fields.policyholder_name",
@@ -1978,16 +1980,18 @@ def apply_workspace_patch(
                         raw = f.get(field_k)
                         return raw.get("value") if isinstance(raw, dict) else raw
 
-                    raw_rt = _get_v("roadtax")
+                    raw_rt = _get_v("roadtax") if "fields.roadtax" in changed_set else _get_v("road_tax_amount")
+                    rt_edited = bool({"fields.roadtax", "fields.road_tax_amount"} & changed_set)
                     val_rt = (
                         float(str(raw_rt).replace(",", ""))
-                        if ("fields.roadtax" in changed_set and raw_rt is not None and str(raw_rt).strip() != "")
+                        if (rt_edited and raw_rt is not None and str(raw_rt).strip() != "")
                         else None
                     )
-                    raw_sf = _get_v("service_fee")
+                    raw_sf = _get_v("service_fee") if "fields.service_fee" in changed_set else _get_v("runner_fee")
+                    sf_edited = bool({"fields.service_fee", "fields.runner_fee"} & changed_set)
                     val_sf = (
                         float(str(raw_sf).replace(",", ""))
-                        if ("fields.service_fee" in changed_set and raw_sf is not None and str(raw_sf).strip() != "")
+                        if (sf_edited and raw_sf is not None and str(raw_sf).strip() != "")
                         else None
                     )
 
@@ -2089,10 +2093,13 @@ def apply_workspace_patch(
                                 val_ncd_pct = float(ncd_digits)
                             except ValueError:
                                 val_ncd_pct = None
+                    val_cov_type: str | None = None
                     if "fields.coverage_type" in changed_set:
                         ct_val = str(_get_v("coverage_type") or "").strip()
-                        if ct_val and hasattr(tenure, "coverage_type"):
-                            tenure.coverage_type = ct_val[:100]
+                        if ct_val:
+                            val_cov_type = ct_val[:100]
+                            if hasattr(tenure, "coverage_type"):
+                                tenure.coverage_type = val_cov_type
                     if {"fields.insurance_company", "fields.insurer_name"} & changed_set:
                         comp_new = str(_get_v("insurance_company") or _get_v("insurer_name") or "").strip()
                         if comp_new:
@@ -2128,6 +2135,7 @@ def apply_workspace_patch(
                                     ncd_percentage=val_ncd_pct,
                                     motor_discount_pct=val_disc_pct,
                                     quotation_discount=val_flat_disc,
+                                    coverage_type=val_cov_type,
                                     source_draft_id=draft.id,
                                 )
                         except (IntegrityError, ValueError):

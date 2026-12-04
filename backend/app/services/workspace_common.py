@@ -130,10 +130,31 @@ def _require_business_user(user) -> None:
 
 def _session_and_draft(db, user, session_id: str) -> tuple[Session, QuotationDraft]:
     _require_business_user(user)
-    session = db.get(Session, session_id)
+    from sqlalchemy.orm import Session as OrmSession, joinedload
+
+    if isinstance(db, OrmSession):
+        session = db.scalars(
+            select(Session)
+            .where(Session.id == session_id)
+            .options(
+                joinedload(Session.owner),
+                joinedload(Session.last_edited_by),
+                joinedload(Session.tracked_vehicle),
+                joinedload(Session.tenure),
+                joinedload(Session.customer),
+                joinedload(Session.uploaded_file),
+                joinedload(Session.draft).joinedload(QuotationDraft.uploaded_file),
+            )
+        ).first()
+    else:
+        session = db.get(Session, session_id)
     if not session:
         raise AppError("Session not found.", 404)
-    draft = db.get(QuotationDraft, session.draft_id)
+    draft = (
+        session.draft
+        if getattr(session, "draft", None) is not None
+        else (db.get(QuotationDraft, session.draft_id) if getattr(session, "draft_id", None) else None)
+    )
     if not draft or draft.deleted_at:
         raise AppError("Draft not found.", 404)
     return session, draft

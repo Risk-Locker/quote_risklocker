@@ -53,6 +53,8 @@ interface TenureDetailData {
   winning_quotation_ref?: string;
   last_activity_at?: string;
   stage?: string;
+  checked_at?: string | null;
+  checked_by_name?: string | null;
   sourced_quotes_by_company?: Record<string, SourcedQuote[]>;
   generated_risklocker_quotations?: GeneratedQuotation[];
   activities?: ActivityLogItem[];
@@ -166,6 +168,19 @@ export function TenureTimelineDrawer({
                   <span className="px-2 py-0.5 rounded-md font-bold text-xs bg-neutral-900 text-white">
                     {data.stage || "Quotations"}
                   </span>
+                  {data.checked_at && (
+                    <span className="px-2 py-0.5 rounded-md font-semibold text-[11px] bg-teal-50 text-teal-800 border border-teal-200">
+                      Checked{data.checked_by_name ? ` by ${data.checked_by_name}` : ""} ·{" "}
+                      {new Date(data.checked_at).toLocaleString("en-MY", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        hour12: true,
+                      })}
+                    </span>
+                  )}
                   {data.won_premium && (
                     <span className="text-emerald-700 font-bold font-mono">
                       Bound: RM {Number(data.won_premium).toFixed(2)}
@@ -244,7 +259,7 @@ export function TenureTimelineDrawer({
                               Review Draft <ArrowSquareOut className="w-3 h-3" />
                             </a>
                             <a
-                              href={`/api/sessions/${activeQuote?.session_id}/pdf`}
+                              href={`/api/sessions/${activeQuote?.session_id}/source-pdf`}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-[11px] font-semibold text-rose-700 hover:text-rose-900 flex items-center gap-1 bg-rose-50 px-2 py-1 rounded border border-rose-200"
@@ -276,7 +291,7 @@ export function TenureTimelineDrawer({
                                     {q.created_at ? new Date(q.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
                                   </span>
                                   <a
-                                    href={`/api/sessions/${q.session_id}/pdf`}
+                                    href={`/api/sessions/${q.session_id}/source-pdf`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="text-[10px] text-rose-700 hover:underline flex items-center gap-0.5"

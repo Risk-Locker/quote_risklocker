@@ -7,6 +7,7 @@ interface SourcePdfViewerPaneProps {
   activePdfSession: {
     sessionId: string;
     companyName: string;
+    uploadedFileId?: string | null;
   } | null;
   dockMode: "docked" | "floating";
   panelWidth: number;
@@ -99,7 +100,11 @@ export function SourcePdfViewerPane({
         <div className="flex-1 bg-neutral-100 p-2 overflow-hidden">
           <iframe
             key={activePdfSession.sessionId}
-            src={`/api/sessions/${activePdfSession.sessionId}/pdf`}
+          src={
+            activePdfSession.uploadedFileId
+              ? `/api/uploaded-files/${activePdfSession.uploadedFileId}/content`
+              : `/api/sessions/${activePdfSession.sessionId}/source-pdf`
+          }
             className={`w-full h-full rounded-lg border border-[#e5e5ea] bg-white ${
               isResizing ? "pointer-events-none" : ""
             }`}

@@ -71,8 +71,10 @@ def test_ocr_failure_is_actionable_and_does_not_claim_success(monkeypatch, tmp_p
 
 
 def test_ocr_text_reaches_structured_benefit_line_extraction(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
     source = tmp_path / "scanned-quotation.pdf"
-    source.write_bytes(b"%PDF-1.4\n")
+    source.write_bytes(b"%PDF-1.4\n" + b"0" * 600)
     monkeypatch.setattr(orchestrator, "extract_native", lambda _path: ExtractionBundle(
         raw_text="", page_text=[{"page": 1, "text": ""}], method_summary=["PyMuPDF native text"],
     ))
@@ -80,6 +82,17 @@ def test_ocr_text_reaches_structured_benefit_line_extraction(monkeypatch, tmp_pa
         orchestrator,
         "run_enhanced_reading",
         lambda _path: ("SELECTED BENEFITS\nTowing 999 km", ["Tesseract OCR (1 pages)"], []),
+    )
+    mock_pool = MagicMock()
+    mock_pool.get_all_keys.return_value = ("AIzaSyMockKey",)
+    monkeypatch.setattr("app.extraction.gemini_extractor.get_key_pool", lambda: mock_pool)
+    monkeypatch.setattr(
+        "app.extraction.gemini_extractor.extract_with_gemini_sync",
+        lambda *_a, **_kw: {
+            "insurance_company": "AmAssurance",
+            "vehicle_no": "JAA1234",
+            "detected_benefits": [{"label": "Towing 999 km", "concept_key": "towing", "coverage_limit": "999 km", "is_optional_cover": True}],
+        },
     )
 
     result = orchestrator.ExtractionOrchestrator().extract_file(source, enhanced_reading=True)

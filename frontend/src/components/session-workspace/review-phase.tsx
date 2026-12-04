@@ -4,8 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { PageLoading } from "@/components/ui/page-loading";
-import { ArrowSquareOut, DownloadSimple, Flask, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowsClockwise, DownloadSimple, Flask, X } from "@phosphor-icons/react";
 import {
   useWorkspaceActions,
   useWorkspaceData,
@@ -13,6 +12,7 @@ import {
   useWorkspaceRealtime,
 } from "@/components/session-workspace/provider";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { useToast } from "@/components/ui/toast";
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
 import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
@@ -20,7 +20,10 @@ import { useSubagentDirectory } from "@/components/subagents/useSubagentDirector
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
 import { api, fileUrl } from "@/lib/api";
+import { getBenefitConceptsCached } from "@/lib/workspace-reference-cache";
 import { sanitizeDownloadToken } from "@/lib/quotation-field-visibility";
+
+import { WorkspaceLoadingSkeleton } from "./review-components/WorkspaceLoadingSkeleton";
 
 import { ReviewHeaderCard } from "./review-components/ReviewHeaderCard";
 import { useReviewWorkspaceState } from "./review-components/useReviewWorkspaceState";
@@ -57,10 +60,11 @@ export function ReviewPhase({
   onNext?: () => void;
   onBack?: () => void;
 }) {
-  const { workspace, loading, loadError, remoteSyncNotice, dismissRemoteSyncNotice } = useWorkspaceData();
+  const { workspace, loading, syncingRemote, loadError, remoteSyncNotice, dismissRemoteSyncNotice } = useWorkspaceData();
   const { queueOperation, reload, save, discard, decideField } = useWorkspaceActions();
   const mutation = useWorkspaceMutation();
   const realtime = useWorkspaceRealtime();
+  const { isFollowing } = useAdminFollow();
   const { toast } = useToast();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
   const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
@@ -186,13 +190,19 @@ export function ReviewPhase({
     setConflictModalOpen: conflictAndAi.setConflictModalOpen,
     setToastMessage: state.setToastMessage,
     setActionError: state.setActionError,
+    onTenureStageSynced: state.handleSyncTenureFromActivity,
   });
 
   useEffect(() => {
     let cancelled = false;
-    api<{ benefit_concepts: { items: GlobalConcept[] } }>("/business/benefit-concepts?page=1&page_size=100")
-      .then((res) => { if (!cancelled) setGlobalConcepts(res.benefit_concepts?.items || []); });
-    return () => { cancelled = true; };
+    getBenefitConceptsCached<GlobalConcept>()
+      .then((items) => {
+        if (!cancelled) setGlobalConcepts(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -247,7 +257,7 @@ export function ReviewPhase({
     });
   };
 
-  if (loading) return <PageLoading />;
+  if (loading) return <WorkspaceLoadingSkeleton />;
   if (loadError || !workspace) {
     return (
       <Card className="grid gap-3 p-6 m-4" role="alert">
@@ -621,6 +631,11 @@ export function ReviewPhase({
           setSubagentGateMessage(null);
           setSubagentModalOpen(true);
         }}
+        tenureStage={state.effectiveTenureStage}
+        tenureCheckedAt={state.effectiveCheckedAt}
+        tenureCheckedBy={state.effectiveCheckedBy}
+        markingChecked={state.markingChecked}
+        onMarkChecked={() => state.setMarkCheckedModalOpen(true)}
       />
 
       <section className="flex flex-col flex-1 min-h-0 gap-1 w-full px-1.5 py-1">
@@ -632,6 +647,16 @@ export function ReviewPhase({
             onCancel={() => void deepRedetect.cancelRedetect()}
             onDismiss={deepRedetect.dismissBanner}
           />
+          {syncingRemote && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-[var(--rl-radius-sm)] border border-indigo-200 bg-indigo-50 px-3 py-1 text-[11px] font-semibold text-indigo-800"
+            >
+              <ArrowsClockwise size={13} weight="bold" className="animate-spin shrink-0" />
+              <span>Syncing latest ledger &amp; quotation changes...</span>
+            </div>
+          )}
           {realtime && (
             <RealtimePresenceBanner
               connected={realtime.connected}
@@ -639,6 +664,7 @@ export function ReviewPhase({
               primaryEditor={realtime.primaryEditor}
               isPrimaryEditor={realtime.isPrimaryEditor}
               pendingUpdate={realtime.pendingUpdate}
+              observerOnly={isFollowing}
               onRefreshNow={() => void realtime.refreshNow()}
               onDismissPending={realtime.dismissPendingUpdate}
             />
@@ -842,6 +868,11 @@ export function ReviewPhase({
           pendingExportAction={exports.pendingExportAction}
           setPendingExportAction={exports.setPendingExportAction}
           confirmAndExecuteExport={exports.confirmAndExecuteExport}
+          markCheckedModalOpen={state.markCheckedModalOpen}
+          setMarkCheckedModalOpen={state.setMarkCheckedModalOpen}
+          markingChecked={state.markingChecked}
+          markCheckedError={state.markCheckedError}
+          onConfirmMarkChecked={state.handleConfirmMarkChecked}
         />
 
         <UnsavedChangesBar

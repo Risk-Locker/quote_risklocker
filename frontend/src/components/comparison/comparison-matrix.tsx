@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Group, Panel, Separator, usePanelRef, type Layout, type LayoutChangedMeta } from "react-resizable-panels";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import type { Route } from "next";
@@ -356,6 +357,7 @@ export function ComparisonMatrix({
   const [savingDiscountPct, setSavingDiscountPct] = useState(false);
   const [editingTimelineCard, setEditingTimelineCard] = useState<PolicyTimelineCardData | null>(null);
   const undoHistoryRef = useRef<ReturnType<typeof useComparisonUndoHistory> | null>(null);
+  const { isFollowing, reportActivity } = useAdminFollow();
 
   // Desktop lg+ & Print detection & Collapsible/Resizable 4-pane (+ docked PDF) workspace controls
   const leftPanelRef = usePanelRef();
@@ -831,6 +833,7 @@ export function ComparisonMatrix({
   const [activePdfSession, setActivePdfSession] = useState<{
     sessionId: string;
     companyName: string;
+    uploadedFileId?: string | null;
   } | null>(null);
 
   const [pdfPanelWidth, setPdfPanelWidth] = useState<number>(() => {
@@ -1038,6 +1041,7 @@ export function ComparisonMatrix({
   const [chassisNoInput, setChassisNoInput] = useState("");
   const [vehicleModelInput, setVehicleModelInput] = useState("");
   const [vehicleTypeInput, setVehicleTypeInput] = useState("Car");
+  const [coverageTypeInput, setCoverageTypeInput] = useState("Comprehensive");
   const [manufactureYearInput, setManufactureYearInput] = useState("");
   const [startDateInput, setStartDateInput] = useState("");
   const [endDateInput, setEndDateInput] = useState("");
@@ -1110,6 +1114,7 @@ export function ComparisonMatrix({
     setChassisNoInput(tenure.chassis_no || "");
     setVehicleModelInput(tenure.vehicle_model || "");
     setVehicleTypeInput(tenure.vehicle_type || "Car");
+    setCoverageTypeInput(tenure.coverage_type_code || tenure.coverage_type || "Comprehensive");
     setManufactureYearInput(tenure.manufacture_year ? String(tenure.manufacture_year) : "");
     if (tenure.coverage_start_date) {
       setStartDateInput(tenure.coverage_start_date.split("T")[0]);
@@ -1207,6 +1212,8 @@ export function ComparisonMatrix({
         body: JSON.stringify({
           road_tax: data.tenure.road_tax,
           runner_fee: data.tenure.runner_fee,
+          include_road_tax: data.tenure.include_road_tax !== false,
+          include_runner_fee: data.tenure.include_runner_fee !== false,
           windscreen_target: data.tenure.windscreen_target,
           ncd_percentage: nextVal,
           current_ncd: currVal,
@@ -1244,10 +1251,24 @@ export function ComparisonMatrix({
     resourceId: tenureId || "all",
     enabled: Boolean(tenureId),
     hasUnsavedChanges: hasActiveEditForm,
+    observerOnly: isFollowing,
     onRemoteUpdate: async () => {
       await fetchComparison(true);
     },
   });
+
+  useEffect(() => {
+    if (!data?.tenure) return;
+    reportActivity({
+      page_kind: "comparison",
+      page_label: "Comparison Workspace",
+      resource_scope: "comparison",
+      resource_id: data.tenure.id || tenureId || null,
+      vehicle_no: data.tenure.vehicle_no || null,
+      customer_name: data.tenure.customer_name || null,
+      action_label: `${data.entries?.length || 0} insurer quote(s)`,
+    });
+  }, [data?.tenure?.id, data?.tenure?.vehicle_no, data?.tenure?.customer_name, data?.entries?.length, tenureId, reportActivity]);
 
   const undoHistory = useComparisonUndoHistory({
     tenureId,
@@ -1368,6 +1389,7 @@ export function ComparisonMatrix({
           chassis_no: tPrev.chassis_no || undefined,
           vehicle_model: tPrev.vehicle_model || undefined,
           vehicle_type: tPrev.vehicle_type || undefined,
+          coverage_type: tPrev.coverage_type_code || tPrev.coverage_type || undefined,
           manufacture_year: tPrev.manufacture_year || undefined,
         }
       : null;
@@ -1390,6 +1412,7 @@ export function ComparisonMatrix({
       chassis_no: chassisNoInput || undefined,
       vehicle_model: vehicleModelInput || undefined,
       vehicle_type: vehicleTypeInput || undefined,
+      coverage_type: coverageTypeInput || undefined,
       manufacture_year: parseInt(manufactureYearInput, 10) || undefined,
     };
     try {
@@ -2190,6 +2213,7 @@ export function ComparisonMatrix({
           onRequestControl={realtime.requestControl}
           onDismissLockRequest={realtime.dismissLockRequest}
           onForceTakeover={realtime.forceTakeover}
+          observerOnly={isFollowing}
           className="no-print print:hidden"
         />
         {isCompilingBatch && (
@@ -3229,6 +3253,8 @@ export function ComparisonMatrix({
               setVehicleModelInput={setVehicleModelInput}
               vehicleTypeInput={vehicleTypeInput}
               setVehicleTypeInput={setVehicleTypeInput}
+              coverageTypeInput={coverageTypeInput}
+              setCoverageTypeInput={setCoverageTypeInput}
               manufactureYearInput={manufactureYearInput}
               setManufactureYearInput={setManufactureYearInput}
               startDateInput={startDateInput}

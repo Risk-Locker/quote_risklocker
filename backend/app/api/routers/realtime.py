@@ -49,6 +49,26 @@ class LockActionRequest(BaseModel):
     requester_id: str | None = Field(default=None, max_length=120)
 
 
+class UserActivityUpdateRequest(BaseModel):
+    tab_id: str = Field(min_length=1, max_length=120)
+    route: str = Field(min_length=1, max_length=300)
+    page_kind: str = Field(default="other", min_length=1, max_length=60)
+    page_label: str = Field(default="Workspace", min_length=1, max_length=120)
+    resource_scope: str | None = Field(default=None, max_length=60)
+    resource_id: str | None = Field(default=None, max_length=120)
+    vehicle_no: str | None = Field(default=None, max_length=64)
+    customer_name: str | None = Field(default=None, max_length=160)
+    action_label: str | None = Field(default=None, max_length=160)
+    flow_id: str | None = Field(default=None, max_length=120)
+    flow_started_at: str | None = Field(default=None, max_length=64)
+    step_started_at: str | None = Field(default=None, max_length=64)
+    is_active_tab: bool = True
+
+
+class UserActivityLeaveRequest(BaseModel):
+    tab_id: str | None = Field(default=None, max_length=120)
+
+
 @router.get("/events")
 async def stream_realtime_events(
     request: Request,
@@ -64,6 +84,7 @@ async def stream_realtime_events(
         loop,
         session_id=auth.session.id,
         user_email=user.email,
+        user_role=getattr(user, "role", None),
         ip_address=client_ip,
     )
 
@@ -276,3 +297,62 @@ async def release_realtime_lock_beacon(
     realtime_hub.clear_presence(scope=target_scope, resource_id=target_rid, user_id=user.id)
     lock_state = realtime_hub.get_lock_state(target_scope, target_rid)
     return {"ok": True, "scope": target_scope, "resource_id": target_rid, **lock_state}
+
+
+@router.post("/activity")
+def update_realtime_activity(
+    payload: UserActivityUpdateRequest,
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Broadcast current staff navigation/screen activity for admin live spectator follow."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    activity = realtime_hub.set_user_activity(
+        user_id=user.id,
+        user_email=user.email,
+        user_name=user.name or user.email,
+        user_role=getattr(user, "role", Role.STAFF.value),
+        tab_id=payload.tab_id,
+        route=payload.route,
+        page_kind=payload.page_kind,
+        page_label=payload.page_label,
+        resource_scope=payload.resource_scope,
+        resource_id=payload.resource_id,
+        vehicle_no=payload.vehicle_no,
+        customer_name=payload.customer_name,
+        action_label=payload.action_label,
+        flow_id=payload.flow_id,
+        flow_started_at=payload.flow_started_at,
+        step_started_at=payload.step_started_at,
+        is_active_tab=payload.is_active_tab,
+    )
+    return {"ok": True, "activity": activity}
+
+
+@router.post("/activity/leave")
+async def leave_realtime_activity(
+    request: Request,
+    tab_id: str | None = Query(default=None, max_length=120),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Clear staff activity on tab close / page unload (supports JSON or sendBeacon text/plain)."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    target_tab_id = tab_id
+    try:
+        raw_body = await request.body()
+        if raw_body:
+            data = json.loads(raw_body.decode("utf-8"))
+            if isinstance(data, dict) and data.get("tab_id"):
+                target_tab_id = str(data.get("tab_id")).strip() or target_tab_id
+    except Exception:
+        pass
+    staff = realtime_hub.clear_user_activity(user.id, tab_id=target_tab_id)
+    return {"ok": True, "count": len(staff)}
+
+
+@router.get("/live-staff")
+def get_realtime_live_staff(
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Return active staff navigation snapshot exclusively for admin and super_admin observers."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    return {"staff": realtime_hub.get_live_staff_snapshot(exclude_user_id=user.id)}

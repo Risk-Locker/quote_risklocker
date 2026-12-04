@@ -25,6 +25,8 @@ export function LedgerKpiCards({
     switch (stage) {
       case "Quotations":
         return summary.quotations || 0;
+      case "Checked":
+        return summary.checked || 0;
       case "Material to Client":
         return summary.material_to_client || 0;
       case "Issue Policy":
@@ -45,7 +47,7 @@ export function LedgerKpiCards({
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold text-neutral-900 uppercase tracking-wider">
-            5-Stage Pipeline Overview
+            6-Stage Pipeline Overview
           </span>
           {loadingSummary && (
             <ArrowsClockwise className="w-3.5 h-3.5 animate-spin text-neutral-400" />
@@ -63,8 +65,8 @@ export function LedgerKpiCards({
         )}
       </div>
 
-      {/* 5 KPI Cards Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+      {/* 6 KPI Cards Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {STAGE_ORDER.map((stageKey) => {
           const conf = STAGE_CONFIGS[stageKey] || STAGE_CONFIGS.Quotations;
           const count = getStageCount(stageKey);

@@ -40,12 +40,21 @@ export type BenefitCardSummary = {
   initial_price?: { amount?: number | string; currency?: string } | null;
   detected_cost?: string | number | null;
   detected_limit?: string | number | null;
+  value_source?: "detected" | "auto_calc" | "manual" | null;
+  auto_calc_detail?: string | null;
   icon_hint?: string | null;
+  is_upgrade_edge?: boolean;
   is_bundle?: boolean;
   has_plan_tiers?: boolean;
   is_bundle_effect?: boolean;
+  is_bundle_preview?: boolean;
   bundle_id?: string | null;
   bundle_name?: string | null;
+  parent_bundle_id?: string | null;
+  parent_bundle_tier_id?: string | null;
+  parent_bundle_name?: string | null;
+  parent_offering_id?: string | null;
+  parent_concept_id?: string | null;
   selected_bundle_tier_id?: string | null;
   selected_bundle_tier_label?: string | null;
   available_bundle_tiers?: Array<{
@@ -86,6 +95,10 @@ export type WorkspaceSnapshot = {
   revision: number;
   status: string;
   tenure_id?: string | null;
+  tenure_stage?: string | null;
+  tenure_checked_at?: string | null;
+  tenure_checked_by?: string | null;
+  tenure_checked_session_id?: string | null;
   document_type?: "quotation" | "covernote" | string;
   is_referred_case?: boolean;
   is_test?: boolean;

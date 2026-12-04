@@ -91,17 +91,28 @@ def test_filename_company_detection_is_specific(filename: str, company: str):
     assert field_value(fields, "insurance_company") == company
 
 
-def test_native_pdf_extraction_uses_real_text_layer(tmp_path):
+def test_native_pdf_extraction_uses_real_text_layer(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
     path = tmp_path / "quotation.pdf"
     document: Any = fitz.open()
     page = document.new_page()
-    page.insert_text((72, 72), "MOTOR QUOTATION TEST CUSTOMER TST1234")
+    page.insert_text((72, 72), "MOTOR QUOTATION TEST CUSTOMER TST1234\n" + (" " * 400))
     document.save(path)
     document.close()
+
+    mock_pool = MagicMock()
+    mock_pool.get_all_keys.return_value = ("AIzaSyMockKey",)
+    monkeypatch.setattr("app.extraction.gemini_extractor.get_key_pool", lambda: mock_pool)
+    monkeypatch.setattr(
+        "app.extraction.gemini_extractor.extract_with_gemini_sync",
+        lambda *_a, **_kw: {"customer_name": "TEST CUSTOMER", "vehicle_no": "TST1234", "insurance_company": "AmAssurance"},
+    )
 
     result = ExtractionOrchestrator().extract_file(path)
     assert "MOTOR QUOTATION" in result["full_record"]["raw_text"]
     assert "PyMuPDF native text" in result["full_record"]["method_summary"]
+    assert any("Gemini AI Extraction" in m for m in result["full_record"]["method_summary"])
 
 
 def test_review_ui_contains_pdf_text_and_template_workflow():
@@ -169,15 +180,24 @@ def test_adjusted_total_text_reactive_and_no_double_count():
     assert adjusted_total_text(fields, extras_with_addon) == "2,972.85"
 
 
-def test_extract_with_limits_accepts_db_packs_and_corrections_without_typeerror(tmp_path):
+def test_extract_with_limits_accepts_db_packs_and_corrections_without_typeerror(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
     from app.extraction.sandbox import extract_with_limits
 
     doc: Any = fitz.open()
     page = doc.new_page()
-    page.insert_text((72, 72), "TEST QUOTATION FOR CUSTOMER")
+    page.insert_text((72, 72), "TEST QUOTATION FOR CUSTOMER\n" + (" " * 400))
     pdf_path = tmp_path / "test_quote.pdf"
     doc.save(str(pdf_path))
     doc.close()
+
+    mock_pool = MagicMock()
+    mock_pool.get_all_keys.return_value = ("AIzaSyMockKey",)
+    monkeypatch.setattr("app.extraction.gemini_extractor.get_key_pool", lambda: mock_pool)
+    monkeypatch.setattr(
+        "app.extraction.gemini_extractor.extract_with_gemini_sync",
+        lambda *_a, **_kw: {"customer_name": "TEST CUSTOMER", "vehicle_no": "JAA1234", "insurance_company": "Etiqa"},
+    )
 
     context = {
         "db_aliases": {},
@@ -200,7 +220,7 @@ def test_extract_with_limits_accepts_db_packs_and_corrections_without_typeerror(
 
 
 def test_valuation_type_detection_and_no_conflict():
-    from app.extraction.candidate_finder import find_candidates
+    from app.extraction.candidate_finder import CandidateValue, find_candidates
     from app.extraction.draft_mapper import build_draft
 
     # 1. QBE explicit Agreed Value = Yes
@@ -229,14 +249,14 @@ def test_valuation_type_detection_and_no_conflict():
     assert draft2["valuation_type"]["value"] == "Market Value"
     assert draft2["coverage_amount"]["value"] == "45000.00"
 
-    # 3. Addon/endorsement with Agreed Value
-    addon_text = (
-        "ALLIANZ GENERAL INSURANCE\n"
-        "Sum Insured: RM 80,000.00\n"
-        "Premium: RM 2,000.00\n"
-    )
-    candidates3 = find_candidates(addon_text, [])
-    draft3, _, _ = build_draft(candidates3, benefit_lines=[{"line_text": "Endorsement 89 - Agreed Value", "label": "Agreed Value Cover"}])
+    # 3. AI-extracted Agreed Value overrides noisy text and defaults
+    candidates3 = {
+        "insurance_company": [CandidateValue(page=1, field="insurance_company", score=0.98, value="Allianz", evidence="Gemini", warnings=[], source_method="gemini_vision")],
+        "coverage_amount": [CandidateValue(page=1, field="coverage_amount", score=0.98, value="80000.00", evidence="Gemini", warnings=[], source_method="gemini_vision")],
+        "premium": [CandidateValue(page=1, field="premium", score=0.98, value="2000.00", evidence="Gemini", warnings=[], source_method="gemini_vision")],
+        "valuation_type": [CandidateValue(page=1, field="valuation_type", score=0.98, value="Agreed Value", evidence="Gemini multimodal extraction: Agreed Value", warnings=[], source_method="gemini_vision")],
+    }
+    draft3, _, _ = build_draft(candidates3)
     assert draft3["valuation_type"]["value"] == "Agreed Value"
     assert draft3["coverage_amount"]["value"] == "80000.00"
 

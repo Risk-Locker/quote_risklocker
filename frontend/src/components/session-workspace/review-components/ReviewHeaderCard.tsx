@@ -13,6 +13,7 @@ import {
   ArrowsClockwise,
   ArrowSquareOut,
   CaretLeft,
+  CheckCircle,
   Columns,
   Eye,
   FilePdf,
@@ -59,6 +60,11 @@ export interface ReviewHeaderCardProps {
   hasCustomLayout?: boolean;
   subagentHighlighted?: boolean;
   onOpenSubagentModal?: () => void;
+  tenureStage?: string | null;
+  tenureCheckedAt?: string | null;
+  tenureCheckedBy?: string | null;
+  markingChecked?: boolean;
+  onMarkChecked?: () => void;
 }
 
 export function ReviewHeaderCard({
@@ -93,6 +99,11 @@ export function ReviewHeaderCard({
   hasCustomLayout = false,
   subagentHighlighted = false,
   onOpenSubagentModal,
+  tenureStage,
+  tenureCheckedAt,
+  tenureCheckedBy,
+  markingChecked = false,
+  onMarkChecked,
 }: ReviewHeaderCardProps) {
   const { toast } = useToast();
   const { openInNewTab } = useOpenInNewTabPreference();
@@ -410,6 +421,52 @@ export function ReviewHeaderCard({
           >
             {mutation.saving ? "Saving..." : mutation.dirty ? "Save & Sync" : "Saved"}
           </Button>
+
+          {workspace.tenure_id && !workspace.is_test && docType !== "covernote" && (
+            <>
+              {tenureCheckedAt || (tenureStage && tenureStage !== "Quotations") ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 h-7 text-[11px] font-semibold whitespace-nowrap ${
+                    tenureStage === "Material to Client"
+                      ? "bg-purple-50 text-purple-900 border-purple-200"
+                      : "bg-teal-50 text-teal-900 border-teal-200"
+                  }`}
+                  title={
+                    tenureCheckedAt
+                      ? `Checked${tenureCheckedBy ? ` by ${tenureCheckedBy}` : ""} at ${new Date(tenureCheckedAt).toLocaleString("en-MY", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          hour12: true,
+                        })}`
+                      : `Timeline Stage: ${tenureStage}`
+                  }
+                >
+                  <CheckCircle
+                    size={13}
+                    weight="fill"
+                    className={tenureStage === "Material to Client" ? "text-purple-700" : "text-teal-700"}
+                  />
+                  <span>{tenureStage === "Material to Client" ? "Checked · Sent" : "Checked"}</span>
+                </span>
+              ) : onMarkChecked ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={markingChecked}
+                  disabled={mutation.saving || markingChecked}
+                  icon={<CheckCircle weight="bold" className="text-teal-700" />}
+                  onClick={onMarkChecked}
+                  className="bg-white hover:bg-teal-50 border-teal-200 text-teal-900 !h-7 !min-h-[26px] !px-2 !text-[11px]"
+                  title="Mark this quotation as Checked so teammates know all values are verified"
+                >
+                  {markingChecked ? "Marking..." : "Mark Checked"}
+                </Button>
+              ) : null}
+            </>
+          )}
 
           {/* Modular Export Actions Bar */}
           <ExportActionsBar

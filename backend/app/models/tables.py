@@ -363,6 +363,7 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     quotation_discount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=0.00, server_default=text("0.00"))
     motor_discount_pct: Mapped[float] = mapped_column(Numeric(5, 2), nullable=False, default=0.00, server_default=text("0.00"))
     ncd_percentage: Mapped[float | None] = mapped_column(Numeric(5, 2), nullable=True)
+    coverage_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     recommended_sum_insured_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     previous_tenure_id: Mapped[str | None] = mapped_column(ForeignKey("insurance_tenures.id", ondelete="SET NULL"), nullable=True, index=True)
     tenure_chain_id: Mapped[str] = mapped_column(UUID(as_uuid=False), default=new_id, nullable=False, index=True)
@@ -401,17 +402,22 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     covernote_session_id: Mapped[str | None] = mapped_column(ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     policy_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    checked_session_id: Mapped[str | None] = mapped_column(ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
 
     tracked_vehicle: Mapped["TrackedVehicle"] = relationship(back_populates="tenures")
     ownership: Mapped["VehicleOwnership | None"] = relationship()
     winning_company: Mapped["InsuranceCompany | None"] = relationship()
     sessions: Mapped[list["Session"]] = relationship(back_populates="tenure", foreign_keys="[Session.tenure_id]")
     covernote_session: Mapped["Session | None"] = relationship(foreign_keys=[covernote_session_id])
+    checked_session: Mapped["Session | None"] = relationship(foreign_keys=[checked_session_id])
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
     customer: Mapped["CustomerAccount | None"] = relationship(back_populates="tenures")
     pic: Mapped["PersonInCharge | None"] = relationship(back_populates="tenures")
     subagent: Mapped["Subagent | None"] = relationship(back_populates="tenures", foreign_keys=[subagent_id])
     created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_id])
+    checked_by: Mapped["User | None"] = relationship(foreign_keys=[checked_by_id])
     comparison_entries: Mapped[list["TenureComparisonEntry"]] = relationship(back_populates="tenure", cascade="all, delete-orphan")
     previous_tenure: Mapped["InsuranceTenure | None"] = relationship(remote_side="InsuranceTenure.id", foreign_keys=[previous_tenure_id])
     superseded_by: Mapped["InsuranceTenure | None"] = relationship(remote_side="InsuranceTenure.id", foreign_keys=[superseded_by_tenure_id])
@@ -1526,6 +1532,7 @@ class CompanyBenefitBundleEffect(Base, TimestampMixin):
     display_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     icon_hint: Mapped[str | None] = mapped_column(String(80), nullable=True)
     comparison_value: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    show_unchecked_in_box2: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
     tier: Mapped["CompanyBenefitBundleTier"] = relationship(back_populates="effects")
@@ -1921,5 +1928,29 @@ class TenureWhatsAppTeaser(Base):
     tenure: Mapped["InsuranceTenure"] = relationship(foreign_keys=[tenure_id])
     template: Mapped["WhatsAppTeaserTemplate | None"] = relationship(foreign_keys=[template_id])
     confirmed_by: Mapped["User | None"] = relationship(foreign_keys=[confirmed_by_user_id])
+
+
+class WindscreenPriceCatalog(TimestampMixin, Base):
+    __tablename__ = "windscreen_price_catalog"
+    __table_args__ = (
+        Index("ix_windscreen_price_catalog_brand_model", "brand_key", "normalized_model"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    brand: Mapped[str] = mapped_column(String(80), nullable=False)
+    brand_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    raw_model_label: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_model: Mapped[str] = mapped_column(String(160), nullable=False)
+    chassis_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    year_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    year_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    variant_tags: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    coverage_min: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    coverage_max: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    is_range: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
 
 

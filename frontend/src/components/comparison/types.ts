@@ -47,12 +47,16 @@ export interface TenureSpec {
   motor_discount_pct?: number;
   comparison_remarks?: string | null;
   windscreen_target: number | null;
+  windscreen_auto_calc_amount?: number | null;
+  windscreen_auto_calc_premium?: number | null;
+  windscreen_auto_calc_label?: string | null;
   ncd_percentage: number | null;
   engine_cc: string;
   car_brand?: string | null;
   vehicle_model: string;
   vehicle_type: string;
   coverage_type?: string | null;
+  coverage_type_code?: string | null;
   winning_file_id?: string | null;
   winning_file_name?: string | null;
   policy_number?: string | null;
@@ -141,6 +145,10 @@ export interface ComparisonEntry {
   rate_factor_formatted?: string | null;
   rate_percentage: number | null;
   windscreen_sum_insured: number | null;
+  windscreen_source?: "detected" | "auto_calc" | "manual" | null;
+  windscreen_auto_calc_amount?: number | null;
+  windscreen_auto_calc_premium?: number | null;
+  windscreen_auto_calc_label?: string | null;
   special_perils: string | null;
   llp?: string | null;
   llop?: string | null;
@@ -248,6 +256,10 @@ export interface PolicyTimelineCardData {
   betterment_is_auto?: boolean;
   windscreen: number | null;
   windscreen_sum_insured: number | null;
+  windscreen_source?: "detected" | "auto_calc" | "manual" | null;
+  windscreen_auto_calc_amount?: number | null;
+  windscreen_auto_calc_premium?: number | null;
+  windscreen_auto_calc_label?: string | null;
   towing: string | null;
   towing_limit: string | null;
   towing_km: string | null;

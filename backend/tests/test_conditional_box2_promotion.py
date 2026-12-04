@@ -950,5 +950,257 @@ def test_etiqa_takaful_cash_care_pa_5_tiers_extraction_and_sync_preservation():
         assert "white-space: pre-line;" in html
 
 
+def test_stmb_show_unchecked_in_box2_preview_and_bidirectional_toggle():
+    """STMB Motor PA Plus Plan 4 with show_unchecked_in_box2=True renders unchecked Unlimited Towing in Box 2 and toggles vice-versa."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models.enums import Role
+    from app.models.tables import (
+        Base,
+        Batch,
+        BenefitCatalog,
+        BenefitCatalogRevision,
+        BenefitConcept,
+        BenefitProfile,
+        CatalogOffering,
+        DraftBenefitSelection,
+        InsuranceCompany,
+        QuotationDraft,
+        Session as QuotationSession,
+        UploadedFile,
+        new_id,
+    )
+    from app.services.company_benefit_bundle_service import load_active_company_bundles, save_company_bundle, serialize_bundle
+    from app.services.workspace_patch_service import apply_workspace_patch
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    u_id = new_id()
+    user = SimpleNamespace(id=u_id, role=Role.ADMIN.value)
+
+    with Session(engine) as db:
+        prof = BenefitProfile(id=new_id(), name="Active Profile", is_active=True, status="active")
+        comp = InsuranceCompany(id=new_id(), name="Takaful Malaysia", slug="takaful-malaysia", status="active")
+        c_tow = BenefitConcept(id=new_id(), concept_key="towing", label="Emergency Towing Assistance", sort_order=10, status="active")
+        c_pa = BenefitConcept(id=new_id(), concept_key="motor-pa-plus", label="Motor PA Plus", sort_order=20, status="active")
+        cat = BenefitCatalog(id=new_id(), company_id=comp.id, name="STMB Private Car Comprehensive", revision=1, status="published")
+        rev = BenefitCatalogRevision(id=new_id(), catalog_id=cat.id, revision_number=1, state="published", source_document_ids=[], content_hash="")
+        o_tow = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="stmb-towing", concept_id=c_tow.id, offering_kind="base", role="included", display_value="50 km", sort_order=10, status="active")
+        o_pa = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="stmb-motor-pa", concept_id=c_pa.id, offering_kind="optional", role="addon_option", display_value="1-4", sort_order=20, status="active")
+        batch = Batch(id=new_id(), owner_id=u_id, name="B", status="ready")
+        uf = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=u_id, original_filename="stmb.pdf", content_type="application/pdf", storage_path="p", storage_provider="local", storage_status="available", storage_sha256="s", size_bytes=1, status="ready")
+        draft = QuotationDraft(id=new_id(), revision=1, uploaded_file_id=uf.id, owner_id=u_id, company_id=comp.id, catalog_revision_id=rev.id, status="ready", fields={}, scalar_decisions={}, warnings=[])
+        sess = QuotationSession(id=new_id(), owner_id=u_id, uploaded_file_id=uf.id, draft_id=draft.id, quotation_ref="RL2600100", status="active", detected_company="STMB")
+        db.add_all([prof, comp, c_tow, c_pa, cat, rev, o_tow, o_pa, batch, uf, draft, sess])
+        db.commit()
+
+        saved_bundle = save_company_bundle(
+            db,
+            user,
+            comp.id,
+            {
+                "bundle_key": "stmb-motor-pa-plus",
+                "name": "Motor PA Plus",
+                "primary_concept_id": c_pa.id,
+                "trigger_concept_ids": [c_pa.id],
+                "match_aliases": ["motor pa plus"],
+                "force_box2": True,
+                "has_plan_tiers": True,
+                "is_active": True,
+                "sort_order": 10,
+                "tiers": [
+                    {
+                        "tier_key": "plan_1",
+                        "label": "Plan 1",
+                        "match_tokens": ["plan 1", "p1"],
+                        "is_default_fallback": True,
+                        "sort_order": 10,
+                        "effects": [
+                            {
+                                "target_concept_id": c_tow.id,
+                                "effect_type": "upgrade_to_box2",
+                                "display_title": "Towing Assistance (100 km)",
+                                "display_value": "",
+                                "display_description": "24/7 towing up to 100 km.",
+                                "icon_hint": "towing",
+                                "comparison_value": "100 km",
+                                "show_unchecked_in_box2": False,
+                            }
+                        ],
+                    },
+                    {
+                        "tier_key": "plan_4",
+                        "label": "Plan 4",
+                        "match_tokens": ["plan 4", "p4"],
+                        "is_default_fallback": False,
+                        "sort_order": 40,
+                        "effects": [
+                            {
+                                "target_concept_id": c_tow.id,
+                                "effect_type": "upgrade_to_box2",
+                                "display_title": "Unlimited Towing Assistance",
+                                "display_value": "",
+                                "display_description": "24/7 emergency unlimited towing assistance across Malaysia (Motor PA Plan 4).",
+                                "icon_hint": "unlimited_towing",
+                                "comparison_value": "Unlimited",
+                                "show_unchecked_in_box2": True,
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+        assert saved_bundle["tiers"][0]["effects"][0]["show_unchecked_in_box2"] is False
+        assert saved_bundle["tiers"][1]["effects"][0]["show_unchecked_in_box2"] is True
+        plan_1_id = saved_bundle["tiers"][0]["id"]
+        plan_4_id = saved_bundle["tiers"][1]["id"]
+
+        sel_tow = DraftBenefitSelection(
+            id=new_id(), draft_id=draft.id, selection_key="catalog:stmb-towing", catalog_offering_id=o_tow.id,
+            concept_id=c_tow.id, item_kind="catalog", state="current", cost_status="included", sort_order=10,
+        )
+        db.add(sel_tow)
+        db.commit()
+
+        bundles = load_active_company_bundles(db, comp.id, profile_id=prof.id)
+        assert serialize_bundle(bundles[0])["tiers"][1]["effects"][0]["show_unchecked_in_box2"] is True
+
+        # 1. Unselected Motor PA Plus -> Box 1 keeps 50 km; Box 2 shows both Motor PA Plus and unchecked Unlimited Towing preview
+        resolved_unselected = resolve_benefit_cards(
+            selections=[sel_tow],
+            offerings=[o_tow, o_pa],
+            concepts=[c_tow, c_pa],
+            relations=[],
+            facets=[],
+            company_bundles=bundles,
+            catalog_name=cat.name,
+        )
+        free_unselected = extract_free_coverage_items(resolved_unselected["current_benefits"], insurer_name="STMB")
+        assert any("50 km" in fi["title"] for fi in free_unselected)
+        preview_card = next(c for c in resolved_unselected["available_addons"] if c["concept_key"] == "towing")
+        assert preview_card["is_bundle_preview"] is True
+        assert preview_card["label"] == "Unlimited Towing Assistance"
+        assert preview_card["value"] == "Unlimited"
+        assert preview_card["icon_hint"] == "unlimited_towing"
+        assert preview_card["parent_bundle_tier_id"] == plan_4_id
+        assert preview_card["parent_offering_id"] == o_pa.id
+
+        matrix_unselected = build_unified_matrix_cards(
+            resolved_unselected["current_benefits"],
+            resolved_unselected["available_addons"],
+            fill_to_slots=8,
+            insurer_name="STMB",
+        )
+        towing_matrix_unselected = next(c for c in matrix_unselected if c["id"] == "towing")
+        assert towing_matrix_unselected["is_selected"] is False
+        assert towing_matrix_unselected["title"] == "Unlimited Towing Assistance"
+        assert towing_matrix_unselected["value"] == "Unlimited"
+        assert towing_matrix_unselected["icon_hint"] == "unlimited_towing"
+
+        # 2. Clicking Unlimited Towing preview triggers select_catalog_offering on Motor PA Plus with bundle_tier_id=Plan 4
+        from sqlalchemy import select as sa_select
+
+        def _resolve_from_fresh_session():
+            with Session(engine) as fresh_db:
+                fresh_sels = list(
+                    fresh_db.scalars(
+                        sa_select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft.id)
+                    ).all()
+                )
+                fresh_bundles = load_active_company_bundles(fresh_db, comp.id, profile_id=prof.id)
+                fresh_resolved = resolve_benefit_cards(
+                    selections=fresh_sels,
+                    offerings=[o_tow, o_pa],
+                    concepts=[c_tow, c_pa],
+                    relations=[],
+                    facets=[],
+                    company_bundles=fresh_bundles,
+                    catalog_name=cat.name,
+                )
+                return fresh_sels, fresh_resolved
+
+        patch_res = apply_workspace_patch(
+            db,
+            user,
+            draft.id,
+            base_revision=draft.revision,
+            operations=[
+                {
+                    "op": "select_catalog_offering",
+                    "offering_id": o_pa.id,
+                    "state": "current",
+                    "cost_status": "paid",
+                    "is_extra": True,
+                    "bundle_tier_id": plan_4_id,
+                }
+            ],
+        )
+        assert patch_res["revision"] == 2
+        sels_checked, resolved_checked = _resolve_from_fresh_session()
+        pa_sel_row = next(s for s in sels_checked if s.concept_id == c_pa.id)
+        assert pa_sel_row.state == "current"
+        assert pa_sel_row.bundle_tier_id == plan_4_id
+
+        pa_checked = next(c for c in resolved_checked["current_benefits"] if c["concept_key"] == "motor-pa-plus")
+        tow_checked = next(c for c in resolved_checked["current_benefits"] if c["concept_key"] == "towing")
+        assert tow_checked["is_bundle_effect"] is True
+        assert tow_checked["label"] == "Unlimited Towing Assistance"
+        assert tow_checked["bundle_parent_selection_id"] == pa_checked["selection_id"]
+        assert not any(c["concept_key"] == "towing" for c in resolved_checked["available_addons"])
+        free_checked = extract_free_coverage_items(resolved_checked["current_benefits"], insurer_name="STMB")
+        assert not any("towing" in fi["title"].lower() for fi in free_checked)
+
+        # 3. Switching to Plan 1 also keeps no duplicate unchecked preview card
+        patch_p1 = apply_workspace_patch(
+            db,
+            user,
+            draft.id,
+            base_revision=patch_res["revision"],
+            operations=[{"op": "benefit_update", "selection_id": pa_checked["selection_id"], "bundle_tier_id": plan_1_id}],
+        )
+        assert patch_p1["revision"] == 3
+        _, resolved_p1 = _resolve_from_fresh_session()
+        tow_p1 = next(c for c in resolved_p1["current_benefits"] if c["concept_key"] == "towing")
+        assert tow_p1["label"] == "Towing Assistance (100 km)"
+        assert not any(c["concept_key"] == "towing" for c in resolved_p1["available_addons"])
+
+        # 4. Unticking Unlimited Towing via parent selection restores Box 1 50 km + unchecked preview in Box 2
+        patch_unchecked = apply_workspace_patch(
+            db,
+            user,
+            draft.id,
+            base_revision=patch_p1["revision"],
+            operations=[
+                {
+                    "op": "benefit_update",
+                    "selection_id": pa_checked["selection_id"],
+                    "state": "available_addon",
+                    "cost_status": "paid",
+                    "is_extra": False,
+                }
+            ],
+        )
+        assert patch_unchecked["revision"] == 4
+        sels_restored, resolved_restored = _resolve_from_fresh_session()
+        pa_sel_restored = next(s for s in sels_restored if s.concept_id == c_pa.id)
+        assert pa_sel_restored.state == "available_addon"
+        free_restored = extract_free_coverage_items(resolved_restored["current_benefits"], insurer_name="STMB")
+        assert any("50 km" in fi["title"] for fi in free_restored)
+        assert any(c.get("is_bundle_preview") and c["concept_key"] == "towing" for c in resolved_restored["available_addons"])
+
+        # 5. Catalog without Motor PA Plus must NOT emit the Unlimited Towing preview card
+        resolved_no_pa = resolve_benefit_cards(
+            selections=[sel_tow],
+            offerings=[o_tow],
+            concepts=[c_tow, c_pa],
+            relations=[],
+            facets=[],
+            company_bundles=bundles,
+            catalog_name="STMB Commercial Catalog",
+        )
+        assert not any(c["concept_key"] == "towing" for c in resolved_no_pa["available_addons"])
+
+
+
 
 

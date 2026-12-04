@@ -198,6 +198,7 @@ export type CompanyBenefitBundleEffect = {
   display_description?: string | null;
   icon_hint?: string | null;
   comparison_value?: string | null;
+  show_unchecked_in_box2?: boolean;
   sort_order?: number;
 };
 
