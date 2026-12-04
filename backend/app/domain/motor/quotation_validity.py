@@ -453,7 +453,28 @@ def resolve_workspace_validity_field(
                 "source": "manual_clear",
             }
         if decision_kind == "edit":
-            existing_dt = parse_source_date(_extract_field_scalar(fields, "valid_until"))
+            existing_raw = _extract_field_scalar(fields, "valid_until")
+            if existing_raw == "":
+                return {
+                    "value": "",
+                    "detected_value": auto_iso,
+                    "base_date": today_iso,
+                    "status": "ready",
+                    "warnings": [],
+                    "message": "",
+                    "source": "manual_clear",
+                }
+            if existing_raw.upper() in {"N/A", "TBA"}:
+                return {
+                    "value": existing_raw.upper(),
+                    "detected_value": auto_iso,
+                    "base_date": today_iso,
+                    "status": "ready",
+                    "warnings": [],
+                    "message": "",
+                    "source": "manual",
+                }
+            existing_dt = parse_source_date(existing_raw)
             if existing_dt is not None:
                 existing_iso = existing_dt.isoformat()
                 return {
@@ -465,6 +486,15 @@ def resolve_workspace_validity_field(
                     "message": "",
                     "source": auto_source if existing_iso == auto_iso else "manual",
                 }
+            return {
+                "value": existing_raw,
+                "detected_value": auto_iso,
+                "base_date": today_iso,
+                "status": "ready",
+                "warnings": [],
+                "message": "",
+                "source": "manual",
+            }
 
     return {
         "value": auto_iso,

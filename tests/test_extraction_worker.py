@@ -857,7 +857,7 @@ def test_unplated_chassis_and_engine_fallback_ignores_ct9_filename():
                 "chassis_no": {"value": "PM123456789012345", "status": "ready"},
             },
         )
-        assert dr_ch.fields["vehicle_no"]["value"] == "PM123456789012345"
+        assert dr_ch.fields["vehicle_no"]["value"] == "N/A"
         assert dr_ch.fields["chassis_no"]["value"] == "PM123456789012345"
 
         dr_eng, _ = _run_unplated(
@@ -867,7 +867,7 @@ def test_unplated_chassis_and_engine_fallback_ignores_ct9_filename():
                 "engine_no": {"value": "ENG987654321", "status": "ready"},
             },
         )
-        assert dr_eng.fields["vehicle_no"]["value"] == "ENG987654321"
+        assert dr_eng.fields["vehicle_no"]["value"] == "N/A"
         assert dr_eng.fields["engine_no"]["value"] == "ENG987654321"
     finally:
         db.close()

@@ -226,12 +226,31 @@ def get_client_dossiers(
             else:
                 c_pending += 1
 
-            if norm_plate and is_valid_malaysian_plate(norm_plate):
+            from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
+            tv_obj = s.tracked_vehicle
+            tv_real_plate = normalize_plate(tv_obj.vehicle_no) if (tv_obj and tv_obj.vehicle_no) else ""
+            is_unplated = bool(
+                (tv_obj and (tv_obj.vehicle_no is None or bool(tv_obj.is_provisional)))
+                or is_unplated_or_provisional(raw_plate)
+            )
+            display_q_plate = "N/A" if is_unplated else (tv_real_plate or norm_plate or "—")
+
+            if (norm_plate and is_valid_malaysian_plate(norm_plate)) or (tv_obj is not None):
+                veh_key = (
+                    tv_real_plate
+                    if (tv_real_plate and is_valid_malaysian_plate(tv_real_plate))
+                    else (
+                        norm_plate
+                        if (norm_plate and not is_unplated and is_valid_malaysian_plate(norm_plate))
+                        else f"UNPLATED:{tv_obj.id if tv_obj else (chassis or s.id)}"
+                    )
+                )
                 # Check if this customer is the active owner of this vehicle (companies co-own all fleet vehicles)
                 is_active_owner = True
                 is_pending = False
-                if not is_comp and s.tracked_vehicle and s.tracked_vehicle.current_owner_name:
-                    is_active_owner = is_same_customer(s.tracked_vehicle.current_owner_name, name)
+                if not is_comp and tv_obj and tv_obj.current_owner_name:
+                    is_active_owner = is_same_customer(tv_obj.current_owner_name, name)
 
                 # Check if session has pending resolution
                 resolution = fields.get("_ownership_resolution")
@@ -239,10 +258,11 @@ def get_client_dossiers(
                     is_pending = True
 
                 if is_active_owner or is_pending or is_comp:
-                    total_vehicles_set.add(norm_plate)
-                    if norm_plate not in vehicle_dict:
-                        vehicle_dict[norm_plate] = {
-                            "vehicle_no": norm_plate,
+                    total_vehicles_set.add(veh_key)
+                    if veh_key not in vehicle_dict:
+                        vehicle_dict[veh_key] = {
+                            "vehicle_no": "N/A" if veh_key.startswith("UNPLATED:") else veh_key,
+                            "is_plate_undetected": veh_key.startswith("UNPLATED:"),
                             "model": model,
                             "vehicle_type": vtype,
                             "category": cat,
@@ -250,12 +270,12 @@ def get_client_dossiers(
                             "is_pending_verification": is_pending,
                             "engine_cc": eng_cc,
                             "engine_no": eng_no,
-                            "chassis_no": chassis,
+                            "chassis_no": chassis or (tv_obj.chassis_no if tv_obj else ""),
                             "year_of_manufacture": yom,
                             "seating_capacity": seating,
                         }
                     else:
-                        v = vehicle_dict[norm_plate]
+                        v = vehicle_dict[veh_key]
                         if not v.get("engine_cc") and eng_cc: v["engine_cc"] = eng_cc
                         if not v.get("engine_no") and eng_no: v["engine_no"] = eng_no
                         if not v.get("chassis_no") and chassis: v["chassis_no"] = chassis
@@ -267,7 +287,7 @@ def get_client_dossiers(
                 "quotation_number": q_no,
                 "created_at": s.created_at.isoformat() if s.created_at else None,
                 "company": company,
-                "vehicle_no": norm_plate or "—",
+                "vehicle_no": display_q_plate,
                 "car_model": model,
                 "vehicle_type": vtype,
                 "category": cat,
@@ -289,10 +309,11 @@ def get_client_dossiers(
                 t_start = tenure_obj.coverage_start_date.strftime("%Y-%m-%d") if tenure_obj.coverage_start_date else cov_start_str
                 t_end = tenure_obj.coverage_end_date.strftime("%Y-%m-%d") if tenure_obj.coverage_end_date else cov_end_str
                 t_status = tenure_obj.status or "draft"
-                t_v_no = tenure_obj.vehicle_no or norm_plate
+                t_v_no = tenure_obj.vehicle_no or display_q_plate
                 t_exp_month = tenure_obj.expiry_month or (t_end[:7] if t_end else "—")
             else:
-                t_key = f"{norm_plate}_{cov_start_str}_{cov_end_str}" if (cov_start_str or cov_end_str) else f"{norm_plate}_{s.created_at.year if s.created_at else 'default'}"
+                scope_v = s.tracked_vehicle_id or chassis or s.id if is_unplated else norm_plate
+                t_key = f"{scope_v}_{cov_start_str}_{cov_end_str}" if (cov_start_str or cov_end_str) else f"{scope_v}_{s.created_at.year if s.created_at else 'default'}"
                 t_start = cov_start_str
                 t_end = cov_end_str
                 t_status = st

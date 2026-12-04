@@ -361,7 +361,7 @@ def _execute_bulk_check_plates_full(
     seen_norm: dict[str, dict[str, str]] = {}
     for p_txt, p_name in raw_items:
         np = _norm_plate(p_txt)
-        if np and np not in seen_norm:
+        if np and np not in {"NA", "TBA", "TBD", "UNKNOWN", "UNPLATED", "NONE"} and not np.startswith("UNPLATED") and np not in seen_norm:
             seen_norm[np] = {"label": p_txt.upper(), "pasted_name": p_name}
             if len(seen_norm) >= 5000:
                 break
@@ -400,7 +400,7 @@ def _execute_bulk_check_plates_full(
     for tv_id, vno, cid, cname in tv_rows:
         info = {
             "tracked_vehicle_id": str(tv_id),
-            "vehicle_no": vno or "",
+            "vehicle_no": vno or "N/A",
             "customer_id": str(cid) if cid else None,
             "customer_name": cname or None,
         }

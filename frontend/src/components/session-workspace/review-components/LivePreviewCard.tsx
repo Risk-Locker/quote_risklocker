@@ -275,6 +275,7 @@ export function LivePreviewCard({
               <Design2CanvasView
                 fields={previewFields}
                 config={previewTemplate.config}
+                displayOptions={displayOptions}
                 height={canvasH}
                 currentBenefits={currentCards}
                 availableAddons={addonCards}
@@ -292,7 +293,10 @@ export function LivePreviewCard({
                   readOnly={true}
                   onPointerDown={() => {}}
                   config={previewTemplate.config}
-                  variableValues={previewFields}
+                  variableValues={{
+                    ...previewFields,
+                    _field_visibility: displayOptions?.field_visibility,
+                  }}
                   benefitData={{
                     ...workspace.benefit_cards,
                     current_benefits: currentCards,

@@ -1452,19 +1452,16 @@ def _build_marketing_comparison_payload(
         or clean_final_plate.startswith("UNPLATED")
         or (not is_valid_malaysian_plate(clean_final_plate) and not is_manual_confirmed_plate)
     )
-    clean_engine_display = re.sub(r"[^A-Z0-9]", "", (veh_engine_no or "").upper().strip())
-    if is_plate_undetected and is_valid_chassis(clean_chassis_display):
-        final_plate_display = clean_chassis_display
-        tracking_by_chassis = True
-    elif is_plate_undetected and len(clean_engine_display) >= 5 and not is_blocked_vehicle_field_value(clean_engine_display):
-        final_plate_display = clean_engine_display
-        tracking_by_chassis = False
-    else:
-        final_plate_display = "N/A" if is_plate_undetected else clean_final_plate
-        tracking_by_chassis = bool(is_plate_undetected and clean_chassis_display)
+    final_plate_display = "N/A" if is_plate_undetected else clean_final_plate
+    tracking_by_chassis = bool(is_plate_undetected and is_valid_chassis(clean_chassis_display))
 
     effective_cust_name = cust_name or existing_cust_name
-    effective_veh_no = final_plate_display if final_plate_display != "N/A" else (clean_chassis_display or clean_engine_display or existing_plate or tenure.vehicle_no or "")
+    effective_veh_no = final_plate_display
+
+    if is_plate_undetected and tenure.vehicle_no != "N/A":
+        if allow_commit:
+            tenure.vehicle_no = "N/A"
+        needs_commit = True
 
     if cust_name and not is_placeholder_customer_name(cust_name) and tenure.customer_name != cust_name:
         if allow_commit:
@@ -1570,6 +1567,12 @@ def _build_marketing_comparison_payload(
                     tenure.tracked_vehicle_id = existing_other_veh.id
                 else:
                     tenure.tracked_vehicle.vehicle_no = final_plate_display
+                    tenure.tracked_vehicle.is_provisional = False
+            needs_commit = True
+        elif final_plate_display == "N/A" and tenure.tracked_vehicle.vehicle_no is not None:
+            if allow_commit:
+                tenure.tracked_vehicle.vehicle_no = None
+                tenure.tracked_vehicle.is_provisional = True
             needs_commit = True
 
     if veh_model:
@@ -2986,7 +2989,8 @@ def select_winner_and_generate_draft(
             s = db.get(SessionModel, session_id)
             if s:
                 if not s.quotation_ref or not s.quotation_ref.startswith("RL"):
-                    ref_num = f"RL-{tenure.vehicle_no}-{datetime.now(timezone.utc).strftime('%y%m%d%H%M')}"
+                    safe_ref_plate = re.sub(r"[^A-Z0-9]", "", (tenure.vehicle_no or "").upper()) or "NA"
+                    ref_num = f"RL-{safe_ref_plate}-{datetime.now(timezone.utc).strftime('%y%m%d%H%M')}"
                     s.quotation_ref = ref_num
                 draft_id = s.draft_id
         else:
@@ -3001,7 +3005,8 @@ def select_winner_and_generate_draft(
             if comp_id and not entry.company_id:
                 entry.company_id = comp_id
 
-            ref_num = f"RL-{tenure.vehicle_no}-{datetime.now(timezone.utc).strftime('%y%m%d%H%M')}"
+            safe_ref_plate = re.sub(r"[^A-Z0-9]", "", (tenure.vehicle_no or "").upper()) or "NA"
+            ref_num = f"RL-{safe_ref_plate}-{datetime.now(timezone.utc).strftime('%y%m%d%H%M')}"
 
             # Locate or create an owner batch
             batch = db.scalar(
@@ -3011,7 +3016,7 @@ def select_winner_and_generate_draft(
                 batch = Batch(
                     id=new_id(),
                     owner_id=user_id,
-                    name=f"Manual Quotes - {tenure.vehicle_no}",
+                    name=f"Manual Quotes - {safe_ref_plate}",
                     status=RecordStatus.READY.value,
                 )
                 db.add(batch)
@@ -3286,10 +3291,11 @@ def generate_quotation_for_entry(
             select(Batch).where(Batch.owner_id == user_id).order_by(Batch.created_at.desc()).limit(1)
         )
         if not batch:
+            safe_batch_plate = re.sub(r"[^A-Z0-9]", "", (tenure.vehicle_no or "").upper()) or "NA"
             batch = Batch(
                 id=new_id(),
                 owner_id=user_id,
-                name=f"Manual Quotes - {tenure.vehicle_no}",
+                name=f"Manual Quotes - {safe_batch_plate}",
                 status=RecordStatus.READY.value,
             )
             db.add(batch)
@@ -3660,12 +3666,22 @@ def rescan_comparison_tenure(
         if tv:
             tenure.tracked_vehicle = tv
     if not tv and tenure.vehicle_no:
-        norm_tv_vno = normalize_plate(tenure.vehicle_no) or "UNPLATED"
-        tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_tv_vno))
-        if not tv:
-            tv = TrackedVehicle(vehicle_no=norm_tv_vno)
+        from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
+        if is_unplated_or_provisional(tenure.vehicle_no):
+            tv = TrackedVehicle(vehicle_no=None, is_provisional=True)
             db.add(tv)
             db.flush()
+        else:
+            norm_tv_vno = normalize_plate(tenure.vehicle_no)
+            tv = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_tv_vno)) if norm_tv_vno else None
+            if not tv:
+                tv = TrackedVehicle(
+                    vehicle_no=norm_tv_vno or None,
+                    is_provisional=not bool(norm_tv_vno),
+                )
+                db.add(tv)
+                db.flush()
         tenure.tracked_vehicle = tv
         tenure.tracked_vehicle_id = tv.id
 

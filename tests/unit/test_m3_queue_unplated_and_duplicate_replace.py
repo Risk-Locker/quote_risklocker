@@ -240,9 +240,10 @@ def test_chassis_first_grouping_plate_assignment_and_dated_plate_history(m3_db: 
 
     assert len({t.id for t in tenures}) == 1
     active_tenure = tenures[0]
-    assert active_tenure.vehicle_no == chassis
+    assert active_tenure.vehicle_no == "N/A"
     assert active_tenure.tracked_vehicle is not None
-    assert active_tenure.tracked_vehicle.vehicle_no == chassis
+    assert active_tenure.tracked_vehicle.vehicle_no is None
+    assert active_tenure.tracked_vehicle.is_provisional is True
     assert active_tenure.tracked_vehicle.chassis_no == chassis
 
     # (b) Assigning real plate VNE1234 updates active tenure + TrackedVehicle + writes open VehiclePlateHistory
@@ -329,7 +330,9 @@ def test_tracking_and_tenure_ignore_blocked_plate_and_engine_labels(m3_db: Sessi
         engine_no="Chassis No",
     )
     assert veh is not None
-    assert veh.vehicle_no == chassis
+    assert veh.vehicle_no is None
+    assert veh.is_provisional is True
+    assert veh.chassis_no == chassis
     assert veh.engine_no is None
 
     tenure = resolve_or_create_tenure(
@@ -343,7 +346,7 @@ def test_tracking_and_tenure_ignore_blocked_plate_and_engine_labels(m3_db: Sessi
         engine_no="Chassis No",
     )
     m3_db.commit()
-    assert tenure.vehicle_no == chassis
+    assert tenure.vehicle_no == "N/A"
     assert tenure.tracked_vehicle_id == veh.id
 
 

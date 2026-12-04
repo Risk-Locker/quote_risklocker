@@ -311,7 +311,7 @@ def insights_analytics(
     return get_insights_analytics(db=db, date_from=date_from, date_to=date_to)
 
 
-@router.get("/insights/vehicles/{vehicle_no}/history")
+@router.get("/insights/vehicles/{vehicle_no:path}/history")
 def vehicle_history(
     vehicle_no: str,
     db: Session = Depends(get_db),

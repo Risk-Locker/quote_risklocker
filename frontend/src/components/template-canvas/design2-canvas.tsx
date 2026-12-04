@@ -9,11 +9,13 @@ import {
 } from "@/lib/unified-addon-engine";
 import { fileUrl } from "@/lib/api";
 import { formatValidityDisplayDate } from "@/lib/quotation-date";
+import { getFieldVisibility } from "@/lib/quotation-field-visibility";
 import { Design2BenefitIconSvg, FreeCoverageGiftSvg } from "./design2-icons";
 
 export interface Design2CanvasProps {
   fields: Record<string, any>;
   config?: Record<string, any>;
+  displayOptions?: Record<string, any>;
   currentBenefits?: any[];
   availableAddons?: any[];
   selectedIds?: Set<string> | string[];
@@ -67,14 +69,33 @@ function getVal(fields: Record<string, any>, key: string, fallback: string = "")
   return fallback;
 }
 
+function hasExplicitEmpty(fields: Record<string, any>, keys: string[]): boolean {
+  for (const k of keys) {
+    if (Object.prototype.hasOwnProperty.call(fields, k)) {
+      const f = fields[k];
+      const val = f && typeof f === "object" ? f.value : f;
+      if (val !== undefined && val !== null && String(val).trim() === "") {
+        return true;
+      }
+      if (f && typeof f === "object" && f.value === null && (f.source === "manual" || f.source === "manual_clear")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function formatMoney(val: any): string {
-  if (val === undefined || val === null || val === "") return "RM 0.00";
+  if (val === undefined || val === null || val === "") return "";
   const s = String(val).trim();
+  const upper = s.toUpperCase();
+  if (upper === "N/A" || upper === "NA") return "N/A";
+  if (upper === "TBA" || upper === "TBD" || upper === "NIL" || upper === "-") return upper;
   const clean = s.replace(/[^0-9.]/g, "");
-  if (!clean) return "RM 0.00";
+  if (!clean) return s;
   const num = parseFloat(clean);
   return isNaN(num)
-    ? `RM ${s}`
+    ? s
     : `RM ${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -305,6 +326,7 @@ function Design2Footer({
 export function Design2CanvasView({
   fields,
   config,
+  displayOptions,
   currentBenefits = [],
   availableAddons = [],
   selectedIds,
@@ -321,12 +343,18 @@ export function Design2CanvasView({
     return selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
   }, [selectedIds]);
 
+  const effectiveDispOpts = (displayOptions ?? config?.display_options) as Record<string, any> | undefined;
+  const vis = (fieldKey: string) => getFieldVisibility(effectiveDispOpts, fieldKey);
+
   const quoteRef = getVal(fields, "quotation_reference", useSampleDefaults ? "QT-SAMPLE-001" : "");
   const rawValidity = getVal(fields, "valid_until", "");
-  const validityDisplay = formatValidityDisplayDate(rawValidity);
+  const trimmedValidUpper = rawValidity.trim().toUpperCase();
+  const validityDisplay =
+    trimmedValidUpper === "N/A" || trimmedValidUpper === "TBA"
+      ? trimmedValidUpper
+      : formatValidityDisplayDate(rawValidity);
   const rawVehPlate = getVal(fields, "vehicle_no", "");
-  const fallbackChassisOrEngine = getVal(fields, "chassis_no", "") || getVal(fields, "engine_no", "");
-  const vehPlate = rawVehPlate || fallbackChassisOrEngine || (useSampleDefaults ? "ABC 1234" : "");
+  const vehPlate = rawVehPlate || (useSampleDefaults ? "ABC 1234" : "");
   const insurer = getVal(fields, "insurance_company", companyName || (useSampleDefaults ? "ETIQA GENERAL INSURANCE BERHAD" : ""));
   const custName = getVal(fields, "customer_name", useSampleDefaults ? "Valued Customer" : "");
   const period = getVal(fields, "cover_period", useSampleDefaults ? "04-06-2026 TO 03-06-2027" : "");
@@ -335,13 +363,19 @@ export function Design2CanvasView({
   const carModel = getVal(fields, "car_model", useSampleDefaults ? "Tesla Model 3 Performance" : "");
   const ncd = getVal(fields, "ncd_percent", useSampleDefaults ? "25.00%" : "");
   const valType = getVal(fields, "valuation_type", useSampleDefaults ? "Market Value" : "");
-  const excess = getVal(fields, "excess_amount", "0.00");
-  const sumInsured = getVal(fields, "coverage_amount", useSampleDefaults ? "198000.00" : "0.00");
+  const excessCleared = hasExplicitEmpty(fields, ["excess_amount", "policy_excess", "excess"]);
+  const excess = getVal(fields, "excess_amount", excessCleared ? "" : "0.00");
+  const sumCleared = hasExplicitEmpty(fields, ["coverage_amount", "sum_insured", "market_value", "agreed_value"]);
+  const sumInsured = getVal(fields, "coverage_amount", sumCleared ? "" : (useSampleDefaults ? "198000.00" : "0.00"));
 
-  const premium = getVal(fields, "premium", useSampleDefaults ? "5328.10" : "0.00");
-  const roadtax = getVal(fields, "roadtax", useSampleDefaults ? "40.00" : "0.00");
-  const runner = getVal(fields, "runner_fee", "0.00");
-  const totalPayable = getVal(fields, "total_amount", useSampleDefaults ? "5447.30" : "0.00");
+  const premCleared = hasExplicitEmpty(fields, ["premium", "coverage_premium", "basic_premium_vehicle"]);
+  const premium = getVal(fields, "premium", premCleared ? "" : (useSampleDefaults ? "5328.10" : "0.00"));
+  const rtCleared = hasExplicitEmpty(fields, ["roadtax", "road_tax_amount"]);
+  const roadtax = getVal(fields, "roadtax", rtCleared ? "" : (useSampleDefaults ? "40.00" : "0.00"));
+  const runnerCleared = hasExplicitEmpty(fields, ["runner_fee", "service_fee"]);
+  const runner = getVal(fields, "runner_fee", runnerCleared ? "" : "0.00");
+  const totCleared = hasExplicitEmpty(fields, ["total_amount", "total_premium_adjusted", "gross_premium"]);
+  const totalPayable = getVal(fields, "total_amount", totCleared ? "" : (useSampleDefaults ? "5447.30" : "0.00"));
   const effectiveDiscountAmt = parseFloat(String(getVal(fields, "effective_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const flatDiscountAmt = parseFloat(String(getVal(fields, "quotation_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const netMotorPrem = getVal(fields, "net_motor_premium", "");
@@ -395,7 +429,23 @@ export function Design2CanvasView({
   const rawPageH = config?.page_profile?.height ?? config?.canvas?.height;
   const effectiveHeight = hideAddonUpgrades ? Number(rawPageH || 580) : height;
 
-  const ncdDisplay = ncd ? (ncd.includes("%") ? ncd : `${ncd}%`) : "";
+  const ncdUpper = ncd.trim().toUpperCase();
+  const ncdDisplay = ncd
+    ? ncd.includes("%") || ncdUpper === "N/A" || ncdUpper === "NA" || ncdUpper === "TBA" || ncdUpper === "-"
+      ? ncdUpper === "NA"
+        ? "N/A"
+        : ncd
+      : `${ncd}%`
+    : "";
+  const refVis = vis("quotation_reference");
+  const validVis = vis("valid_until");
+  const vehVis = vis("vehicle_no");
+  const insVis = vis("insurance_company");
+  const discVis = vis("quotation_discount");
+  const premVis = vis("premium");
+  const rtVis = vis("roadtax");
+  const rfVis = vis("runner_fee");
+  const totVis = vis("total_amount");
   const page1Cards = addonCards.slice(0, 24);
   const overflowCards = addonCards.slice(24);
   // Strictly single-page quotation: Sheet 2 disabled so document is 1 page only
@@ -481,18 +531,32 @@ export function Design2CanvasView({
                     lineHeight: 1.3,
                   }}
                 >
-                  <span style={{ fontWeight: 600, color: "#334155" }}>Quotation Ref :</span>
-                  <span style={{ fontWeight: 700, color: "#010000" }}>{quoteRef}</span>
-                  {validityDisplay ? (
+                  {!refVis.hideRow ? (
                     <>
-                      <span style={{ fontWeight: 600, color: "#334155" }}>Validity :</span>
-                      <span style={{ fontWeight: 700, color: "#010000" }}>{validityDisplay}</span>
+                      <span style={{ fontWeight: 600, color: "#334155" }}>Quotation Ref :</span>
+                      <span style={{ fontWeight: 700, color: "#010000" }}>{refVis.hideValue ? "" : quoteRef}</span>
                     </>
                   ) : null}
-                  <span style={{ fontWeight: 600, color: "#334155" }}>Vehicle No :</span>
-                  <span style={{ fontWeight: 700, color: "#010000" }}>{vehPlate}</span>
-                  <span style={{ fontWeight: 600, color: "#334155" }}>Insurer :</span>
-                  <span style={{ fontWeight: 700, color: "#010000", textTransform: "uppercase" }}>{insurer}</span>
+                  {!validVis.hideRow && validityDisplay ? (
+                    <>
+                      <span style={{ fontWeight: 600, color: "#334155" }}>Validity :</span>
+                      <span style={{ fontWeight: 700, color: "#010000" }}>{validVis.hideValue ? "" : validityDisplay}</span>
+                    </>
+                  ) : null}
+                  {!vehVis.hideRow ? (
+                    <>
+                      <span style={{ fontWeight: 600, color: "#334155" }}>Vehicle No :</span>
+                      <span style={{ fontWeight: 700, color: "#010000" }}>{vehVis.hideValue ? "" : vehPlate}</span>
+                    </>
+                  ) : null}
+                  {!insVis.hideRow ? (
+                    <>
+                      <span style={{ fontWeight: 600, color: "#334155" }}>Insurer :</span>
+                      <span style={{ fontWeight: 700, color: "#010000", textTransform: "uppercase" }}>
+                        {insVis.hideValue ? "" : insurer}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
@@ -530,95 +594,107 @@ export function Design2CanvasView({
                   Vehicle Information{!isEnglishOnly && <>{" "}<span style={{ fontSize: "14.0px", fontWeight: 600, color: "#544F4E" }}>车辆资料</span></>}
                 </div>
                 {[
-                  { label: isEnglishOnly ? "Customer" : "Customer / 客户姓名", val: custName },
-                  { label: isEnglishOnly ? "Period Of Insurance" : "Period Of Insurance / 保障期限", val: period },
-                  { label: isEnglishOnly ? "Coverage Type" : "Coverage Type / 保障种类", val: covType },
-                  { label: isEnglishOnly ? "Car Model" : "Car Model / 车型", val: carModel },
-                  { label: isEnglishOnly ? "NCD" : "NCD / 无索偿折扣", val: ncdDisplay },
-                  { label: isEnglishOnly ? "Valuation Type" : "Valuation Type / 估价方式", val: valType },
-                  { label: isEnglishOnly ? "Policy Excess" : "Policy Excess / 自负额", val: formatMoney(excess) },
-                  { label: isEnglishOnly ? "Vehicle Sum Insured" : "Vehicle Sum Insured / 车辆保额", val: formatMoney(sumInsured) },
-                ].map((row, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-end",
-                      fontSize: "10.6px",
-                      padding: "4px 0 2.5px 0",
-                      minHeight: "22.5px",
-                      boxSizing: "border-box",
-                    }}
-                  >
-                    <div style={{ width: "186px", whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
-                      {row.label}
-                    </div>
-                    <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
-                    <div
-                      style={{
-                        fontSize: "10.8px",
-                        fontWeight: 600,
-                        color: "#0F172A",
-                        wordBreak: "break-word",
-                        flexGrow: 1,
-                        borderBottom: "1px solid #334155",
-                        paddingBottom: "2px",
-                        lineHeight: 1.2,
-                      }}
-                    >
-                      {row.val}
-                    </div>
-                  </div>
-                ))}
+                  { key: "customer_name", label: isEnglishOnly ? "Customer" : "Customer / 客户姓名", val: custName },
+                  { key: "cover_period", label: isEnglishOnly ? "Period Of Insurance" : "Period Of Insurance / 保障期限", val: period },
+                  { key: "coverage_type", label: isEnglishOnly ? "Coverage Type" : "Coverage Type / 保障种类", val: covType },
+                  { key: "car_model", label: isEnglishOnly ? "Car Model" : "Car Model / 车型", val: carModel },
+                  { key: "ncd_percent", label: isEnglishOnly ? "NCD" : "NCD / 无索偿折扣", val: ncdDisplay },
+                  { key: "valuation_type", label: isEnglishOnly ? "Valuation Type" : "Valuation Type / 估价方式", val: valType },
+                  { key: "excess_amount", label: isEnglishOnly ? "Policy Excess" : "Policy Excess / 自负额", val: formatMoney(excess) },
+                  { key: "coverage_amount", label: isEnglishOnly ? "Vehicle Sum Insured" : "Vehicle Sum Insured / 车辆保额", val: formatMoney(sumInsured) },
+                ]
+                  .filter((row) => !vis(row.key).hideRow)
+                  .map((row) => {
+                    const rowVis = vis(row.key);
+                    return (
+                      <div
+                        key={row.key}
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-end",
+                          fontSize: "10.6px",
+                          padding: "4px 0 2.5px 0",
+                          minHeight: "22.5px",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <div style={{ width: "186px", whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
+                          {row.label}
+                        </div>
+                        <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
+                        <div
+                          style={{
+                            fontSize: "10.8px",
+                            fontWeight: 600,
+                            color: "#0F172A",
+                            wordBreak: "break-word",
+                            flexGrow: 1,
+                            borderBottom: "1px solid #334155",
+                            paddingBottom: "2px",
+                            lineHeight: 1.2,
+                            minHeight: "15px",
+                          }}
+                        >
+                          {rowVis.hideValue ? "" : row.val}
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
 
               <div style={{ marginTop: "10px" }}>
                 <div style={{ fontSize: "15.0px", fontWeight: 700, color: "#E52320", marginBottom: "4px", lineHeight: 1.2 }}>
                   Premium Summary{!isEnglishOnly && <>{" "}<span style={{ fontSize: "14.0px", fontWeight: 600, color: "#544F4E" }}>保费</span></>}
                 </div>
-                {hasDiscount && (
+                {hasDiscount && !discVis.hideRow && (
                   <div style={{ display: "flex", alignItems: "flex-end", fontSize: "10.6px", padding: "4px 0 2.5px 0", minHeight: "22.5px", boxSizing: "border-box" }}>
                     <div style={{ width: premLabelWidth, whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
                       {isEnglishOnly ? "Discount" : "Discount / 折扣"}
                     </div>
                     <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
-                    <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2, whiteSpace: "nowrap" }}>
-                      {discountDisplay}
+                    <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2, whiteSpace: "nowrap", minHeight: "15px" }}>
+                      {discVis.hideValue ? "" : discountDisplay}
                     </div>
                   </div>
                 )}
-                <div style={{ display: "flex", alignItems: "flex-end", fontSize: "10.6px", padding: "4px 0 2.5px 0", minHeight: "22.5px", boxSizing: "border-box" }}>
-                  <div style={{ width: premLabelWidth, whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
-                    {hasDiscount
-                      ? isEnglishOnly
-                        ? "Insurance Premium (after discount)"
-                        : "Insurance Premium / 保费 (after discount)"
-                      : isEnglishOnly
-                        ? "Insurance Premium"
-                        : "Insurance Premium / 保费"}
+                {!premVis.hideRow && (
+                  <div style={{ display: "flex", alignItems: "flex-end", fontSize: "10.6px", padding: "4px 0 2.5px 0", minHeight: "22.5px", boxSizing: "border-box" }}>
+                    <div style={{ width: premLabelWidth, whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
+                      {hasDiscount
+                        ? isEnglishOnly
+                          ? "Insurance Premium (after discount)"
+                          : "Insurance Premium / 保费 (after discount)"
+                        : isEnglishOnly
+                          ? "Insurance Premium"
+                          : "Insurance Premium / 保费"}
+                    </div>
+                    <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
+                    <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2, minHeight: "15px" }}>
+                      {premVis.hideValue ? "" : formatMoney(displayedPremium)}
+                    </div>
                   </div>
-                  <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
-                  <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2 }}>
-                    {formatMoney(displayedPremium)}
+                )}
+                {!(rtVis.hideRow || rfVis.hideRow) && (
+                  <div style={{ display: "flex", alignItems: "flex-end", fontSize: "10.6px", padding: "4px 0 2.5px 0", minHeight: "22.5px", boxSizing: "border-box" }}>
+                    <div style={{ width: premLabelWidth, whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
+                      {isEnglishOnly ? "Roadtax and Runner Fee" : "Roadtax and Runner Fee / 路税及服务费"}
+                    </div>
+                    <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
+                    <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2, minHeight: "15px" }}>
+                      {rtVis.hideValue || rfVis.hideValue ? "" : rtCombined}
+                    </div>
                   </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "flex-end", fontSize: "10.6px", padding: "4px 0 2.5px 0", minHeight: "22.5px", boxSizing: "border-box" }}>
-                  <div style={{ width: premLabelWidth, whiteSpace: "nowrap", fontWeight: 400, color: "#334155", flexShrink: 0, paddingBottom: "2px" }}>
-                    {isEnglishOnly ? "Roadtax and Runner Fee" : "Roadtax and Runner Fee / 路税及服务费"}
+                )}
+                {!totVis.hideRow && (
+                  <div style={{ display: "flex", alignItems: "baseline", gap: "8px", marginTop: "12px" }}>
+                    <div style={{ fontSize: "13.8px", fontWeight: 700, color: "#E52320", whiteSpace: "nowrap" }}>
+                      {isEnglishOnly ? "TOTAL PAYABLE :" : "TOTAL PAYABLE 应付总额 :"}
+                    </div>
+                    <div style={{ fontSize: "22px", fontWeight: 800, color: "#E52320", letterSpacing: "-0.4px", lineHeight: 1, whiteSpace: "nowrap" }}>
+                      {totVis.hideValue ? "" : formatMoney(totalPayable)}
+                    </div>
                   </div>
-                  <div style={{ width: "14px", textAlign: "center", color: "#475569", flexShrink: 0, paddingBottom: "2px" }}>:</div>
-                  <div style={{ fontSize: "10.8px", fontWeight: 600, color: "#0F172A", flexGrow: 1, borderBottom: "1px solid #334155", paddingBottom: "2px", lineHeight: 1.2 }}>
-                    {rtCombined}
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "baseline", gap: "8px", marginTop: "12px" }}>
-                  <div style={{ fontSize: "13.8px", fontWeight: 700, color: "#E52320", whiteSpace: "nowrap" }}>
-                    {isEnglishOnly ? "TOTAL PAYABLE :" : "TOTAL PAYABLE 应付总额 :"}
-                  </div>
-                  <div style={{ fontSize: "22px", fontWeight: 800, color: "#E52320", letterSpacing: "-0.4px", lineHeight: 1, whiteSpace: "nowrap" }}>
-                    {formatMoney(totalPayable)}
-                  </div>
-                </div>
+                )}
               </div>
             </div>
 

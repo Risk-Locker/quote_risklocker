@@ -752,8 +752,21 @@ def _element_html(
         return f'<div style="{_style(element)}"></div>'
     if element_type == "variable":
         var_id = element.get("variableId")
+        disp_opts = (render_context or {}).get("display_options") or ((render_context or {}).get("draft") or {}).get("display_options") or {}
+        field_vis = disp_opts.get("field_visibility") if isinstance(disp_opts.get("field_visibility"), dict) else {}
+        vis_rule: dict[str, Any] = {}
+        if var_id:
+            for alias in (var_id, *FIELD_FALLBACK_MAP.get(var_id, ())):
+                cand_r = field_vis.get(alias)
+                if isinstance(cand_r, dict):
+                    vis_rule = cand_r
+                    break
+        hide_row = bool(vis_rule.get("hide_row"))
+        hide_value = bool(vis_rule.get("hide_value"))
+        if hide_row:
+            return ""
         if var_id == "engine_cc":
-            raw_val = _variable_value(fields, config, "engine_cc")
+            raw_val = "" if hide_value else _variable_value(fields, config, "engine_cc")
             if raw_val:
                 from app.domain.motor.vehicle_capacity import VehicleCapacityParser
 
@@ -769,8 +782,8 @@ def _element_html(
             return f'<div style="{_style(element)}">{escape(value)}</div>'
         if eid in {"ref_val", "vehicle_no_val", "header_insurer_name"} and element.get("style", {}).get("textAlign") == "right":
             prefix = str(element.get("prefix") or "")
-            raw_val = _variable_value(fields, config, var_id)
-            if (render_context or {}).get("is_sample"):
+            raw_val = "" if hide_value else _variable_value(fields, config, var_id)
+            if (render_context or {}).get("is_sample") and not hide_value:
                 if not raw_val and eid == "ref_val":
                     raw_val = "QT-PREVIEW"
                 elif not raw_val and eid == "vehicle_no_val":
@@ -787,7 +800,7 @@ def _element_html(
                 f'<span style="{val_style}">{escape(raw_val)}</span>'
                 f'</div>'
             )
-        value = _format_value(_variable_value(fields, config, var_id), str(element.get("prefix") or ""), str(element.get("suffix") or ""))
+        value = "" if hide_value else _format_value(_variable_value(fields, config, var_id), str(element.get("prefix") or ""), str(element.get("suffix") or ""))
         base_style = _style(element)
         if var_id in {"car_model", "customer_name", "insured_name"} and to_decimal(element.get("h"), ZERO) <= Decimal("18"):
             val_len = len(value)

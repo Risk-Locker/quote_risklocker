@@ -22,6 +22,7 @@ from app.models.tables import (
 
 PROVISIONAL_PLATE_TOKENS = frozenset({
     "UNPLATED", "UNKNOWN", "NEW", "NONE", "NA", "UNREGISTERED", "NOTSTATED", "PENDING",
+    "TBA", "TBD", "MISSING",
 })
 
 _PLACEHOLDER_CUSTOMER_NAMES = frozenset({
@@ -93,7 +94,16 @@ def sanitize_manual_vehicle_identifier(raw: str | None, *, field_label: str) -> 
 def is_provisional_plate_value(plate: str | None) -> bool:
     """Return True when vehicle_no is empty, synthetic UNPLATED*, or a non-plate placeholder."""
     norm = normalize_plate(plate)
-    return not norm or norm.startswith("UNPLATED") or norm in PROVISIONAL_PLATE_TOKENS
+    return (
+        not norm
+        or norm.startswith(("UNPLATED", "NOPLATE", "CHASSIS", "ENGINE"))
+        or norm in PROVISIONAL_PLATE_TOKENS
+    )
+
+
+def is_unplated_or_provisional(plate: str | None) -> bool:
+    """Semantic alias for unplated / placeholder plate values ('N/A', 'TBA', empty, UNPLATED*)."""
+    return is_provisional_plate_value(plate)
 
 
 def _clean_real_customer_name(name: str | None) -> str:
@@ -539,11 +549,11 @@ def resolve_or_create_vehicle_record(
         if not veh_by_chassis and len(compact_v) >= 5:
             veh_by_engine = _find_vehicle_by_engine(db, compact_v)
 
-    # Case A: Zero fingerprints provided -> new provisional vehicle
+    # Case A: Zero fingerprints provided -> new provisional vehicle (vehicle_no=None; ledger shows N/A)
     if not norm_plate and not norm_chassis and not norm_engine and not veh_by_chassis and not veh_by_engine:
         veh = TrackedVehicle(
             id=new_id(),
-            vehicle_no=f"UNPLATED{new_id()[:6].upper()}",
+            vehicle_no=None,
             is_provisional=True,
             car_brand=brand,
             car_model=model,
@@ -562,11 +572,11 @@ def resolve_or_create_vehicle_record(
     for p_cand in plate_matches:
         plate_row_chassis = normalize_chassis_strict(p_cand.chassis_no)
         if plate_row_chassis and target_chassis and plate_row_chassis != target_chassis:
-            # Genuine plate transfer: detach the plate from the old physical chassis
+            # Genuine plate transfer: detach the plate from the old physical chassis without writing chassis into vehicle_no
             if record_plate_history and is_valid_malaysian_plate(p_cand.vehicle_no):
                 _close_open_plate_history(db, p_cand.id)
-            p_cand.vehicle_no = plate_row_chassis
-            p_cand.is_provisional = False
+            p_cand.vehicle_no = None
+            p_cand.is_provisional = True
             db.flush()
         else:
             compatible_plate_matches.append(p_cand)
@@ -595,8 +605,8 @@ def resolve_or_create_vehicle_record(
     veh: TrackedVehicle | None = None
     is_newly_created = False
     if not candidates:
-        primary_vno = norm_plate or norm_chassis or norm_engine or f"UNPLATED{new_id()[:6].upper()}"
-        is_prov = is_provisional_plate_value(primary_vno)
+        primary_vno: str | None = norm_plate if norm_plate else None
+        is_prov = primary_vno is None or is_provisional_plate_value(primary_vno)
         veh = TrackedVehicle(
             id=new_id(),
             vehicle_no=primary_vno,
@@ -643,14 +653,18 @@ def resolve_or_create_vehicle_record(
                     veh = merge_tracked_vehicles(db, veh, conflicting)
                 else:
                     _close_open_plate_history(db, conflicting.id)
-                    conflicting.vehicle_no = conf_chassis
-                    conflicting.is_provisional = False
+                    conflicting.vehicle_no = None
+                    conflicting.is_provisional = True
                     db.flush()
             veh.vehicle_no = norm_plate
             veh.is_provisional = False
-    elif not is_valid_malaysian_plate(veh.vehicle_no) and norm_chassis and veh.vehicle_no != norm_chassis:
-        veh.vehicle_no = norm_chassis
-        veh.is_provisional = False
+    elif veh.vehicle_no is not None and (
+        is_provisional_plate_value(veh.vehicle_no)
+        or (norm_chassis and veh.vehicle_no == norm_chassis)
+        or (norm_engine and veh.vehicle_no == norm_engine)
+    ):
+        veh.vehicle_no = None
+        veh.is_provisional = True
 
     if norm_chassis and not normalize_chassis_strict(veh.chassis_no):
         veh.chassis_no = norm_chassis
@@ -786,9 +800,9 @@ def get_or_create_vehicle_tracking(
             "owner_changed": True,
             "previous_owner": current_owner.customer_name,
             "new_owner": clean_customer,
-            "vehicle_no": veh.vehicle_no,
+            "vehicle_no": veh.vehicle_no or "N/A",
             "sequence_order": new_seq,
-            "message": f"Owner changed: Reassigning owner of vehicle {veh.vehicle_no} from {current_owner.customer_name} to {clean_customer}.",
+            "message": f"Owner changed: Reassigning owner of vehicle {veh.vehicle_no or veh.chassis_no or 'N/A'} from {current_owner.customer_name} to {clean_customer}.",
         }
         return veh, alert
 
@@ -820,16 +834,15 @@ def _sequence_label(seq: int) -> str:
 
 def get_vehicle_history(db: Session, vehicle_no: str) -> dict[str, Any]:
     """Retrieve full vehicle history with all past and current owners, plate history, and linked sessions."""
-    norm_plate = normalize_plate(vehicle_no)
-    norm_chassis = normalize_chassis_strict(vehicle_no)
-    veh = (
-        db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
-        if norm_plate
-        else None
-    )
+    raw_key = (vehicle_no or "").strip()
+    norm_plate = normalize_plate(raw_key)
+    norm_chassis = normalize_chassis_strict(raw_key)
+    veh = db.get(TrackedVehicle, raw_key) if raw_key and len(raw_key) >= 16 and "-" in raw_key else None
+    if not veh and norm_plate and not is_provisional_plate_value(raw_key):
+        veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
     if not veh and norm_chassis:
         veh = _find_vehicle_by_chassis(db, norm_chassis)
-    if not veh and norm_plate:
+    if not veh and norm_plate and not is_provisional_plate_value(raw_key):
         ph_row = db.scalar(
             select(VehiclePlateHistory)
             .where(VehiclePlateHistory.plate_no == norm_plate)
@@ -923,15 +936,34 @@ def assign_or_get_deal_cycle(
         return sess.deal_cycle_id
 
     norm_plate = normalize_plate(vehicle_no)
-    if not norm_plate:
-        cycle_id = f"DEAL-GEN-{new_id()[:8]}"
-        sess.deal_cycle_id = cycle_id
-        return cycle_id
-
     ref_time = created_at or sess.created_at or datetime.now(timezone.utc)
     from datetime import timedelta
     window_start = ref_time - timedelta(days=60)
     window_end = ref_time + timedelta(days=60)
+
+    if not norm_plate or is_provisional_plate_value(vehicle_no):
+        if sess.tracked_vehicle_id:
+            v_query = (
+                select(SessionModel.deal_cycle_id)
+                .where(
+                    SessionModel.tracked_vehicle_id == sess.tracked_vehicle_id,
+                    SessionModel.id != sess.id,
+                    SessionModel.deal_cycle_id.is_not(None),
+                    SessionModel.status != "trash",
+                )
+            )
+            if sess.created_at:
+                v_query = v_query.where(
+                    SessionModel.created_at >= window_start,
+                    SessionModel.created_at <= window_end,
+                )
+            existing_by_tv = db.scalar(v_query.limit(1))
+            if existing_by_tv:
+                sess.deal_cycle_id = existing_by_tv
+                return existing_by_tv
+        cycle_id = f"DEAL-GEN-{new_id()[:8]}"
+        sess.deal_cycle_id = cycle_id
+        return cycle_id
 
     # Check for existing deal cycle in this window for same vehicle
     query = (
@@ -1138,7 +1170,15 @@ def resolve_vehicle_ownership(
         or _extract_val("validity_date")
     )
 
-    veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate)) if norm_plate else None
+    veh = db.get(TrackedVehicle, session.tracked_vehicle_id) if session.tracked_vehicle_id else None
+    if not veh:
+        extracted_chassis = normalize_chassis_strict(_extract_val("chassis_no") or _extract_val("chassis_number"))
+        if extracted_chassis:
+            veh = _find_vehicle_by_chassis(db, extracted_chassis)
+    if not veh and norm_plate and not is_provisional_plate_value(raw_plate):
+        veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.vehicle_no == norm_plate))
+
+    display_plate = (veh.vehicle_no if veh and veh.vehicle_no else None) or ("N/A" if is_provisional_plate_value(raw_plate) else norm_plate) or "N/A"
 
     resolution_data = {
         "type": resolution_type,
@@ -1146,7 +1186,7 @@ def resolve_vehicle_ownership(
         "resolved_by_user_id": user_id,
         "notes": notes,
         "new_customer": new_customer,
-        "vehicle_no": norm_plate,
+        "vehicle_no": display_plate,
     }
 
     if resolution_type == "car_sold_new_owner":
@@ -1173,7 +1213,7 @@ def resolve_vehicle_ownership(
             session_id=session.id,
             action_type="ownership_transfer_confirmed",
             user_id=user_id,
-            summary=f"Ownership Transfer: Vehicle {norm_plate} reassigned to new owner {new_customer}.",
+            summary=f"Ownership Transfer: Vehicle {display_plate} reassigned to new owner {new_customer}.",
             notes=notes,
         )
 

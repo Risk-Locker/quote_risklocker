@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Car } from "@phosphor-icons/react";
-import { getVehicleDisplayName, shouldDisplayBrand } from "@/lib/vehicle-utils";
+import { getVehicleDisplayName, isUnplatedVehicle, shouldDisplayBrand } from "@/lib/vehicle-utils";
 import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
 import type { VehicleGroup, TenureRow } from "../types";
 import { HighlightText } from "../HighlightText";
@@ -15,17 +15,10 @@ interface VehicleCustomerCellProps {
 }
 
 const IDENTIFIER_BADGES: Record<string, { label: string; className: string }> = {
-  chassis: { label: "CHASSIS", className: "bg-amber-100 text-amber-900" },
-  engine: { label: "ENGINE", className: "bg-indigo-100 text-indigo-900" },
-  blank: { label: "NO PLATE", className: "bg-neutral-100 text-neutral-600" },
+  chassis: { label: "CHASSIS USED", className: "bg-amber-100 text-amber-900 border border-amber-200" },
+  engine: { label: "ENGINE USED", className: "bg-indigo-100 text-indigo-900 border border-indigo-200" },
+  blank: { label: "NO PLATE", className: "bg-neutral-100 text-neutral-600 border border-neutral-200" },
 };
-
-function resolveIdentifierKind(displayName: string): keyof typeof IDENTIFIER_BADGES | null {
-  if (displayName.startsWith("Chassis:")) return "chassis";
-  if (displayName.startsWith("Engine:")) return "engine";
-  if (displayName === "No Plate (Blank)") return "blank";
-  return null;
-}
 
 function formatEngineCapacity(raw?: string | null): string {
   return formatVehicleCapacity(raw);
@@ -46,11 +39,25 @@ function VehicleSpecLine({ group, search, isCompact }: { group: VehicleGroup; se
 }
 
 export function VehicleCustomerCell({ group, mainTenure, isCompact, search }: VehicleCustomerCellProps) {
-  const displayName = getVehicleDisplayName(group.vehicle_no, group.chassis_no, group.engine_no);
-  const normVno = (group.vehicle_no || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  const normChassis = (group.chassis_no || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  const isChassisAsPlate = Boolean(normChassis && normVno && normVno === normChassis);
-  const identifierKind = isChassisAsPlate ? "chassis" : resolveIdentifierKind(displayName);
+  const isUnplated = isUnplatedVehicle(
+    group.vehicle_no,
+    mainTenure.is_plate_undetected || mainTenure.is_provisional,
+    group.chassis_no,
+    group.engine_no
+  );
+  const displayName = getVehicleDisplayName(
+    group.vehicle_no,
+    group.chassis_no,
+    group.engine_no,
+    mainTenure.is_plate_undetected || mainTenure.is_provisional
+  );
+  const identifierKind: keyof typeof IDENTIFIER_BADGES | null = isUnplated
+    ? group.chassis_no && group.chassis_no.trim()
+      ? "chassis"
+      : group.engine_no && group.engine_no.trim()
+        ? "engine"
+        : "blank"
+    : null;
   const badge = identifierKind ? IDENTIFIER_BADGES[identifierKind] : null;
 
   return (
@@ -87,6 +94,12 @@ export function VehicleCustomerCell({ group, mainTenure, isCompact, search }: Ve
           </span>
         ) : null}
       </div>
+
+      {!isCompact && group.chassis_no && (
+        <div className="text-[10px] text-neutral-500 font-mono mt-0.5 truncate" title={group.chassis_no}>
+          Chassis: <HighlightText text={group.chassis_no} query={search} />
+        </div>
+      )}
 
       {!isCompact && group.customer_ic_no && (
         <div className="text-[10px] text-neutral-400 font-mono mt-0.5 truncate">

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toPng } from "html-to-image";
+import { sanitizeDownloadToken } from "@/lib/quotation-field-visibility";
 
 /**
  * Ensures web fonts and all <img> assets inside the target element are loaded and decoded
@@ -111,7 +112,7 @@ export function useSnapshotExport(
         return;
       }
       const link = document.createElement("a");
-      link.download = `quotation-comparison-${vehicleNo || "matrix"}.png`;
+      link.download = `quotation-comparison-${sanitizeDownloadToken(vehicleNo, "matrix")}.png`;
       link.href = dataUrl;
       link.click();
       onNotify?.("success", "Snapshot Downloaded", "Clipboard unavailable — Ultra-HD PNG downloaded instead.");
@@ -131,7 +132,7 @@ export function useSnapshotExport(
       onActivity?.();
       const dataUrl = await captureUltraHdPngDataUrl(gridRef.current);
       const link = document.createElement("a");
-      link.download = `quotation-comparison-${vehicleNo || "matrix"}.png`;
+      link.download = `quotation-comparison-${sanitizeDownloadToken(vehicleNo, "matrix")}.png`;
       link.href = dataUrl;
       link.click();
     } catch (err: unknown) {

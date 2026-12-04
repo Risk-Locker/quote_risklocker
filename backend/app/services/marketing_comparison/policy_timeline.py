@@ -93,8 +93,10 @@ def resolve_vehicle_tenure_chain(
         match_clauses.append(InsuranceTenure.tenure_chain_id == current_tenure.tenure_chain_id)
     if getattr(current_tenure, "tracked_vehicle_id", None):
         match_clauses.append(InsuranceTenure.tracked_vehicle_id == current_tenure.tracked_vehicle_id)
+    from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
     veh_no = str(getattr(current_tenure, "vehicle_no", "") or "").strip()
-    if veh_no and veh_no.upper() != "N/A":
+    if veh_no and not is_unplated_or_provisional(veh_no):
         match_clauses.append(InsuranceTenure.vehicle_no == veh_no)
 
     tv = getattr(current_tenure, "tracked_vehicle", None)

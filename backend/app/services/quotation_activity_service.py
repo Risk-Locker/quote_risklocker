@@ -22,7 +22,12 @@ from app.models.tables import (
     new_id,
     utcnow,
 )
-from app.services.vehicle_tracking_service import get_or_create_vehicle_tracking, normalize_plate, parse_date_safe
+from app.services.vehicle_tracking_service import (
+    get_or_create_vehicle_tracking,
+    is_unplated_or_provisional,
+    normalize_plate,
+    parse_date_safe,
+)
 
 CANONICAL_MISS_REASONS = [
     "Price too high / Competitor cheaper",
@@ -71,13 +76,25 @@ def log_quotation_activity(
         return None
 
     draft_fields = session.draft.fields if session.draft and isinstance(session.draft.fields, dict) else {}
-    plate = normalize_plate(_safe_field_val(draft_fields, "vehicle_no"))
+    raw_plate = _safe_field_val(draft_fields, "vehicle_no")
+    raw_chassis = _safe_field_val(draft_fields, "chassis_no") or _safe_field_val(draft_fields, "chassis_number")
+    raw_engine = _safe_field_val(draft_fields, "engine_no") or _safe_field_val(draft_fields, "engine_number")
+    is_unplated = is_unplated_or_provisional(raw_plate)
+    plate = "" if is_unplated else normalize_plate(raw_plate)
     customer = _safe_field_val(draft_fields, "customer_name")
 
-    # Link tracked vehicle if not already linked
-    if not session.tracked_vehicle_id and plate:
+    # Link tracked vehicle if not already linked (never match 'NA' across unrelated cars)
+    if not session.tracked_vehicle_id and (plate or raw_chassis or raw_engine):
         valid_until = _safe_field_val(draft_fields, "cover_end_date") or _safe_field_val(draft_fields, "valid_until")
-        veh, _ = get_or_create_vehicle_tracking(db, plate, customer, valid_until, session.id)
+        veh, _ = get_or_create_vehicle_tracking(
+            db,
+            plate or None,
+            customer,
+            valid_until,
+            session.id,
+            chassis_no=raw_chassis or None,
+            engine_no=raw_engine or None,
+        )
         if veh:
             session.tracked_vehicle_id = veh.id
 
@@ -86,7 +103,7 @@ def log_quotation_activity(
     activity = QuotationActivity(
         id=new_id(),
         session_id=session.id,
-        vehicle_no=plate or "UNKNOWN",
+        vehicle_no=plate or "N/A",
         customer_name=customer or None,
         action_type=action_type,
         timestamp=now_ts,

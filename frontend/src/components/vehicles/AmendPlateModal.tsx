@@ -218,7 +218,11 @@ export function AmendPlateModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, submitting, onClose]);
 
-  const normalizedPreview = useMemo(() => normalizePlatePreview(newPlateInput), [newPlateInput]);
+  const normalizedPreview = useMemo(() => {
+    const trimmed = (newPlateInput || "").trim().toUpperCase();
+    if (trimmed === "N/A" || trimmed === "NA" || trimmed === "UNPLATED") return "N/A";
+    return normalizePlatePreview(newPlateInput);
+  }, [newPlateInput]);
 
   if (!isOpen) return null;
 
@@ -240,8 +244,9 @@ export function AmendPlateModal({
       setErrorMsg("Look up the vehicle by chassis number first.");
       return;
     }
-    if (!normalizedPreview || normalizedPreview.length < 2) {
-      setErrorMsg("Enter the new car plate number (e.g. MALAYSIA2026 or VAA1234).");
+    const isSettingUnplated = normalizedPreview === "N/A";
+    if (!isSettingUnplated && (!normalizedPreview || normalizedPreview.length < 2)) {
+      setErrorMsg("Enter the new car plate number (e.g. MALAYSIA2026 or VAA1234), or click Set N/A.");
       return;
     }
 
@@ -470,17 +475,27 @@ export function AmendPlateModal({
                 <label className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">
                   Step 2 · New Car Plate Number *
                 </label>
-                {normalizedPreview && (
-                  <span className="text-[10px] font-mono font-semibold text-[#454545]">
-                    Saved format: <strong className="text-[#1b1717]">{normalizedPreview}</strong>
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewPlateInput("N/A")}
+                    className="rounded border border-[#e5e5ea] bg-[#f5f5f7] hover:bg-neutral-200 px-2 py-0.5 text-[10px] font-bold text-[#1b1717] cursor-pointer"
+                    title="Clear plate and mark vehicle N/A (tracked by chassis)"
+                  >
+                    Set N/A (Unplated)
+                  </button>
+                  {normalizedPreview && (
+                    <span className="text-[10px] font-mono font-semibold text-[#454545]">
+                      Saved format: <strong className="text-[#1b1717]">{normalizedPreview}</strong>
+                    </span>
+                  )}
+                </div>
               </div>
               <input
                 type="text"
                 value={newPlateInput}
                 onChange={(e) => setNewPlateInput(e.target.value.toUpperCase())}
-                placeholder="e.g. MALAYSIA2026, VAA1234, PUTRAJAYA2026"
+                placeholder="e.g. MALAYSIA2026, VAA1234, or N/A"
                 className="w-full rounded-lg px-3 py-2.5 text-sm font-mono font-bold border border-[#e5e5ea] bg-white text-[#1b1717] focus:outline-none focus:ring-2 focus:ring-[#1b1717]/30 focus:border-[#1b1717]"
               />
             </div>

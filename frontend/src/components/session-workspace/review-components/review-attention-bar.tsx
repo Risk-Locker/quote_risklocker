@@ -93,6 +93,8 @@ export function collectWorkspaceAttentionItems(
   for (const [key, rawField] of Object.entries(fields)) {
     const field = rawField as WorkspaceField | undefined;
     if (!field || field.status !== "check_needed") continue;
+    const dec = field.decision?.decision;
+    if (dec === "clear" || dec === "edit") continue;
     if (HIDDEN_MIRROR_FIELDS.has(key)) continue;
     if (seenFields.has(key)) continue;
     seenFields.add(key);

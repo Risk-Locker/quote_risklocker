@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import { toBlob, toPng } from "html-to-image";
 import { api, fileUrl } from "@/lib/api";
+import { sanitizeDownloadToken } from "@/lib/quotation-field-visibility";
 import type { WorkspaceSnapshot, MutationState } from "../types";
 import { FORM_FIELDS } from "./policy-fields-card";
 
@@ -205,7 +206,8 @@ export function useQuotationExports({
         return;
       }
 
-      triggerDownload(dataUrl, `quotation_${formValues.vehicle_no || id}.png`);
+      const dlToken = sanitizeDownloadToken(formValues.vehicle_no || id, id.slice(0, 8));
+      triggerDownload(dataUrl, `quotation_${dlToken}.png`);
       setToastMessage("4K quotation PNG downloaded (clipboard was restricted by browser).");
     } catch (err: unknown) {
       console.error("[handleCopyPng error]", err);
@@ -222,7 +224,8 @@ export function useQuotationExports({
       await ensureWorkspaceSavedBeforeExport();
       const dataUrl = await generateCanvasPngDataUrl();
       if (!dataUrl) throw new Error("Could not generate quotation image");
-      triggerDownload(dataUrl, `quotation_${formValues.vehicle_no || id}.png`);
+      const dlToken = sanitizeDownloadToken(formValues.vehicle_no || id, id.slice(0, 8));
+      triggerDownload(dataUrl, `quotation_${dlToken}.png`);
       setToastMessage("Ultra-HD 4K quotation PNG downloaded successfully!");
     } catch (err: unknown) {
       console.error("[handleDownloadPng error]", err);
@@ -304,7 +307,8 @@ export function useQuotationExports({
       } catch {
         // Best effort popup
       }
-      triggerDownload(downloadUrl, `quotation_${formValues.vehicle_no || id}.pdf`);
+      const dlToken = sanitizeDownloadToken(formValues.vehicle_no || id, id.slice(0, 8));
+      triggerDownload(downloadUrl, `quotation_${dlToken}.pdf`);
       setToastMessage("Official quotation PDF generated and downloaded!");
     } catch (err: unknown) {
       console.error("[handleDownloadPdf error]", err);

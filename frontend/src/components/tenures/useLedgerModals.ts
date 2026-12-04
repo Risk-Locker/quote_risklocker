@@ -102,6 +102,7 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   // Add Custom Vehicle Modal State
   const [addVehicleModalOpen, setAddVehicleModalOpen] = useState(false);
   const [newVehPlate, setNewVehPlate] = useState("");
+  const [newVehChassis, setNewVehChassis] = useState("");
   const [newVehCustomerName, setNewVehCustomerName] = useState("");
   const [newVehIcNo, setNewVehIcNo] = useState("");
   const [newVehBrand, setNewVehBrand] = useState("Perodua");
@@ -308,9 +309,17 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
 
   const handleCreateCustomVehicle = async (openComparison: boolean) => {
     const cleanPlate = newVehPlate.trim().toUpperCase().replace(/\s+/g, "");
+    const cleanChassis = newVehChassis.trim().toUpperCase().replace(/\s+/g, "");
     const cleanName = newVehCustomerName.trim();
-    if (!cleanPlate) {
-      toast("Please enter a vehicle registration number (e.g. WVV 1234 or JDR2263).", "warning");
+    const isUnplated =
+      !cleanPlate ||
+      cleanPlate === "N/A" ||
+      cleanPlate === "NA" ||
+      cleanPlate === "UNPLATED" ||
+      cleanPlate === "TBA" ||
+      cleanPlate === "TBD";
+    if (isUnplated && !cleanChassis) {
+      toast("Please enter a vehicle plate number, or enter a Chassis / VIN number when plate is N/A.", "warning");
       return;
     }
     if (!cleanName) {
@@ -323,7 +332,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
       const finalBrand =
         newVehBrand === "Other" ? newVehCustomBrand.trim() : newVehBrand.trim();
       const payload: Record<string, unknown> = {
-        vehicle_no: cleanPlate,
+        vehicle_no: isUnplated ? "N/A" : cleanPlate,
+        chassis_no: cleanChassis || undefined,
         customer_name: cleanName,
         ic_no: newVehIcNo.trim() || undefined,
         car_brand: finalBrand || undefined,
@@ -360,6 +370,10 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
           );
         }
       }
+      setNewVehPlate("");
+      setNewVehChassis("");
+      setNewVehCustomerName("");
+      setNewVehIcNo("");
       setNewVehSubagent("unassigned");
       toast("Vehicle added to ledger.", "success");
       setAddVehicleModalOpen(false);
@@ -558,6 +572,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setAddVehicleModalOpen,
     newVehPlate,
     setNewVehPlate,
+    newVehChassis,
+    setNewVehChassis,
     newVehCustomerName,
     setNewVehCustomerName,
     newVehIcNo,

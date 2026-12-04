@@ -59,6 +59,7 @@ from app.services.ledger_query_service import (
     format_decimal_amount,
     load_authoritative_comparison_map,
     normalize_anchor,
+    normalize_plate_filter,
     normalize_policy_status,
     parse_year_month,
 )
@@ -227,13 +228,14 @@ def create_tenure(
         if cust:
             cust_id = cust.id
 
-    effective_veh = (payload.vehicle_no or "").strip()
-    if not effective_veh and payload.chassis_no:
-        effective_veh = payload.chassis_no.strip().upper()
+    from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
+    raw_veh = (payload.vehicle_no or "").strip()
+    effective_veh = "N/A" if (not raw_veh or is_unplated_or_provisional(raw_veh)) else raw_veh
 
     tenure = resolve_or_create_tenure(
         db,
-        vehicle_no=effective_veh or "UNPLATED",
+        vehicle_no=effective_veh,
         customer_name=payload.customer_name,
         start_date=payload.coverage_start_date,
         end_date=payload.coverage_end_date,
@@ -467,6 +469,7 @@ def get_tenure_stage_summary(
     category: str | None = Query(None, description="active, lost, or all"),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    plate_filter: str = Query("all", description="all, plated, or unplated"),
     subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
@@ -485,6 +488,7 @@ def get_tenure_stage_summary(
         category=category,
         status=status,
         policy_status=normalize_policy_status(policy_status),
+        plate_filter=normalize_plate_filter(plate_filter),
         subagent_filter=raw_sf,
         search=search,
         show_hidden=show_hidden,
@@ -500,6 +504,7 @@ def list_tenure_months(
     stage: str | None = Query(None),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    plate_filter: str = Query("all", description="all, plated, or unplated"),
     subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
@@ -516,6 +521,7 @@ def list_tenure_months(
         stage=stage,
         status=status,
         policy_status=normalize_policy_status(policy_status),
+        plate_filter=normalize_plate_filter(plate_filter),
         subagent_filter=raw_sf,
         search=search,
         show_hidden=show_hidden,
@@ -625,6 +631,7 @@ def list_tenures(
     stage: str | None = None,
     category: str | None = None,
     policy_status: str = Query("all", description="all, issued, or pending"),
+    plate_filter: str = Query("all", description="all, plated, or unplated"),
     sub_agent: str | None = None,
     subagent_filter: str | None = Query(default=None, description="all, unassigned, individual, or subagent UUID"),
     tenure_ids: str | None = Query(default=None, description="Comma-separated tenure UUIDs to isolate"),
@@ -652,6 +659,7 @@ def list_tenures(
     raw_tids = tenure_ids if isinstance(tenure_ids, str) else None
     parsed_tenure_ids = tuple(t.strip() for t in (raw_tids or "").split(",") if t.strip()) or None
     raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
+    norm_plate_filter = normalize_plate_filter(plate_filter)
 
     spec = LedgerFilterSpec(
         year=parsed_year,
@@ -661,6 +669,7 @@ def list_tenures(
         stage=stage,
         status=status,
         policy_status=normalize_policy_status(policy_status),
+        plate_filter=norm_plate_filter,
         sub_agent=sub_agent,
         subagent_filter=raw_sf,
         search=search,
@@ -950,6 +959,7 @@ def list_tenures(
         stage=stage,
         status=status,
         policy_status="all",
+        plate_filter=norm_plate_filter,
         sub_agent=sub_agent,
         subagent_filter=raw_sf,
         search=search,
@@ -1277,10 +1287,22 @@ def list_tenures(
             company_vehicles_count=company_veh_counts.get(t.customer_id or "", 0),
         )
 
+        from app.services.vehicle_tracking_service import is_unplated_or_provisional, normalize_plate
+
+        tv_chassis_norm = normalize_plate(t.tracked_vehicle.chassis_no) if (t.tracked_vehicle and t.tracked_vehicle.chassis_no) else ""
+        tv_engine_norm = normalize_plate(t.tracked_vehicle.engine_no) if (t.tracked_vehicle and t.tracked_vehicle.engine_no) else ""
+        t_vno_norm = normalize_plate(t.vehicle_no)
+        is_unplated_row = bool(
+            is_unplated_or_provisional(t.vehicle_no)
+            or (tv_chassis_norm and t_vno_norm == tv_chassis_norm)
+            or (tv_engine_norm and t_vno_norm == tv_engine_norm)
+        )
         items.append({
             "id": t.id,
             "tracked_vehicle_id": t.tracked_vehicle_id,
-            "vehicle_no": t.vehicle_no,
+            "vehicle_no": "N/A" if is_unplated_row else t.vehicle_no,
+            "is_plate_undetected": is_unplated_row,
+            "is_provisional": bool(t.tracked_vehicle.is_provisional) if t.tracked_vehicle else is_unplated_row,
             "customer_name": t.customer_name,
             "chassis_no": t.tracked_vehicle.chassis_no if t.tracked_vehicle else None,
             "plate_history": [
@@ -1587,14 +1609,19 @@ def update_tenure_ledger_fields(
                     )
                 tenure.tracked_vehicle.engine_cc = parsed_cc.format_canonical()
 
-    if payload.vehicle_no is not None and payload.vehicle_no.strip():
+    if payload.vehicle_no is not None:
         from app.services.vehicle_plate_amendment_service import amend_vehicle_plate_by_chassis
-        from app.services.vehicle_tracking_service import normalize_plate
+        from app.services.vehicle_tracking_service import is_unplated_or_provisional, normalize_plate
 
-        clean_v = normalize_plate(payload.vehicle_no)
-        cur_v = normalize_plate(tenure.vehicle_no)
-        cur_tv_v = normalize_plate(tenure.tracked_vehicle.vehicle_no) if tenure.tracked_vehicle else ""
-        if clean_v and (clean_v != cur_v or clean_v != cur_tv_v):
+        raw_in_v = payload.vehicle_no.strip()
+        target_vno = "N/A" if (not raw_in_v or is_unplated_or_provisional(raw_in_v)) else normalize_plate(raw_in_v)
+        cur_v = "N/A" if is_unplated_or_provisional(tenure.vehicle_no) else normalize_plate(tenure.vehicle_no)
+        cur_tv_v = (
+            "N/A"
+            if (not tenure.tracked_vehicle or tenure.tracked_vehicle.vehicle_no is None or tenure.tracked_vehicle.is_provisional)
+            else normalize_plate(tenure.tracked_vehicle.vehicle_no)
+        )
+        if target_vno != cur_v or target_vno != cur_tv_v:
             anchor_chassis = (
                 payload.chassis_no.strip()
                 if (payload.chassis_no and payload.chassis_no.strip())
@@ -1603,7 +1630,7 @@ def update_tenure_ledger_fields(
             try:
                 amend_vehicle_plate_by_chassis(
                     db,
-                    new_plate=clean_v,
+                    new_plate=target_vno,
                     chassis_no=anchor_chassis,
                     tracked_vehicle_id=tenure.tracked_vehicle_id,
                     tenure_id=tenure.id,
@@ -1718,13 +1745,24 @@ def update_tenure_ledger_fields(
     if payload.is_main is not None:
         tenure.is_main = payload.is_main
         if payload.is_main:
+            from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
             cohort_year = tenure.coverage_start_date.year if tenure.coverage_start_date else None
-            other_tenures = db.scalars(
-                select(InsuranceTenure).where(
-                    InsuranceTenure.vehicle_no == tenure.vehicle_no,
-                    InsuranceTenure.id != tenure.id,
-                )
-            ).all()
+            sib_clauses = []
+            if tenure.tracked_vehicle_id:
+                sib_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
+            if tenure.vehicle_no and not is_unplated_or_provisional(tenure.vehicle_no):
+                sib_clauses.append(InsuranceTenure.vehicle_no == tenure.vehicle_no)
+            other_tenures = (
+                db.scalars(
+                    select(InsuranceTenure).where(
+                        or_(*sib_clauses),
+                        InsuranceTenure.id != tenure.id,
+                    )
+                ).all()
+                if sib_clauses
+                else []
+            )
             for ot in other_tenures:
                 ot_year = ot.coverage_start_date.year if ot.coverage_start_date else None
                 if ot_year == cohort_year:
@@ -1862,13 +1900,24 @@ def set_tenure_as_main(
     tenure.is_main = True
     cohort_year = tenure.coverage_start_date.year if tenure.coverage_start_date else None
 
-    # Unset other tenures for the same vehicle in the same cohort year
-    other_tenures = db.scalars(
-        select(InsuranceTenure).where(
-            InsuranceTenure.vehicle_no == tenure.vehicle_no,
-            InsuranceTenure.id != tenure.id,
-        )
-    ).all()
+    # Unset other tenures for the same vehicle in the same cohort year (never match across unplated 'N/A' rows)
+    from app.services.vehicle_tracking_service import is_unplated_or_provisional
+
+    sib_clauses = []
+    if tenure.tracked_vehicle_id:
+        sib_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
+    if tenure.vehicle_no and not is_unplated_or_provisional(tenure.vehicle_no):
+        sib_clauses.append(InsuranceTenure.vehicle_no == tenure.vehicle_no)
+    other_tenures = (
+        db.scalars(
+            select(InsuranceTenure).where(
+                or_(*sib_clauses),
+                InsuranceTenure.id != tenure.id,
+            )
+        ).all()
+        if sib_clauses
+        else []
+    )
     for ot in other_tenures:
         ot_year = ot.coverage_start_date.year if ot.coverage_start_date else None
         if ot_year == cohort_year:
@@ -1893,6 +1942,7 @@ def get_tenure_yoy_stats(
     stage: str | None = Query(None),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    plate_filter: str = Query("all", description="all, plated, or unplated"),
     subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
@@ -1909,6 +1959,7 @@ def get_tenure_yoy_stats(
         stage=stage,
         status=status,
         policy_status=policy_status if policy_status in ("all", "issued", "pending") else "all",
+        plate_filter=normalize_plate_filter(plate_filter),
         subagent_filter=raw_sf,
         search=search,
         show_hidden=show_hidden,
@@ -2021,6 +2072,7 @@ def get_tenure_yoy_stats_alias(
     stage: str | None = Query(None),
     status: str | None = Query(None),
     policy_status: str = Query("all", description="all, issued, or pending"),
+    plate_filter: str = Query("all", description="all, plated, or unplated"),
     subagent_filter: str | None = Query(default=None),
     search: str | None = Query(None),
     show_hidden: bool = False,
@@ -2035,6 +2087,7 @@ def get_tenure_yoy_stats_alias(
         stage=stage,
         status=status,
         policy_status=policy_status,
+        plate_filter=plate_filter,
         subagent_filter=subagent_filter,
         search=search,
         show_hidden=show_hidden,

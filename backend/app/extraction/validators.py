@@ -121,11 +121,15 @@ def validate_engine_cc(value: str | None) -> tuple[bool, str | None]:
 
 
 def normalize_valuation_type(value: str | None) -> str:
-    """Normalize valuation type considering English and Malay terms."""
+    """Normalize valuation type considering English, Malay, N/A, and TBA terms."""
     if not value:
         return "Market Value"
     s = value.strip().lower()
-    if "not applicable" in s or s in {"not_applicable", "n/a", "na", "none", "tidak berkenaan", "[n/a]"}:
+    if s in {"tba", "to be advised"}:
+        return "TBA"
+    if s in {"n/a", "na", "[n/a]"}:
+        return "N/A"
+    if "not applicable" in s or s in {"not_applicable", "none", "tidak berkenaan"}:
         return "Not Applicable"
     if "agreed" in s or "dipersetujui" in s:
         return "Agreed Value"

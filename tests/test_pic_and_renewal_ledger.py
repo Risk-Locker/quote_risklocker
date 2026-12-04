@@ -226,7 +226,7 @@ def test_create_tenure_with_chassis_number_and_batch_loading(client: TestClient,
     assert res_create.status_code == 200
     deal = res_create.json()
     assert deal["chassis_no"] == "VINBMW2026XYZ"
-    assert "VIN" in deal["vehicle_no"]
+    assert deal["vehicle_no"] == "N/A"
     assert deal["customer_name"] == "Datuk Seri Bernard"
 
     # Query ledger endpoint to ensure batch session loading works cleanly
@@ -235,7 +235,8 @@ def test_create_tenure_with_chassis_number_and_batch_loading(client: TestClient,
     items = res_list.json()["items"]
     assert len(items) >= 1
     found = next(i for i in items if i["id"] == deal["id"])
-    assert "VIN" in found["vehicle_no"]
+    assert found["vehicle_no"] == "N/A"
+    assert found["chassis_no"] == "VINBMW2026XYZ"
     assert found["customer_name"] == "Datuk Seri Bernard"
     assert found["sub_agent_name"] == "Gina Tee"
 

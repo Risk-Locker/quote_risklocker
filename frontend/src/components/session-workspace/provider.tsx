@@ -719,7 +719,13 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                           : k === "round_total"
                             ? false
                             : undefined;
-                    return Boolean(v) === Boolean(baseV);
+                    if (
+                      (typeof v === "object" && v !== null) ||
+                      (typeof baseV === "object" && baseV !== null)
+                    ) {
+                      return JSON.stringify(v ?? null) === JSON.stringify(baseV ?? null);
+                    }
+                    return v === baseV || (typeof v === "boolean" && Boolean(v) === Boolean(baseV));
                   });
                 }
                 if (operation.op === "benefit_update") {

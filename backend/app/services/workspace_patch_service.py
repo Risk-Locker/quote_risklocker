@@ -158,7 +158,10 @@ def _apply_scalar_decision(db, draft: QuotationDraft, user, operation: dict) -> 
         next_val = _normalize_edited_value(field_name, operation.get("value"))
         if field_name == "coverage_type":
             curr_comp = _draft_field_text(draft, "insurance_company").lower()
-            if "mmip" in curr_comp or "motor insurance pool" in curr_comp:
+            if (
+                ("mmip" in curr_comp or "motor insurance pool" in curr_comp)
+                and str(next_val or "").strip().upper() not in {"", "N/A", "TBA"}
+            ):
                 next_val = "Third Party"
         field["value"] = next_val
         field["status"] = "ready"
@@ -166,10 +169,11 @@ def _apply_scalar_decision(db, draft: QuotationDraft, user, operation: dict) -> 
         field["source"] = "manual"
         if field_name == "insurance_company" and next_val:
             low_comp = str(next_val).lower()
-            if "mmip" in low_comp or "motor insurance pool" in low_comp:
+            if (
+                ("mmip" in low_comp or "motor insurance pool" in low_comp)
+                and not isinstance((draft.scalar_decisions or {}).get("coverage_type"), dict)
+            ):
                 fields["coverage_type"] = {"value": "Third Party", "status": "ready", "message": "", "source": "mmip_rule"}
-                if "fields.coverage_type" not in (draft.scalar_decisions or {}):
-                    pass
     elif decision == "clear":
         field["value"] = None
         field["status"] = "ready"
@@ -205,30 +209,56 @@ def _normalize_edited_value(field_name: str, raw) -> str | None:
     if raw is None:
         return None
     raw_str = str(raw)
-    if raw_str.strip() == "":
+    stripped = raw_str.strip()
+    if stripped == "":
         return ""
+    upper_s = stripped.upper()
+    if field_name == "excess_amount":
+        if upper_s in {"N/A", "NA"}:
+            return "N/A"
+        if upper_s in {"TBA", "NIL", "-"}:
+            return upper_s
+        normalized = normalize_money(raw_str)
+        return normalized if normalized is not None else stripped
     if field_name in MONEY_FIELDS:
         normalized = normalize_money(raw_str)
         if normalized is None:
             raise AppError("Enter a valid RM amount.", 422)
         return normalized
     if field_name in DATE_FIELDS:
+        if upper_s in {"N/A", "NA"}:
+            return "N/A"
+        if upper_s == "TBA":
+            return "TBA"
         normalized = normalize_date(raw_str)
-        if normalized is None:
-            raise AppError("Enter a valid date, for example 06-12-2026 or 6 December 2026.", 422)
-        return normalized
+        if normalized is not None:
+            return normalized
+        raise AppError("Enter a valid date, for example 06-12-2026 or 6 December 2026.", 422)
     if field_name in {"ncd_percent", "ncd_percentage"}:
+        if upper_s in {"N/A", "NA"}:
+            return "N/A"
+        if upper_s == "TBA":
+            return "TBA"
         text = re.sub(r"[^0-9.]", "", raw_str)
-        if not text or text.count(".") > 1:
-            raise AppError("Enter NCD as a percentage number, for example 25.", 422)
-        return text
+        if text and text.count(".") <= 1:
+            return text
+        return stripped
     if field_name == "motor_discount_pct":
         from app.domain.motor.discount_calculator import clamp_discount_pct
 
         return f"{clamp_discount_pct(raw):.2f}"
     if field_name == "valuation_type":
-        return normalize_valuation_type(raw_str)
-    return raw_str
+        low_s = stripped.lower()
+        if upper_s in {"N/A", "NA"}:
+            return "N/A"
+        if upper_s == "TBA":
+            return "TBA"
+        if any(tok in low_s for tok in ("agreed", "dipersetujui", "market", "pasaran", "not applicable", "not_applicable", "tidak berkenaan")):
+            return normalize_valuation_type(raw_str)
+        return stripped
+    if field_name in {"chassis_no", "engine_no"}:
+        return re.sub(r"[^A-Z0-9]", "", upper_s)
+    return stripped
 
 
 
@@ -1708,8 +1738,24 @@ def apply_workspace_patch(
             elif operation_name == "update_display_options":
                 options = operation.get("options")
                 if isinstance(options, dict):
-                    next_opts = {**(draft.display_options or {}), **options}
-                    if "owner_change_alert" in options and options["owner_change_alert"] is None:
+                    sanitized_options = dict(options)
+                    if "field_visibility" in sanitized_options:
+                        raw_fv = sanitized_options.get("field_visibility")
+                        if isinstance(raw_fv, dict):
+                            clean_fv: dict[str, dict[str, bool]] = {}
+                            for fk, fv in raw_fv.items():
+                                k_clean = str(fk or "").strip()
+                                if not k_clean or not isinstance(fv, dict):
+                                    continue
+                                hr = bool(fv.get("hide_row"))
+                                hv = bool(fv.get("hide_value"))
+                                if hr or hv:
+                                    clean_fv[k_clean] = {"hide_row": hr, "hide_value": hv}
+                            sanitized_options["field_visibility"] = clean_fv
+                        else:
+                            sanitized_options.pop("field_visibility", None)
+                    next_opts = {**(draft.display_options or {}), **sanitized_options}
+                    if "owner_change_alert" in sanitized_options and sanitized_options["owner_change_alert"] is None:
                         next_opts.pop("owner_change_alert", None)
                     draft.display_options = next_opts
                     flag_modified(draft, "display_options")
@@ -1984,7 +2030,26 @@ def apply_workspace_patch(
                         if ({"fields.ic_or_brn", "fields.ic_no", "fields.nric_no"} & changed_set)
                         else None
                     )
-                    v_no = _get_v("vehicle_no") if "fields.vehicle_no" in changed_set else None
+                    from app.services.vehicle_tracking_service import (
+                        is_valid_malaysian_plate,
+                        is_valid_manual_plate,
+                        normalize_plate,
+                    )
+
+                    raw_v_no = str(_get_v("vehicle_no") or "").strip() if "fields.vehicle_no" in changed_set else None
+                    v_no: str | None = None
+                    if raw_v_no is not None:
+                        upper_v = raw_v_no.upper()
+                        if upper_v in {"N/A", "NA", "UNPLATED"}:
+                            v_no = "N/A"
+                        elif raw_v_no and (
+                            is_valid_malaysian_plate(raw_v_no)
+                            or is_valid_manual_plate(raw_v_no)[0]
+                        ):
+                            v_no = normalize_plate(raw_v_no)
+                        else:
+                            # Blank "" or free custom text (e.g. "TBA") stays only on this quotation draft
+                            v_no = None
                     v_brand = (
                         (_get_v("car_brand") or _get_v("make"))
                         if ({"fields.car_brand", "fields.make"} & changed_set)

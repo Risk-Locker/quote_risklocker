@@ -17,6 +17,11 @@ import { Select } from "@/components/ui/select";
 import type { WorkspaceField, WorkspaceSnapshot } from "../types";
 import type { RecentChangeMarker } from "@/hooks/useRealtimeSync";
 import { WorkspaceDiscountControl } from "./WorkspaceDiscountControl";
+import {
+  FieldQuickPresetChips,
+  FieldVisibilityEyeControls,
+} from "./FieldVisibilityEyeControls";
+import type { FieldVisibilityMap } from "@/lib/quotation-field-visibility";
 import { formatShortIssueDate } from "@/lib/quotation-date";
 
 export type FieldKind = "text" | "date" | "percent" | "money" | "total" | "vehicle_type" | "valuation_type" | "coverage_type";
@@ -46,7 +51,37 @@ export const AUXILIARY_VEHICLE_FIELDS: FormField[] = [
   { name: "engine_cc", label: "Engine CC / Capacity", kind: "text" },
   { name: "ic_or_brn", label: "NRIC / Business Reg. No.", kind: "text" },
   { name: "vehicle_year", label: "Year of Make", kind: "text" },
+  { name: "chassis_no", label: "Chassis / VIN (Ledger Anchor)", kind: "text" },
+  { name: "engine_no", label: "Engine No. (Ledger Anchor)", kind: "text" },
 ];
+
+const QUOTATION_RENDERED_FIELDS = new Set<string>([
+  "quotation_reference",
+  "valid_until",
+  "vehicle_no",
+  "insurance_company",
+  "customer_name",
+  "cover_period",
+  "coverage_type",
+  "car_model",
+  "ncd_percent",
+  "valuation_type",
+  "excess_amount",
+  "sum_insured",
+  "engine_cc",
+  "premium",
+  "roadtax",
+  "service_fee",
+  "total_amount",
+]);
+
+const FIELD_PRESET_CHIPS: Record<string, string[]> = {
+  vehicle_no: ["N/A"],
+  cover_period: ["N/A", "TBA"],
+  valid_until: ["N/A", "TBA"],
+  valuation_type: ["Market Value", "Agreed Value", "N/A", "TBA"],
+  coverage_type: ["N/A", "TBA"],
+};
 
 export const PRICING_FIELDS: FormField[] = [
   { name: "premium", label: "Insurance Premium / 保费", kind: "money" },
@@ -221,6 +256,8 @@ export interface PolicyFieldsCardProps {
   remoteEditorName?: string | null;
   recentChanges?: Record<string, RecentChangeMarker>;
   onHoverFocus?: (focusKey: string | null) => void;
+  fieldVisibility?: FieldVisibilityMap;
+  onToggleFieldVisibility?: (fieldKey: string, mode: "hide_row" | "hide_value") => void;
 }
 
 export function PolicyFieldsCard({
@@ -256,6 +293,8 @@ export function PolicyFieldsCard({
   remoteEditorName = null,
   recentChanges = {},
   onHoverFocus,
+  fieldVisibility = {},
+  onToggleFieldVisibility,
 }: PolicyFieldsCardProps) {
   // Streamlined Canonical Layout: 3 focused sections without technical clutter
 
@@ -294,6 +333,11 @@ export function PolicyFieldsCard({
     const isRemoteViewing =
       isReadOnly && (remoteFocus === field.name || remoteFocus === `fields.${field.name}`);
 
+    const visRule = fieldVisibility[field.name] || {};
+    const hasEyeControls = Boolean(onToggleFieldVisibility && QUOTATION_RENDERED_FIELDS.has(field.name));
+    const presetChips = FIELD_PRESET_CHIPS[field.name];
+    const isAnchorField = field.name === "chassis_no" || field.name === "engine_no";
+
     return (
       <label
         key={field.name}
@@ -313,7 +357,14 @@ export function PolicyFieldsCard({
       >
         <span className="flex items-center justify-between gap-1">
           <span className="truncate flex items-center gap-1">
-            <span className="truncate">{fieldLabel}</span>
+            <span className={`truncate ${visRule.hide_row ? "line-through text-[var(--rl-text-muted)]" : ""}`}>
+              {fieldLabel}
+            </span>
+            {isAnchorField ? (
+              <span className="rounded bg-neutral-100 border border-[var(--rl-border)] px-1 py-0.2 text-[9px] font-semibold text-[var(--rl-text-muted)] shrink-0">
+                Ledger only
+              </span>
+            ) : null}
             {recentMarker && (
               <span className="rounded bg-emerald-100 border border-emerald-300 px-1 py-0.2 text-[9px] font-bold text-emerald-900 animate-pulse shrink-0">
                 Updated by {recentMarker.actorName.split(" ")[0]}
@@ -408,6 +459,30 @@ export function PolicyFieldsCard({
                 <ArrowCounterClockwise size={11} weight="bold" />
                 <span>Reset</span>
               </button>
+            ) : null}
+            {presetChips && !isReadOnly ? (
+              <FieldQuickPresetChips
+                presets={presetChips}
+                currentValue={formValues[field.name] ?? ""}
+                onSelect={(preset) => {
+                  if (previousValuesRef.current[field.name] === undefined) {
+                    previousValuesRef.current[field.name] = formValues[field.name] || "";
+                  }
+                  setFormValues((v) => ({ ...v, [field.name]: preset }));
+                  commitFieldDirectly(field.name, preset);
+                }}
+                disabled={isReadOnly}
+              />
+            ) : null}
+            {hasEyeControls && onToggleFieldVisibility ? (
+              <FieldVisibilityEyeControls
+                fieldKey={field.name}
+                fieldLabel={fieldLabel}
+                hideRow={Boolean(visRule.hide_row)}
+                hideValue={Boolean(visRule.hide_value)}
+                onToggle={onToggleFieldVisibility}
+                disabled={isReadOnly}
+              />
             ) : null}
           </div>
           {field.kind === "vehicle_type" &&
@@ -684,48 +759,64 @@ export function PolicyFieldsCard({
             </Select>
           </div>
         ) : field.kind === "valuation_type" ? (
-          <Select
-            value={formValues[field.name] || "Market Value"}
-            onChange={(event) => {
-              const val = event.target.value;
-              setFormValues((values) => ({ ...values, [field.name]: val }));
-              commitFieldDirectly(field.name, val);
-            }}
+          <Input
+            list="valuation-type-presets"
+            value={formValues[field.name] ?? ""}
+            placeholder="Market Value, Agreed Value, N/A, TBA..."
             className="text-xs font-medium"
-          >
-            <option value="Agreed Value">Agreed Value (Nilai Dipersetujui)</option>
-            <option value="Market Value">Market Value (Nilai Pasaran)</option>
-            <option value="Not Applicable">Not Applicable (Tidak Berkenaan)</option>
-          </Select>
+            onChange={(event) => {
+              const newVal = event.target.value;
+              if (previousValuesRef.current[field.name] === undefined) {
+                previousValuesRef.current[field.name] = formValues[field.name] || "";
+              }
+              setFormValues((values) => ({ ...values, [field.name]: newVal }));
+            }}
+            onBlur={(event) => {
+              commitField(field, event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+            }}
+          />
         ) : field.kind === "coverage_type" ? (
           (() => {
             const isMmipInsurer = /mmip|motor insurance pool/i.test(String(formValues["insurance_company"] || ""));
-            const curCov = isMmipInsurer ? "Third Party" : (formValues[field.name] || "Comprehensive");
-            const covNorm = /third\s*party\s*fire|tpft/i.test(curCov)
-              ? "Third Party Fire & Theft"
-              : /third\s*party|tpo/i.test(curCov)
-              ? "Third Party"
-              : "Comprehensive";
             return (
-              <Select
-                value={covNorm}
-                onChange={(event) => {
-                  const val = isMmipInsurer ? "Third Party" : event.target.value;
-                  setFormValues((values) => ({ ...values, [field.name]: val }));
-                  commitFieldDirectly(field.name, val);
-                }}
-                className="text-xs font-medium"
-              >
-                <option value="Comprehensive" disabled={isMmipInsurer}>
-                  Comprehensive
-                </option>
-                <option value="Third Party Fire & Theft" disabled={isMmipInsurer}>
-                  Third Party Fire &amp; Theft (TPFT)
-                </option>
-                <option value="Third Party">
-                  Third Party Only (TPO){isMmipInsurer ? " — MMIP Locked" : ""}
-                </option>
-              </Select>
+              <div className="grid gap-1">
+                <Input
+                  list="coverage-type-presets"
+                  value={formValues[field.name] ?? ""}
+                  placeholder={isMmipInsurer ? "Third Party (MMIP)" : "Comprehensive, TPFT, Third Party, N/A, TBA..."}
+                  className="text-xs font-medium"
+                  onChange={(event) => {
+                    const newVal = event.target.value;
+                    if (previousValuesRef.current[field.name] === undefined) {
+                      previousValuesRef.current[field.name] = formValues[field.name] || "";
+                    }
+                    setFormValues((values) => ({ ...values, [field.name]: newVal }));
+                  }}
+                  onBlur={(event) => {
+                    const rawVal = event.target.value;
+                    const trimmedUpper = rawVal.trim().toUpperCase();
+                    const finalVal =
+                      isMmipInsurer && trimmedUpper !== "" && trimmedUpper !== "N/A" && trimmedUpper !== "TBA"
+                        ? "Third Party"
+                        : rawVal;
+                    if (finalVal !== rawVal) {
+                      setFormValues((values) => ({ ...values, [field.name]: finalVal }));
+                    }
+                    commitField(field, finalVal);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                  }}
+                />
+                {isMmipInsurer ? (
+                  <span className="text-[10px] font-semibold text-amber-700">
+                    MMIP policy: defaults to Third Party (or set N/A / TBA / blank).
+                  </span>
+                ) : null}
+              </div>
             );
           })()
         ) : (
@@ -990,10 +1081,24 @@ export function PolicyFieldsCard({
               />
             )}
           </div>
-<datalist id="company-suggestions">
+          <datalist id="company-suggestions">
             {companies.map((c) => (
               <option key={c.id} value={c.name} />
             ))}
+          </datalist>
+          <datalist id="coverage-type-presets">
+            <option value="Comprehensive" />
+            <option value="Third Party Fire &amp; Theft" />
+            <option value="Third Party" />
+            <option value="N/A" />
+            <option value="TBA" />
+          </datalist>
+          <datalist id="valuation-type-presets">
+            <option value="Market Value" />
+            <option value="Agreed Value" />
+            <option value="Not Applicable" />
+            <option value="N/A" />
+            <option value="TBA" />
           </datalist>
           <p className="text-[11px] text-[var(--rl-text-muted)]">
             Amounts are formatted in RM. Totals compute automatically from premium, road tax, and runner fee.

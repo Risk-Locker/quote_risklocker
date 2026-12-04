@@ -81,8 +81,15 @@ export function EditVehicleDealModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerName.trim() || !vehicleNo.trim()) {
-      toast("Customer Name and Vehicle Plate are required.", "error");
+    const cleanCustomer = customerName.trim();
+    const rawVno = vehicleNo.trim().toUpperCase();
+    const effectiveVno = rawVno || "N/A";
+    if (!cleanCustomer) {
+      toast("Customer Name is required.", "error");
+      return;
+    }
+    if (effectiveVno === "N/A" && !chassisNo.trim() && !engineNo.trim()) {
+      toast("Enter a Vehicle Plate, or provide a Chassis / Engine No. when marking N/A.", "error");
       return;
     }
 
@@ -112,7 +119,7 @@ export function EditVehicleDealModal({
       await onSave(tenure.id, {
         customer_name: customerName.trim(),
         customer_ic_no: customerIcNo.trim() || undefined,
-        vehicle_no: vehicleNo.trim().toUpperCase(),
+        vehicle_no: effectiveVno,
         chassis_no: chassisNo.trim() || undefined,
         engine_no: engineNo.trim() || undefined,
         car_brand: carBrand.trim() || undefined,
@@ -210,25 +217,34 @@ export function EditVehicleDealModal({
             <div>
               <div className="flex items-center justify-between gap-1 mb-1">
                 <label className="block text-xs font-semibold text-neutral-700">
-                  Vehicle Plate No *
+                  Vehicle Plate No
                 </label>
-                {onOpenAmendPlate && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onOpenAmendPlate(tenure)}
-                    className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
-                    title="Amend plate number anchored by Chassis No."
+                    onClick={() => setVehicleNo("N/A")}
+                    className="rounded border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                    title="Mark as unplated (N/A) and track by Chassis"
                   >
-                    Amend Plate (by Chassis)
+                    Set N/A
                   </button>
-                )}
+                  {onOpenAmendPlate && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAmendPlate(tenure)}
+                      className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                      title="Amend plate number anchored by Chassis No."
+                    >
+                      Amend Plate (by Chassis)
+                    </button>
+                  )}
+                </div>
               </div>
               <input
                 type="text"
-                required
                 value={vehicleNo}
                 onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
-                placeholder="e.g. JYH8773"
+                placeholder="e.g. JYH8773 or N/A"
                 className="w-full h-8 px-2.5 text-xs font-mono font-bold rounded border border-neutral-300 bg-white focus:border-black focus:ring-1 focus:ring-black outline-none"
               />
             </div>

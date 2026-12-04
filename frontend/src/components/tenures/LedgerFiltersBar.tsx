@@ -51,6 +51,8 @@ export interface LedgerFiltersBarProps {
   onSelectCategory: (category: "active" | "lost" | "all") => void;
   policyFilter: "all" | "issued" | "pending";
   onSelectPolicyFilter: (filter: "all" | "issued" | "pending") => void;
+  plateFilter?: "all" | "plated" | "unplated";
+  onSelectPlateFilter?: (filter: "all" | "plated" | "unplated") => void;
   stageFilter: string;
   onClearStageFilter: () => void;
 
@@ -115,6 +117,8 @@ export function LedgerFiltersBar({
   onSelectCategory,
   policyFilter,
   onSelectPolicyFilter,
+  plateFilter = "all",
+  onSelectPlateFilter,
   stageFilter,
   onClearStageFilter,
 
@@ -497,6 +501,25 @@ export function LedgerFiltersBar({
               onChange={onSearchChange}
               placeholder="Search plate (e.g. JRC 3838), client, IC..."
             />
+
+            {onSelectPlateFilter && (
+              <select
+                value={plateFilter}
+                onChange={(e) => onSelectPlateFilter(e.target.value as "all" | "plated" | "unplated")}
+                aria-label="Filter by Car Plate Status"
+                className={`rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  plateFilter === "unplated"
+                    ? "bg-amber-50 text-amber-900 border-amber-300 font-bold"
+                    : plateFilter === "plated"
+                      ? "bg-emerald-50 text-emerald-900 border-emerald-300 font-bold"
+                      : "bg-white text-neutral-700 border-[#e5e5ea] hover:text-neutral-900"
+                }`}
+              >
+                <option value="all">All Plates</option>
+                <option value="unplated">No Plate (N/A)</option>
+                <option value="plated">Has Car Plate</option>
+              </select>
+            )}
 
             {onSelectSubagentFilter && (
               <select
