@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceSnapshot } from "../types";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { getCompaniesCached, getPublishedTemplatesCached } from "@/lib/workspace-reference-cache";
 import { buildUnifiedMatrixCards } from "@/lib/unified-addon-engine";
 import {
   applyPresetToCanvasElement,
@@ -290,27 +291,55 @@ export function useReviewCatalogAndTemplate({
 
   useEffect(() => {
     let cancelled = false;
-    api<{ companies: { items: Array<{ id: string; name: string }> } }>("/business/companies?page_size=100")
-      .then((res) => { if (!cancelled) setCompanies(res.companies?.items || []); });
-    api<{ templates: PublishedTemplateOption[] }>("/business/templates/published")
-      .then((res) => {
-        if (!cancelled && res.templates?.length) {
-          setPublishedTemplates(res.templates);
-          const pinned = workspace?.pinned.template_revision_id;
-          const match =
-            (pinned ? res.templates.find((t) => t.template_revision_id === pinned) : null) ||
-            res.templates.find((t) => t.is_default) ||
-            res.templates.find((t) => t.config?.layout_engine === "design2" || t.name.toLowerCase().includes("design 2")) ||
-            res.templates[0];
-          if (match && !selectedRevisionId) {
-            setSelectedRevisionId(match.template_revision_id);
-            if (match.config) setPreviewTemplate({ template_id: match.template_id, template_revision_id: match.template_revision_id, revision_number: match.revision_number, config_hash: match.config_hash, source: "template_revision", config: match.config, binding: { template_id: match.template_id, template_revision_id: match.template_revision_id, base_hash: match.config_hash } });
-          }
+    getCompaniesCached()
+      .then((items) => {
+        if (!cancelled) setCompanies(items);
+      })
+      .catch(() => undefined);
+    getPublishedTemplatesCached<PublishedTemplateOption>("/business/templates/published")
+      .then((tpls) => {
+        if (!cancelled && tpls.length) {
+          setPublishedTemplates(tpls);
         }
-      }).catch((e) => { if (!cancelled) setTemplateError(apiErrorMessage(e)); })
-      .finally(() => { if (!cancelled) setTemplatesLoading(false); });
-    return () => { cancelled = true; };
-  }, [workspace?.pinned.template_revision_id]);
+      })
+      .catch((e) => {
+        if (!cancelled) setTemplateError(apiErrorMessage(e));
+      })
+      .finally(() => {
+        if (!cancelled) setTemplatesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!publishedTemplates.length || selectedRevisionId) return;
+    const pinned = workspace?.pinned.template_revision_id;
+    const match =
+      (pinned ? publishedTemplates.find((t) => t.template_revision_id === pinned) : null) ||
+      publishedTemplates.find((t) => t.is_default) ||
+      publishedTemplates.find((t) => t.config?.layout_engine === "design2" || t.name.toLowerCase().includes("design 2")) ||
+      publishedTemplates[0];
+    if (match) {
+      setSelectedRevisionId(match.template_revision_id);
+      if (match.config) {
+        setPreviewTemplate({
+          template_id: match.template_id,
+          template_revision_id: match.template_revision_id,
+          revision_number: match.revision_number,
+          config_hash: match.config_hash,
+          source: "template_revision",
+          config: match.config,
+          binding: {
+            template_id: match.template_id,
+            template_revision_id: match.template_revision_id,
+            base_hash: match.config_hash,
+          },
+        });
+      }
+    }
+  }, [publishedTemplates, workspace?.pinned.template_revision_id, selectedRevisionId]);
 
   useEffect(() => {
     const compId = workspace?.pinned.company_id;

@@ -35,6 +35,9 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { CopilotProvider } from "@/components/copilot/CopilotProvider";
 import { GlobalAiCopilot } from "@/components/global-ai-copilot";
 import { GeminiHeaderMeter } from "@/components/gemini-header-meter";
+import { AdminFollowProvider } from "@/components/realtime/AdminFollowProvider";
+import { AdminFollowHud } from "@/components/realtime/AdminFollowHud";
+import { AdminLiveStaffMenu } from "@/components/realtime/AdminLiveStaffMenu";
 
 interface NavItem {
   href: Route;
@@ -245,6 +248,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <CopilotProvider>
+    <AdminFollowProvider>
     <div className="min-h-screen bg-[var(--rl-bg)]">
       {/* Header */}
       <header className="sticky top-0 z-40 w-full border-b border-[var(--rl-border)] bg-[var(--rl-surface)]/95 backdrop-blur-sm">
@@ -290,6 +294,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ) : (
               <GeminiHeaderMeter />
             )}
+            <AdminLiveStaffMenu />
             <span className="text-[13px] font-medium text-[var(--rl-text-strong)] hidden sm:inline">
               {user?.name || user?.email}
             </span>
@@ -585,9 +590,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="min-w-0 w-full animate-fade-in">{children}</main>
       </div>
 
-      {/* Global AI Copilot */}
+      {/* Global AI Copilot & Admin Live Follow Overlay */}
       <GlobalAiCopilot />
+      <AdminFollowHud />
     </div>
+    </AdminFollowProvider>
     </CopilotProvider>
   );
 }

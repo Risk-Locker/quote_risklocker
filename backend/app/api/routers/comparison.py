@@ -129,6 +129,7 @@ class FixedCostsUpdateRequest(BaseModel):
     vehicle_model: str | None = Field(None, description="Vehicle make and model")
     car_model: str | None = Field(None, description="Car model alias")
     vehicle_type: str | None = Field(None, description="Vehicle type (e.g. Car, NonSaloonCar, Lorry, Motorcycle, CompanyCar)")
+    coverage_type: str | None = Field(None, description="Coverage type (Comprehensive, Third Party Fire & Theft, Third Party)")
     manufacture_year: int | None = Field(None, description="Vehicle year of manufacture (e.g. 2020)")
     quotation_discount: float | None = Field(None, description="Global quotation discount in MYR")
     motor_discount_pct: float | None = Field(None, description="Percentage discount applied to motor insurance (0-100%)")
@@ -716,6 +717,7 @@ def update_fixed_costs(
             chassis_no=payload.chassis_no,
             vehicle_model=payload.vehicle_model or payload.car_model,
             vehicle_type=payload.vehicle_type,
+            coverage_type=payload.coverage_type,
             manufacture_year=payload.manufacture_year,
             quotation_discount=payload.quotation_discount,
             motor_discount_pct=payload.motor_discount_pct,
@@ -805,15 +807,20 @@ def toggle_tenure_fees(
         from app.services.session_service import touch_tenure_sessions_activity
         touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
+        toggle_changed = [
+            k
+            for k in ("road_tax", "runner_fee", "include_road_tax", "include_runner_fee", "motor_discount_pct")
+            if getattr(payload, k, None) is not None
+        ]
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,
             actor=user,
             summary="Fees toggled",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
-            changed_fields=["road_tax", "runner_fee", "include_road_tax", "include_runner_fee"],
+            changed_fields=toggle_changed or ["road_tax", "runner_fee", "include_road_tax", "include_runner_fee"],
             action_kind="toggle_fees",
         )
         return res
@@ -1223,7 +1230,11 @@ async def upload_comparison_quote(
             queued.session.is_tenure_active = True
             if tenure.stage in ("Prospecting", "draft", None):
                 tenure.stage = "Quotations"
-            record_stage_timestamp(tenure, "Quotations")
+            record_stage_timestamp(
+                tenure,
+                "Quotations",
+                update_stage_updated_at=(tenure.stage == "Quotations"),
+            )
             from app.services.session_service import touch_tenure_sessions_activity
             touch_tenure_sessions_activity(db, tenure_id, user)
             db.commit()
@@ -2339,7 +2350,11 @@ def patch_comparison_entry(
     if tenure:
         if tenure.stage in ("Prospecting", "draft", None):
             tenure.stage = "Quotations"
-        record_stage_timestamp(tenure, "Quotations")
+        record_stage_timestamp(
+            tenure,
+            "Quotations",
+            update_stage_updated_at=(tenure.stage == "Quotations"),
+        )
     rank_comparison_entries(
         entries,
         explicit_winning_company_id=tenure.winning_company_id if tenure else None,

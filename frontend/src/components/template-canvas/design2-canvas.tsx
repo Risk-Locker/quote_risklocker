@@ -49,7 +49,7 @@ const FIELD_ALIASES: Record<string, string[]> = {
   coverage_amount: ["coverage_amount", "sum_insured", "market_value", "agreed_value"],
   premium: ["premium", "coverage_premium", "basic_premium_vehicle"],
   roadtax: ["roadtax", "road_tax_amount"],
-  runner_fee: ["runner_fee", "service_fee"],
+  runner_fee: ["service_fee", "runner_fee"],
   total_amount: ["total_amount", "total_premium_adjusted", "gross_premium"],
   agency_account_name: ["agency_account_name", "account_name", "company_bank_account_name"],
   bank_name: ["bank_name", "company_bank_name"],
@@ -360,7 +360,12 @@ export function Design2CanvasView({
   const period = getVal(fields, "cover_period", useSampleDefaults ? "04-06-2026 TO 03-06-2027" : "");
   const covType = getVal(fields, "coverage_type", useSampleDefaults ? "Comprehensive" : "");
   const vehicleType = getVal(fields, "vehicle_type", "Car");
-  const carModel = getVal(fields, "car_model", useSampleDefaults ? "Tesla Model 3 Performance" : "");
+  const rawCarBrand = getVal(fields, "car_brand", "");
+  const rawCarModel = getVal(fields, "car_model", useSampleDefaults ? "Tesla Model 3 Performance" : "");
+  const carModel =
+    rawCarBrand && rawCarModel && !rawCarModel.toLowerCase().startsWith(rawCarBrand.toLowerCase())
+      ? `${rawCarBrand} ${rawCarModel}`
+      : rawCarModel || rawCarBrand;
   const ncd = getVal(fields, "ncd_percent", useSampleDefaults ? "25.00%" : "");
   const valType = getVal(fields, "valuation_type", useSampleDefaults ? "Market Value" : "");
   const excessCleared = hasExplicitEmpty(fields, ["excess_amount", "policy_excess", "excess"]);
@@ -368,12 +373,20 @@ export function Design2CanvasView({
   const sumCleared = hasExplicitEmpty(fields, ["coverage_amount", "sum_insured", "market_value", "agreed_value"]);
   const sumInsured = getVal(fields, "coverage_amount", sumCleared ? "" : (useSampleDefaults ? "198000.00" : "0.00"));
 
+  const incRt =
+    displayOptions?.include_road_tax !== false &&
+    getVal(fields, "include_road_tax", "true").toLowerCase() !== "false";
+  const incRf =
+    displayOptions?.include_runner_fee !== false &&
+    getVal(fields, "include_runner_fee", "true").toLowerCase() !== "false";
   const premCleared = hasExplicitEmpty(fields, ["premium", "coverage_premium", "basic_premium_vehicle"]);
   const premium = getVal(fields, "premium", premCleared ? "" : (useSampleDefaults ? "5328.10" : "0.00"));
   const rtCleared = hasExplicitEmpty(fields, ["roadtax", "road_tax_amount"]);
-  const roadtax = getVal(fields, "roadtax", rtCleared ? "" : (useSampleDefaults ? "40.00" : "0.00"));
+  const roadtax = incRt
+    ? getVal(fields, "roadtax", rtCleared ? "" : (useSampleDefaults ? "40.00" : "0.00"))
+    : "0.00";
   const runnerCleared = hasExplicitEmpty(fields, ["runner_fee", "service_fee"]);
-  const runner = getVal(fields, "runner_fee", runnerCleared ? "" : "0.00");
+  const runner = incRf ? getVal(fields, "runner_fee", runnerCleared ? "" : "0.00") : "0.00";
   const totCleared = hasExplicitEmpty(fields, ["total_amount", "total_premium_adjusted", "gross_premium"]);
   const totalPayable = getVal(fields, "total_amount", totCleared ? "" : (useSampleDefaults ? "5447.30" : "0.00"));
   const effectiveDiscountAmt = parseFloat(String(getVal(fields, "effective_discount", "0")).replace(/[^0-9.]/g, "") || "0");

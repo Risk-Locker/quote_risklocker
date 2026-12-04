@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
+import { clearWorkspaceReferenceCache } from "./workspace-reference-cache";
 
 export type User = {
   id: string;
@@ -18,6 +19,7 @@ const CACHE_MS = 300_000;
 export function clearAuthCache() {
   cachedUser = undefined;
   cacheTime = 0;
+  clearWorkspaceReferenceCache();
 }
 
 export function useAuth() {

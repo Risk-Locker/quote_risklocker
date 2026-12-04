@@ -272,3 +272,144 @@ def test_patch_endpoint_inline_edit_revert_version_conflict_and_rbac(hermetic_db
     rev_body = res_rev.json()
     assert "special_perils" not in rev_body["manual_overrides"]
     assert "towing_limit" in rev_body["manual_overrides"]
+
+
+def test_redetect_apply_flushes_benefit_selections_before_decision_fk_update(hermetic_db):
+    """Verify auto_apply_extracted_benefits flushes DraftBenefitSelection before setting decision.selection_id (FK-safe)."""
+    from sqlalchemy import select, text
+    from app.models.tables import (
+        Batch,
+        BenefitCatalog,
+        BenefitCatalogRevision,
+        BenefitConcept,
+        CatalogOffering,
+        DraftSourceLineDecision,
+        ExtractionBenefitLine,
+        ExtractionRecord,
+        InsuranceCompany,
+        QuotationDraft,
+        Session as QuotationSession,
+        UploadedFile,
+        User,
+    )
+    from app.services.catalog_review_service import auto_apply_extracted_benefits
+    from app.services.session_rescan_service import _clear_draft_dependents
+
+    hermetic_db.execute(text("PRAGMA foreign_keys=ON"))
+
+    user = User(id=new_id(), email="fk@test.local", password_hash="x", name="Tester", role="staff")
+    comp = InsuranceCompany(id=new_id(), name="AmAssurance", slug="amassurance")
+    cat = BenefitCatalog(id=new_id(), company_id=comp.id, name="auto365 Comprehensive Premier", status="published")
+    rev = BenefitCatalogRevision(id=new_id(), catalog_id=cat.id, revision_number=1, state="published", content_hash="h1")
+    c_sp = BenefitConcept(id=new_id(), concept_key="special-perils", label="Special Perils", value_schema={}, status="active")
+    c_ws = BenefitConcept(id=new_id(), concept_key="windscreen", label="Windscreen Coverage", value_schema={}, status="active")
+    off_sp = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="auto365-premier:special-perils", concept_id=c_sp.id, offering_kind="optional", role="addon_option", status="active")
+    off_ws = CatalogOffering(id=new_id(), catalog_revision_id=rev.id, offering_key="auto365-premier:windscreen", concept_id=c_ws.id, offering_kind="optional", role="addon_option", status="active")
+    batch = Batch(id=new_id(), owner_id=user.id, name="FK Batch", status="ready")
+    up = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="cn.pdf", content_type="application/pdf", storage_path="cn.pdf", size_bytes=100, status="ready")
+    er = ExtractionRecord(id=new_id(), uploaded_file_id=up.id, method_summary=["Gemini AI Extraction"], raw_text="", page_text=[], candidates={}, benefit_lines=[])
+    draft = QuotationDraft(id=new_id(), uploaded_file_id=up.id, owner_id=user.id, insurance_type="Motor", status="Ready", company_id=comp.id, catalog_revision_id=rev.id, fields={})
+    sess = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up.id, draft_id=draft.id, insurance_type="Motor", detected_company="AmAssurance", status="active", document_type="covernote")
+    hermetic_db.add_all([user, comp, c_sp, c_ws, batch])
+    hermetic_db.flush()
+    hermetic_db.add_all([cat, up])
+    hermetic_db.flush()
+    hermetic_db.add_all([rev, er, draft])
+    hermetic_db.flush()
+    hermetic_db.add_all([off_sp, off_ws, sess])
+    hermetic_db.commit()
+
+    _clear_draft_dependents(hermetic_db, draft.id, er.id)
+    ebl1 = ExtractionBenefitLine(id=new_id(), extraction_record_id=er.id, line_id="gemini_1", raw_label="Inclusion of Special Perils", normalized_label="inclusion of special perils", page_number=1, source_scope="selected", inclusion_state="selected", evidence={"premium_cost": "71.30"}, candidate_mappings=[{"concept_id": c_sp.id, "concept_key": "special-perils", "premium_cost": "71.30"}])
+    ebl2 = ExtractionBenefitLine(id=new_id(), extraction_record_id=er.id, line_id="gemini_2", raw_label="Windscreen Damage", normalized_label="windscreen damage", page_number=1, source_scope="selected", inclusion_state="selected", evidence={"coverage_limit": "800.00", "premium_cost": "120.00"}, candidate_mappings=[{"concept_id": c_ws.id, "concept_key": "windscreen", "coverage_limit": "800.00", "premium_cost": "120.00"}])
+    hermetic_db.add_all([ebl1, ebl2])
+    hermetic_db.flush()
+    hermetic_db.add_all([
+        DraftSourceLineDecision(id=new_id(), draft_id=draft.id, source_line_id=ebl1.id, disposition="unresolved"),
+        DraftSourceLineDecision(id=new_id(), draft_id=draft.id, source_line_id=ebl2.id, disposition="unresolved"),
+    ])
+    hermetic_db.flush()
+
+    res = auto_apply_extracted_benefits(hermetic_db, draft)
+    hermetic_db.commit()
+    assert res["applied"] == 2
+    decs = list(hermetic_db.scalars(select(DraftSourceLineDecision).where(DraftSourceLineDecision.draft_id == draft.id)).all())
+    assert all(d.disposition == "mapped" and d.selection_id is not None for d in decs)
+
+
+def test_ai_extracted_covernote_comparison_ignores_prose_365_and_unselected_lines(hermetic_db):
+    """AI-extracted sessions must never leak raw PDF wording ('private car will be protected 365 days', SRCC, CART) into comparison."""
+    from app.models.tables import (
+        Batch,
+        BenefitConcept,
+        DraftBenefitSelection,
+        ExtractionBenefitLine,
+        ExtractionRecord,
+        InsuranceCompany,
+        QuotationDraft,
+        Session as QuotationSession,
+        UploadedFile,
+        User,
+    )
+    from app.services.marketing_comparison.benefits_extractor import _resolve_comparison_benefits
+
+    user = User(id=new_id(), email="cmp@test.local", password_hash="x", name="Tester", role="staff")
+    comp = InsuranceCompany(id=new_id(), name="AmAssurance", slug="amassurance", policy_rules={"towing": {"base_limit": "365 km"}})
+    c_sp = BenefitConcept(id=new_id(), concept_key="special-perils", label="Special Perils", value_schema={}, status="active")
+    c_ws = BenefitConcept(id=new_id(), concept_key="windscreen", label="Windscreen Coverage", value_schema={}, status="active")
+    batch = Batch(id=new_id(), owner_id=user.id, name="Cmp Batch", status="ready")
+    up = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="20260113_JUY6819_CoverNote_Amgen.pdf", content_type="application/pdf", storage_path="cn.pdf", size_bytes=100, status="ready")
+    noisy_raw = (
+        "Your private car will be protected 365 days under our policy.\n"
+        "Optional cover available: Strike, riot and civil commotion; Waiver of betterment; "
+        "Legal liability to passenger(s); Compensation for assessed repair time (CART); Key care cover.\n"
+    )
+    er = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=up.id,
+        method_summary=["PyMuPDF native text", "Gemini AI Extraction (gemini-3.1-flash-lite)"],
+        raw_text=noisy_raw,
+        page_text=[{"page": 1, "text": noisy_raw}],
+        candidates={},
+        benefit_lines=[
+            {"line_id": "gemini_1", "raw_label": "Inclusion of Special Perils", "inclusion_state": "selected", "source_scope": "selected", "page_number": 1},
+            {"line_id": "gemini_2", "raw_label": "Windscreen Damage", "inclusion_state": "selected", "source_scope": "selected", "page_number": 1},
+            {"line_id": "legacy_noise", "raw_label": "Strike, riot and civil commotion", "inclusion_state": "not_selected", "source_scope": "quotation_available", "page_number": 10},
+        ],
+    )
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up.id,
+        owner_id=user.id,
+        insurance_type="Motor",
+        status="Ready",
+        company_id=comp.id,
+        fields={
+            "insurance_company": {"value": "AmAssurance", "status": "ready"},
+            "windscreen_sum_insured": {"value": "800.00", "status": "ready"},
+            "special_perils": {"value": "Included", "status": "ready"},
+        },
+    )
+    sess = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up.id, draft_id=draft.id, insurance_type="Motor", detected_company="AmAssurance", status="active", document_type="covernote")
+    hermetic_db.add_all([user, comp, c_sp, c_ws, batch, up, er, draft, sess])
+    hermetic_db.flush()
+    hermetic_db.add_all([
+        DraftBenefitSelection(id=new_id(), draft_id=draft.id, selection_key="cat:sp", concept_id=c_sp.id, item_kind="catalog", state="current", cost_status="paid", label_override="Special Perils"),
+        DraftBenefitSelection(id=new_id(), draft_id=draft.id, selection_key="cat:ws", concept_id=c_ws.id, item_kind="catalog", state="current", cost_status="paid", label_override="Windscreen Coverage", typed_value_override={"type": "money", "value": "800.00", "currency": "MYR", "display_text": "RM 800.00"}),
+        ExtractionBenefitLine(id=new_id(), extraction_record_id=er.id, line_id="gemini_1", raw_label="Inclusion of Special Perils", normalized_label="inclusion of special perils", page_number=1, source_scope="selected", inclusion_state="selected"),
+        ExtractionBenefitLine(id=new_id(), extraction_record_id=er.id, line_id="gemini_2", raw_label="Windscreen Damage", normalized_label="windscreen damage", page_number=1, source_scope="selected", inclusion_state="selected"),
+    ])
+    hermetic_db.commit()
+
+    res = _resolve_comparison_benefits(hermetic_db, sess, comp.id, draft.fields)
+    assert res["special_perils"] == "Included"
+    assert res["windscreen_sum_insured"] == 800.0
+    assert res["towing_limit"] == "365 km"
+    assert res["llp"] is None
+    assert res["llop"] is None
+    assert res["extra_addons"] == {}
+    perils = set(res["canonical_perils"])
+    assert "FLOOD" in perils
+    assert "WINDSCREEN" in perils
+    for forbidden in ("PA", "SRCC", "CART", "BETTERMENT", "KEY CARE", "COMPASSIONATE", "LLP", "LLOP"):
+        assert forbidden not in perils

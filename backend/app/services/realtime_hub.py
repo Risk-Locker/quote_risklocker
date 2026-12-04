@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 PRESENCE_TTL_SECONDS = 30.0
+USER_ACTIVITY_TTL_SECONDS = 90.0
 SUBSCRIBER_QUEUE_MAXSIZE = 256
+ADMIN_SPECTATOR_ROLES = frozenset({"admin", "super_admin"})
 
 
 def _utc_iso() -> str:
@@ -48,6 +50,51 @@ class PresenceEntry:
 
 
 @dataclass
+class UserActivityEntry:
+    user_id: str
+    user_email: str
+    user_name: str
+    user_role: str
+    tab_id: str
+    route: str
+    page_kind: str
+    page_label: str
+    resource_scope: str | None = None
+    resource_id: str | None = None
+    vehicle_no: str | None = None
+    customer_name: str | None = None
+    action_label: str | None = None
+    flow_id: str | None = None
+    flow_started_at: str | None = None
+    step_started_at: str | None = None
+    updated_at_mono: float = 0.0
+    updated_at_iso: str = ""
+    is_active_tab: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "user_email": self.user_email,
+            "user_name": self.user_name,
+            "user_role": self.user_role,
+            "tab_id": self.tab_id,
+            "route": self.route,
+            "page_kind": self.page_kind,
+            "page_label": self.page_label,
+            "resource_scope": self.resource_scope,
+            "resource_id": self.resource_id,
+            "vehicle_no": self.vehicle_no,
+            "customer_name": self.customer_name,
+            "action_label": self.action_label,
+            "flow_id": self.flow_id,
+            "flow_started_at": self.flow_started_at,
+            "step_started_at": self.step_started_at,
+            "updated_at": self.updated_at_iso,
+            "is_active_tab": self.is_active_tab,
+        }
+
+
+@dataclass
 class _Subscriber:
     sub_id: int
     user_id: str
@@ -55,6 +102,7 @@ class _Subscriber:
     queue: asyncio.Queue[dict[str, Any]]
     session_id: str | None = None
     user_email: str | None = None
+    user_role: str | None = None
     ip_address: str | None = None
     connected_at: str = ""
 
@@ -62,18 +110,26 @@ class _Subscriber:
 class RealtimeHub:
     """Thread-safe + asyncio-safe pub/sub hub for multi-user live sync & presence."""
 
-    def __init__(self, *, presence_ttl: float = PRESENCE_TTL_SECONDS, max_queue_size: int = SUBSCRIBER_QUEUE_MAXSIZE) -> None:
+    def __init__(
+        self,
+        *,
+        presence_ttl: float = PRESENCE_TTL_SECONDS,
+        activity_ttl: float = USER_ACTIVITY_TTL_SECONDS,
+        max_queue_size: int = SUBSCRIBER_QUEUE_MAXSIZE,
+    ) -> None:
         self._lock = threading.Lock()
         self._subscribers: dict[int, _Subscriber] = {}
         self._next_sub_id = 1
         self._version = 0
         self._presence_ttl = presence_ttl
+        self._activity_ttl = activity_ttl
         self._max_queue_size = max_queue_size
         self._presence: dict[tuple[str, str, str], PresenceEntry] = {}
         self._lock_owners: dict[tuple[str, str], str] = {}
         self._lock_requests: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._resource_versions: dict[tuple[str, str], int] = {}
         self._resource_meta: dict[tuple[str, str], dict[str, Any]] = {}
+        self._user_activity: dict[tuple[str, str], UserActivityEntry] = {}
 
     def subscribe(
         self,
@@ -82,6 +138,7 @@ class RealtimeHub:
         *,
         session_id: str | None = None,
         user_email: str | None = None,
+        user_role: str | None = None,
         ip_address: str | None = None,
     ) -> tuple[int, asyncio.Queue[dict[str, Any]]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
@@ -95,6 +152,7 @@ class RealtimeHub:
                 queue=queue,
                 session_id=session_id,
                 user_email=user_email,
+                user_role=(str(user_role).lower() if user_role else None),
                 ip_address=ip_address,
                 connected_at=_utc_iso(),
             )
@@ -167,6 +225,138 @@ class RealtimeHub:
     def _broadcast_locked(self, event: dict[str, Any]) -> None:
         for sub in list(self._subscribers.values()):
             self._enqueue_on_subscriber(sub, event)
+
+    def _broadcast_user_activity_locked(self, event: dict[str, Any]) -> None:
+        for sub in list(self._subscribers.values()):
+            if (sub.user_role or "").lower() in ADMIN_SPECTATOR_ROLES:
+                self._enqueue_on_subscriber(sub, event)
+
+    def _prune_expired_activity_locked(self, now_mono: float) -> None:
+        expired = [k for k, v in self._user_activity.items() if now_mono - v.updated_at_mono > self._activity_ttl]
+        for k in expired:
+            self._user_activity.pop(k, None)
+
+    def _snapshot_live_staff_locked(self, exclude_user_id: str | None = None) -> list[dict[str, Any]]:
+        by_user: dict[str, UserActivityEntry] = {}
+        for entry in self._user_activity.values():
+            if exclude_user_id and entry.user_id == exclude_user_id:
+                continue
+            prev = by_user.get(entry.user_id)
+            if prev is None:
+                by_user[entry.user_id] = entry
+                continue
+            prev_rank = (1 if prev.is_active_tab else 0, prev.updated_at_mono)
+            cur_rank = (1 if entry.is_active_tab else 0, entry.updated_at_mono)
+            if cur_rank > prev_rank:
+                by_user[entry.user_id] = entry
+        ordered = sorted(by_user.values(), key=lambda item: (item.user_name.lower(), -item.updated_at_mono))
+        return [item.to_dict() for item in ordered]
+
+    def set_user_activity(
+        self,
+        *,
+        user_id: str,
+        user_email: str,
+        user_name: str,
+        user_role: str,
+        tab_id: str,
+        route: str,
+        page_kind: str,
+        page_label: str,
+        resource_scope: str | None = None,
+        resource_id: str | None = None,
+        vehicle_no: str | None = None,
+        customer_name: str | None = None,
+        action_label: str | None = None,
+        flow_id: str | None = None,
+        flow_started_at: str | None = None,
+        step_started_at: str | None = None,
+        is_active_tab: bool = True,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        now_iso = _utc_iso()
+        clean_tab = (tab_id or "").strip() or "default"
+        clean_route = (route or "/").strip() or "/"
+        clean_kind = (page_kind or "other").strip() or "other"
+        clean_label = (page_label or "Workspace").strip() or "Workspace"
+        entry = UserActivityEntry(
+            user_id=user_id,
+            user_email=user_email,
+            user_name=user_name or user_email,
+            user_role=str(user_role or "").lower(),
+            tab_id=clean_tab,
+            route=clean_route,
+            page_kind=clean_kind,
+            page_label=clean_label,
+            resource_scope=(resource_scope.strip() if resource_scope and resource_scope.strip() else None),
+            resource_id=(resource_id.strip() if resource_id and resource_id.strip() else None),
+            vehicle_no=(vehicle_no.strip() if vehicle_no and vehicle_no.strip() else None),
+            customer_name=(customer_name.strip() if customer_name and customer_name.strip() else None),
+            action_label=(action_label.strip() if action_label and action_label.strip() else None),
+            flow_id=(flow_id.strip() if flow_id and flow_id.strip() else None),
+            flow_started_at=(flow_started_at.strip() if flow_started_at and flow_started_at.strip() else None),
+            step_started_at=(step_started_at.strip() if step_started_at and step_started_at.strip() else None),
+            updated_at_mono=now_mono,
+            updated_at_iso=now_iso,
+            is_active_tab=bool(is_active_tab),
+        )
+        envelope: dict[str, Any]
+        with self._lock:
+            self._prune_expired_activity_locked(now_mono)
+            self._user_activity[(user_id, clean_tab)] = entry
+            envelope = {
+                "event": "user_activity",
+                "data": {
+                    "type": "upsert",
+                    "activity": entry.to_dict(),
+                    "staff": self._snapshot_live_staff_locked(),
+                    "timestamp": now_iso,
+                },
+            }
+            self._broadcast_user_activity_locked(envelope)
+        from app.services.realtime_pg_bridge import notify_pg_realtime
+
+        notify_pg_realtime(envelope)
+        return entry.to_dict()
+
+    def clear_user_activity(self, user_id: str, tab_id: str | None = None) -> list[dict[str, Any]]:
+        now_mono = time.monotonic()
+        now_iso = _utc_iso()
+        clean_tab = tab_id.strip() if (tab_id and tab_id.strip()) else None
+        removed = False
+        with self._lock:
+            self._prune_expired_activity_locked(now_mono)
+            if clean_tab is not None:
+                removed = self._user_activity.pop((user_id, clean_tab), None) is not None
+            else:
+                keys = [k for k in self._user_activity if k[0] == user_id]
+                for k in keys:
+                    self._user_activity.pop(k, None)
+                    removed = True
+            staff = self._snapshot_live_staff_locked()
+            envelope = {
+                "event": "user_activity",
+                "data": {
+                    "type": "leave",
+                    "user_id": user_id,
+                    "tab_id": clean_tab,
+                    "staff": staff,
+                    "timestamp": now_iso,
+                },
+            }
+            if removed:
+                self._broadcast_user_activity_locked(envelope)
+        if removed:
+            from app.services.realtime_pg_bridge import notify_pg_realtime
+
+            notify_pg_realtime(envelope)
+        return staff
+
+    def get_live_staff_snapshot(self, exclude_user_id: str | None = None) -> list[dict[str, Any]]:
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_activity_locked(now_mono)
+            return self._snapshot_live_staff_locked(exclude_user_id=exclude_user_id)
 
     def _prune_expired_locked(self, now_mono: float) -> list[tuple[str, str]]:
         expired_keys = [
@@ -525,6 +715,9 @@ class RealtimeHub:
         if not isinstance(envelope, dict):
             return
         with self._lock:
+            if envelope.get("event") == "user_activity":
+                self._broadcast_user_activity_locked(envelope)
+                return
             self._version += 1
             if envelope.get("event") == "updated" and isinstance(envelope.get("data"), dict):
                 d = envelope["data"]
@@ -556,6 +749,7 @@ class RealtimeHub:
             self._lock_requests.clear()
             self._resource_versions.clear()
             self._resource_meta.clear()
+            self._user_activity.clear()
             self._version = 0
 
 
@@ -589,24 +783,50 @@ def build_tenure_sync_targets(db: Any, tenure_id: str | None) -> list[tuple[str,
     return targets
 
 
-def build_session_sync_targets(session: Any) -> list[tuple[str, str]]:
-    """Build exact multi-scope SSE targets for a Session, its Draft, and its linked Tenure."""
+def build_session_sync_targets(session: Any, db: Any = None) -> list[tuple[str, str]]:
+    """Build exact multi-scope SSE targets for a Session, its Draft, its Tenure, and sibling Sessions."""
     if session is None:
         return []
     targets: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(scope_name: str, rid: Any) -> None:
+        rid_str = str(rid or "").strip()
+        if not rid_str:
+            return
+        key = (scope_name, rid_str)
+        if key not in seen:
+            seen.add(key)
+            targets.append(key)
+
     sid = getattr(session, "id", None)
     did = getattr(session, "draft_id", None)
     tid = getattr(session, "tenure_id", None)
-    if sid:
-        targets.append(("workspace", str(sid)))
-        targets.append(("sessions", str(sid)))
-    if did:
-        targets.append(("workspace", str(did)))
-    targets.append(("sessions", "all"))
+    _add("workspace", sid)
+    _add("sessions", sid)
+    _add("workspace", did)
+    _add("sessions", "all")
     if tid:
-        targets.append(("comparison", str(tid)))
-        targets.append(("ledger", str(tid)))
-        targets.append(("ledger", "all"))
+        _add("comparison", tid)
+        _add("ledger", tid)
+        _add("ledger", "all")
+        if db is not None and hasattr(db, "execute"):
+            try:
+                from sqlalchemy import select
+                from app.models.tables import Session as SessionModel
+
+                rows = db.execute(
+                    select(SessionModel.id, SessionModel.draft_id).where(
+                        SessionModel.tenure_id == str(tid),
+                        SessionModel.status != "trash",
+                    )
+                ).all()
+                for sib_sid, sib_did in rows:
+                    _add("workspace", sib_sid)
+                    _add("sessions", sib_sid)
+                    _add("workspace", sib_did)
+            except Exception:
+                pass
     return targets
 
 

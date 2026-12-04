@@ -5,6 +5,26 @@ from typing import Any, Dict, Union
 
 from app.domain.motor.money import ZERO, q2, to_decimal
 
+
+class MissingFormulaVariableError(ValueError):
+    """Raised when a formula references a variable that is missing or None."""
+
+
+_KNOWN_FORMULA_VARS = frozenset({
+    "windscreen_sum_insured",
+    "windscreen_sum_covered",
+    "vehicle_sum_insured",
+    "sum_insured",
+    "total_seats",
+    "base_tp_premium",
+    "accessories_sum_insured",
+    "boom_sum_insured",
+    "vehicle_age",
+    "period_months",
+    "rate",
+    "days",
+})
+
 SYMBOLIC_TOKENS = {
     "statutory_unlimited": "Statutory Unlimited",
     "statutory_limit": "Statutory Limit",
@@ -39,7 +59,11 @@ def _safe_eval(node, context):
         return node.value
     elif isinstance(node, ast.Name):
         if node.id in context:
+            if context[node.id] is None:
+                raise MissingFormulaVariableError(f"Variable {node.id} is None")
             return context[node.id]
+        if node.id in _KNOWN_FORMULA_VARS:
+            raise MissingFormulaVariableError(f"Missing variable: {node.id}")
         raise ValueError(f"Unknown variable: {node.id}")
     elif isinstance(node, ast.BinOp):
         left = _safe_eval(node.left, context)
@@ -81,7 +105,12 @@ def _field_val(val: Any) -> Any:
     return val
 
 
-def extract_evaluation_context(draft: Dict[str, Any], extras_list: list | None = None) -> Dict[str, Decimal]:
+def extract_evaluation_context(
+    draft: Dict[str, Any],
+    extras_list: list | None = None,
+    *,
+    auto_windscreen_amount: Decimal | None = None,
+) -> Dict[str, Decimal]:
     """
     Extract relevant variables for mathematical evaluation from a draft/quotation dictionary.
     """
@@ -117,29 +146,34 @@ def extract_evaluation_context(draft: Dict[str, Any], extras_list: list | None =
     else:
         context["base_tp_premium"] = Decimal("150.00")
 
-    # 4. windscreen_sum_insured
-    raw_wsi = _field_val(draft.get("windscreen_sum_insured"))
+    # 4. windscreen_sum_insured (Strict zero-fallback: never invent RM 1,000.00 when unknown)
+    raw_wsi = _field_val(draft.get("windscreen_sum_insured")) or _field_val(draft.get("windscreen"))
     wsi: Decimal | None = None
     if raw_wsi is not None:
-        cleaned_wsi = str(raw_wsi).replace(",", "").replace("RM", "").strip()
+        cleaned_wsi = str(raw_wsi).replace(",", "").replace("RM", "").replace("MYR", "").strip()
         if cleaned_wsi and any(c.isdigit() for c in cleaned_wsi):
-            wsi = to_decimal(cleaned_wsi, ZERO)
+            parsed_wsi = to_decimal(cleaned_wsi, ZERO)
+            if parsed_wsi > ZERO:
+                wsi = parsed_wsi
 
     if wsi is None and extras_list:
         for ex in extras_list:
             if ex.get("concept_key") == "windscreen" and ex.get("coverage_limit"):
-                cleaned_cov = str(ex.get("coverage_limit")).replace(",", "").replace("RM", "").strip()
+                cleaned_cov = str(ex.get("coverage_limit")).replace(",", "").replace("RM", "").replace("MYR", "").strip()
                 if cleaned_cov and any(c.isdigit() for c in cleaned_cov):
-                    wsi = to_decimal(cleaned_cov, ZERO)
+                    parsed_cov = to_decimal(cleaned_cov, ZERO)
+                    if parsed_cov > ZERO:
+                        wsi = parsed_cov
                 break
+
+    if wsi is None and auto_windscreen_amount is not None:
+        auto_dec = to_decimal(auto_windscreen_amount, ZERO)
+        if auto_dec > ZERO:
+            wsi = q2(auto_dec)
 
     if wsi is not None:
         context["windscreen_sum_insured"] = wsi
         context["windscreen_sum_covered"] = wsi
-    else:
-        # Use deterministic tariff default; never trigger live external HTTP scraping from formula evaluation.
-        context["windscreen_sum_insured"] = Decimal("1000.00")
-        context["windscreen_sum_covered"] = Decimal("1000.00")
 
     # 5. accessories_sum_insured, boom_sum_insured, vehicle_age, period_months
     for key in ["accessories_sum_insured", "boom_sum_insured", "vehicle_age"]:
@@ -156,11 +190,12 @@ def extract_evaluation_context(draft: Dict[str, Any], extras_list: list | None =
     return context
 
 
-def evaluate_formula(formula: str, context: Dict[str, Any]) -> Union[Decimal, str]:
+def evaluate_formula(formula: str, context: Dict[str, Any]) -> Union[Decimal, str, None]:
     """
     Evaluate a coverage or cost formula against a given context.
     Returns a string if the formula represents a symbolic token.
     Returns a Decimal if the formula is a math expression.
+    Returns None if a required formula variable is missing or None.
     """
     if not formula:
         return ""
@@ -170,14 +205,16 @@ def evaluate_formula(formula: str, context: Dict[str, Any]) -> Union[Decimal, st
     if formula in SYMBOLIC_TOKENS:
         return SYMBOLIC_TOKENS[formula]
 
-    dec_context = {
-        k: (v if isinstance(v, Decimal) else to_decimal(v, ZERO))
+    dec_context: Dict[str, Decimal | None] = {
+        k: (None if v is None else (v if isinstance(v, Decimal) else to_decimal(v, ZERO)))
         for k, v in context.items()
     }
     try:
         node = ast.parse(formula, mode="eval").body
         res = _safe_eval(node, dec_context)
         return res if isinstance(res, Decimal) else q2(res)
+    except MissingFormulaVariableError:
+        return None
     except Exception:
         # If it fails to evaluate as math, assume it's a literal string
         return formula

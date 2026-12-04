@@ -99,30 +99,52 @@ def workspace_capabilities(user) -> dict[str, bool]:
 
 
 
-def _catalog_overview(db, draft: QuotationDraft) -> dict:
+def _catalog_overview(
+    db,
+    draft: QuotationDraft,
+    *,
+    offerings: list[CatalogOffering] | None = None,
+    concepts: list[BenefitConcept] | None = None,
+    selections: list[DraftBenefitSelection] | None = None,
+) -> dict:
     if not draft.catalog_revision_id:
         return {"defaults": [], "addons": []}
-    offerings = list(
-        db.scalars(
-            select(CatalogOffering).where(CatalogOffering.catalog_revision_id == draft.catalog_revision_id)
-        ).all()
+    offerings = (
+        offerings
+        if offerings is not None
+        else list(
+            db.scalars(
+                select(CatalogOffering).where(CatalogOffering.catalog_revision_id == draft.catalog_revision_id)
+            ).all()
+        )
     )
     concept_ids = {item.concept_id for item in offerings}
-    concepts = (
-        {item.id: item for item in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(concept_ids))).all()}
-        if concept_ids
-        else {}
+    if concepts is not None:
+        concepts_map = {item.id: item for item in concepts if item.id in concept_ids}
+    else:
+        concepts_map = (
+            {item.id: item for item in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(concept_ids))).all()}
+            if concept_ids
+            else {}
+        )
+    selections = (
+        selections
+        if selections is not None
+        else (
+            list(
+                db.scalars(
+                    select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft.id)
+                ).all()
+            )
+            if getattr(draft, "id", None)
+            else []
+        )
     )
-    selections = list(
-        db.scalars(
-            select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft.id)
-        ).all()
-    ) if getattr(draft, "id", None) else []
     selection_by_offering = {s.catalog_offering_id: s for s in selections if s.catalog_offering_id}
 
     overview = {"defaults": [], "addons": []}
     for offering in sorted(offerings, key=lambda item: (int(item.sort_order or 0), item.offering_key)):
-        concept = concepts.get(offering.concept_id)
+        concept = concepts_map.get(offering.concept_id)
         label = offering.label_override or (concept.label if concept else offering.offering_key)
         try:
             value = format_benefit_value(offering.typed_value)
@@ -193,6 +215,9 @@ def _workspace_benefit_cards(
     concepts: list[BenefitConcept] | None = None,
     offerings: list[CatalogOffering] | None = None,
     extras_section: dict | None = None,
+    catalog_rev: BenefitCatalogRevision | None = None,
+    catalog: BenefitCatalog | None = None,
+    company_bundles: list | None = None,
 ) -> dict[str, list[dict]]:
     concepts = concepts if concepts is not None else list(db.scalars(select(BenefitConcept)).all())
     if not draft.catalog_revision_id:
@@ -266,11 +291,11 @@ def _workspace_benefit_cards(
                     valid_selections.append(s)
             else:
                 valid_selections.append(s)
-    from app.services.formula_evaluator import extract_evaluation_context
     from app.services.benefit_catalog_matrix import get_catalog_for_product
-    
+    from app.services.windscreen_catalog_service import resolve_draft_windscreen_context
+
     extras_section = extras_section if extras_section is not None else _workspace_extracted_benefits_section(db, draft, decisions, selections, concepts=concepts)
-    eval_context = extract_evaluation_context(draft.fields or {}, extras_section.get("extras", []))
+    eval_context, windscreen_meta = resolve_draft_windscreen_context(db, draft, extras_section.get("extras", []))
     
     # Try to determine insurer_key and product_type
     draft_company = getattr(draft, "company", None)
@@ -282,11 +307,11 @@ def _workspace_benefit_cards(
 
     company_conditions = []
     company_configs = []
-    company_bundles = []
-    catalog_name = None
-    if getattr(draft, "catalog_revision_id", None):
+    loaded_company_bundles = list(company_bundles) if company_bundles is not None else []
+    catalog_name = getattr(catalog, "name", None) if catalog is not None else None
+    if catalog_name is None and getattr(draft, "catalog_revision_id", None):
         try:
-            cat_rev_obj = db.get(BenefitCatalogRevision, draft.catalog_revision_id)
+            cat_rev_obj = catalog_rev or db.get(BenefitCatalogRevision, draft.catalog_revision_id)
             if cat_rev_obj and getattr(cat_rev_obj, "catalog_id", None):
                 cat_obj = db.get(BenefitCatalog, cat_rev_obj.catalog_id)
                 catalog_name = getattr(cat_obj, "name", None) if cat_obj else None
@@ -311,7 +336,8 @@ def _workspace_benefit_cards(
                         CompanyBenefitConfig.profile_id == active_prof.id,
                     )
                 ).all())
-                company_bundles = load_active_company_bundles(db, draft.company_id, profile_id=active_prof.id)
+                if company_bundles is None:
+                    loaded_company_bundles = load_active_company_bundles(db, draft.company_id, profile_id=active_prof.id)
         except Exception:
             pass
 
@@ -333,9 +359,10 @@ def _workspace_benefit_cards(
         selections=valid_selections, offerings=offerings, concepts=concepts, relations=relations, facets=facets,
         plans=plans, eval_context=eval_context, insurer_catalog=insurer_catalog,
         company_conditions=company_conditions, company_configs=company_configs,
-        company_bundles=company_bundles, catalog_name=catalog_name,
+        company_bundles=loaded_company_bundles, catalog_name=catalog_name,
         visual_profile_assets=visual_profile_assets,
         betterment_policy_context=betterment_policy_context,
+        windscreen_meta=windscreen_meta,
     )
 
 
@@ -375,6 +402,21 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         if draft.uploaded_file_id
         else None
     )
+    company_bundles_preloaded = None
+    if getattr(draft, "company_id", None):
+        try:
+            from app.services.company_benefit_bundle_service import load_active_company_bundles
+            company_bundles_preloaded = load_active_company_bundles(db, draft.company_id)
+        except Exception:
+            company_bundles_preloaded = None
+
+    pkg_tiers = _workspace_package_tiers(
+        db,
+        draft,
+        revision=catalog_rev,
+        catalog=catalog,
+        offerings=offerings,
+    )
     extras_section = _workspace_extracted_benefits_section(
         db,
         draft,
@@ -382,6 +424,9 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         selections,
         concepts=concepts,
         extraction=extraction,
+        pkg_tiers=pkg_tiers,
+        catalog=catalog,
+        company_bundles=company_bundles_preloaded,
     )
     try:
         benefit_cards = _workspace_benefit_cards(
@@ -392,6 +437,9 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
             concepts=concepts,
             offerings=offerings,
             extras_section=extras_section,
+            catalog_rev=catalog_rev,
+            catalog=catalog,
+            company_bundles=company_bundles_preloaded,
         )
     except Exception:
         import traceback
@@ -418,43 +466,51 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
             "revision_number": template_revision.revision_number,
             "config_hash": template_revision.config_hash,
         }
-    company = db.get(InsuranceCompany, draft.company_id) if draft.company_id else None
-    product = db.get(InsuranceProduct, draft.product_id) if draft.product_id else None
+    company = getattr(draft, "company", None) or (db.get(InsuranceCompany, draft.company_id) if draft.company_id else None)
+    product = getattr(draft, "product", None) or (db.get(InsuranceProduct, draft.product_id) if draft.product_id else None)
     tier = db.get(InsuranceProductTier, draft.tier_id) if draft.tier_id else None
     package = db.get(BenefitPackage, draft.package_id) if getattr(draft, "package_id", None) else None
-    catalog_overview = _catalog_overview(db, draft)
-    extras = build_extras(selections, concepts, offerings)
-    disp_opts = draft.display_options or {}
-    round_tot = bool(disp_opts.get("round_total", False))
-    inc_rt = disp_opts.get("include_road_tax") if "include_road_tax" in disp_opts else None
-    inc_rf = disp_opts.get("include_runner_fee") if "include_runner_fee" in disp_opts else None
-    adjusted_total = adjusted_total_text(
-        draft.fields or {},
-        extras,
-        round_total=round_tot,
-        include_road_tax=inc_rt,
-        include_runner_fee=inc_rf,
+    catalog_overview = _catalog_overview(
+        db,
+        draft,
+        offerings=offerings,
+        concepts=concepts,
+        selections=selections,
     )
+    extras = build_extras(selections, concepts, offerings)
 
     from decimal import Decimal
     from types import SimpleNamespace
     from app.domain.motor.discount_calculator import calculate_motor_discount, to_decimal_clean
     from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
     from app.extraction.referred_case import _collect_ledger_identity_values, is_referred_case_session
-    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle
+    from app.models.tables import CustomerAccount, InsuranceTenure, TrackedVehicle, User
     from app.services.subagent_service import serialize_subagent_assignment
     from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
 
     raw_fields = deepcopy(draft.fields or {})
     from app.domain.motor.quotation_validity import resolve_workspace_validity_field
 
-    tenure_obj = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
+    tenure_obj = getattr(session, "tenure", None) or (
+        db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
+    )
+    veh_obj = None
+    cust_obj = None
     is_ref_workspace = is_referred_case_session(session, draft=draft)
     subagent_info = None
+    eff_disp_opts = dict(draft.display_options or {})
     if tenure_obj is not None:
-        veh_obj = db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id) if tenure_obj.tracked_vehicle_id else None
-        cust_obj = db.get(CustomerAccount, tenure_obj.customer_id) if tenure_obj.customer_id else None
-        if not (draft.display_options or {}).get("ledger_plate_mismatch"):
+        veh_obj = getattr(session, "tracked_vehicle", None) or (
+            db.get(TrackedVehicle, tenure_obj.tracked_vehicle_id) if tenure_obj.tracked_vehicle_id else None
+        )
+        cust_obj = getattr(session, "customer", None) or (
+            db.get(CustomerAccount, tenure_obj.customer_id) if tenure_obj.customer_id else None
+        )
+        if tenure_obj.include_road_tax is not None:
+            eff_disp_opts["include_road_tax"] = bool(tenure_obj.include_road_tax)
+        if tenure_obj.include_runner_fee is not None:
+            eff_disp_opts["include_runner_fee"] = bool(tenure_obj.include_runner_fee)
+        if not eff_disp_opts.get("ledger_plate_mismatch"):
             is_historical_or_closed = (
                 tenure_obj.stage == "Close - Win"
                 or bool(getattr(tenure_obj, "covernote_session_id", None))
@@ -467,6 +523,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
                 sync_plate=not is_historical_or_closed,
                 overwrite_existing=True,
                 respect_manual_decisions=draft.scalar_decisions,
+                sync_shared_terms=True,
             )
         if is_ref_workspace:
             ledger_vals = _collect_ledger_identity_values(tenure_obj, veh_obj, cust_obj)
@@ -540,18 +597,18 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     raw_flat_val = raw_fields.get("quotation_discount")
     has_pct = raw_pct_val is not None and (not isinstance(raw_pct_val, dict) or raw_pct_val.get("value") not in (None, "")) and raw_pct_val != ""
     has_flat = raw_flat_val is not None and (not isinstance(raw_flat_val, dict) or raw_flat_val.get("value") not in (None, "")) and raw_flat_val != ""
-    if has_pct:
-        pct_dec = to_decimal_clean(raw_pct_val, Decimal("0.00"))
-    elif tenure_obj is not None:
+    if tenure_obj is not None and getattr(tenure_obj, "motor_discount_pct", None) is not None:
         pct_dec = to_decimal_clean(getattr(tenure_obj, "motor_discount_pct", 0), Decimal("0.00"))
         raw_fields["motor_discount_pct"] = {"value": f"{pct_dec:.2f}", "status": "ready", "message": ""}
+    elif has_pct:
+        pct_dec = to_decimal_clean(raw_pct_val, Decimal("0.00"))
     else:
         pct_dec = Decimal("0.00")
-    if has_flat:
-        flat_dec = to_decimal_clean(raw_flat_val, Decimal("0.00"))
-    elif tenure_obj is not None:
+    if tenure_obj is not None and getattr(tenure_obj, "quotation_discount", None) is not None:
         flat_dec = to_decimal_clean(getattr(tenure_obj, "quotation_discount", 0), Decimal("0.00"))
         raw_fields["quotation_discount"] = {"value": f"{flat_dec:.2f}", "status": "ready", "message": ""}
+    elif has_flat:
+        flat_dec = to_decimal_clean(raw_flat_val, Decimal("0.00"))
     else:
         flat_dec = Decimal("0.00")
     disc_bd = calculate_motor_discount(gross_prem_dec, pct_dec, flat_dec)
@@ -566,6 +623,24 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
     raw_fields["motor_discount_amount"] = {"value": discount_summary["pct_discount_amount"], "status": "ready", "message": ""}
     raw_fields["effective_discount"] = {"value": discount_summary["effective_discount"], "status": "ready", "message": ""}
     raw_fields["net_motor_premium"] = {"value": discount_summary["net_motor_premium"], "status": "ready", "message": ""}
+
+    round_tot = bool(eff_disp_opts.get("round_total", False))
+    inc_rt = eff_disp_opts.get("include_road_tax") if "include_road_tax" in eff_disp_opts else None
+    inc_rf = eff_disp_opts.get("include_runner_fee") if "include_runner_fee" in eff_disp_opts else None
+    adjusted_total = adjusted_total_text(
+        raw_fields,
+        extras,
+        round_total=round_tot,
+        include_road_tax=inc_rt,
+        include_runner_fee=inc_rf,
+    )
+    if adjusted_total:
+        clean_adj_num = adjusted_total.replace(",", "").strip()
+        try:
+            adj_dec = Decimal(clean_adj_num)
+            raw_fields["total_amount"] = {"value": f"{adj_dec:.2f}", "status": "ready", "message": ""}
+        except (InvalidOperation, ValueError):
+            pass
     draft_fields_for_summary = cast(
         Any,
         SimpleNamespace(
@@ -586,6 +661,11 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         else {}
     )
 
+    checked_by_name = None
+    if tenure_obj is not None and tenure_obj.checked_by_id:
+        checked_by_user = tenure_obj.checked_by or db.get(User, tenure_obj.checked_by_id)
+        checked_by_name = checked_by_user.name if checked_by_user else None
+
     return {
         "session_id": session.id,
         "draft_id": draft.id,
@@ -600,6 +680,10 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "last_edited_by_email": session.last_edited_by.email if getattr(session, "last_edited_by", None) else None,
         "last_edited_at": session.last_edited_at.isoformat() if getattr(session, "last_edited_at", None) else None,
         "tenure_id": getattr(session, "tenure_id", None),
+        "tenure_stage": tenure_obj.stage if tenure_obj is not None else None,
+        "tenure_checked_at": tenure_obj.checked_at.isoformat() if (tenure_obj and tenure_obj.checked_at) else None,
+        "tenure_checked_by": checked_by_name,
+        "tenure_checked_session_id": tenure_obj.checked_session_id if tenure_obj is not None else None,
         "tenure_version": getattr(session, "tenure_version", 1),
         "is_tenure_active": getattr(session, "is_tenure_active", True),
         "subagent": subagent_info,
@@ -607,7 +691,7 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "is_referred_case": is_ref_workspace,
         "coverage_start_date": session.coverage_start_date.isoformat() if getattr(session, "coverage_start_date", None) else None,
         "coverage_end_date": session.coverage_end_date.isoformat() if getattr(session, "coverage_end_date", None) else None,
-        "display_options": draft.display_options or {},
+        "display_options": eff_disp_opts,
         "quotation_ref": session.quotation_ref,
         "fields": _field_summary(
             draft_fields_for_summary,
@@ -619,8 +703,8 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "benefit_cards": benefit_cards,
         "extras": extras,
         "total_premium_adjusted": adjusted_total,
-        "packs": _workspace_packs(db, draft),
-        "package_tiers": _workspace_package_tiers(db, draft),
+        "packs": _workspace_packs(db, draft, offerings=offerings, concepts=concepts),
+        "package_tiers": pkg_tiers,
         "source_lines": [_decision_summary(db, item, lines_by_id=lines_by_id) for item in decisions],
         "pinned": {
             "company_id": draft.company_id,
@@ -689,6 +773,9 @@ def _workspace_extracted_benefits_section(
     *,
     concepts: list[BenefitConcept] | None = None,
     extraction: ExtractionRecord | None = None,
+    pkg_tiers: list[dict] | None = None,
+    catalog: BenefitCatalog | None = None,
+    company_bundles: list | None = None,
 ) -> dict:
     """Detailed summary of detected insurance packages, extra covers, and add-on costs from quotation PDF."""
     if extraction is None and draft.uploaded_file_id:
@@ -719,7 +806,7 @@ def _workspace_extracted_benefits_section(
 
     # Find matching package tier if any
     matched_tier_id = None
-    pkg_tiers = _workspace_package_tiers(db, draft)
+    pkg_tiers = pkg_tiers if pkg_tiers is not None else _workspace_package_tiers(db, draft)
     if detected_package_name and pkg_tiers:
         norm_det = re.sub(r"[^a-z0-9]+", "", detected_package_name.lower())
         for pt in pkg_tiers:
@@ -754,17 +841,17 @@ def _workspace_extracted_benefits_section(
     )
     from app.services.company_benefit_bundle_service import load_active_company_bundles
 
-    snap_catalog_name = None
+    snap_catalog_name = getattr(catalog, "name", None) if catalog is not None else None
     snap_bundles: list[Any] = []
     allowed_company_concept_ids: set[str] = set()
     if raw_lines and getattr(draft, "company_id", None):
-        if getattr(draft, "catalog_revision_id", None):
+        if snap_catalog_name is None and getattr(draft, "catalog_revision_id", None):
             snap_cat_rev = db.get(BenefitCatalogRevision, draft.catalog_revision_id)
             if snap_cat_rev and getattr(snap_cat_rev, "catalog_id", None):
                 snap_cat_obj = db.get(BenefitCatalog, snap_cat_rev.catalog_id)
                 if snap_cat_obj and getattr(snap_cat_obj, "name", None):
                     snap_catalog_name = str(snap_cat_obj.name)
-        snap_bundles = load_active_company_bundles(db, draft.company_id)
+        snap_bundles = list(company_bundles) if company_bundles is not None else load_active_company_bundles(db, draft.company_id)
         allowed_company_concept_ids = build_allowed_company_concept_ids(
             db,
             company_id=draft.company_id,
@@ -969,7 +1056,13 @@ def _workspace_extracted_benefits_section(
 
 
 
-def _workspace_packs(db, draft: QuotationDraft) -> list[dict]:
+def _workspace_packs(
+    db,
+    draft: QuotationDraft,
+    *,
+    offerings: list[CatalogOffering] | None = None,
+    concepts: list[BenefitConcept] | None = None,
+) -> list[dict]:
     """Add-on bundles with their plan ladder, for the sessions add-ons manager."""
     if not draft.catalog_revision_id:
         return []
@@ -982,6 +1075,8 @@ def _workspace_packs(db, draft: QuotationDraft) -> list[dict]:
             )
         ).all()
     )
+    if not packages:
+        return []
     package_ids = {item.id for item in packages}
     plans = (
         list(
@@ -1005,13 +1100,20 @@ def _workspace_packs(db, draft: QuotationDraft) -> list[dict]:
         if plan_ids
         else []
     )
-    offerings = {
+    offerings_map = {
         item.id: item
-        for item in db.scalars(
-            select(CatalogOffering).where(CatalogOffering.catalog_revision_id == draft.catalog_revision_id)
-        ).all()
+        for item in (
+            offerings
+            if offerings is not None
+            else db.scalars(
+                select(CatalogOffering).where(CatalogOffering.catalog_revision_id == draft.catalog_revision_id)
+            ).all()
+        )
     }
-    concepts = {item.id: item for item in db.scalars(select(BenefitConcept)).all()}
+    concepts_map = {
+        item.id: item
+        for item in (concepts if concepts is not None else db.scalars(select(BenefitConcept)).all())
+    }
     result: list[dict] = []
     for package in sorted(packages, key=lambda item: (int(item.sort_order or 0), item.id)):
         plan_rows = []
@@ -1022,10 +1124,10 @@ def _workspace_packs(db, draft: QuotationDraft) -> list[dict]:
             for item in sorted(items, key=lambda row: (int(row.sort_order or 0), row.id)):
                 if item.plan_id != plan.id:
                     continue
-                offering = offerings.get(item.offering_id)
+                offering = offerings_map.get(item.offering_id)
                 label = None
                 if offering:
-                    concept = concepts.get(offering.concept_id) if offering.concept_id else None
+                    concept = concepts_map.get(offering.concept_id) if offering.concept_id else None
                     label = offering.label_override or (concept.label if concept else None)
                 members.append({
                     "offering_id": item.offering_id,
@@ -1049,7 +1151,14 @@ def _workspace_packs(db, draft: QuotationDraft) -> list[dict]:
 
 
 
-def _workspace_package_tiers(db, draft: QuotationDraft) -> list[dict]:
+def _workspace_package_tiers(
+    db,
+    draft: QuotationDraft,
+    *,
+    revision: BenefitCatalogRevision | None = None,
+    catalog: BenefitCatalog | None = None,
+    offerings: list[CatalogOffering] | None = None,
+) -> list[dict]:
     """Comprehensive package tiers for the pinned catalog revision / company (AmAssurance-style).
 
     When a catalog revision is pinned on the draft, tiers are the active comprehensive
@@ -1057,9 +1166,9 @@ def _workspace_package_tiers(db, draft: QuotationDraft) -> list[dict]:
     to iterating company catalogs and picking their newest published revision.
     """
     if draft.catalog_revision_id:
-        revision = db.get(BenefitCatalogRevision, draft.catalog_revision_id)
+        revision = revision or db.get(BenefitCatalogRevision, draft.catalog_revision_id)
         if revision is not None:
-            catalog = db.get(BenefitCatalog, revision.catalog_id)
+            catalog = catalog or db.get(BenefitCatalog, revision.catalog_id)
             packages = [
                 item for item in db.scalars(
                     select(BenefitPackage).where(
@@ -1105,41 +1214,57 @@ def _workspace_package_tiers(db, draft: QuotationDraft) -> list[dict]:
                         all_sibling_cats = [catalog] + sibling_catalogs
                         all_package_tiers: list[dict] = []
                         target_active_pkg_id = draft.package_id or catalog.package_id or packages[0].id
-                        for sc in all_sibling_cats:
-                            sc_rev = revision if sc.id == catalog.id else db.scalar(
-                                select(BenefitCatalogRevision).where(
-                                    BenefitCatalogRevision.catalog_id == sc.id,
-                                    BenefitCatalogRevision.state == "published",
-                                ).order_by(BenefitCatalogRevision.revision_number.desc())
-                            )
-                            if not sc_rev and sc.id != catalog.id:
-                                sc_rev = db.scalar(
-                                    select(BenefitCatalogRevision).where(
-                                        BenefitCatalogRevision.catalog_id == sc.id,
-                                        BenefitCatalogRevision.state != "archived",
-                                    ).order_by(BenefitCatalogRevision.revision_number.desc())
+                        other_cat_ids = [sc.id for sc in sibling_catalogs]
+                        other_revs_all = list(
+                            db.scalars(
+                                select(BenefitCatalogRevision)
+                                .where(
+                                    BenefitCatalogRevision.catalog_id.in_(other_cat_ids),
+                                    BenefitCatalogRevision.state != "archived",
                                 )
+                                .order_by(BenefitCatalogRevision.revision_number.desc())
+                            ).all()
+                        )
+                        rev_by_cat: dict[str, BenefitCatalogRevision] = {catalog.id: revision}
+                        for r in other_revs_all:
+                            prev_r = rev_by_cat.get(r.catalog_id)
+                            if prev_r is None:
+                                rev_by_cat[r.catalog_id] = r
+                            elif prev_r.state != "published" and r.state == "published":
+                                rev_by_cat[r.catalog_id] = r
+                        rev_ids = [r.id for sc in all_sibling_cats if (r := rev_by_cat.get(sc.id)) is not None]
+                        other_rev_ids = [rid for rid in rev_ids if rid != revision.id]
+                        pkgs_by_rev: dict[str, list[BenefitPackage]] = {revision.id: packages}
+                        offs_by_rev: dict[str, list[CatalogOffering]] = {}
+                        if other_rev_ids:
+                            for p in db.scalars(
+                                select(BenefitPackage).where(
+                                    BenefitPackage.catalog_revision_id.in_(other_rev_ids),
+                                    BenefitPackage.package_kind == "comprehensive",
+                                    BenefitPackage.status == "active",
+                                )
+                            ).all():
+                                pkgs_by_rev.setdefault(p.catalog_revision_id, []).append(p)
+                        if rev_ids:
+                            for o in db.scalars(
+                                select(CatalogOffering).where(
+                                    CatalogOffering.catalog_revision_id.in_(rev_ids),
+                                    CatalogOffering.status.in_(["active", "compatibility"]),
+                                )
+                            ).all():
+                                offs_by_rev.setdefault(o.catalog_revision_id, []).append(o)
+                        for sc in all_sibling_cats:
+                            sc_rev = rev_by_cat.get(sc.id)
                             if not sc_rev:
                                 continue
                             sc_pkgs = [
-                                p for p in db.scalars(
-                                    select(BenefitPackage).where(
-                                        BenefitPackage.catalog_revision_id == sc_rev.id,
-                                        BenefitPackage.package_kind == "comprehensive",
-                                        BenefitPackage.status == "active",
-                                    )
-                                ).all()
+                                p for p in pkgs_by_rev.get(sc_rev.id, [])
                                 if p.catalog_revision_id == sc_rev.id
                                 and p.package_kind == "comprehensive"
                                 and p.status == "active"
                             ]
                             sc_offerings = [
-                                o for o in db.scalars(
-                                    select(CatalogOffering).where(
-                                        CatalogOffering.catalog_revision_id == sc_rev.id,
-                                        CatalogOffering.status.in_(["active", "compatibility"]),
-                                    )
-                                ).all()
+                                o for o in offs_by_rev.get(sc_rev.id, [])
                                 if o.catalog_revision_id == sc_rev.id
                                 and o.status in {"active", "compatibility"}
                             ]
@@ -1162,20 +1287,25 @@ def _workspace_package_tiers(db, draft: QuotationDraft) -> list[dict]:
                             all_package_tiers.sort(key=lambda item: (item["sort_order"], item["name"].casefold()))
                             return all_package_tiers
 
-                offerings = [
-                    item for item in db.scalars(
-                        select(CatalogOffering).where(
-                            CatalogOffering.catalog_revision_id == revision.id,
-                            CatalogOffering.status.in_(["active", "compatibility"]),
-                        )
-                    ).all()
+                active_offerings = [
+                    item
+                    for item in (
+                        offerings
+                        if offerings is not None
+                        else db.scalars(
+                            select(CatalogOffering).where(
+                                CatalogOffering.catalog_revision_id == revision.id,
+                                CatalogOffering.status.in_(["active", "compatibility"]),
+                            )
+                        ).all()
+                    )
                     if item.catalog_revision_id == revision.id
                     and item.status in {"active", "compatibility"}
                 ]
                 tiers: list[dict] = []
                 for package in packages:
                     pkg_offerings = [
-                        item for item in offerings
+                        item for item in active_offerings
                         if item.applies_to_type != "package" or item.applies_to_id == package.id
                     ]
                     def_count = sum(

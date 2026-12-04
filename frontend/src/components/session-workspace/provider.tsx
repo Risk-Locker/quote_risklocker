@@ -18,6 +18,7 @@ import { parseQuotationDateParts } from "@/lib/quotation-date";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import type {
   BenefitCardSummary,
   MutationState,
@@ -29,6 +30,7 @@ import type {
 type DataContextValue = {
   workspace: WorkspaceSnapshot | null;
   loading: boolean;
+  syncingRemote: boolean;
   loadError: string | null;
   remoteSyncNotice: string | null;
   dismissRemoteSyncNotice: () => void;
@@ -139,10 +141,32 @@ function applyOptimisticPremiumAndTotal(
   const rtNum = incRt ? parseMoneyVal(fields.roadtax?.value ?? fields.road_tax_amount?.value) : 0;
   const sfNum = incRf ? parseMoneyVal(fields.service_fee?.value ?? fields.runner_fee?.value) : 0;
   const roundTot = dispOpts.round_total === true;
-  const sumTot = nextPremNum + rtNum + sfNum;
+  const discPct = Math.min(100, Math.max(0, parseMoneyVal(fields.motor_discount_pct?.value)));
+  const flatDisc = Math.max(0, parseMoneyVal(fields.quotation_discount?.value));
+  const pctDiscAmt = (nextPremNum * discPct) / 100;
+  const netPremNum = Math.max(0, nextPremNum - pctDiscAmt - flatDisc);
+  const sumTot = netPremNum + rtNum + sfNum;
   const finalTot = roundTot ? Math.round(sumTot) : sumTot;
   const totFixed = formatMoneyFixed(finalTot);
 
+  fields.motor_discount_amount = {
+    ...(fields.motor_discount_amount || { status: "ready", message: "", warnings: [] }),
+    value: formatMoneyFixed(pctDiscAmt),
+    status: "ready",
+    message: "",
+  };
+  fields.effective_discount = {
+    ...(fields.effective_discount || { status: "ready", message: "", warnings: [] }),
+    value: formatMoneyFixed(pctDiscAmt + flatDisc),
+    status: "ready",
+    message: "",
+  };
+  fields.net_motor_premium = {
+    ...(fields.net_motor_premium || { status: "ready", message: "", warnings: [] }),
+    value: formatMoneyFixed(netPremNum),
+    status: "ready",
+    message: "",
+  };
   fields.total_amount = {
     ...(fields.total_amount || { status: "ready", message: "", warnings: [] }),
     value: totFixed,
@@ -331,7 +355,12 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
           item.selection_id !== selectionId &&
           !(isDroppingBundle && (item.is_bundle_effect || item.cost_status === "bundle_included")),
       );
-      nextAddons = nextAddons.filter((item) => item.offering_id !== offeringId && item.selection_id !== selectionId);
+      nextAddons = nextAddons.filter(
+        (item) =>
+          item.offering_id !== offeringId &&
+          item.selection_id !== selectionId &&
+          !(item.is_bundle_preview && (item.parent_offering_id === offeringId || item.parent_concept_id === offer.concept_id)),
+      );
       nextExtras = nextExtras.filter((ex) => ex.selection_id !== selectionId);
     } else if (isAddon) {
       nextCurrent = nextCurrent.filter(
@@ -349,7 +378,12 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
       ];
       nextExtras = nextExtras.filter((ex) => ex.selection_id !== selectionId);
     } else {
-      nextAddons = nextAddons.filter((item) => item.offering_id !== offeringId && item.selection_id !== selectionId);
+      nextAddons = nextAddons.filter(
+        (item) =>
+          item.offering_id !== offeringId &&
+          item.selection_id !== selectionId &&
+          !(item.is_bundle_preview && (item.parent_offering_id === offeringId || item.parent_concept_id === offer.concept_id)),
+      );
       nextCurrent = [
         ...nextCurrent.filter((item) => item.concept_id !== offer.concept_id && item.selection_id !== selectionId),
         updatedCard,
@@ -452,7 +486,12 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                 item.card_key !== selectionId &&
                 !(isDroppingBundle && (item.is_bundle_effect || item.cost_status === "bundle_included")),
             );
-            nextAddons = nextAddons.filter((item) => item.selection_id !== selectionId && item.card_key !== selectionId);
+            nextAddons = nextAddons.filter(
+              (item) =>
+                item.selection_id !== selectionId &&
+                item.card_key !== selectionId &&
+                !(item.is_bundle_preview && (item.bundle_parent_selection_id === selectionId || (targetCard?.concept_id && item.parent_concept_id === targetCard.concept_id))),
+            );
             nextExtras = nextExtras.filter((item) => item.selection_id !== selectionId);
           } else if (state === "available_addon" && inCurrent) {
             // Move from current to addon
@@ -472,7 +511,12 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
             }];
           } else if (state === "current" && inAddon) {
             // Move from addon to current
-            nextAddons = nextAddons.filter((item) => item.selection_id !== selectionId && item.card_key !== selectionId);
+            nextAddons = nextAddons.filter(
+              (item) =>
+                item.selection_id !== selectionId &&
+                item.card_key !== selectionId &&
+                !(item.is_bundle_preview && (item.bundle_parent_selection_id === selectionId || (targetCard?.concept_id && item.parent_concept_id === targetCard.concept_id))),
+            );
             const movedCard = {
               ...inAddon,
               ...(costStatus ? { cost_status: costStatus } : {}),
@@ -793,9 +837,11 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
               export function SessionWorkspaceProvider({ sessionId, children }: { sessionId: string; children: ReactNode }) {
                 const router = useRouter();
                 const pathname = usePathname();
+                const { isFollowing, reportActivity } = useAdminFollow();
                 const [serverSnapshot, setServerSnapshot] = useState<WorkspaceSnapshot | null>(null);
                 const [workingSnapshot, setWorkingSnapshot] = useState<WorkspaceSnapshot | null>(null);
                 const [loading, setLoading] = useState(true);
+                const [syncingRemote, setSyncingRemote] = useState(false);
                 const [loadError, setLoadError] = useState<string | null>(null);
                 const [remoteSyncNotice, setRemoteSyncNotice] = useState<string | null>(null);
                 const [saveError, setSaveError] = useState<string | null>(null);
@@ -820,6 +866,8 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   const isSilent = Boolean(options?.silent && serverSnapshotRef.current);
                   if (!isSilent) {
                     setLoading(true);
+                  } else {
+                    setSyncingRemote(true);
                   }
                   setLoadError(null);
                   try {
@@ -838,6 +886,8 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   } finally {
                     if (!isSilent) {
                       setLoading(false);
+                    } else {
+                      setSyncingRemote(false);
                     }
                   }
                 }, [sessionId, updateWorkingSnapshot]);
@@ -973,8 +1023,15 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   setSaving(true);
                   setSaveError(null);
                   try {
+                    let patchResponse: {
+                      workspace: Partial<WorkspaceSnapshot> & { revision: number };
+                      snapshot?: WorkspaceSnapshot;
+                    };
                     try {
-                      await api<{ workspace: Partial<WorkspaceSnapshot> & { revision: number } }>(`/drafts/${baseSnapshot.draft_id}/workspace`, {
+                      patchResponse = await api<{
+                        workspace: Partial<WorkspaceSnapshot> & { revision: number };
+                        snapshot?: WorkspaceSnapshot;
+                      }>(`/drafts/${baseSnapshot.draft_id}/workspace?include_snapshot=true`, {
                         method: "PATCH",
                         body: JSON.stringify({ base_revision: baseSnapshot.revision, operations }),
                       });
@@ -985,7 +1042,10 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                         serverSnapshotRef.current = fresh.workspace;
                         setServerSnapshot(fresh.workspace);
                         baseSnapshot = fresh.workspace;
-                        await api<{ workspace: Partial<WorkspaceSnapshot> & { revision: number } }>(`/drafts/${baseSnapshot.draft_id}/workspace`, {
+                        patchResponse = await api<{
+                          workspace: Partial<WorkspaceSnapshot> & { revision: number };
+                          snapshot?: WorkspaceSnapshot;
+                        }>(`/drafts/${baseSnapshot.draft_id}/workspace?include_snapshot=true`, {
                           method: "PATCH",
                           body: JSON.stringify({ base_revision: baseSnapshot.revision, operations }),
                         });
@@ -993,19 +1053,21 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                         throw err;
                       }
                     }
-                    const canonical = await api<{ workspace: WorkspaceSnapshot }>(`/sessions/${sessionId}/workspace`);
+                    const nextCanonicalSnapshot =
+                      patchResponse?.snapshot ??
+                      (await api<{ workspace: WorkspaceSnapshot }>(`/sessions/${sessionId}/workspace`)).workspace;
                     for (const [path, version] of sentVersions) {
                       if (operationVersionsRef.current.get(path) === version) {
                         operationsRef.current.delete(path);
                         operationVersionsRef.current.delete(path);
                       }
                     }
-                    serverSnapshotRef.current = canonical.workspace;
-                    setServerSnapshot(canonical.workspace);
-                    updateWorkingSnapshot(applyPendingOperations(canonical.workspace, [...operationsRef.current.values()]));
+                    serverSnapshotRef.current = nextCanonicalSnapshot;
+                    setServerSnapshot(nextCanonicalSnapshot);
+                    updateWorkingSnapshot(applyPendingOperations(nextCanonicalSnapshot, [...operationsRef.current.values()]));
                     setDirtyPaths([...operationsRef.current.keys()]);
                     setLastSavedAt(new Date().toISOString());
-                    return workingSnapshotRef.current || canonical.workspace;
+                    return workingSnapshotRef.current || nextCanonicalSnapshot;
                   } catch (error) {
                     const message = apiErrorMessage(error);
                     setSaveError(message);
@@ -1080,8 +1142,8 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                 }, []);
 
                 const data = useMemo<DataContextValue>(
-                  () => ({ workspace: workingSnapshot, loading, loadError, remoteSyncNotice, dismissRemoteSyncNotice }),
-                  [workingSnapshot, loading, loadError, remoteSyncNotice, dismissRemoteSyncNotice]
+                  () => ({ workspace: workingSnapshot, loading, syncingRemote, loadError, remoteSyncNotice, dismissRemoteSyncNotice }),
+                  [workingSnapshot, loading, syncingRemote, loadError, remoteSyncNotice, dismissRemoteSyncNotice]
                 );
                 const actions = useMemo<ActionsContextValue>(() => ({ reload, queueOperation, decideField, revertOperation, save, discard, navigate }), [reload, queueOperation, decideField, revertOperation, save, discard, navigate]);
                 const mutation = useMemo<MutationState>(() => ({
@@ -1111,6 +1173,7 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                   resourceId: sessionId,
                   hasUnsavedChanges: dirtyPaths.length > 0,
                   registerPresenceOnMount: true,
+                  observerOnly: isFollowing,
                   onRemoteUpdate: async (event) => {
                     if (
                       Array.isArray(event?.replaced_session_ids) &&
@@ -1141,6 +1204,23 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
                     void realtime.reportEditing(null);
                   }
                 }, [dirtyPaths, realtime.reportEditing]);
+
+                useEffect(() => {
+                  if (!serverSnapshot) return;
+                  const f = serverSnapshot.fields || {};
+                  const vno = String(f.vehicle_no?.value || "").trim() || null;
+                  const cname = String(f.customer_name?.value || "").trim() || null;
+                  const company = serverSnapshot.pinned_names?.company_name || serverSnapshot.quotation_ref || null;
+                  reportActivity({
+                    page_kind: "quotation",
+                    page_label: "Quotation Workspace",
+                    resource_scope: "workspace",
+                    resource_id: sessionId,
+                    vehicle_no: vno,
+                    customer_name: cname,
+                    action_label: company,
+                  });
+                }, [serverSnapshot, sessionId, reportActivity]);
 
                 const touchedSessionRef = useRef<string | null>(null);
                 useEffect(() => {

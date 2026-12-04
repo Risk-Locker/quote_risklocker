@@ -19,8 +19,6 @@ from app.extraction.brand_logo_scanner import (
     render_page1_logo_crop,
     verify_brand_logo_with_vision,
 )
-from app.extraction.candidate_finder import find_candidates
-from app.extraction.draft_mapper import build_draft
 from app.extraction import gemini_extractor
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
@@ -121,17 +119,8 @@ def _run_pass1_native_and_logo_crop(
     operative_pdf_bytes = slice_pdf_bytes_excluding_pages(pdf_bytes, pds_pages)
     page1_text = str((operative_pages[0] if operative_pages else (page_text[0] if page_text else {})).get("text") or "")
 
-    candidates = find_candidates(
-        operative_text,
-        operative_pages,
-        operative_words,
-        aliases=db_context.get("db_aliases"),
-        source_filename=source_filename,
-        db_brands=db_context.get("db_brands"),
-        db_models=db_context.get("db_models"),
-        db_companies=db_context.get("db_companies"),
-    )
-    native_fields, _, _ = build_draft(candidates, raw_text=operative_text, source_filename=source_filename)
+    candidates: dict[str, Any] = {}
+    native_fields: dict[str, Any] = {}
     logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
     p1_signals = extract_page1_primary_brand_signals(page1_text)
     spatial_brand = extract_liberty_group_spatial_brand(

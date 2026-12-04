@@ -79,6 +79,14 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
   const [actionError, setActionError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [savingDiscount, setSavingDiscount] = useState(false);
+  const [markCheckedModalOpen, setMarkCheckedModalOpen] = useState(false);
+  const [markingChecked, setMarkingChecked] = useState(false);
+  const [markCheckedError, setMarkCheckedError] = useState<string | null>(null);
+  const [tenureStageOverride, setTenureStageOverride] = useState<string | null>(null);
+  const [checkedMetaOverride, setCheckedMetaOverride] = useState<{
+    checked_at: string | null;
+    checked_by: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -708,14 +716,89 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     });
   }, [workspace, mutation.lastSavedAt, mutation.dirty, syncForm]);
 
+  useEffect(() => {
+    setTenureStageOverride(null);
+    setCheckedMetaOverride(null);
+    setMarkCheckedModalOpen(false);
+    setMarkCheckedError(null);
+  }, [workspace?.session_id, workspace?.tenure_stage, workspace?.tenure_checked_at]);
+
+  const effectiveTenureStage = tenureStageOverride ?? workspace?.tenure_stage ?? null;
+  const effectiveCheckedAt = checkedMetaOverride?.checked_at ?? workspace?.tenure_checked_at ?? null;
+  const effectiveCheckedBy = checkedMetaOverride?.checked_by ?? workspace?.tenure_checked_by ?? null;
+
   async function saveAndCheckLearning() {
     setActionError(null);
+    const hadPendingEdits = mutation.dirty;
     try {
-      await save();
+      const savedSnap = await save();
+      const targetSnap = savedSnap || workspace;
+      const currentStage = tenureStageOverride ?? targetSnap?.tenure_stage ?? "Quotations";
+      if (
+        hadPendingEdits &&
+        targetSnap &&
+        !targetSnap.is_test &&
+        targetSnap.tenure_id &&
+        targetSnap.document_type !== "covernote" &&
+        (!currentStage || currentStage === "Quotations")
+      ) {
+        setMarkCheckedError(null);
+        setMarkCheckedModalOpen(true);
+      }
     } catch (error) {
       setActionError(apiErrorMessage(error));
     }
   }
+
+  async function handleConfirmMarkChecked() {
+    const targetId = workspace?.session_id || sessionIdProp;
+    if (!targetId) return;
+    setMarkingChecked(true);
+    setMarkCheckedError(null);
+    setActionError(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        stage: string;
+        checked_at: string | null;
+        checked_by: string | null;
+      }>(`/sessions/${targetId}/mark-checked`, {
+        method: "POST",
+      });
+      setTenureStageOverride(res.stage || "Checked");
+      setCheckedMetaOverride({
+        checked_at: res.checked_at || new Date().toISOString(),
+        checked_by: res.checked_by || null,
+      });
+      setMarkCheckedModalOpen(false);
+      setToastMessage("Marked as Checked — ready to send to client.");
+    } catch (error) {
+      const msg = apiErrorMessage(error);
+      setMarkCheckedError(msg);
+      setActionError(msg);
+    } finally {
+      setMarkingChecked(false);
+    }
+  }
+
+  const handleSyncTenureFromActivity = useCallback(
+    (res: {
+      tenure_stage?: string | null;
+      tenure_checked_at?: string | null;
+      tenure_checked_by?: string | null;
+    }) => {
+      if (res.tenure_stage) {
+        setTenureStageOverride(res.tenure_stage);
+      }
+      if (res.tenure_checked_at || res.tenure_checked_by) {
+        setCheckedMetaOverride({
+          checked_at: res.tenure_checked_at ?? null,
+          checked_by: res.tenure_checked_by ?? null,
+        });
+      }
+    },
+    []
+  );
 
   async function handleApplyMotorDiscountPct(pct: number) {
     setSavingDiscount(true);
@@ -765,6 +848,15 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     setActionError,
     toastMessage,
     setToastMessage,
+    markCheckedModalOpen,
+    setMarkCheckedModalOpen,
+    markingChecked,
+    markCheckedError,
+    handleConfirmMarkChecked,
+    effectiveTenureStage,
+    effectiveCheckedAt,
+    effectiveCheckedBy,
+    handleSyncTenureFromActivity,
     syncForm,
     mutation,
   };

@@ -44,16 +44,16 @@ export function TeaserControlsPane({
   onDeleteTemplate,
   onOptionChange,
 }: TeaserControlsPaneProps) {
-  const [showAdvancedToggles, setShowAdvancedToggles] = useState(false);
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const recommendedCount = studio.entries.filter((e) => e.is_recommended).length;
 
   return (
     <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-[var(--rl-border)] overflow-y-auto p-4 grid gap-4 content-start bg-[#fafafa]">
-      {/* 1. Single / Multi Quotation Picker */}
+      {/* 1. Quotations Included */}
       <section className="grid gap-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-            1. Quotations Included
+            1. Quotations
           </span>
           <div className="flex items-center gap-1.5 text-[11px]">
             <button
@@ -110,11 +110,12 @@ export function TeaserControlsPane({
         </div>
       </section>
 
-      {/* 2. Built-in Formats */}
-      <section className="grid gap-2">
+      {/* 2. Message Style & Saved Templates */}
+      <section className="grid gap-2.5">
         <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-          2. Message Style
+          2. Style & Templates
         </span>
+
         <div className="grid grid-cols-2 gap-1.5">
           {studio.builtin_styles.map((style) => {
             const active = !activeTemplateId && activeBuiltinId === style.id;
@@ -122,45 +123,29 @@ export function TeaserControlsPane({
               <button
                 key={style.id}
                 type="button"
+                title={style.description}
                 onClick={() => onSelectBuiltin(style.id)}
-                className={`text-left rounded-lg border p-2.5 transition-all ${
+                className={`text-left rounded-lg border px-3 py-2 text-[12px] font-bold transition-all ${
                   active
-                    ? "border-[var(--rl-black)] bg-white shadow-2xs ring-1 ring-[var(--rl-black)]"
-                    : "border-[var(--rl-border)] bg-white hover:border-neutral-300"
+                    ? "border-[var(--rl-black)] bg-white text-[var(--rl-text-strong)] shadow-2xs ring-1 ring-[var(--rl-black)]"
+                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-neutral-300"
                 }`}
               >
-                <div className="text-[12px] font-bold text-[var(--rl-text-strong)]">{style.name}</div>
-                <div className="text-[11px] text-[var(--rl-text-muted)] line-clamp-2 mt-0.5 leading-snug">
-                  {style.description}
-                </div>
+                {style.name}
               </button>
             );
           })}
         </div>
-      </section>
 
-      {/* 3. Saved Cross-Ledger Templates */}
-      <section className="grid gap-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-            Saved Templates ({studio.templates.length})
-          </span>
-        </div>
-
-        {studio.templates.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--rl-border)] bg-white/70 px-3 py-2.5 text-[11px] text-[var(--rl-text-muted)]">
-            No saved templates yet. Generate or tweak a style you like, then click{" "}
-            <strong>Save Style as Template</strong> to reuse it across all ledgers.
-          </div>
-        ) : (
-          <div className="grid gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+        {studio.templates.length > 0 && (
+          <div className="grid gap-1.5 pt-0.5 max-h-40 overflow-y-auto pr-0.5">
             {studio.templates.map((tpl) => {
               const active = activeTemplateId === tpl.id;
-              const matchesMode = tpl.quote_mode === "both" || tpl.quote_mode === quoteMode;
+              const isDefault = tpl.is_default_single || tpl.is_default_multi;
               return (
                 <div
                   key={tpl.id}
-                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-all ${
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-all ${
                     active
                       ? "border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600"
                       : "border-[var(--rl-border)] bg-white hover:border-neutral-300"
@@ -169,34 +154,18 @@ export function TeaserControlsPane({
                   <button
                     type="button"
                     onClick={() => onSelectSavedTemplate(tpl)}
-                    className="flex-1 min-w-0 text-left"
+                    className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
                   >
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[12px] font-semibold text-[var(--rl-text-strong)] truncate">
-                        {tpl.name}
+                    <span className="text-[12px] font-semibold text-[var(--rl-text-strong)] truncate">
+                      {tpl.name}
+                    </span>
+                    {isDefault && (
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 shrink-0">
+                        Default
                       </span>
-                      <span className="rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--rl-text-muted)]">
-                        {tpl.quote_mode === "both" ? "Single & Multi" : tpl.quote_mode === "single" ? "Single" : "Multi"}
-                      </span>
-                      <span className="rounded bg-black/5 px-1.5 py-0.5 text-[10px] text-[var(--rl-text-muted)]">
-                        {tpl.scope === "personal" ? "Personal" : "Team"}
-                      </span>
-                      {tpl.is_default_single && (
-                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                          Default 1-Quote
-                        </span>
-                      )}
-                      {tpl.is_default_multi && (
-                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                          Default Multi
-                        </span>
-                      )}
-                      {!matchesMode && (
-                        <span className="text-[10px] text-amber-700">(built for {tpl.quote_mode})</span>
-                      )}
-                    </div>
+                    )}
                   </button>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
                       title="Edit template"
@@ -222,86 +191,87 @@ export function TeaserControlsPane({
         )}
       </section>
 
-      {/* 4. Audience, Language, Tone & Emoji */}
-      <section className="grid grid-cols-2 gap-2.5">
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
-            Audience
-          </label>
-          <select
-            value={options.audience}
-            onChange={(e) => onOptionChange("audience", e.target.value as TeaserOptions["audience"])}
-            className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
-          >
-            <option value="client">Direct Client</option>
-            <option value="corporate">Corporate / Fleet PIC</option>
-            <option value="subagent">Subagent / Broker</option>
-          </select>
-        </div>
+      {/* 3. Quick Settings */}
+      <section className="grid gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
+          3. Language & Tone
+        </span>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
+              Language
+            </label>
+            <select
+              value={options.language}
+              onChange={(e) => onOptionChange("language", e.target.value as TeaserOptions["language"])}
+              className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
+            >
+              <option value="en">English</option>
+              <option value="bm">Bahasa Melayu</option>
+              <option value="manglish">Manglish (Casual MY)</option>
+              <option value="zh">Chinese (中文)</option>
+              <option value="en_bm">Bilingual (EN + BM)</option>
+            </select>
+          </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
-            Language
-          </label>
-          <select
-            value={options.language}
-            onChange={(e) => onOptionChange("language", e.target.value as TeaserOptions["language"])}
-            className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
-          >
-            <option value="en">English</option>
-            <option value="bm">Bahasa Melayu</option>
-            <option value="manglish">Manglish (Casual MY)</option>
-            <option value="zh">Chinese (中文)</option>
-            <option value="en_bm">Bilingual (EN + BM)</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
-            Tone
-          </label>
-          <select
-            value={options.tone}
-            onChange={(e) => onOptionChange("tone", e.target.value as TeaserOptions["tone"])}
-            className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
-          >
-            <option value="professional">Professional</option>
-            <option value="friendly">Friendly</option>
-            <option value="direct">Short & Direct</option>
-            <option value="casual">Casual</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
-            Emojis
-          </label>
-          <select
-            value={options.emoji_level}
-            onChange={(e) => onOptionChange("emoji_level", e.target.value as TeaserOptions["emoji_level"])}
-            className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
-          >
-            <option value="clean">Clean</option>
-            <option value="none">None (Plain)</option>
-            <option value="expressive">Expressive</option>
-          </select>
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--rl-text-muted)] mb-1">
+              Tone
+            </label>
+            <select
+              value={options.tone}
+              onChange={(e) => onOptionChange("tone", e.target.value as TeaserOptions["tone"])}
+              className="w-full rounded-lg border border-[var(--rl-border)] bg-white px-2.5 py-1.5 text-[12px]"
+            >
+              <option value="professional">Professional</option>
+              <option value="friendly">Friendly</option>
+              <option value="direct">Short & Direct</option>
+              <option value="casual">Casual</option>
+            </select>
+          </div>
         </div>
       </section>
 
-      {/* 5. Collapsible Content Toggles */}
+      {/* 4. Collapsible More Options */}
       <section className="rounded-lg border border-[var(--rl-border)] bg-white overflow-hidden">
         <button
           type="button"
-          onClick={() => setShowAdvancedToggles((v) => !v)}
+          onClick={() => setShowMoreOptions((v) => !v)}
           className="w-full flex items-center justify-between px-3 py-2 text-[12px] font-semibold text-[var(--rl-text-strong)] hover:bg-neutral-50"
         >
-          <span>What to Include & CTA</span>
-          {showAdvancedToggles ? <CaretUp size={14} weight="bold" /> : <CaretDown size={14} weight="bold" />}
+          <span>More Options (Audience, Emojis, Details)</span>
+          {showMoreOptions ? <CaretUp size={14} weight="bold" /> : <CaretDown size={14} weight="bold" />}
         </button>
 
-        {showAdvancedToggles && (
-          <div className="px-3 pb-3 pt-1 border-t border-[var(--rl-border)] grid gap-2.5 text-[12px]">
+        {showMoreOptions && (
+          <div className="px-3 pb-3 pt-2 border-t border-[var(--rl-border)] grid gap-2.5 text-[12px]">
             <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-[var(--rl-text-muted)] mb-1">Audience</label>
+                <select
+                  value={options.audience}
+                  onChange={(e) => onOptionChange("audience", e.target.value as TeaserOptions["audience"])}
+                  className="w-full rounded border border-[var(--rl-border)] bg-white px-2 py-1 text-[12px]"
+                >
+                  <option value="client">Direct Client</option>
+                  <option value="corporate">Corporate / Fleet PIC</option>
+                  <option value="subagent">Subagent / Broker</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[var(--rl-text-muted)] mb-1">Emojis</label>
+                <select
+                  value={options.emoji_level}
+                  onChange={(e) => onOptionChange("emoji_level", e.target.value as TeaserOptions["emoji_level"])}
+                  className="w-full rounded border border-[var(--rl-border)] bg-white px-2 py-1 text-[12px]"
+                >
+                  <option value="clean">Clean</option>
+                  <option value="none">None (Plain)</option>
+                  <option value="expressive">Expressive</option>
+                </select>
+              </div>
+
               <div>
                 <label className="block text-[11px] text-[var(--rl-text-muted)] mb-1">Roadtax & Runner</label>
                 <select
@@ -309,10 +279,10 @@ export function TeaserControlsPane({
                   onChange={(e) => onOptionChange("roadtax_mode", e.target.value as TeaserOptions["roadtax_mode"])}
                   className="w-full rounded border border-[var(--rl-border)] bg-white px-2 py-1 text-[12px]"
                 >
-                  <option value="auto">Auto (Hide if RM 0)</option>
+                  <option value="auto">Auto (Hide RM 0)</option>
                   <option value="combined">Combined</option>
                   <option value="split">Split Separately</option>
-                  <option value="hide">Hide Completely</option>
+                  <option value="hide">Hide</option>
                 </select>
               </div>
 
@@ -323,7 +293,7 @@ export function TeaserControlsPane({
                   onChange={(e) => onOptionChange("discount_mode", e.target.value as TeaserOptions["discount_mode"])}
                   className="w-full rounded border border-[var(--rl-border)] bg-white px-2 py-1 text-[12px]"
                 >
-                  <option value="show_savings">Show Discount & Savings</option>
+                  <option value="show_savings">Show Savings</option>
                   <option value="net_only">Net Payable Only</option>
                 </select>
               </div>

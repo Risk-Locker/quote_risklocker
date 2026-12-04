@@ -44,9 +44,9 @@ logger = logging.getLogger(__name__)
 
 
 def _clear_draft_dependents(db: DbSession, draft_id: str, extraction_record_id: str | None) -> None:
-    """Wipe child selections, decisions, and benefit lines for an in-place renewal."""
-    db.execute(delete(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft_id))
+    """Wipe child decisions, selections, and benefit lines for an in-place renewal."""
     db.execute(delete(DraftSourceLineDecision).where(DraftSourceLineDecision.draft_id == draft_id))
+    db.execute(delete(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft_id))
     if extraction_record_id:
         db.execute(delete(ExtractionBenefitLine).where(ExtractionBenefitLine.extraction_record_id == extraction_record_id))
         rec_obj = db.get(ExtractionRecord, extraction_record_id)

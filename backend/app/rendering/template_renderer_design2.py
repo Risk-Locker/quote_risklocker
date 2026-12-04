@@ -51,7 +51,7 @@ def _get_val(fields: dict, key: str, fallback: str = "") -> str:
         "coverage_amount": ("coverage_amount", "sum_insured", "market_value", "agreed_value"),
         "premium": ("premium", "coverage_premium", "basic_premium_vehicle"),
         "roadtax": ("roadtax", "road_tax_amount"),
-        "runner_fee": ("runner_fee", "service_fee"),
+        "runner_fee": ("service_fee", "runner_fee"),
         "total_amount": ("total_premium_adjusted", "total_amount", "gross_premium"),
     }
     candidates = aliases.get(key, (key,))
@@ -81,7 +81,7 @@ _FIELD_VISIBILITY_ALIASES: dict[str, tuple[str, ...]] = {
     "coverage_amount": ("coverage_amount", "sum_insured", "market_value", "agreed_value"),
     "premium": ("premium", "coverage_premium", "basic_premium_vehicle"),
     "roadtax": ("roadtax", "road_tax_amount"),
-    "runner_fee": ("runner_fee", "service_fee"),
+    "runner_fee": ("service_fee", "runner_fee"),
     "quotation_discount": ("quotation_discount", "motor_discount_pct", "discount_amount", "effective_discount"),
     "total_amount": ("total_amount", "total_premium_adjusted", "gross_premium"),
 }
@@ -190,7 +190,12 @@ def render_design2_html(
     agency_acc_name = escape(_get_val(draft_fields, "agency_account_name") or template_config.get("agency_account_name") or "RISKLOCKER SDN. BHD.")
     bank_name = escape(_get_val(draft_fields, "bank_name") or template_config.get("bank_name") or "Hong Leong Bank")
     bank_acc = escape(_get_val(draft_fields, "bank_account_no") or template_config.get("bank_account_no") or "12300318500")
-    car_model = _get_val(draft_fields, "car_model", "Tesla Model 3 Performance" if is_sample else "")
+    raw_brand = _get_val(draft_fields, "car_brand", "")
+    raw_model = _get_val(draft_fields, "car_model", "Tesla Model 3 Performance" if is_sample else "")
+    if raw_brand and raw_model and not raw_model.lower().startswith(raw_brand.lower()):
+        car_model = f"{raw_brand} {raw_model}"
+    else:
+        car_model = raw_model or raw_brand
     period = _get_val(draft_fields, "cover_period", "04-06-2026 TO 03-06-2027" if is_sample else "")
     cov_type = _get_val(draft_fields, "coverage_type", "Comprehensive" if is_sample else "")
     ncd_raw = _get_val(draft_fields, "ncd_percent", "25.00%" if is_sample else "")

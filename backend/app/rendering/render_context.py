@@ -281,15 +281,17 @@ def adjusted_total_text(
 
     rt_raw = (fields or {}).get("roadtax")
     rt_val = rt_raw.get("value") if isinstance(rt_raw, dict) else rt_raw
+    rt_str = str(rt_val or "").strip()
+    has_explicit_rt = bool(rt_str)
     rt_num = Decimal("0")
-    if inc_rt and rt_val:
+    if inc_rt and has_explicit_rt:
         try:
-            clean_rt = re.sub(r"[^\d.]", "", str(rt_val))
+            clean_rt = re.sub(r"[^\d.]", "", rt_str)
             if clean_rt:
                 rt_num = Decimal(clean_rt)
         except Exception:
             pass
-    if inc_rt and rt_num == Decimal("0") and (fields or {}).get("engine_cc"):
+    if inc_rt and not has_explicit_rt and (fields or {}).get("engine_cc"):
         from app.services.road_tax_service import calculate_road_tax
         cc_raw = (fields or {}).get("engine_cc")
         cc_val = cc_raw.get("value") if isinstance(cc_raw, dict) else cc_raw
@@ -466,7 +468,13 @@ def _card(
     company_baseline_descriptions: dict[str, str] | None = None,
     company_baseline_costs: dict[str, str] | None = None,
     visual_profile_assets: dict[str, str] | None = None,
+    windscreen_meta: dict[str, Any] | None = None,
 ) -> dict:
+    from app.domain.benefits import benefit_auto_coverage_domain
+
+    auto_cov_domain = benefit_auto_coverage_domain(getattr(concept, "concept_key", None), getattr(concept, "label", None))
+    is_windscreen_concept = auto_cov_domain == "windscreen"
+
     price = getattr(selection, "price", None) or getattr(offering, "optional_price", None)
     cost_status = getattr(selection, "cost_status", None) or getattr(offering, "cost_status", "foc")
     if not cost_status:
@@ -506,14 +514,20 @@ def _card(
                 s_cost = raw_b_cost.strip()
                 if "%" in s_cost:
                     # Formula rate, e.g. "15% of Sum Covered" or "0.30% of Sum Insured"
-                    windscreen_val = (eval_context or {}).get("windscreen_sum_covered") or (eval_context or {}).get("windscreen") or (eval_context or {}).get("windscreen_sum_insured")
-                    if windscreen_val and ("15%" in s_cost or "windscreen" in s_cost.lower()):
-                        clean_w = re.sub(r"[^0-9.]", "", str(windscreen_val))
+                    is_windscreen_cost = is_windscreen_concept or "windscreen" in s_cost.lower()
+                    if is_windscreen_cost:
+                        windscreen_val = (
+                            (eval_context or {}).get("windscreen_sum_covered")
+                            or (eval_context or {}).get("windscreen")
+                            or (eval_context or {}).get("windscreen_sum_insured")
+                        )
+                        clean_w = re.sub(r"[^0-9.]", "", str(windscreen_val)) if windscreen_val is not None else ""
                         w_dec = to_decimal(clean_w, ZERO) if clean_w else ZERO
                         if w_dec > ZERO:
                             calc_val = q2(w_dec * Decimal("0.15"))
                             price = {"type": "money", "amount": calc_val, "value": calc_val, "currency": "MYR"}
                         else:
+                            # Never fall through to vehicle_sum_insured for windscreen percentage costs
                             price = None
                     else:
                         pct_match = re.search(r"([0-9.]+)\s*%", s_cost)
@@ -553,10 +567,14 @@ def _card(
             try:
                 calc_val = evaluate_formula(catalog_def["coverage_formula"], eval_context)
                 if calc_val is not None:
-                    typed_value = {"type": "string", "display_text": str(calc_val)}
+                    if is_windscreen_concept and isinstance(calc_val, Decimal):
+                        calc_dec = q2(calc_val)
+                        typed_value = {"type": "money", "value": calc_dec, "currency": "MYR", "display_text": f"RM {calc_dec:,.2f}"}
+                    else:
+                        typed_value = {"type": "string", "display_text": str(calc_val)}
             except Exception:
                 pass
-                
+
         if catalog_def.get("cost_formula") and not has_selection_price and not is_selection_explicit_foc:
             try:
                 cost_res = evaluate_formula(catalog_def["cost_formula"], eval_context)
@@ -567,8 +585,20 @@ def _card(
                         cost_status = "foc"
                     else:
                         cost_status = "paid"
+                elif is_windscreen_concept:
+                    price = None
             except Exception:
                 pass
+
+    # Universal Windscreen2U / evaluated windscreen coverage & 15% premium across ALL insurers
+    ws_eval_raw = (eval_context or {}).get("windscreen_sum_insured") or (eval_context or {}).get("windscreen_sum_covered")
+    ws_eval_dec = q2(to_decimal(ws_eval_raw, ZERO)) if ws_eval_raw is not None else ZERO
+    if is_windscreen_concept and not has_selection_typed and ws_eval_dec > ZERO:
+        typed_value = {"type": "money", "value": ws_eval_dec, "currency": "MYR", "display_text": f"RM {ws_eval_dec:,.2f}"}
+        if not has_selection_price and not is_selection_explicit_foc and price is None:
+            ws_cost_dec = q2(ws_eval_dec * Decimal("0.15"))
+            price = {"amount": ws_cost_dec, "value": ws_cost_dec, "currency": "MYR"}
+            cost_status = "paid"
 
     # Disambiguate coverage amount (typed_value / card_val) from price / cost
     is_manual_selection_edit = bool(
@@ -700,12 +730,49 @@ def _card(
         ev_source == "manual"
         or (isinstance(ev_snap, dict) and ev_snap.get("manually_edited"))
     )
+    is_detected = (
+        getattr(selection, "source_kind", None) == "extracted"
+        or getattr(selection, "source", None) == "extracted"
+        or ev_source.startswith("extracted")
+        or ev_source == "gemini_multimodal"
+        or has_line_provenance
+    )
+
+    # Strict Zero-Fallback Windscreen Guard:
+    # When windscreen is neither manually set, detected in the quotation, driven by an active
+    # CompanyBenefitCondition, nor unambiguously resolved from Windscreen2U, suppress generic
+    # catalog defaults (e.g. offering.display_value = RM 1,000) so unknown vehicles stay blank.
+    cond_val_ws = (active_conditional_values or {}).get(concept_id_key)
+    if (
+        is_windscreen_concept
+        and not has_selection_typed
+        and not has_selection_value_override
+        and not is_manual_target_edit
+        and not is_detected
+        and not (cond_val_ws and str(cond_val_ws).strip())
+        and ws_eval_dec <= ZERO
+    ):
+        typed_value = None
+        card_val = ""
+        if not has_selection_price and not is_selection_explicit_foc:
+            price = None
+    elif (
+        is_windscreen_concept
+        and not has_selection_value_override
+        and not is_detected
+        and ws_eval_dec <= ZERO
+        and not (cond_val_ws and str(cond_val_ws).strip())
+        and not is_limit_cleared
+    ):
+        # Also clear pre-populated offering.display_value when no quote/Windscreen2U value exists
+        if offering is not None and getattr(offering, "display_value", None) and card_val == str(offering.display_value).strip():
+            card_val = ""
+            typed_value = None
+            if not has_selection_price and not is_selection_explicit_foc:
+                price = None
 
     # Strict Zero-Fake-Coverage Guard: suppress monetary amounts on non-(Windscreen/Towing/Betterment)
     # cards unless manually edited by the user or driven by an explicit bundle effect.
-    from app.domain.benefits import benefit_auto_coverage_domain
-
-    auto_cov_domain = benefit_auto_coverage_domain(getattr(concept, "concept_key", None), getattr(concept, "label", None))
     if (
         card_val
         and not is_manual_target_edit
@@ -723,13 +790,6 @@ def _card(
         cost_status = "bundle_included"
         price = None
 
-    is_detected = (
-        getattr(selection, "source_kind", None) == "extracted"
-        or getattr(selection, "source", None) == "extracted"
-        or ev_source.startswith("extracted")
-        or ev_source == "gemini_multimodal"
-        or has_line_provenance
-    )
     is_purchased_extra = (cost_status == "paid" and price is not None) or is_detected
     is_pure_default = catalog_def.get("category") == "default" and not is_detected and not is_purchased_extra if catalog_def else False
     is_addon = bool(
@@ -893,9 +953,44 @@ def _card(
         ),
         "group_id": getattr(selection, "package_plan_id", None),
         "display_overrides": getattr(concept, "display_overrides", {}) or {},
+        "value_source": (
+            "manual"
+            if (is_manual_target_edit or has_selection_value_override)
+            else (
+                "detected"
+                if (is_detected or (is_windscreen_concept and bool(resolved_value) and (windscreen_meta or {}).get("source") == "detected"))
+                else (
+                    "auto_calc"
+                    if (is_windscreen_concept and bool(resolved_value) and (windscreen_meta or {}).get("source") == "auto_calc")
+                    else None
+                )
+            )
+        ),
+        "auto_calc_detail": (
+            f"Windscreen2U: {windscreen_meta['matched_label']}"
+            if (
+                is_windscreen_concept
+                and bool(resolved_value)
+                and not (is_manual_target_edit or has_selection_value_override)
+                and not is_detected
+                and (windscreen_meta or {}).get("source") == "auto_calc"
+                and (windscreen_meta or {}).get("matched_label")
+            )
+            else None
+        ),
     }
     if resolved_icon_hint:
         card_payload["icon_hint"] = resolved_icon_hint
+    if bundle_eff is not None:
+        card_payload.update(
+            {
+                "parent_bundle_id": bundle_eff.get("parent_bundle_id"),
+                "parent_bundle_name": bundle_eff.get("parent_bundle_name"),
+                "bundle_parent_selection_id": bundle_eff.get("parent_selection_id"),
+                "bundle_parent_label": bundle_eff.get("parent_bundle_name"),
+                "parent_offering_id": bundle_eff.get("parent_offering_id"),
+            }
+        )
     if bundle_meta:
         card_payload.update(
             {
@@ -931,6 +1026,7 @@ def _expanded_cards(
     company_baseline_descriptions: dict[str, str] | None = None,
     company_baseline_costs: dict[str, str] | None = None,
     visual_profile_assets: dict[str, str] | None = None,
+    windscreen_meta: dict[str, Any] | None = None,
 ) -> list[dict]:
     sel_ovr = getattr(selection, "typed_value_override", None)
     has_val_ovr = bool(
@@ -963,6 +1059,7 @@ def _expanded_cards(
             company_baseline_descriptions=company_baseline_descriptions,
             company_baseline_costs=company_baseline_costs,
             visual_profile_assets=visual_profile_assets,
+            windscreen_meta=windscreen_meta,
         )]
     cards: list[dict] = []
     for facet_id in facet_ids:
@@ -989,6 +1086,7 @@ def _expanded_cards(
             company_baseline_descriptions=company_baseline_descriptions,
             company_baseline_costs=company_baseline_costs,
             visual_profile_assets=visual_profile_assets,
+            windscreen_meta=windscreen_meta,
         ))
     return cards
 
@@ -1009,6 +1107,7 @@ def resolve_benefit_cards(
     catalog_name: str | None = None,
     visual_profile_assets: dict[str, str] | None = None,
     betterment_policy_context: dict[str, Any] | None = None,
+    windscreen_meta: dict[str, Any] | None = None,
 ) -> dict[str, list[dict]]:
     """Resolve current and available cards solely from pinned rows and decisions."""
     _global_card = globals().get("_card")
@@ -1041,11 +1140,12 @@ def resolve_benefit_cards(
     hidden_concept_ids: set[str] = set()
 
     # Bundled Benefits ("Mystery Box") evaluation takes precedence over legacy 1-to-1 conditions
-    from app.services.bundle_plan_matcher import match_bundle_for_selection, resolve_bundle_tier
+    from app.services.bundle_plan_matcher import bundle_matches_catalog, match_bundle_for_selection, resolve_bundle_tier
 
     bundle_card_meta_by_sel_id: dict[str, dict[str, Any]] = {}
     bundle_promoted_overrides: dict[str, dict[str, Any]] = {}
     bundle_handled_target_ids: set[str] = set()
+    active_bundle_ids: set[str] = set()
     if company_bundles:
         for sel in current:
             off_obj = offerings_by_id.get(str(getattr(sel, "catalog_offering_id", "") or ""))
@@ -1059,6 +1159,7 @@ def resolve_benefit_cards(
             )
             if matched_bundle is None:
                 continue
+            active_bundle_ids.add(str(matched_bundle.id))
             tier, is_uncertain = resolve_bundle_tier(matched_bundle, selection=sel, offering=off_obj)
             sorted_tiers = sorted(
                 list(getattr(matched_bundle, "tiers", None) or []),
@@ -1129,6 +1230,8 @@ def resolve_benefit_cards(
                             "icon_hint": getattr(eff, "icon_hint", None),
                             "parent_bundle_id": str(matched_bundle.id),
                             "parent_bundle_name": str(matched_bundle.name),
+                            "parent_selection_id": sel_key_id or None,
+                            "parent_offering_id": str(getattr(sel, "catalog_offering_id", "") or "") or None,
                             "parent_sort_order": parent_sort_order,
                             "effect_sort_order": int(getattr(eff, "sort_order", 0) or 0),
                         }
@@ -1234,6 +1337,7 @@ def resolve_benefit_cards(
         kwargs["bundle_promoted_overrides"] = bundle_promoted_overrides
         kwargs["company_baseline_descriptions"] = company_baseline_descriptions
         kwargs["company_baseline_costs"] = company_baseline_costs
+        kwargs["windscreen_meta"] = windscreen_meta
         if "visual_profile_assets" not in kwargs:
             kwargs["visual_profile_assets"] = visual_profile_assets
         assert _global_card is not None
@@ -1258,6 +1362,7 @@ def resolve_benefit_cards(
             company_baseline_descriptions=company_baseline_descriptions,
             company_baseline_costs=company_baseline_costs,
             visual_profile_assets=visual_profile_assets,
+            windscreen_meta=windscreen_meta,
         )
 
     offerings_by_id = _index(offerings)
@@ -1489,6 +1594,11 @@ def resolve_benefit_cards(
             "promoted_to_addon": True,
             "is_bundle_effect": True,
             "is_extra": True,
+            "parent_bundle_id": eff_spec.get("parent_bundle_id"),
+            "parent_bundle_name": eff_spec.get("parent_bundle_name"),
+            "bundle_parent_selection_id": eff_spec.get("parent_selection_id"),
+            "bundle_parent_label": eff_spec.get("parent_bundle_name"),
+            "parent_offering_id": eff_spec.get("parent_offering_id"),
             "group_id": None,
             "display_overrides": getattr(t_concept, "display_overrides", {}) or {},
         }
@@ -1724,6 +1834,117 @@ def resolve_benefit_cards(
                     if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")) and not c.get("has_manual_value_override"):
                         if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
                             c["value"] = pol_val
+
+    # Emit unchecked Box 2 preview cards for bundle effects marked show_unchecked_in_box2
+    # whenever their parent bundle is currently unselected in available_cards.
+    if company_bundles:
+        avail_card_by_cid: dict[str, dict] = {}
+        for av_card in available_cards:
+            if av_card.get("is_bundle_preview"):
+                continue
+            av_cid = str(av_card.get("concept_id") or "")
+            if av_cid and av_cid not in avail_card_by_cid:
+                avail_card_by_cid[av_cid] = av_card
+        emitted_preview_cids: set[str] = set()
+        for bundle in company_bundles:
+            if not getattr(bundle, "is_active", True):
+                continue
+            if str(bundle.id) in active_bundle_ids:
+                continue
+            if not bundle_matches_catalog(bundle, catalog_name):
+                continue
+            trigger_cids = [str(getattr(bundle, "primary_concept_id", "") or "")] + [
+                str(cid) for cid in (getattr(bundle, "trigger_concept_ids", None) or []) if cid
+            ]
+            parent_card = next(
+                (avail_card_by_cid[tcid] for tcid in trigger_cids if tcid and tcid in avail_card_by_cid),
+                None,
+            )
+            if parent_card is None:
+                continue
+            sorted_tiers = sorted(
+                list(getattr(bundle, "tiers", None) or []),
+                key=lambda t: (int(getattr(t, "sort_order", 0) or 0), str(getattr(t, "tier_key", "") or "")),
+            )
+            for tier in sorted_tiers:
+                sorted_effects = sorted(
+                    list(getattr(tier, "effects", None) or []),
+                    key=lambda eff: (int(getattr(eff, "sort_order", 0) or 0), str(getattr(eff, "id", ""))),
+                )
+                for eff in sorted_effects:
+                    if not bool(getattr(eff, "show_unchecked_in_box2", False)):
+                        continue
+                    eff_type = str(getattr(eff, "effect_type", "upgrade_to_box2") or "upgrade_to_box2")
+                    if eff_type == "hide_from_box1":
+                        continue
+                    t_cid = str(getattr(eff, "target_concept_id", "") or "")
+                    if (
+                        not t_cid
+                        or t_cid in bundle_handled_target_ids
+                        or t_cid in hidden_concept_ids
+                        or t_cid in disabled_concept_ids
+                        or t_cid in removed_concepts
+                        or t_cid in avail_card_by_cid
+                        or t_cid in emitted_preview_cids
+                    ):
+                        continue
+                    t_concept = concepts_by_id.get(t_cid)
+                    if not t_concept:
+                        continue
+                    eff_asset = (visual_profile_assets.get(t_cid) if visual_profile_assets else None) or getattr(t_concept, "default_asset_id", None)
+                    preview_val = str(getattr(eff, "display_value", None) or "").strip() or str(getattr(eff, "comparison_value", None) or "").strip()
+                    preview_card_id = f"bundle_preview:{bundle.id}:{tier.id}:{t_cid}"
+                    preview_card: dict[str, Any] = {
+                        "card_key": preview_card_id,
+                        "entitlement_key": preview_card_id,
+                        "selection_id": None,
+                        "offering_id": preview_card_id,
+                        "offering_key": f"bundle_preview:{t_concept.concept_key}",
+                        "concept_id": t_concept.id,
+                        "concept_key": t_concept.concept_key,
+                        "facet_id": None,
+                        "branch_key": None,
+                        "label": str(getattr(eff, "display_title", None) or t_concept.label).strip(),
+                        "has_manual_override": False,
+                        "has_manual_value_override": False,
+                        "hide_coverage": False,
+                        "description": str(getattr(eff, "display_description", None) or getattr(t_concept, "description", None) or "").strip(),
+                        "is_custom_description": True,
+                        "description_override": None,
+                        "conditional_description": None,
+                        "value": preview_val,
+                        "typed_value": None,
+                        "price": None,
+                        "optional_price": None,
+                        "initial_price": None,
+                        "detected_cost": None,
+                        "detected_limit": None,
+                        "asset_id": eff_asset,
+                        "cost_status": "optional",
+                        "sort_order": int(parent_card.get("sort_order", 0) or 0),
+                        "bundle_effect_order": int(getattr(eff, "sort_order", 0) or 0) + 1,
+                        "is_detected": False,
+                        "is_pure_default": False,
+                        "is_addon": True,
+                        "promoted_to_addon": False,
+                        "is_bundle_effect": False,
+                        "is_extra": False,
+                        "is_bundle_preview": True,
+                        "is_upgrade_edge": True,
+                        "parent_bundle_id": str(bundle.id),
+                        "parent_bundle_tier_id": str(tier.id),
+                        "parent_bundle_name": str(bundle.name),
+                        "bundle_parent_label": str(bundle.name),
+                        "bundle_parent_selection_id": parent_card.get("selection_id"),
+                        "parent_offering_id": parent_card.get("offering_id"),
+                        "parent_concept_id": str(parent_card.get("concept_id") or bundle.primary_concept_id),
+                        "group_id": None,
+                        "display_overrides": getattr(t_concept, "display_overrides", {}) or {},
+                    }
+                    if getattr(eff, "icon_hint", None):
+                        preview_card["icon_hint"] = str(eff.icon_hint)
+                    available_cards.append(preview_card)
+                    emitted_preview_cids.add(t_cid)
 
     # Strictly guarantee no duplicate benefits between current_benefits and available_addons
     current_concept_ids = {str(card.get("concept_id")) for card in current_cards if card.get("concept_id")}

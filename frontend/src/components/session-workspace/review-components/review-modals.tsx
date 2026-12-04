@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SendToClientDialog } from "@/components/insights/send-to-client-dialog";
+import { MarkCheckedDialog } from "./MarkCheckedDialog";
 import {
   CheckCircle,
   MagnifyingGlass,
@@ -50,6 +51,11 @@ export interface ReviewModalsProps {
   pendingExportAction: "download_pdf" | "copy_png" | "download_png" | null;
   setPendingExportAction: (val: "download_pdf" | "copy_png" | "download_png" | null) => void;
   confirmAndExecuteExport: (isSentToClient: boolean) => void;
+  markCheckedModalOpen?: boolean;
+  setMarkCheckedModalOpen?: (open: boolean) => void;
+  markingChecked?: boolean;
+  markCheckedError?: string | null;
+  onConfirmMarkChecked?: () => void | Promise<void>;
 }
 
 export function ReviewModals({
@@ -82,6 +88,11 @@ export function ReviewModals({
   pendingExportAction,
   setPendingExportAction,
   confirmAndExecuteExport,
+  markCheckedModalOpen = false,
+  setMarkCheckedModalOpen,
+  markingChecked = false,
+  markCheckedError = null,
+  onConfirmMarkChecked,
 }: ReviewModalsProps) {
   return (
     <>
@@ -512,6 +523,18 @@ export function ReviewModals({
             : "Download Quotation PNG"
         }
       />
+
+      {/* 5. Post-Save Mark as Checked Prompt */}
+      {onConfirmMarkChecked && setMarkCheckedModalOpen ? (
+        <MarkCheckedDialog
+          open={markCheckedModalOpen}
+          loading={markingChecked}
+          error={markCheckedError}
+          onClose={() => setMarkCheckedModalOpen(false)}
+          onSaveOnly={() => setMarkCheckedModalOpen(false)}
+          onConfirmChecked={onConfirmMarkChecked}
+        />
+      ) : null}
     </>
   );
 }

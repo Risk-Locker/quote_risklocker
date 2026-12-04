@@ -1658,6 +1658,32 @@ def test_auto_apply_rescues_missed_cash_care_pa_from_raw_text_and_triggers_unlim
         benefit_lines=[],
     )
     db.add_all([batch, up, er])
+    db.flush()
+
+    # Without an AI-extracted benefit line, raw text must NOT be scraped via regex rescue.
+    res_empty = auto_apply_extracted_benefits(db, d_ctx.draft)
+    assert res_empty["applied"] == 0
+
+    # Once Gemini extracts the rider as an ExtractionBenefitLine, auto_apply maps it and upgrades towing.
+    from app.models.tables import DraftSourceLineDecision, ExtractionBenefitLine
+
+    ebl = ExtractionBenefitLine(
+        id=new_id(),
+        extraction_record_id=er.id,
+        line_id="gemini_cash_care",
+        raw_label="Basic Contribution (TAKAFUL CASH CARE PA)",
+        normalized_label="basic contribution (takaful cash care pa)",
+        page_number=1,
+        section="Optional Covers",
+        source_scope="selected",
+        line_kind="benefit_candidate",
+        inclusion_state="selected",
+        evidence={"text": "Basic Contribution (TAKAFUL CASH CARE PA) RM 121.00", "premium_cost": "121.00"},
+        candidate_mappings=[{"concept_id": etiqa.bundle_c.id, "concept_key": "takaful-cash-care-pa", "premium_cost": "121.00"}],
+    )
+    db.add(ebl)
+    db.flush()
+    db.add(DraftSourceLineDecision(id=new_id(), draft_id=d_ctx.draft.id, source_line_id=ebl.id, disposition="unresolved"))
     db.commit()
 
     res = auto_apply_extracted_benefits(db, d_ctx.draft)

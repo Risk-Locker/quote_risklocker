@@ -32,6 +32,7 @@ export function TenureStageSelector({
 
   const linearStages = [
     { id: "Quotations", label: "Quotations", shortLabel: "Quotes" },
+    { id: "Checked", label: "Checked", shortLabel: "Checked" },
     { id: "Material to Client", label: "Material to Client", shortLabel: "Sent" },
     { id: "Issue Policy", label: "Issue Policy", shortLabel: "Policy" },
   ];
@@ -39,11 +40,24 @@ export function TenureStageSelector({
   const currentIdx = linearStages.findIndex((s) => s.id === t.stage);
 
   const getStageTimestamp = (stId: string) => {
+    if (stId === "Checked" && t.checked_at) {
+      return t.checked_at;
+    }
     return t.stage_history?.[stId] || (t.stage === stId ? t.stage_updated_at : null);
   };
 
   const getStageTooltip = (stId: string, label: string) => {
     const ts = getStageTimestamp(stId);
+    if (stId === "Checked") {
+      if (ts) {
+        const lines = [label];
+        if (t.checked_by_name) lines.push(`Checked by: ${t.checked_by_name}`);
+        if (t.checked_company_name) lines.push(`Quotation: ${t.checked_company_name}`);
+        lines.push(`Checked at: ${formatDateTimeSafe(ts)}`);
+        return lines.join("\n");
+      }
+      return `${label}\nStatus: Not checked yet`;
+    }
     if (ts) {
       return `${label}\nUpdated: ${formatDateTimeSafe(ts)}`;
     }
@@ -125,7 +139,10 @@ export function TenureStageSelector({
                         t.stage === "Close - Win" ||
                         t.status === "hit"
                     );
-                    if (isPolicyIssued && (st.id === "Quotations" || st.id === "Material to Client")) {
+                    if (
+                      isPolicyIssued &&
+                      (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
+                    ) {
                       toast(
                         `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink the Cover Note in Comparison first.`,
                         "warning"
@@ -137,7 +154,9 @@ export function TenureStageSelector({
                 }}
                 className={`${compact ? "px-1.5 py-0.5" : "px-2 py-0.5"} rounded transition-all cursor-pointer flex items-center gap-1 ${
                   isActive
-                    ? "bg-white text-neutral-900 shadow-2xs font-bold border border-neutral-300/80"
+                    ? st.id === "Checked"
+                      ? "bg-teal-50 text-teal-900 shadow-2xs font-bold border border-teal-300"
+                      : "bg-white text-neutral-900 shadow-2xs font-bold border border-neutral-300/80"
                     : isCompleted
                     ? "text-emerald-700 hover:text-emerald-900 font-medium"
                     : "text-neutral-400 hover:text-neutral-700"
@@ -146,12 +165,18 @@ export function TenureStageSelector({
                   st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued)
                     ? "Official Cover Note PDF required to reach Issue Policy stage. Click to upload."
                     : Boolean(t.covernote_policy || t.is_covernote_issued) &&
-                      (st.id === "Quotations" || st.id === "Material to Client")
+                      (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
                     ? "Cover Note is active. Unlink Cover Note in Marketing Comparison first to revert stage."
                     : tooltipText
                 }
               >
-                {isCompleted && <Check size={10} weight="bold" className="text-emerald-600 shrink-0" />}
+                {(isCompleted || (isActive && st.id === "Checked")) && (
+                  <Check
+                    size={10}
+                    weight="bold"
+                    className={isActive && st.id === "Checked" ? "text-teal-700 shrink-0" : "text-emerald-600 shrink-0"}
+                  />
+                )}
                 <span>{compact ? st.shortLabel : st.label}</span>
                 {st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued) && (
                   <UploadSimple size={10} className="text-amber-600 shrink-0" />

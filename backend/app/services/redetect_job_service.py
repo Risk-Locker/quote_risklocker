@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 
 from app.auth.rbac import can_view_owner_record
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AIExtractionUnavailableException, AppError
 from app.db.session import SessionLocal
 from app.extraction.deep_redetect_engine import RedetectCancelledError, run_deep_redetect_pipeline
 from app.models.enums import Role
@@ -361,6 +361,15 @@ def _run_session_worker(
     except RedetectCancelledError:
         db.rollback()
         _mark_job_terminal(job_id, "cancelled", why_waiting="Re-detection cancelled. Existing quotation data left unchanged.")
+    except AIExtractionUnavailableException as exc:
+        db.rollback()
+        logger.warning("Session deep redetect job %s paused/unavailable (fail-closed): %s", job_id, exc.message)
+        _mark_job_terminal(
+            job_id,
+            "failed",
+            why_waiting="AI extraction unavailable / waiting for Gemini. Existing quotation data left unchanged without regex fallback.",
+            error=exc.message,
+        )
     except Exception as exc:
         db.rollback()
         logger.exception("Session deep redetect job %s failed: %s", job_id, exc)
@@ -455,6 +464,15 @@ def _run_comparison_worker(
     except RedetectCancelledError:
         db.rollback()
         _mark_job_terminal(job_id, "cancelled", why_waiting="Re-detection cancelled. Existing comparison data left unchanged.")
+    except AIExtractionUnavailableException as exc:
+        db.rollback()
+        logger.warning("Comparison deep redetect job %s paused/unavailable (fail-closed): %s", job_id, exc.message)
+        _mark_job_terminal(
+            job_id,
+            "failed",
+            why_waiting="AI extraction unavailable / waiting for Gemini. Existing comparison data left unchanged without regex fallback.",
+            error=exc.message,
+        )
     except Exception as exc:
         db.rollback()
         logger.exception("Comparison deep redetect job %s failed: %s", job_id, exc)

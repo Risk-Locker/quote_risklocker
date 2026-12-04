@@ -69,9 +69,9 @@ def _call_gemini_text(
 
             return get_fleet_gateway().execute_gemini_request(
                 payload=payload,
-                timeout_seconds=15.0,
-                max_attempts=1,
-                max_wait_seconds=6.0,
+                timeout_seconds=20.0,
+                max_attempts=3,
+                max_wait_seconds=12.0,
                 purpose=purpose,
                 actor_user_id=actor_user_id,
                 priority=20,
@@ -221,11 +221,41 @@ def generate_ai_teaser(
     )
 
     if not ai_text:
-        ver = verify_teaser_numbers(baseline, fact_pack)
+        chosen_text = baseline
+        fallback_msg = "AI rewrite unavailable right now; rendered using verified deterministic template."
+        if regenerate:
+            prior_set = {v.strip() for v in (previous_variants or []) if v and v.strip()}
+            if current_draft and current_draft.strip():
+                prior_set.add(current_draft.strip())
+            alt_combos = [
+                ("conversational", "friendly"),
+                ("short_ping", "direct"),
+                ("value_pitch", "friendly"),
+                ("executive_points", "casual"),
+                ("executive_points", "professional"),
+                ("conversational", "casual"),
+            ]
+            for alt_fmt, alt_tone in alt_combos:
+                cand_opts = {**opts, "format": alt_fmt, "tone": alt_tone}
+                cand_text = render_builtin_teaser(fact_pack, cand_opts).strip()
+                if cand_text and cand_text not in prior_set:
+                    chosen_text = cand_text
+                    fallback_msg = "AI is currently busy — generated an alternate verified layout."
+                    break
+            else:
+                # Cycle to a non-identical layout if all presets already appeared
+                for alt_fmt, alt_tone in alt_combos:
+                    cand_text = render_builtin_teaser(fact_pack, {**opts, "format": alt_fmt, "tone": alt_tone}).strip()
+                    if cand_text and cand_text != (current_draft or "").strip():
+                        chosen_text = cand_text
+                        fallback_msg = "AI is currently busy — generated an alternate verified layout."
+                        break
+
+        ver = verify_teaser_numbers(chosen_text, fact_pack)
         return {
-            "teaser_text": baseline,
+            "teaser_text": chosen_text,
             "ai_used": False,
-            "ai_fallback_reason": "AI rewrite unavailable right now; rendered using verified deterministic template.",
+            "ai_fallback_reason": fallback_msg,
             **ver,
         }
 
@@ -306,19 +336,54 @@ def _deterministic_compile_template(sample_text: str, fact_pack: dict[str, Any])
         for literal, token in entry_reps:
             if literal:
                 tpl = tpl.replace(literal, token)
+
+        # Universalize single-quote sample into {{entries_block}} + entry_block_body so it works for 1 OR N quotes
+        entry_markers = (
+            "{{display_company_name}}",
+            "{{company_name}}",
+            "{{final_payable}}",
+            "{{total_payable}}",
+            "{{net_total_payable}}",
+            "{{sum_insured}}",
+            "{{motor_premium}}",
+            "{{net_motor_premium}}",
+            "{{discount_amount}}",
+            "{{towing_limit}}",
+            "{{betterment}}",
+            "{{excess}}",
+        )
+        tpl_lines = tpl.splitlines()
+        entry_idxs = [i for i, ln in enumerate(tpl_lines) if any(tok in ln for tok in entry_markers)]
+        if entry_idxs:
+            first_i, last_i = entry_idxs[0], entry_idxs[-1]
+            span = list(tpl_lines[first_i : last_i + 1])
+            for idx_s, sln in enumerate(span):
+                if "{{display_company_name}}" in sln or "{{company_name}}" in sln:
+                    if "{{entry_prefix}}" not in sln and "{{index}}" not in sln:
+                        if sln.lstrip().startswith("*"):
+                            lead = sln[: len(sln) - len(sln.lstrip())]
+                            rest = sln.lstrip()[1:]
+                            span[idx_s] = f"{lead}*{{{{entry_prefix}}}}{rest}"
+                        else:
+                            lead = sln[: len(sln) - len(sln.lstrip())]
+                            span[idx_s] = f"{lead}{{{{entry_prefix}}}}{sln.lstrip()}"
+                    break
+            entry_block = "\n".join(span)
+            root_body = "\n".join(tpl_lines[:first_i] + ["{{entries_block}}"] + tpl_lines[last_i + 1 :])
+            return root_body, entry_block
         return tpl, ""
 
     entry_block = (
-        "*{{index}}. {{display_company_name}}{{rec_tag}}*\n"
+        "*{{entry_prefix}}{{display_company_name}}{{rec_tag}}*\n"
         "   • Sum Insured: {{sum_insured}} ({{valuation_type}})\n"
         "   • Motor Insurance: {{motor_premium}}\n"
         "   • {{discount_line}}\n"
         "   • *TOTAL PAYABLE: {{final_payable}}*\n"
         "   • {{perils_line}}\n"
-        "   • Towing: {{towing_limit}} | Betterment: {{betterment}} | Excess: {{excess}}"
+        "   • {{specs_line}}"
     )
     return (
-        "🚗 *Renewal Comparison for {{plate}}*\n"
+        "🚗 *{{header_title}}*\n"
         "👤 {{customer_name}} | {{vehicle_line}}\n"
         "📅 {{period}} | NCD: {{ncd}}\n"
         "{{roadtax_line}}\n"
@@ -359,10 +424,11 @@ def compile_style_to_template(
         f"Allowed placeholders ONLY: {token_doc}\n"
         "Rules:\n"
         "1. NEVER leave any customer name, plate number, vehicle model, coverage date, or RM amount hardcoded.\n"
-        "2. For multi-insurer templates, put the repeating insurer section inside `entry_block_body` and reference "
+        "2. ALWAYS make the template universal for BOTH 1 quotation and multiple quotations: put the repeating insurer "
+        "section inside `entry_block_body` using `{{entry_prefix}}{{display_company_name}}{{rec_tag}}` and reference "
         "`{{entries_block}}` once inside `template_body`.\n"
-        "3. For single-insurer templates, `entry_block_body` may be empty string `\"\"` and `template_body` may use entry tokens directly.\n"
-        "4. Put optional lines like `{{roadtax_line}}`, `{{yoy_line}}`, `{{perils_line}}`, `{{discount_line}}`, "
+        "3. Prefer `{{header_title}}` for the top heading so it adapts cleanly between single-quote and multi-quote ledgers.\n"
+        "4. Put optional lines like `{{roadtax_line}}`, `{{yoy_line}}`, `{{perils_line}}`, `{{specs_line}}`, `{{discount_line}}`, "
         "`{{recommended_summary}}`, `{{cta_line}}` on their own lines so they auto-hide when not applicable on other ledgers."
     )
     user_prompt = (

@@ -21,7 +21,7 @@ from app.core.config import Settings
 from app.db.session import get_db
 from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.enums import Role
-from app.services.realtime_hub import publish_realtime_update, realtime_hub
+from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
 from app.models.tables import (
     CustomerAccount,
     InsuranceCompany,
@@ -168,6 +168,8 @@ class UpdateTenureLedgerRequest(BaseModel):
     car_brand: str | None = None
     car_model: str | None = None
     engine_cc: str | None = None
+    vehicle_type: str | None = None
+    coverage_type: str | None = None
     road_tax: Decimal | None = None
     runner_fee: Decimal | None = None
     is_main: bool | None = None
@@ -792,11 +794,12 @@ def list_tenures(
     elif s_by == "stage_order":
         stage_rank = case(
             (InsuranceTenure.stage == "Quotations", 1),
-            (InsuranceTenure.stage == "Material to Client", 2),
-            (InsuranceTenure.stage == "Close - Win", 3),
-            (InsuranceTenure.stage == "Issue Policy", 4),
-            (InsuranceTenure.stage == "Close - Lose", 5),
-            (InsuranceTenure.stage == "Others", 6),
+            (InsuranceTenure.stage == "Checked", 2),
+            (InsuranceTenure.stage == "Material to Client", 3),
+            (InsuranceTenure.stage == "Close - Win", 4),
+            (InsuranceTenure.stage == "Issue Policy", 5),
+            (InsuranceTenure.stage == "Close - Lose", 6),
+            (InsuranceTenure.stage == "Others", 7),
             else_=99,
         )
         query = query.order_by(
@@ -985,6 +988,7 @@ def list_tenures(
         selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.subagent),
         selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.plate_history),
         selectinload(InsuranceTenure.created_by),
+        selectinload(InsuranceTenure.checked_by),
     )
 
     if is_analysis_sort:
@@ -1297,6 +1301,22 @@ def list_tenures(
             or (tv_chassis_norm and t_vno_norm == tv_chassis_norm)
             or (tv_engine_norm and t_vno_norm == tv_engine_norm)
         )
+        checked_company_name = None
+        if t.checked_session_id:
+            for s_item in sessions:
+                if s_item.id == t.checked_session_id:
+                    s_comp_id = getattr(s_item, "company_id", None) or (
+                        getattr(s_item.draft, "company_id", None) if s_item.draft else None
+                    )
+                    comp_entry = comp_by_session.get((t.id, s_item.id)) or (
+                        comp_by_company.get((t.id, s_comp_id)) if s_comp_id else None
+                    )
+                    checked_company_name = (
+                        (comp_entry.company_name if comp_entry and comp_entry.company_name else None)
+                        or s_item.detected_company
+                    )
+                    break
+
         items.append({
             "id": t.id,
             "tracked_vehicle_id": t.tracked_vehicle_id,
@@ -1378,6 +1398,11 @@ def list_tenures(
             "is_discarded": t.is_discarded,
             "stage_history": t.stage_history or {},
             "stage_updated_at": (t.stage_updated_at or t.updated_at or t.created_at).isoformat() if (t.stage_updated_at or t.updated_at or t.created_at) else None,
+            "checked_at": t.checked_at.isoformat() if t.checked_at else None,
+            "checked_by_id": t.checked_by_id,
+            "checked_by_name": t.checked_by.name if t.checked_by else None,
+            "checked_session_id": t.checked_session_id,
+            "checked_company_name": checked_company_name,
             "external_policy_start_date": t.external_policy_start_date.isoformat() if t.external_policy_start_date else None,
             "external_policy_end_date": t.external_policy_end_date.isoformat() if t.external_policy_end_date else None,
             "last_activity_at": latest_act.isoformat() if latest_act else None,
@@ -1441,19 +1466,22 @@ def update_tenure_ledger_fields(
 
     if payload.stage is not None and payload.stage != tenure.stage:
         # Pipeline Lock Invariant:
-        # If an official Cover Note is active, do not allow reverting to Quotations or Material to Client
-        if payload.stage in ("Quotations", "Material to Client") and tenure.covernote_session_id:
+        # If an official Cover Note is active, do not allow reverting to Quotations, Checked, or Material to Client
+        if payload.stage in ("Quotations", "Checked", "Material to Client") and tenure.covernote_session_id:
             raise HTTPException(
                 status_code=400,
-                detail="Cannot revert stage to Quotations or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
+                detail="Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
             )
         tenure.stage = payload.stage
         if payload.stage == "Close - Win":
             tenure.status = "hit"
         elif payload.stage == "Close - Lose":
             tenure.status = "miss"
+        elif payload.stage == "Checked":
+            tenure.checked_at = now
+            tenure.checked_by_id = user.id
         from app.services.insurance_tenure_service import record_stage_timestamp
-        record_stage_timestamp(tenure, payload.stage)
+        record_stage_timestamp(tenure, payload.stage, now=now)
 
     if payload.status is not None and payload.status != tenure.status:
         tenure.status = payload.status
@@ -1641,9 +1669,9 @@ def update_tenure_ledger_fields(
                 raise HTTPException(status_code=422, detail=str(e))
 
     # Customer Name / IC updates with full propagation across all tenures and drafts
-    if (payload.customer_name and payload.customer_name.strip()) or (payload.customer_ic_no and payload.customer_ic_no.strip()):
-        clean_name = payload.customer_name.strip() if payload.customer_name else None
-        clean_ic = payload.customer_ic_no.strip() if payload.customer_ic_no else None
+    clean_name = payload.customer_name.strip() if (payload.customer_name and payload.customer_name.strip()) else None
+    clean_ic = payload.customer_ic_no.strip() if (payload.customer_ic_no and payload.customer_ic_no.strip()) else None
+    if clean_name or clean_ic:
         if clean_name:
             tenure.customer_name = clean_name
 
@@ -1673,45 +1701,47 @@ def update_tenure_ledger_fields(
                 .values(customer_name=cust.canonical_name)
             )
 
-            # Propagate customer name and IC to non-sandbox quotation drafts under this customer or tenure
-            from sqlalchemy.orm.attributes import flag_modified
-            sessions_to_sync = list(
-                db.scalars(
-                    select(SessionModel).where(
-                        or_(
-                            SessionModel.customer_id == cust.id,
-                            SessionModel.tenure_id == tenure.id,
-                        ),
-                        or_(
-                            SessionModel.tenure_id == tenure.id,
-                            SessionModel.is_test.is_(False),
-                        ),
-                    )
-                ).all()
-            )
-            for s in sessions_to_sync:
-                if getattr(s, "is_test", False) and s.tenure_id != tenure.id:
-                    continue
-                if s.customer_id != cust.id:
-                    s.customer_id = cust.id
-                if s.draft and isinstance(s.draft.fields, dict):
-                    f = dict(s.draft.fields)
-                    if clean_name:
-                        for name_k in ["customer_name", "policyholder_name", "client_name"]:
-                            if name_k in f:
-                                if isinstance(f[name_k], dict):
-                                    f[name_k] = {**f[name_k], "value": cust.canonical_name}
-                                else:
-                                    f[name_k] = cust.canonical_name
-                    if clean_ic:
-                        for ic_k in ["customer_ic_no", "ic_no", "nric_no", "id_number"]:
-                            if ic_k in f:
-                                if isinstance(f[ic_k], dict):
-                                    f[ic_k] = {**f[ic_k], "value": cust.id_number}
-                                else:
-                                    f[ic_k] = cust.id_number
-                    s.draft.fields = f
-                    flag_modified(s.draft, "fields")
+    has_shared_sync_fields = any(
+        val is not None
+        for val in (
+            clean_name,
+            clean_ic,
+            payload.vehicle_no,
+            payload.chassis_no,
+            payload.engine_no,
+            payload.car_brand,
+            payload.car_model,
+            payload.engine_cc,
+            payload.vehicle_type,
+            payload.coverage_type,
+            payload.road_tax,
+            payload.runner_fee,
+            payload.coverage_start_date if (payload.coverage_start_date and payload.coverage_start_date.strip()) else None,
+            payload.coverage_end_date if (payload.coverage_end_date and payload.coverage_end_date.strip()) else None,
+        )
+    )
+    if has_shared_sync_fields:
+        from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
+
+        db.flush()
+        sync_tenure_identity_transaction(
+            db,
+            tenure.id,
+            customer_name=clean_name,
+            ic_or_brn=clean_ic,
+            vehicle_no=None,
+            car_brand=payload.car_brand,
+            car_model=payload.car_model,
+            engine_cc=payload.engine_cc,
+            vehicle_type=payload.vehicle_type,
+            coverage_type=payload.coverage_type,
+            chassis_no=payload.chassis_no,
+            engine_no=payload.engine_no,
+            coverage_start_date=(payload.coverage_start_date if (payload.coverage_start_date and payload.coverage_start_date.strip()) else None),
+            coverage_end_date=(payload.coverage_end_date if (payload.coverage_end_date and payload.coverage_end_date.strip()) else None),
+            road_tax=payload.road_tax,
+            runner_fee=payload.runner_fee,
+        )
 
     if payload.is_discarded is not None:
         tenure.is_discarded = payload.is_discarded
@@ -1832,7 +1862,8 @@ def update_tenure_ledger_fields(
         resource_id=tenure.id,
         actor=user,
         summary="Ledger fields updated",
-        extra_scopes=("comparison",),
+        extra_scopes=("comparison", "workspace", "sessions"),
+        targets=build_tenure_sync_targets(db, tenure.id),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
     )
     return {"success": True, "id": tenure.id, "stage": tenure.stage, "is_main": tenure.is_main}

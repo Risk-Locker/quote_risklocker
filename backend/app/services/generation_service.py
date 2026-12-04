@@ -399,13 +399,13 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
         raise AppError("The quotation source record is unavailable.", 409)
     selections = _for_draft(db, DraftBenefitSelection, draft.id)
     offerings, concepts, relations, facets, plans = _catalog_rows(db, draft)
-    from app.services.formula_evaluator import extract_evaluation_context
     from app.services.benefit_catalog_matrix import get_catalog_for_product
+    from app.services.windscreen_catalog_service import resolve_draft_windscreen_context
     from app.services.workspace_service import _workspace_extracted_benefits_section
-    
+
     # Needs to be called with db, draft, decisions (empty list is fine for generation), selections
     extras_section = _workspace_extracted_benefits_section(db, draft, [], selections, concepts=concepts)
-    eval_context = extract_evaluation_context(draft.fields or {}, extras_section.get("extras", []))
+    eval_context, windscreen_meta = resolve_draft_windscreen_context(db, draft, extras_section.get("extras", []))
     company = getattr(draft, "company", None)
     product = getattr(draft, "product", None)
     insurer_key = get_company_catalog_key(company)
@@ -478,6 +478,7 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
             catalog_name=catalog_name,
             visual_profile_assets=visual_profile_assets,
             betterment_policy_context=betterment_policy_context,
+            windscreen_meta=windscreen_meta,
         )
     except RenderContextError as exc:
         raise AppError(str(exc), 409) from exc

@@ -366,28 +366,49 @@ def render_teaser_for_comparison(
         deterministic_text = render_builtin_teaser(fact_pack, norm_opts)
         example_out = None
 
-    should_ai = bool(use_ai or regenerate or instruction.strip() or norm_opts.get("custom_instruction"))
+    style_adapted = False
+    if template_row is not None and options:
+        tpl_opts = normalize_teaser_options(template_row.style_config)
+        style_adapted = any(
+            norm_opts.get(k) != tpl_opts.get(k)
+            for k in ("language", "tone", "audience")
+        )
+
+    should_ai = bool(use_ai or regenerate or instruction.strip() or norm_opts.get("custom_instruction") or style_adapted)
     if template_row is not None and template_row.render_mode == "ai_styled" and not current_draft:
         should_ai = True
 
     if should_ai:
+        eff_instruction = instruction.strip()
+        if style_adapted and not eff_instruction:
+            eff_instruction = (
+                f"Adapt this saved template message into language={norm_opts['language']}, "
+                f"tone={norm_opts['tone']}, audience={norm_opts['audience']} while preserving its structure and exact RM figures."
+            )
+        fallback_candidate = (
+            render_builtin_teaser(fact_pack, norm_opts)
+            if (style_adapted and template_row is not None)
+            else deterministic_text
+        )
         ai_res = generate_ai_teaser(
             fact_pack,
             options=norm_opts,
-            instruction=instruction,
+            instruction=eff_instruction,
             current_draft=current_draft or deterministic_text,
             example_output=example_out,
             previous_variants=previous_variants,
             regenerate=regenerate,
             actor_user_id=user.id if user else None,
-            fallback_text=deterministic_text,
+            fallback_text=fallback_candidate,
         )
         final_text = ai_res["teaser_text"]
         math_verified = ai_res["math_verified"]
         math_warnings = ai_res["math_warnings"]
         ai_used = ai_res["ai_used"]
         ai_fallback_reason = ai_res["ai_fallback_reason"]
-        source_mode = "ai" if ai_used else ("saved_template" if template_row else "deterministic")
+        if style_adapted and not ai_used:
+            ai_fallback_reason = "Adapted using built-in style for selected language/tone while AI is busy."
+        source_mode = "ai" if ai_used else ("saved_template" if (template_row and not style_adapted) else "deterministic")
     else:
         final_text = deterministic_text
         ver = verify_teaser_numbers(final_text, fact_pack)

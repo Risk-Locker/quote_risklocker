@@ -817,6 +817,8 @@ def _upsert_auto_selection(
         package_plan_id=package_plan_id,
     )
     db.add(sel)
+    if hasattr(db, "flush"):
+        db.flush()
     selections.append(sel)
     return sel
 
@@ -924,92 +926,7 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
             concepts_by_id=all_concepts,
         )
 
-    # Deterministically rescue purchased bundled PA / accounting-named riders from raw text if omitted by AI extraction
-    raw_page_text = getattr(extraction, "page_text", None)
-    raw_full_text = getattr(extraction, "raw_text", None)
-    if (raw_page_text or raw_full_text) and hasattr(db, "add"):
-        from app.extraction.benefit_lines import extract_purchased_accounting_rider_lines
-        from app.extraction.page_filter import split_operative_pages
-
-        raw_pages = (
-            list(raw_page_text)
-            if isinstance(raw_page_text, list) and raw_page_text
-            else ([{"page": 1, "text": str(raw_full_text)}] if raw_full_text else [])
-        )
-        operative_pages, _ = split_operative_pages(raw_pages)
-        existing_dicts = [
-            {
-                "raw_label": getattr(l, "raw_label", ""),
-                "candidate_mappings": list(getattr(l, "candidate_mappings", None) or []),
-            }
-            for l in lines
-        ]
-        concepts_for_rescue = [
-            {"concept_id": str(c.id), "concept_key": c.concept_key, "label": c.label}
-            for c in all_concepts.values()
-        ]
-        rescued_items = extract_purchased_accounting_rider_lines(
-            operative_pages,
-            existing_lines=existing_dicts,
-            db_benefit_concepts=concepts_for_rescue,
-            company_bundles=company_bundles,
-        )
-        existing_line_ids = {getattr(l, "line_id", None) for l in lines}
-        for r_item in rescued_items:
-            r_line_id = str(r_item.get("line_id") or "")
-            if not r_line_id or r_line_id in existing_line_ids:
-                continue
-            r_cands = list(r_item.get("candidate_mappings") or [])
-            r_cid = str(r_cands[0].get("concept_id") or "").strip() if r_cands else ""
-            if not r_cid and r_cands and r_cands[0].get("concept_key"):
-                c_match = concepts_by_key.get(str(r_cands[0]["concept_key"]).lower().replace("_", "-"))
-                if c_match:
-                    r_cid = str(c_match.id)
-                    r_cands[0]["concept_id"] = r_cid
-            if r_cid:
-                manual_or_removed = any(
-                    str(s.concept_id) == r_cid
-                    and (
-                        s.state == "removed"
-                        or (isinstance(s.evidence_snapshot, dict) and s.evidence_snapshot.get("manually_edited"))
-                    )
-                    for s in selections
-                )
-                if manual_or_removed:
-                    continue
-            new_ebl = ExtractionBenefitLine(
-                id=new_id(),
-                extraction_record_id=extraction.id,
-                line_id=r_line_id[:160],
-                raw_label=str(r_item.get("raw_label") or "")[:500],
-                normalized_label=str(r_item.get("normalized_label") or "")[:500],
-                page_number=int(r_item.get("page_number") or 1),
-                section=str(r_item.get("section") or "Contribution Summary")[:255],
-                source_scope=str(r_item.get("source_scope") or "selected")[:60],
-                line_kind=str(r_item.get("line_kind") or "benefit_candidate")[:60],
-                inclusion_state=str(r_item.get("inclusion_state") or "selected")[:40],
-                evidence={"text": r_item.get("raw_text"), "premium_cost": r_item.get("premium_cost")},
-                candidate_mappings=r_cands,
-                extracted_value=r_item.get("extracted_value"),
-            )
-            db.add(new_ebl)
-            new_dec = DraftSourceLineDecision(
-                id=new_id(),
-                draft_id=draft.id,
-                source_line_id=new_ebl.id,
-                disposition="unresolved",
-            )
-            db.add(new_dec)
-            lines.append(new_ebl)
-            decisions[new_ebl.id] = new_dec
-            existing_line_ids.add(r_line_id)
-            if isinstance(getattr(extraction, "benefit_lines", None), list):
-                extraction.benefit_lines = [*(extraction.benefit_lines or []), r_item]
-                try:
-                    flag_modified(extraction, "benefit_lines")
-                except Exception:
-                    pass
-
+    # Strictly AI-only benefit pipeline: never re-inject regex-rescued lines from raw PDF text.
     real_quotation_phrase_map: tuple[tuple[tuple[str, ...], str], ...] = (
         (("windscreen", "wndscrn", "w screen", "cermin", "cermin berlapis", "endorsement 89", "endt 89", "endorsement 97"), "windscreen"),
         (("any authorised driver", "any authorized driver", "all rider", "semua penunggang", "authorised driver", "pemandu yang diberi kuasa", "all driver", "endorsement 108"), "all-drivers"),
@@ -1036,7 +953,8 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
         if decision is None:
             continue
         state_str = str(line.inclusion_state or "").lower()
-        if state_str in {"omitted", "rejected", "excluded", "declined"}:
+        scope_str = str(getattr(line, "source_scope", "") or "").lower()
+        if state_str in {"not_selected", "omitted", "rejected", "excluded", "declined"} or scope_str in {"quotation_available", "pds"}:
             if decision.disposition == "unresolved":
                 decision.disposition = "omitted"
             continue
@@ -1476,6 +1394,8 @@ def auto_apply_extracted_benefits(db, draft: QuotationDraft) -> dict:
                     price=price_dict,
                 )
                 db.add(new_selection)
+                if hasattr(db, "flush"):
+                    db.flush()
                 selections.append(new_selection)
                 applied += 1
                 decision.disposition = "mapped"

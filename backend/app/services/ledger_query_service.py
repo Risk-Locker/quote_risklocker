@@ -518,6 +518,7 @@ def compute_stage_summary(db: Session, spec: LedgerFilterSpec) -> dict[str, int]
 
     return {
         "quotations": stage_counts.get("Quotations", 0),
+        "checked": stage_counts.get("Checked", 0),
         "material_to_client": stage_counts.get("Material to Client", 0),
         "issue_policy": stage_counts.get("Issue Policy", 0),
         "ucd_invoice_to_client": stage_counts.get("UCD Invoice to Client", 0),

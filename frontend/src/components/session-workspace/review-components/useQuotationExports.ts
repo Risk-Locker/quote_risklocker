@@ -20,6 +20,11 @@ export interface UseQuotationExportsOptions {
   setConflictModalOpen: (open: boolean) => void;
   setToastMessage: (msg: string | null) => void;
   setActionError: (err: string | null) => void;
+  onTenureStageSynced?: (res: {
+    tenure_stage?: string | null;
+    tenure_checked_at?: string | null;
+    tenure_checked_by?: string | null;
+  }) => void;
 }
 
 export function useQuotationExports({
@@ -35,6 +40,7 @@ export function useQuotationExports({
   setConflictModalOpen,
   setToastMessage,
   setActionError,
+  onTenureStageSynced,
 }: UseQuotationExportsOptions) {
   const [copyingPng, setCopyingPng] = useState(false);
   const [copiedPng, setCopiedPng] = useState(false);
@@ -329,19 +335,24 @@ export function useQuotationExports({
       // Non-blocking export
     }
 
-    if (!workspace?.is_test) {
-      api(`/insights/sessions/${id}/activity`, {
-        method: "POST",
-        body: JSON.stringify({
-          action_type: action === "download_pdf" ? "pdf_export" : "png_export",
-          sent_to_client: sentToClient,
-          summary: sentToClient
-            ? `Sent quotation to client (${action === "download_pdf" ? "PDF" : "PNG"})`
-            : `Internal save / export (${action === "download_pdf" ? "PDF" : "PNG"})`,
-          version_number: (workspace?.versions?.length || 0) + 1,
-        }),
-      }).catch((err) => console.warn("Could not log export activity:", err));
-    }
+    const activityPromise = !workspace?.is_test
+      ? api<{
+          id: string;
+          tenure_stage?: string | null;
+          tenure_checked_at?: string | null;
+          tenure_checked_by?: string | null;
+        }>(`/insights/sessions/${id}/activity`, {
+          method: "POST",
+          body: JSON.stringify({
+            action_type: action === "download_pdf" ? "pdf_export" : "png_export",
+            sent_to_client: sentToClient,
+            summary: sentToClient
+              ? `Sent quotation to client (${action === "download_pdf" ? "PDF" : "PNG"})`
+              : `Internal save / export (${action === "download_pdf" ? "PDF" : "PNG"})`,
+            version_number: (workspace?.versions?.length || 0) + 1,
+          }),
+        })
+      : null;
 
     if (action === "copy_png") {
       await executeCopyPng();
@@ -349,6 +360,20 @@ export function useQuotationExports({
       await executeDownloadPng();
     } else if (action === "download_pdf") {
       await executeDownloadPdf();
+    }
+
+    if (activityPromise) {
+      try {
+        const res = await activityPromise;
+        if (res?.tenure_stage || res?.tenure_checked_at) {
+          onTenureStageSynced?.(res);
+        }
+      } catch (err: unknown) {
+        setActionError(
+          "Export completed, but timeline status update failed: " +
+            (err instanceof Error ? err.message : String(err))
+        );
+      }
     }
   }
 

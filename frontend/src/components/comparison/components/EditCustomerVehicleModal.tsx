@@ -31,6 +31,8 @@ interface EditCustomerVehicleModalProps {
   setVehicleModelInput: (v: string) => void;
   vehicleTypeInput: string;
   setVehicleTypeInput: (v: string) => void;
+  coverageTypeInput: string;
+  setCoverageTypeInput: (v: string) => void;
   manufactureYearInput: string;
   setManufactureYearInput: (v: string) => void;
   engineCcInput: string;
@@ -85,6 +87,8 @@ export function EditCustomerVehicleModal({
   setVehicleModelInput,
   vehicleTypeInput,
   setVehicleTypeInput,
+  coverageTypeInput,
+  setCoverageTypeInput,
   manufactureYearInput,
   setManufactureYearInput,
   engineCcInput,
@@ -347,6 +351,14 @@ export function EditCustomerVehicleModal({
                     <option value="Lorry">Lorry / Commercial Goods Vehicle</option>
                     <option value="EVSaloonCar">Electric Vehicle (EV Saloon)</option>
                     <option value="EVNonSaloonCar">Electric Vehicle (EV SUV / MPV)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-[#454545] block mb-1">Coverage Type (Shared Ledger)</label>
+                  <select value={coverageTypeInput} onChange={(e) => setCoverageTypeInput(e.target.value)} className={INPUT_CLS}>
+                    <option value="Comprehensive">Comprehensive</option>
+                    <option value="Third Party Fire & Theft">Third Party Fire &amp; Theft (TPFT)</option>
+                    <option value="Third Party">Third Party (TPO)</option>
                   </select>
                 </div>
                 <div>

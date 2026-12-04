@@ -1787,3 +1787,42 @@ def admin_storage_microsoft_connect(user: User = Depends(current_user)) -> dict:
     require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
     raise AppError("Microsoft 365 archive requires Entra application credentials before it can be connected.", 503)
 
+
+@router.get("/admin/windscreen-catalog/status")
+def admin_windscreen_catalog_status(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    from app.services.windscreen_catalog_service import get_windscreen_catalog_status
+
+    return get_windscreen_catalog_status(db)
+
+
+@router.post("/admin/windscreen-catalog/sync")
+def admin_windscreen_catalog_sync(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict:
+    ensure_trusted_origin(request, settings)
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    from app.services.windscreen_catalog_service import sync_windscreen_price_catalog
+
+    try:
+        summary = sync_windscreen_price_catalog(db)
+    except ValueError as exc:
+        raise AppError(str(exc), 422) from exc
+    record_audit_event(
+        db,
+        actor_id=user.id,
+        action="windscreen_catalog.sync",
+        entity_type="windscreen_price_catalog",
+        entity_id="windscreen2u",
+        details=summary,
+    )
+    db.commit()
+    return summary
+
+

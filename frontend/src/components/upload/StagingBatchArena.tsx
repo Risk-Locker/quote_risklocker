@@ -24,6 +24,7 @@ import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectPr
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { LiveFleetInspector } from "@/components/upload/LiveFleetInspector";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { useOpenInNewTabPreference, openTargetRoute } from "@/hooks/useOpenInNewTabPreference";
 import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import {
@@ -120,6 +121,7 @@ function itemBadge(state: StagingItem["state"]): { label: string; variant: "defa
 export function StagingBatchArena({ runId }: { runId: string }) {
   const router = useRouter();
   const { toast } = useToast();
+  const { isFollowing, reportActivity } = useAdminFollow();
   const { openInNewTab } = useOpenInNewTabPreference();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
   const { requireSubagentBeforeWorkspace } = useSubagentWorkspaceGate();
@@ -165,9 +167,21 @@ export function StagingBatchArena({ runId }: { runId: string }) {
     return () => window.clearInterval(timer);
   }, [shouldPoll, loadDetail]);
 
+  useEffect(() => {
+    if (!detail?.run) return;
+    reportActivity({
+      page_kind: "staging",
+      page_label: "Upload Staging",
+      resource_scope: "upload_runs",
+      resource_id: runId,
+      action_label: detail.run.title || `${detail.run.total_files} file(s)`,
+    });
+  }, [detail?.run, runId, reportActivity]);
+
   useRealtimeSync({
     scope: "upload_runs",
     resourceId: runId,
+    observerOnly: isFollowing,
     onRemoteUpdate: () => void loadDetail(),
   });
 

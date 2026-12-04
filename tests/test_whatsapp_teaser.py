@@ -57,6 +57,7 @@ from app.services.marketing_comparison.whatsapp_teaser_service import (  # noqa:
     list_whatsapp_teaser_templates,
     render_blueprint,
     render_builtin_teaser,
+    render_teaser_for_comparison,
     resolve_default_template,
     update_whatsapp_teaser_template,
     verify_teaser_numbers,
@@ -595,3 +596,172 @@ def test_migration_112_discovered_cleanly() -> None:
     assert 112 in versions
     m112 = next(m for m in migrations if m.version == 112)
     assert m112.name == "112_whatsapp_teaser_templates_and_confirmed.sql"
+
+
+def test_all_controls_produce_visible_changes() -> None:
+    data = _sample_comparison_data(prev_total=2100.0)
+    fp = build_teaser_fact_pack(data)
+
+    # 1. All 4 tones produce visibly distinct outputs
+    tone_outputs = {
+        t: render_builtin_teaser(fp, {"format": "executive_points", "tone": t})
+        for t in ("professional", "friendly", "direct", "casual")
+    }
+    assert len(set(tone_outputs.values())) == 4
+
+    # 2. All 3 audiences produce visibly distinct outputs
+    aud_outputs = {
+        a: render_builtin_teaser(fp, {"format": "executive_points", "audience": a})
+        for a in ("client", "corporate", "subagent")
+    }
+    assert len(set(aud_outputs.values())) == 3
+
+    # 3. All 5 languages (including manglish & en_bm) produce distinct outputs across styles
+    for fmt in ("executive_points", "short_ping", "conversational", "value_pitch"):
+        lang_outputs = {
+            lg: render_builtin_teaser(fp, {"format": fmt, "language": lg})
+            for lg in ("en", "bm", "manglish", "zh", "en_bm")
+        }
+        assert len(set(lang_outputs.values())) == 5, f"Duplicate language output in {fmt}"
+
+    # 4. All 3 emoji levels produce distinct outputs
+    emoji_outputs = {
+        lvl: render_builtin_teaser(fp, {"format": "executive_points", "emoji_level": lvl})
+        for lvl in ("none", "clean", "expressive")
+    }
+    assert len(set(emoji_outputs.values())) == 3
+    assert "🚗" not in emoji_outputs["none"]
+
+    # 5. Toggles (include_specs, include_perils, discount_mode, roadtax_mode, cta_mode) all visibly change output
+    with_specs = render_builtin_teaser(fp, {"format": "short_ping", "include_specs": True})
+    no_specs = render_builtin_teaser(fp, {"format": "short_ping", "include_specs": False})
+    assert with_specs != no_specs
+    assert "Towing:" in with_specs and "Towing:" not in no_specs
+
+    with_perils = render_builtin_teaser(fp, {"format": "executive_points", "include_perils": True})
+    no_perils = render_builtin_teaser(fp, {"format": "executive_points", "include_perils": False})
+    assert with_perils != no_perils
+    assert "Special Perils" in with_perils
+
+    show_disc = render_builtin_teaser(fp, {"format": "executive_points", "discount_mode": "show_savings"})
+    net_only = render_builtin_teaser(fp, {"format": "executive_points", "discount_mode": "net_only"})
+    assert show_disc != net_only
+
+    rt_split = render_builtin_teaser(fp, {"format": "executive_points", "roadtax_mode": "split"})
+    rt_hide = render_builtin_teaser(fp, {"format": "executive_points", "roadtax_mode": "hide"})
+    assert rt_split != rt_hide and "Runner Fee" in rt_split and "Runner" not in rt_hide
+
+    cta_pdf = render_builtin_teaser(fp, {"format": "executive_points", "cta_mode": "pdf_attached"})
+    cta_none = render_builtin_teaser(fp, {"format": "executive_points", "cta_mode": "none"})
+    assert cta_pdf != cta_none and "PDF" in cta_pdf
+
+
+def test_saved_template_works_identically_single_and_multi() -> None:
+    multi_data = _sample_comparison_data(plate="WXX1234", customer="Ahmad Razak", model="Honda Civic")
+    fp_single_src = build_teaser_fact_pack(multi_data, selected_entry_ids=["e1"])
+    liked_single = (
+        "Hi Ahmad Razak, renewal quote for WXX1234:\n"
+        "*Allianz*\n"
+        "Sum Insured: RM 85,000.00 (Agreed Value)\n"
+        "Net Payable: RM 1,470.00\n"
+        "Let me know when ready!"
+    )
+
+    with patch(
+        "app.services.marketing_comparison.whatsapp_teaser_ai._call_gemini_text",
+        return_value=None,
+    ):
+        compiled_from_single = compile_style_to_template(liked_single, fp_single_src)
+
+    # Single-compiled template applied to 2-quote comparison renders BOTH Allianz & Etiqa
+    fp_multi_target = build_teaser_fact_pack(multi_data)
+    rendered_multi = render_blueprint(
+        compiled_from_single["template_body"],
+        compiled_from_single["entry_block_body"],
+        fp_multi_target,
+    )
+    assert "Allianz" in rendered_multi
+    assert "Etiqa Takaful" in rendered_multi
+    assert "RM 1,470.00" in rendered_multi
+    assert "RM 1,600.00" in rendered_multi
+
+    # Legacy single-quote template WITHOUT {{entries_block}} still expands cleanly to ALL quotes
+    legacy_single_tpl = (
+        "Hi {{customer_name}}, quote for {{plate}}:\n"
+        "*{{display_company_name}}*\n"
+        "Payable: {{final_payable}}\n"
+        "{{cta_line}}"
+    )
+    legacy_expanded = render_blueprint(legacy_single_tpl, "", fp_multi_target)
+    assert "Allianz" in legacy_expanded
+    assert "Etiqa Takaful" in legacy_expanded
+    assert "RM 1,470.00" in legacy_expanded
+    assert "RM 1,600.00" in legacy_expanded
+
+    # Template compiled from 2-quote ledger applied to 1-quote ledger omits "1. " & "Comparison"
+    fp_multi_src = build_teaser_fact_pack(multi_data)
+    with patch(
+        "app.services.marketing_comparison.whatsapp_teaser_ai._call_gemini_text",
+        return_value=None,
+    ):
+        compiled_from_multi = compile_style_to_template("dummy", fp_multi_src)
+
+    rendered_single = render_blueprint(
+        compiled_from_multi["template_body"],
+        compiled_from_multi["entry_block_body"],
+        fp_single_src,
+    )
+    assert "1. Allianz" not in rendered_single
+    assert "Comparison" not in rendered_single
+    assert "Allianz" in rendered_single
+    assert "Etiqa" not in rendered_single
+
+
+def test_saved_template_option_override_and_regenerate_fallback(db_session_factory) -> None:
+    data = _sample_comparison_data()
+    fp = build_teaser_fact_pack(data)
+    baseline = render_builtin_teaser(fp, {"format": "executive_points", "tone": "professional"})
+
+    # 1. Regenerate when Gemini returns None STILL produces a visually distinct verified layout
+    with patch(
+        "app.services.marketing_comparison.whatsapp_teaser_ai._call_gemini_text",
+        return_value=None,
+    ):
+        regen_res = generate_ai_teaser(
+            fp,
+            options={"format": "executive_points", "tone": "professional"},
+            current_draft=baseline,
+            previous_variants=[baseline],
+            regenerate=True,
+        )
+    assert regen_res["teaser_text"] != baseline
+    assert regen_res["math_verified"] is True
+
+    # 2. Active saved template + changed language/tone produces updated output instead of no-op
+    with db_session_factory() as db:
+        u = _create_user(db, "Adapter Agent")
+        tpl = create_whatsapp_teaser_template(
+            db,
+            u,
+            {
+                "name": "Universal Custom",
+                "quote_mode": "both",
+                "scope": "team",
+                "template_body": "Quote {{plate}}\n{{entries_block}}",
+                "entry_block_body": "*{{entry_prefix}}{{display_company_name}}*: {{final_payable}}",
+                "style_config": {"language": "en", "tone": "professional", "audience": "client"},
+            },
+        )
+        with patch(
+            "app.services.marketing_comparison.whatsapp_teaser_ai._call_gemini_text",
+            return_value=None,
+        ):
+            rendered_bm = render_teaser_for_comparison(
+                db,
+                u,
+                data,
+                template_id=tpl["id"],
+                options={"language": "bm", "tone": "professional", "audience": "client"},
+            )
+    assert "Pelanggan:" in rendered_bm["teaser_text"] or "Perbandingan" in rendered_bm["teaser_text"]
+    assert rendered_bm["math_verified"] is True

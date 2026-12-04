@@ -1152,12 +1152,91 @@ def update_session(
         actor=user,
         summary="Session updated",
         extra_scopes=("comparison", "ledger"),
-        targets=build_session_sync_targets(session),
+        targets=build_session_sync_targets(session, db=db),
         origin_tab_id=x_client_tab_id,
     )
     return {"status": "success", "session": serialize_session(session), "document_type": session.document_type}
 
 
+
+
+@router.post("/sessions/{session_id}/mark-checked")
+def session_mark_checked(
+    session_id: str,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    request: Request = None,  # type: ignore[assignment]
+) -> dict[str, Any]:
+    """Mark a quotation workspace (and its linked tenure) as Checked before sending to client."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.insurance_tenure_service import mark_tenure_checked
+    from app.services.quotation_activity_service import log_quotation_activity
+
+    session = get_session(db, session_id)
+    if not can_view_owner_record(db, user, session.owner_id):
+        raise AppError("Session not found.", 404)
+    if getattr(session, "is_test", False):
+        raise AppError("Sandbox test sessions cannot be marked as Checked on the live ledger.", 400)
+    if getattr(session, "document_type", "quotation") == "covernote":
+        raise AppError("Cover Note documents cannot be marked as Checked.", 400)
+    if not session.tenure_id:
+        raise AppError("This quotation is not linked to a renewal tenure yet.", 400)
+
+    tenure = db.get(InsuranceTenure, session.tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise AppError("Linked tenure not found.", 404)
+    if tenure.covernote_session_id or tenure.stage in ("Issue Policy", "Close - Win", "Close - Lose"):
+        raise AppError(
+            f"Cannot mark as Checked because tenure is already in '{tenure.stage}' stage.",
+            400,
+        )
+
+    previous_stage = tenure.stage
+    mark_tenure_checked(db, tenure, user=user, session_id=session.id, advance_stage=True)
+
+    company_label = session.detected_company or "Quotation"
+    log_quotation_activity(
+        db=db,
+        session_id=session.id,
+        action_type="quotation_checked",
+        user_id=user.id,
+        sent_to_client=False,
+        summary=f"Marked quotation as Checked ({company_label})",
+        status=session.quotation_status or "pending",
+    )
+    record_audit_event(
+        db,
+        user.id,
+        "tenure.mark_checked",
+        "insurance_tenure",
+        tenure.id,
+        {
+            "session_id": session.id,
+            "previous_stage": previous_stage,
+            "stage": tenure.stage,
+            "checked_at": tenure.checked_at.isoformat() if tenure.checked_at else None,
+        },
+        request=request,
+    )
+    db.commit()
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure.id,
+        actor=user,
+        summary="Quotation marked as Checked",
+        extra_scopes=("comparison", "workspace"),
+        targets=build_session_sync_targets(session, db=db),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {
+        "ok": True,
+        "tenure_id": tenure.id,
+        "stage": tenure.stage,
+        "checked_at": tenure.checked_at.isoformat() if tenure.checked_at else None,
+        "checked_by": user.name,
+        "checked_session_id": tenure.checked_session_id,
+    }
 
 
 @router.post("/sessions/{session_id}/touch-activity")
@@ -1212,7 +1291,7 @@ def session_delete(
         except Exception:
             pass
 
-    sync_targets = build_session_sync_targets(session)
+    sync_targets = build_session_sync_targets(session, db=db)
     detected_company = session.detected_company
     if permanent:
         from app.services.trash_service import hard_delete_session_graph
@@ -1258,6 +1337,7 @@ def session_delete(
 def session_pdf(
     session_id: str,
     download: bool = Query(default=False),
+    kind: Literal["auto", "source", "generated"] = Query(default="auto"),
     range_header: str | None = Header(default=None, alias="Range"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
@@ -1266,6 +1346,13 @@ def session_pdf(
     sess = get_session(db, session_id)
     if not can_view_owner_record(db, user, sess.owner_id):
         raise AppError("Session not found.", 404)
+
+    if kind == "source":
+        if sess.uploaded_file_id:
+            uploaded = db.get(UploadedFile, sess.uploaded_file_id)
+            if uploaded:
+                return _pdf_response(load_pdf_bytes(uploaded, settings), uploaded.original_filename, range_header, download)
+        raise AppError("Original uploaded source PDF is not available for this session.", 404)
 
     if sess.draft_id:
         gen_version = db.scalar(
@@ -1276,12 +1363,36 @@ def session_pdf(
         if gen_version:
             return _pdf_response(load_pdf_bytes(gen_version, settings), gen_version.filename, range_header, download)
 
+    if kind == "generated":
+        raise AppError("Generated PDF is not available for this session.", 404)
+
     if sess.uploaded_file_id:
         uploaded = db.get(UploadedFile, sess.uploaded_file_id)
         if uploaded:
             return _pdf_response(load_pdf_bytes(uploaded, settings), uploaded.original_filename, range_header, download)
 
     raise AppError("No PDF document available for this session.", 404)
+
+
+@router.get("/sessions/{session_id}/source-pdf")
+def session_source_pdf(
+    session_id: str,
+    download: bool = Query(default=False),
+    range_header: str | None = Header(default=None, alias="Range"),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> Response:
+    """Serve strictly the original uploaded underwriter PDF/document for a session."""
+    return session_pdf(
+        session_id=session_id,
+        download=download,
+        kind="source",
+        range_header=range_header,
+        db=db,
+        settings=settings,
+        user=user,
+    )
 
 
 
@@ -1694,7 +1805,7 @@ def assign_session_ledger(
         actor=user,
         summary="Assigned upload to ledger",
         extra_scopes=("ledger", "sessions"),
-        targets=build_session_sync_targets(session),
+        targets=build_session_sync_targets(session, db=db),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         extra_payload=(
             {
@@ -1750,7 +1861,7 @@ def session_rescan_endpoint(
             resource_id=session_id,
             actor=user,
             summary="Quotation re-detected",
-            targets=build_session_sync_targets(sess_rt),
+            targets=build_session_sync_targets(sess_rt, db=db),
             origin_tab_id=x_client_tab_id,
         )
     except Exception:
@@ -1763,6 +1874,7 @@ def session_rescan_endpoint(
 def draft_workspace_patch(
     draft_id: str,
     payload: WorkspacePatchRequest,
+    include_snapshot: bool = Query(default=False),
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
@@ -1790,12 +1902,15 @@ def draft_workspace_patch(
         actor=user,
         summary="Workspace saved",
         extra_scopes=("sessions", "comparison"),
-        targets=build_session_sync_targets(sess_rt),
+        targets=build_session_sync_targets(sess_rt, db=db),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         changed_fields=changed_field_keys,
         action_kind="workspace_patch",
     )
-    return {"workspace": workspace}
+    result: dict[str, Any] = {"workspace": workspace}
+    if include_snapshot and sess_rt is not None:
+        result["snapshot"] = build_workspace_snapshot(db, user, sess_rt.id)
+    return result
 
 
 

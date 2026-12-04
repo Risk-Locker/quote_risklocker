@@ -5,6 +5,7 @@ import {
   Desktop,
   DeviceMobile,
   DeviceTablet,
+  Eye,
   GlobeHemisphereWest,
   MagnifyingGlass,
   Prohibit,
@@ -17,6 +18,7 @@ import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import type { SecuritySessionItem } from "./types";
 
 type ActiveSessionsTabProps = {
@@ -56,6 +58,7 @@ export function ActiveSessionsTab({
 }: ActiveSessionsTabProps) {
   const [confirmTarget, setConfirmTarget] = useState<SecuritySessionItem | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const { isObserverRole, followedUserId, followUser, stopFollowing } = useAdminFollow();
 
   async function handleConfirmRevoke() {
     if (!confirmTarget) return;
@@ -204,16 +207,34 @@ export function ActiveSessionsTab({
                         ) : (
                           <span className="text-[11px] text-[var(--rl-text-muted)]">Normal</span>
                         )}
-                        {s.can_revoke && (
-                          <div>
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              icon={<Prohibit size={14} weight="bold" />}
-                              onClick={() => setConfirmTarget(s)}
-                            >
-                              Revoke
-                            </Button>
+                        {(s.can_revoke || (isObserverRole && s.is_active && !s.is_current)) && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isObserverRole && s.is_active && !s.is_current && (
+                              <Button
+                                variant={followedUserId === s.user_id ? "secondary" : "primary"}
+                                size="sm"
+                                icon={<Eye size={14} weight="bold" />}
+                                onClick={() => {
+                                  if (followedUserId === s.user_id) {
+                                    stopFollowing();
+                                  } else {
+                                    followUser(s.user_id);
+                                  }
+                                }}
+                              >
+                                {followedUserId === s.user_id ? "Following" : "Follow"}
+                              </Button>
+                            )}
+                            {s.can_revoke && (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                icon={<Prohibit size={14} weight="bold" />}
+                                onClick={() => setConfirmTarget(s)}
+                              >
+                                Revoke
+                              </Button>
+                            )}
                           </div>
                         )}
                       </div>

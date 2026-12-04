@@ -2,9 +2,8 @@
 
 import React from "react";
 import {
+  ArrowCounterClockwise,
   ArrowsClockwise,
-  CaretLeft,
-  CaretRight,
   Eye,
   PencilSimple,
   ShieldCheck,
@@ -16,33 +15,42 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { WhatsAppBubblePreview } from "./WhatsAppBubblePreview";
 import type { TeaserOptions } from "./types";
-
-export type DraftHistoryItem = {
-  text: string;
-  sourceMode: "deterministic" | "ai" | "manual_edit" | "saved_template";
-  mathVerified: boolean;
-  mathWarnings: string[];
-  aiFallbackReason: string | null;
-};
+import type { TeaserDraftItem } from "./useWhatsAppTeaserStudio";
 
 const QUICK_REWRITE_CHIPS: Array<{ label: string; instruction: string; patch?: Partial<TeaserOptions> }> = [
-  { label: "Shorter", instruction: "Make this noticeably shorter and punchier while keeping exact RM figures." },
-  { label: "More friendly", instruction: "Rewrite in a warmer, more personable tone.", patch: { tone: "friendly" } },
-  { label: "More formal", instruction: "Rewrite in a crisp, formal corporate tone.", patch: { tone: "professional", emoji_level: "none" } },
-  { label: "To BM", instruction: "Translate and adapt naturally into Bahasa Melayu.", patch: { language: "bm" } },
-  { label: "To 中文", instruction: "Translate and adapt naturally into Simplified Chinese (中文) keeping RM and insurer names.", patch: { language: "zh" } },
-  { label: "No emojis", instruction: "Remove all emojis and keep clean text formatting.", patch: { emoji_level: "none" } },
-  { label: "Highlight savings", instruction: "Emphasize discount savings and best value clearly." },
-  { label: "PDF attached", instruction: "Mention that the official Risk-Locker quotation PDF is attached for review.", patch: { cta_mode: "pdf_attached" } },
+  {
+    label: "Shorter",
+    instruction: "Make this noticeably shorter and punchier while keeping exact RM figures.",
+    patch: { format: "short_ping" },
+  },
+  {
+    label: "Warmer",
+    instruction: "Rewrite in a warmer, friendly tone.",
+    patch: { tone: "friendly" },
+  },
+  {
+    label: "To BM",
+    instruction: "Translate and adapt naturally into Bahasa Melayu.",
+    patch: { language: "bm" },
+  },
+  {
+    label: "To 中文",
+    instruction: "Translate and adapt naturally into Simplified Chinese (中文) keeping RM and insurer names.",
+    patch: { language: "zh" },
+  },
+  {
+    label: "No Emojis",
+    instruction: "Remove all emojis and keep clean text formatting.",
+    patch: { emoji_level: "none" },
+  },
 ];
 
 type TeaserPreviewPaneProps = {
   previewMode: "bubble" | "edit";
   setPreviewMode: (mode: "bubble" | "edit") => void;
-  currentDraft: DraftHistoryItem;
-  historyCount: number;
-  historyIdx: number;
-  setHistoryIdx: React.Dispatch<React.SetStateAction<number>>;
+  currentDraft: TeaserDraftItem;
+  canUndo: boolean;
+  onUndo: () => void;
   rendering: boolean;
   recipientLabel: string;
   instruction: string;
@@ -56,9 +64,8 @@ export function TeaserPreviewPane({
   previewMode,
   setPreviewMode,
   currentDraft,
-  historyCount,
-  historyIdx,
-  setHistoryIdx,
+  canUndo,
+  onUndo,
   rendering,
   recipientLabel,
   instruction,
@@ -81,7 +88,7 @@ export function TeaserPreviewPane({
                 : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
             }`}
           >
-            <Eye size={14} weight="bold" /> WhatsApp Preview
+            <Eye size={14} weight="bold" /> Preview
           </button>
           <button
             type="button"
@@ -107,30 +114,17 @@ export function TeaserPreviewPane({
             </Badge>
           )}
 
-          {historyCount > 1 && (
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--rl-border)] bg-[var(--rl-bg)] px-1.5 py-0.5 text-[11px] font-semibold">
-              <button
-                type="button"
-                disabled={historyIdx <= 0}
-                onClick={() => setHistoryIdx((i) => Math.max(0, i - 1))}
-                className="p-0.5 disabled:opacity-30"
-                aria-label="Previous version"
-              >
-                <CaretLeft size={12} weight="bold" />
-              </button>
-              <span>
-                v{historyIdx + 1} / {historyCount}
-              </span>
-              <button
-                type="button"
-                disabled={historyIdx >= historyCount - 1}
-                onClick={() => setHistoryIdx((i) => Math.min(historyCount - 1, i + 1))}
-                className="p-0.5 disabled:opacity-30"
-                aria-label="Next version"
-              >
-                <CaretRight size={12} weight="bold" />
-              </button>
-            </div>
+          {canUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={rendering}
+              title="Revert to previous draft (all old drafts are cleared on Confirm)"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--rl-border)] bg-[var(--rl-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:bg-neutral-100 disabled:opacity-40 transition-colors"
+            >
+              <ArrowCounterClockwise size={12} weight="bold" />
+              Undo
+            </button>
           )}
         </div>
       </div>
@@ -153,7 +147,7 @@ export function TeaserPreviewPane({
           <div className="absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-white/75 backdrop-blur-[1px]">
             <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--rl-border)] bg-white px-3.5 py-2 text-[12px] font-semibold shadow-sm">
               <SpinnerGap size={16} className="animate-spin text-[var(--rl-red)]" />
-              <span>Generating teaser...</span>
+              <span>Updating message...</span>
             </div>
           </div>
         )}
@@ -169,7 +163,7 @@ export function TeaserPreviewPane({
         )}
       </div>
 
-      {/* AI Rewrite & Regenerate Bar */}
+      {/* Simple AI Rewrite & Regenerate Bar */}
       <div className="rounded-xl border border-[var(--rl-border)] bg-[var(--rl-bg)] p-3 grid gap-2 shrink-0">
         <div className="flex items-center gap-2">
           <input
@@ -179,25 +173,25 @@ export function TeaserPreviewPane({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                onAiRewrite();
+                if (instruction.trim()) onAiRewrite();
               }
             }}
-            placeholder="Tell AI how to rewrite (e.g. 'Make it warmer, mention flood cover, under 8 lines')..."
+            placeholder="Tell AI how to adjust (e.g. 'Mention flood cover, under 8 lines')..."
             className="flex-1 rounded-lg border border-[var(--rl-border)] bg-white px-3 py-1.5 text-[12px] focus:outline-none focus:border-[var(--rl-black)]"
           />
           <Button
             variant="secondary"
             size="sm"
-            disabled={rendering || !currentDraft.text.trim()}
+            disabled={rendering || !instruction.trim() || !currentDraft.text.trim()}
             onClick={() => onAiRewrite()}
             icon={<Sparkle size={14} weight="fill" className="text-[var(--rl-red)]" />}
           >
-            AI Rewrite
+            Apply AI
           </Button>
           <Button
             variant="secondary"
             size="sm"
-            disabled={rendering}
+            disabled={rendering || !currentDraft.text.trim()}
             onClick={onRegenerate}
             icon={<ArrowsClockwise size={14} weight="bold" />}
             title="Generate a fresh variation"

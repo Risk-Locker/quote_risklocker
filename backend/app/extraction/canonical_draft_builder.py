@@ -145,17 +145,18 @@ def run_orchestrator_vision_step(
         page_count=len(operative_page_text),
     )
     if not pool_keys:
-        if fail_closed:
-            raise AIExtractionUnavailableException(
-                reason="No Gemini API key configured in Settings -> AI Engine.",
-                status_code=503,
-                detail="AI Extraction Unavailable: No Gemini API key configured. Please add an API key in Settings -> AI Engine.",
-            )
-        warnings.append("AI Notice: No Gemini API key configured in Settings -> AI Engine. Extracted via native PDF/OCR fallback.")
-        return None, None
+        raise AIExtractionUnavailableException(
+            reason="No Gemini API key configured in Settings -> AI Engine.",
+            status_code=503,
+            detail="AI Extraction Waiting / Unavailable: No Gemini API key configured. Extraction stopped without regex fallback. Please add an API key in Settings -> AI Engine.",
+        )
 
     if len(pdf_bytes) <= 500:
-        return None, None
+        raise AIExtractionUnavailableException(
+            reason="Uploaded PDF is empty or unreadable.",
+            status_code=503,
+            detail="AI Extraction Unavailable: Uploaded PDF is empty or too small to process via Gemini AI.",
+        )
 
     page1_text = str((operative_page_text[0] if operative_page_text else {}).get("text") or "")
     logo_crop_png: bytes | None = None
@@ -168,18 +169,11 @@ def run_orchestrator_vision_step(
     accounting_verdict: AccountingProofVerdict | None = None
 
     if _has_multi_slot_consensus_fleet(pool):
-        from app.extraction.draft_mapper import build_draft
-
-        native_fields, _, _ = build_draft(
-            candidates,
-            raw_text=operative_text,
-            source_filename=source_filename or file_path.name,
-        )
         precomputed_p1 = {
             "raw_text": operative_text,
             "operative_pdf_bytes": operative_pdf_bytes,
             "page1_text": page1_text,
-            "native_fields": native_fields,
+            "native_fields": {},
             "candidates": candidates,
             "logo_crop_png": logo_crop_png,
             "logo_color_meta": logo_color_meta,
@@ -310,14 +304,12 @@ def run_orchestrator_vision_step(
         logo_color_meta=logo_color_meta,
     )
     if not gemini_res:
-        if fail_closed:
-            last_err = pool.get_last_error_message() or "API Token Quota Exhausted or Rate-Limited"
-            status_code = 429 if any(k in last_err.lower() for k in ["429", "quota", "rate"]) else 503
-            raise AIExtractionUnavailableException(
-                reason=last_err,
-                status_code=status_code,
-                detail=f"AI Extraction Unavailable: API Token Quota Exhausted. Please verify API billing or switch keys. ({last_err})",
-            )
-        warnings.append("AI Notice: Gemini AI token quota expired or rate-limited. Extracted via native PDF/OCR fallback.")
+        last_err = pool.get_last_error_message() or "Waiting for Gemini AI / empty AI response"
+        status_code = 429 if any(k in last_err.lower() for k in ["429", "quota", "rate", "resourceexhausted"]) else 503
+        raise AIExtractionUnavailableException(
+            reason=last_err,
+            status_code=status_code,
+            detail=f"AI Extraction Unavailable / Waiting for Gemini: {last_err}. Extraction stopped without regex fallback.",
+        )
     return gemini_res, accounting_verdict
 

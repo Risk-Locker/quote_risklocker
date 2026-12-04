@@ -147,14 +147,17 @@ from app.services.marketing_comparison.covernote_classifier import (
 )
 
 
-def _resolve_tenure_coverage_label(
+def _resolve_tenure_coverage_label_and_code(
     entry_dicts: list[dict[str, Any]],
     sessions: list[Any],
     *,
     is_commercial: bool,
-) -> str:
-    """Resolve human-readable Malaysian coverage label for a comparison tenure without erasing TP / TPFT."""
+    tenure_coverage_type: str | None = None,
+) -> tuple[str, str]:
+    """Resolve (display_label, canonical_code) for a comparison tenure without erasing TP / TPFT."""
     candidates: list[str] = []
+    if tenure_coverage_type and str(tenure_coverage_type).strip():
+        candidates.append(str(tenure_coverage_type).strip())
     ordered_entries = sorted(entry_dicts or [], key=lambda e: not bool(e.get("is_recommended")))
     for entry in ordered_entries:
         cov = str(entry.get("coverage_type") or "").strip()
@@ -171,26 +174,45 @@ def _resolve_tenure_coverage_label(
             elif getattr(s, "coverage_type", None):
                 candidates.append(str(s.coverage_type).strip())
 
-    # Prefer explicit non-empty coverage on winning/first entry; pick majority only when entries disagree.
+    # Prefer explicit tenure.coverage_type first, then winning/first entry.
     primary = candidates[0] if candidates else ""
     low = primary.lower()
     if "fire" in low or "tpft" in low:
         return (
             "Commercial Vehicle TPFT (商用车辆第三方火灾盗窃险)"
             if is_commercial
-            else "Third Party Fire & Theft (第三方火灾盗窃险)"
+            else "Third Party Fire & Theft (第三方火灾盗窃险)",
+            "Third Party Fire & Theft",
         )
-    if "third party" in low:
+    if "third party" in low or "tpo" in low:
         return (
             "Commercial Vehicle Third Party (商用车辆第三方险)"
             if is_commercial
-            else "Third Party (第三方险)"
+            else "Third Party (第三方险)",
+            "Third Party",
         )
     return (
         "Commercial Vehicle Comprehensive (商用车辆综合险)"
         if is_commercial
-        else "Comprehensive (综合险)"
+        else "Comprehensive (综合险)",
+        "Comprehensive",
     )
+
+
+def _resolve_tenure_coverage_label(
+    entry_dicts: list[dict[str, Any]],
+    sessions: list[Any],
+    *,
+    is_commercial: bool,
+    tenure_coverage_type: str | None = None,
+) -> str:
+    """Resolve localized comparison coverage display label for backward-compatible callers."""
+    return _resolve_tenure_coverage_label_and_code(
+        entry_dicts,
+        sessions,
+        is_commercial=is_commercial,
+        tenure_coverage_type=tenure_coverage_type,
+    )[0]
 
 
 def _json_num(val: Any) -> int | Any:
@@ -462,7 +484,7 @@ def _build_marketing_comparison_payload(
                 effective_covernote_session_id = s.id
                 if allow_commit:
                     tenure.covernote_session_id = s.id
-                    if tenure.stage in ("Quotations", "Material to Client", None, "draft"):
+                    if tenure.stage in ("Quotations", "Checked", "Material to Client", None, "draft"):
                         tenure.stage = "Issue Policy"
                 needs_commit = True
                 break
@@ -1707,7 +1729,17 @@ def _build_marketing_comparison_payload(
     from app.services.identity_normalization_service import parse_nric_details
     nric_details = parse_nric_details(cust_ic) if cust_ic else {"valid": False}
 
-    # 9. Format Entry Payloads
+    from app.services.windscreen_catalog_service import lookup_windscreen_coverage
+
+    resolved_ws_brand = (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand
+    ws_auto = lookup_windscreen_coverage(
+        db,
+        brand=resolved_ws_brand,
+        model=veh_model,
+        manufacture_year=veh_yom,
+        vehicle_type=resolved_vtype,
+    )
+
     # 9. Format Entry Payloads
     entry_dicts = []
     for e in entries:
@@ -1867,6 +1899,14 @@ def _build_marketing_comparison_payload(
             "rate_percentage": q_rate(e.rate_percentage, 4) if e.rate_percentage is not None else None,
             "ncd_percentage": to_decimal(entry_ncd) if entry_ncd is not None else (to_decimal(cand_ncd) if cand_ncd is not None else None),
             "windscreen_sum_insured": q2(e.windscreen_sum_insured) if e.windscreen_sum_insured else None,
+            "windscreen_source": (
+                "manual"
+                if is_field_overridden(e, "windscreen_sum_insured")
+                else ("detected" if e.windscreen_sum_insured else ("auto_calc" if ws_auto else None))
+            ),
+            "windscreen_auto_calc_amount": ws_auto.coverage_amount if (not e.windscreen_sum_insured and ws_auto) else None,
+            "windscreen_auto_calc_premium": ws_auto.premium_amount if (not e.windscreen_sum_insured and ws_auto) else None,
+            "windscreen_auto_calc_label": ws_auto.matched_label if (not e.windscreen_sum_insured and ws_auto) else None,
             "special_perils": e.special_perils,
             "llp": resp_llp,
             "llop": resp_llop,
@@ -1924,7 +1964,7 @@ def _build_marketing_comparison_payload(
             "vehicle_age": veh_age,
             "quotation_ref": source_quote_no or (
                 s_obj.quotation_ref
-                if (s_obj and s_obj.quotation_ref and not s_obj.quotation_ref.strip().upper().startswith("RL26") and not s_obj.quotation_ref.strip().upper().startswith("RL-"))
+                if (s_obj and s_obj.quotation_ref and not re.match(r"^RL(?:\d{2}|-)", s_obj.quotation_ref.strip().upper()))
                 else getattr(e, "quotation_ref", None)
             ),
             "source_quotation_no": source_quote_no or getattr(e, "quotation_ref", None),
@@ -2125,16 +2165,16 @@ def _build_marketing_comparison_payload(
         current_ncd_period = f"{current_year - 1} to {current_year}"
 
     tv_vtype = getattr(tenure.tracked_vehicle, "vehicle_type", None) if tenure.tracked_vehicle else None
-    resolved_vtype = str(tv_vtype).strip() if (tv_vtype and str(tv_vtype).strip() and str(tv_vtype).strip() != "Car") else "Car"
-    for s in sessions:
-        if resolved_vtype != "Car":
-            break
-        if s.draft and isinstance(s.draft.fields, dict):
-            vt_obj = s.draft.fields.get("vehicle_type")
-            vt_val = vt_obj.get("value") if isinstance(vt_obj, dict) else vt_obj
-            if vt_val and str(vt_val).strip() and "综合" not in str(vt_val):
-                resolved_vtype = str(vt_val).strip()
-                break
+    has_explicit_tv_vtype = bool(tv_vtype and str(tv_vtype).strip())
+    resolved_vtype = str(tv_vtype).strip() if has_explicit_tv_vtype else "Car"
+    if not has_explicit_tv_vtype:
+        for s in sessions:
+            if s.draft and isinstance(s.draft.fields, dict):
+                vt_obj = s.draft.fields.get("vehicle_type")
+                vt_val = vt_obj.get("value") if isinstance(vt_obj, dict) else vt_obj
+                if vt_val and str(vt_val).strip() and "综合" not in str(vt_val):
+                    resolved_vtype = str(vt_val).strip()
+                    break
 
     from app.services.subagent_service import serialize_subagent_assignment
 
@@ -2205,7 +2245,7 @@ def _build_marketing_comparison_payload(
             ),
             "engine_no": veh_engine_no,
             "chassis_no": veh_chassis_no,
-            "manufacture_year": veh_yom or 2023,
+            "manufacture_year": veh_yom,
             "vehicle_age": veh_age,
             "seating_capacity": veh_seating or "5",
             "coverage_start_date": active_start_date.isoformat() if active_start_date else tenure.coverage_start_date.isoformat(),
@@ -2228,14 +2268,20 @@ def _build_marketing_comparison_payload(
             "motor_discount_pct": q2(getattr(tenure, "motor_discount_pct", ZERO) or ZERO),
             "comparison_remarks": getattr(tenure, "comparison_remarks", None) or "",
             "windscreen_target": q2(tenure.windscreen_target) if tenure.windscreen_target else None,
+            "windscreen_auto_calc_amount": ws_auto.coverage_amount if ws_auto else None,
+            "windscreen_auto_calc_premium": ws_auto.premium_amount if ws_auto else None,
+            "windscreen_auto_calc_label": ws_auto.matched_label if ws_auto else None,
             "ncd_percentage": cand_ncd,
             "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand,
             "vehicle_model": veh_model or "Motor Vehicle",
             "vehicle_type": resolved_vtype,
-            "coverage_type": _resolve_tenure_coverage_label(
-                entry_dicts,
-                sessions,
-                is_commercial=bool(is_commercial_veh or resolved_vtype == "Lorry"),
+            **(lambda cov_pair: {"coverage_type": cov_pair[0], "coverage_type_code": cov_pair[1]})(
+                _resolve_tenure_coverage_label_and_code(
+                    entry_dicts,
+                    sessions,
+                    is_commercial=bool(is_commercial_veh or resolved_vtype == "Lorry"),
+                    tenure_coverage_type=getattr(tenure, "coverage_type", None),
+                )
             ),
             "ledger_source": ledger_source,
             "plate_mismatch_warnings": plate_mismatch_warnings,
@@ -2553,6 +2599,7 @@ def update_tenure_fixed_costs(
     chassis_no: str | None = None,
     vehicle_model: str | None = None,
     vehicle_type: str | None = None,
+    coverage_type: str | None = None,
     manufacture_year: int | None = None,
     quotation_discount: float | None = None,
     motor_discount_pct: float | None = None,
@@ -2581,6 +2628,7 @@ def update_tenure_fixed_costs(
         engine_no=engine_no,
         chassis_no=chassis_no,
         vehicle_type=vehicle_type,
+        coverage_type=coverage_type,
         manufacture_year=manufacture_year,
         quotation_discount=quotation_discount,
         motor_discount_pct=motor_discount_pct,
@@ -3424,7 +3472,7 @@ def generate_quotation_for_entry(
     from app.services.insurance_tenure_service import record_stage_timestamp
     if tenure.stage in ("Prospecting", "draft", None):
         tenure.stage = "Quotations"
-    record_stage_timestamp(tenure, "Quotations")
+    record_stage_timestamp(tenure, "Quotations", update_stage_updated_at=(tenure.stage == "Quotations"))
 
     db.commit()
 

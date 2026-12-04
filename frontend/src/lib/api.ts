@@ -67,7 +67,10 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
         }
       }
     }
-    const message = typeof payload === "object" ? payload?.error?.message || "Something went wrong." : String(payload);
+    const message =
+      typeof payload === "object"
+        ? payload?.error?.message || (typeof payload?.detail === "string" ? payload.detail : null) || "Something went wrong."
+        : String(payload);
     if (process.env.NODE_ENV !== "production") {
       console.error(`[api] ${response.status} ${path}: ${message}`);
     }

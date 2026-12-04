@@ -71,6 +71,7 @@ export function TenureRowComponent({
 
   const isOverdue =
     (mainTenure.stage === "Quotations" && mainTenure.days_in_stage > 7) ||
+    (mainTenure.stage === "Checked" && mainTenure.days_in_stage > 5) ||
     (mainTenure.stage === "Material to Client" && mainTenure.days_in_stage > 5);
 
   const isGroupSelected = group.tenures.some((t) => selectedTenureIds.includes(t.id));

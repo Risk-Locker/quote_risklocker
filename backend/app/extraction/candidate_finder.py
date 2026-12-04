@@ -1431,13 +1431,15 @@ def _add_contribution_rows(text: str, page_text: list[dict], results: dict[str, 
 
 def _add_optional_covers(text: str, page_text: list[dict], results: dict[str, list[CandidateValue]]) -> None:
     from app.extraction.benefit_lines import is_pds_text
+    from app.extraction.page_filter import is_policy_wording_page_text
 
-    # Exclude PDS pages from regex scanning for quotation riders
+    # Exclude PDS and Policy Wording pages from regex scanning for quotation riders
     if page_text:
         valid_pages_text = [
             str(p.get("text") or "")
             for idx, p in enumerate(page_text, start=1)
             if not is_pds_text(str(p.get("text") or ""), page_number=int(p.get("page") or idx))
+            and not is_policy_wording_page_text(str(p.get("text") or ""), page_number=int(p.get("page") or idx))
         ]
         target_text = "\n".join(valid_pages_text) if valid_pages_text else text
     else:

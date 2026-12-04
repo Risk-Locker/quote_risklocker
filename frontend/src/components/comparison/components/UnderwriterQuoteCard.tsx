@@ -52,7 +52,7 @@ export interface UnderwriterQuoteCardProps {
   onSetManualRank: (entry: ComparisonEntry, rank: number) => void;
   onSetEditingRankEntryId: (id: string | null) => void;
   onSelectActiveVersion: (groupKey: string, id: string) => void;
-  onViewPdf: (session: { sessionId: string; companyName: string }) => void;
+  onViewPdf: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
   onRescanQuote: (entry: ComparisonEntry) => void;
   onSelectWinner: (id: string) => void;
   onEditEntry: (entry: ComparisonEntry) => void;
@@ -827,34 +827,52 @@ export function UnderwriterQuoteCard({
             </span>
           </div>
 
-          {/* Windscreen (Target vs Sourced) */}
+          {/* Windscreen (Target vs Sourced / Windscreen2U Auto-Calc) */}
           <div className="min-h-[38px] flex items-center justify-between pt-2">
             <span className="text-[#6e6e73] flex items-center gap-1">
               <span>Windscreen:</span>
               {renderReviewFlag("windscreen_sum_insured", "Windscreen")}
             </span>
             <div className="text-right">
-              {onPatchEntryField ? (
-                <InlineComparisonFieldEditor
-                  field="windscreen_sum_insured"
-                  label="Windscreen (RM)"
-                  currentValue={entry.windscreen_sum_insured ?? ""}
-                  isOverridden={isFieldOverridden("windscreen_sum_insured")}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
+              <div className="inline-flex items-center justify-end gap-1.5">
+                {onPatchEntryField ? (
+                  <InlineComparisonFieldEditor
+                    field="windscreen_sum_insured"
+                    label="Windscreen (RM)"
+                    currentValue={entry.windscreen_sum_insured ?? ""}
+                    isOverridden={isFieldOverridden("windscreen_sum_insured")}
+                    onSave={(patch) => onPatchEntryField(entry, patch)}
+                  >
+                    <span className="font-mono font-bold text-[#1b1717]">
+                      {entry.windscreen_sum_insured
+                        ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                        : entry.windscreen_auto_calc_amount
+                          ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                          : "Not Included"}
+                    </span>
+                  </InlineComparisonFieldEditor>
+                ) : (
                   <span className="font-mono font-bold text-[#1b1717]">
                     {entry.windscreen_sum_insured
                       ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                      : "Not Included"}
+                      : entry.windscreen_auto_calc_amount
+                        ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                        : "Not Included"}
                   </span>
-                </InlineComparisonFieldEditor>
-              ) : (
-                <span className="font-mono font-bold text-[#1b1717]">
-                  {entry.windscreen_sum_insured
-                    ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                    : "Not Included"}
-                </span>
-              )}
+                )}
+                {entry.windscreen_sum_insured && entry.windscreen_source === "detected" && !isFieldOverridden("windscreen_sum_insured") ? (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">
+                    Detected
+                  </span>
+                ) : !entry.windscreen_sum_insured && entry.windscreen_auto_calc_amount ? (
+                  <span
+                    className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
+                    title={`Not in quotation — auto-calculated from Windscreen2U (${entry.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(entry.windscreen_auto_calc_premium ?? entry.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
+                  >
+                    (auto calc.)
+                  </span>
+                ) : null}
+              </div>
               {entry.windscreen_sum_insured && tenure.windscreen_target ? (
                 <span
                   className={`block text-[10px] font-bold ${entry.windscreen_sum_insured >= tenure.windscreen_target
@@ -1023,6 +1041,7 @@ export function UnderwriterQuoteCard({
               onViewPdf({
                 sessionId: entry.session_id!,
                 companyName: entry.company_name,
+                uploadedFileId: entry.uploaded_file_id ?? null,
               })
             }
             icon={<FilePdf size={15} weight="bold" className={isViewingPdf ? "text-amber-300" : "text-[#ed1c24]"} />}

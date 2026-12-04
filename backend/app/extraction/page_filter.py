@@ -14,25 +14,38 @@ from typing import Any
 ACTIVE_SCHEDULE_MARKERS: tuple[str, ...] = (
     "motor insurance quotation slip",
     "premium computation",
-    "the schedule",
+    "private car schedule",
+    "jadual kereta persendirian",
     "schedule / jadual",
+    "the schedule\njadual",
     "only the extensions, endorsement",
     "gross contribution",
     "total contribution payable",
     "sum insured / jumlah diinsuranskan",
     "quotation schedule",
     "e-cover note",
+    "class of policy:",
+    "endorsements attached:",
 )
+
+_STANDALONE_SCHEDULE_HEADING_RE = re.compile(r"(?m)^\s*(?:THE\s+SCHEDULE|JADUAL)\s*$")
 
 _COVERNOTE_SCHEDULE_MARKERS: tuple[str, ...] = (
     "jadual polisi",
+    "private car schedule",
+    "jadual kereta persendirian",
     "gross premium / premium kasar",
-    "premium / premium",
-    "optional cover",
+    "total due / jumlah berbayar",
     "diskaun tanpa tuntutan",
     "cukai perkhidmatan",
-    "certificate of insurance",
+    "certificate of insurance / sijil insurans",
+    "sijil insurans",
 )
+
+def _has_active_schedule_marker(text: str, low: str) -> bool:
+    return any(marker in low for marker in ACTIVE_SCHEDULE_MARKERS) or bool(
+        _STANDALONE_SCHEDULE_HEADING_RE.search(text or "")
+    )
 
 PDS_FORM_CODE_RE = re.compile(r"\b(?:\d{2}/prn/pds/|pds/vc\b|pds/vp\d*\b)", re.IGNORECASE)
 
@@ -68,7 +81,7 @@ def is_pds_page_text(text: str, *, page_number: int | None = None) -> bool:
     if not low.strip():
         return False
 
-    if any(marker in low for marker in ACTIVE_SCHEDULE_MARKERS):
+    if _has_active_schedule_marker(text or "", low):
         return False
 
     qa_hits = sum(1 for marker in PDS_QA_MARKERS if marker in low)
@@ -106,6 +119,7 @@ _POLICY_WORDING_SECTION_MARKERS: tuple[str, ...] = (
     "section b: liability to third parties",
     "general exceptions",
     "general exclusions",
+    "general conditions",
     "pengecualian am",
     "meaning of words",
     "ombudsman for financial services",
@@ -113,6 +127,38 @@ _POLICY_WORDING_SECTION_MARKERS: tuple[str, ...] = (
     "policy wording",
     "claims procedure",
     "how to make a claim",
+    "how to claim from own",
+    "quick guide to motor insurance claims",
+    "privacy clause",
+    "enhanced private car policy",
+    "key benefits and features",
+    "who we cover",
+    "what we insure",
+    "cover effective period",
+    "your insurance contract",
+    "consumer insurance contracts",
+    "this table provides you with the summary of insurance we offer",
+    "the following are a list of optional covers available",
+    "to determine the rate of betterment to be applied",
+    "we have given special meaning to the following words",
+    "criminal breach of trust",
+    "section 405 of the penal code",
+    "changes you can make",
+    "making a claim",
+    "you may refer to the policy wording",
+    "for an additional premium,",
+    "this section spells out the reward system",
+    "in cases where the valuation of the franchise-holder",
+    "the conditions above also apply to anyone else",
+    "if you misrepresented any fact to us",
+    "under the road transport act 1987, this policy shall not be required",
+    "the first payment will be paid to you after we have assessed",
+    "dedicated ‘friend on the roadside’",
+    "dedicated 'friend on the roadside'",
+    "extension of cover for ferry transit",
+    "legal liability for death or bodily injury to any passenger in the specified caravan",
+    "a private car insurance which is based on individual risk price",
+    "policy documents",
 )
 
 _ENDORSEMENT_HEADING_RE = re.compile(
@@ -136,7 +182,7 @@ def is_policy_wording_page_text(text: str, *, page_number: int | None = None) ->
     if not low.strip():
         return False
 
-    if any(marker in low for marker in ACTIVE_SCHEDULE_MARKERS) or any(
+    if _has_active_schedule_marker(text or "", low) or any(
         marker in low for marker in _COVERNOTE_SCHEDULE_MARKERS
     ):
         return False

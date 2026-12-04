@@ -113,15 +113,23 @@ def test_pipeline_locked_when_covernote_linked(client: TestClient, db_session: S
         json={"stage": "Quotations"},
     )
     assert res_quote.status_code == 400
-    assert "Cannot revert stage to Quotations or Material to Client while an official Cover Note is linked" in res_quote.json()["detail"]
+    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_quote.json()["detail"]
 
-    # 2. Attempting to regress to 'Material to Client' MUST also be rejected with HTTP 400
+    # 2. Attempting to regress to 'Checked' MUST also be rejected with HTTP 400
+    res_chk = client.patch(
+        f"/api/tenures/{tenure.id}/ledger-fields",
+        json={"stage": "Checked"},
+    )
+    assert res_chk.status_code == 400
+    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_chk.json()["detail"]
+
+    # 3. Attempting to regress to 'Material to Client' MUST also be rejected with HTTP 400
     res_mat = client.patch(
         f"/api/tenures/{tenure.id}/ledger-fields",
         json={"stage": "Material to Client"},
     )
     assert res_mat.status_code == 400
-    assert "Cannot revert stage to Quotations or Material to Client while an official Cover Note is linked" in res_mat.json()["detail"]
+    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_mat.json()["detail"]
 
     # 3. Advancing to 'Close - Win' is allowed
     res_win = client.patch(

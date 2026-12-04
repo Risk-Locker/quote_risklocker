@@ -14,8 +14,9 @@ from app.extraction.brand_logo_scanner import (
     render_page1_logo_crop,
     verify_brand_logo_with_vision,
 )
-from app.extraction.candidate_finder import find_candidates, is_blocked_vehicle_field_value
-from app.extraction.benefit_lines import extract_benefit_lines, is_spurious_benefit_line
+from app.extraction.candidate_finder import is_blocked_vehicle_field_value, is_placeholder_customer_name
+from app.extraction.benefit_lines import is_spurious_benefit_line
+from app.extraction.company_resolution import company_alias_matches
 from app.extraction.draft_mapper import build_draft
 from app.extraction.layout import detect_layout
 from app.extraction.native_pdf import extract_native
@@ -121,6 +122,83 @@ def _augment_liberty_company_candidates(
             gemini_res["insurance_company"] = canonical
 
 
+def _collect_filename_and_brand_candidates(
+    source_filename: str,
+    db_companies: list[dict] | None,
+    *,
+    is_ref_case: bool,
+) -> dict[str, list[CandidateValue]]:
+    """Collect strictly filename-based brand/referred-case hints (zero document-text regex guessing)."""
+    results: dict[str, list[CandidateValue]] = {}
+    if source_filename and db_companies:
+        fn_matches = company_alias_matches(source_filename, db_companies)
+        if fn_matches:
+            best_len = max(int(m["length"]) for m in fn_matches)
+            seen_names: set[str] = set()
+            for m in fn_matches:
+                if int(m["length"]) != best_len:
+                    continue
+                comp_name = str(m["company"]["name"])
+                if comp_name.lower() in seen_names:
+                    continue
+                seen_names.add(comp_name.lower())
+                results.setdefault("insurance_company", []).append(
+                    CandidateValue(
+                        field="insurance_company",
+                        value=comp_name,
+                        source_method="database_company_filename",
+                        score=0.985,
+                        page=1,
+                        evidence=f"Filename match: {m['alias']}",
+                    )
+                )
+    if is_ref_case and source_filename:
+        from app.domain.motor.quotation_validity import extract_issue_date_from_filename
+
+        fn_issue = extract_issue_date_from_filename(source_filename)
+        if fn_issue is not None:
+            results["issue_date"] = [
+                CandidateValue(
+                    field="issue_date",
+                    value=fn_issue.isoformat(),
+                    source_method="filename_issue_date",
+                    score=0.95,
+                    page=1,
+                    evidence=source_filename,
+                )
+            ]
+        clean_fn = re.sub(r"[^A-Z0-9\s]", " ", source_filename.upper())
+        special_plate_re = r"\b(?:MALAYSIA\s*2020|PUTRAJAYA|PATRIOT|PERFECT|RIMAU|VIP|G1M|SAM|K1M|M1M|IM4U|SUKOM|XII|XI|XX|PROTON|PERODUA|LOTUS|NAZA|KRISS|G2|G3|G4|T1M|U1|U2|F1|EV)\s*\d{1,4}\b"
+        plate_cands: list[CandidateValue] = []
+        for sp_cand in re.findall(special_plate_re, clean_fn):
+            compact_sp = re.sub(r"\s+", "", sp_cand)
+            plate_cands.append(
+                CandidateValue(
+                    field="vehicle_no",
+                    value=compact_sp,
+                    source_method="filename_vehicle_no",
+                    score=0.95,
+                    page=1,
+                    evidence=source_filename,
+                )
+            )
+        for fn_cand in re.findall(r"\b[A-Z]{1,3}\d{1,4}[A-Z]?\b", clean_fn):
+            if not re.fullmatch(r"20\d{2}|19\d{2}|PDF|REF|STMB|AMGEN|QBE|PDS", fn_cand):
+                plate_cands.append(
+                    CandidateValue(
+                        field="vehicle_no",
+                        value=fn_cand,
+                        source_method="filename_vehicle_no",
+                        score=0.95,
+                        page=1,
+                        evidence=source_filename,
+                    )
+                )
+        if plate_cands:
+            results["vehicle_no"] = plate_cands
+    return results
+
+
 class ExtractionOrchestrator:
     def extract_file(
         self,
@@ -135,7 +213,7 @@ class ExtractionOrchestrator:
         prompt_override: str | None = None,
         db_packs: list[dict] | None = None,
         db_corrections: list[dict] | None = None,
-        fail_closed: bool = False,
+        fail_closed: bool = True,
         **kwargs,
     ) -> dict:
         native = extract_native(file_path)
@@ -162,30 +240,17 @@ class ExtractionOrchestrator:
             "\n".join(str(p.get("text") or "") for p in operative_page_text if str(p.get("text") or "").strip()).strip()
             or combined_text
         )
-        candidates = find_candidates(
-            operative_text,
-            operative_page_text,
-            operative_words,
-            aliases=db_aliases,
-            source_filename=source_filename or file_path.name,
-            db_brands=db_brands,
-            db_models=db_models,
-            db_companies=db_companies,
-        )
         is_ref_override = kwargs.get("is_ref_case_override")
         is_ref_case = (
             is_ref_override
             if isinstance(is_ref_override, bool)
             else is_referred_case_filename(source_filename or file_path.name)
         )
-        if is_ref_case:
-            for pkey in REFERRED_CASE_PROTECTED_FIELDS:
-                if pkey == "vehicle_no":
-                    candidates[pkey] = [c for c in candidates.get(pkey, []) if c.source_method == "filename_vehicle_no"]
-                else:
-                    candidates.pop(pkey, None)
-            if "issue_date" in candidates:
-                candidates["issue_date"] = [c for c in candidates.get("issue_date", []) if c.source_method == "filename_issue_date"]
+        candidates = _collect_filename_and_brand_candidates(
+            source_filename or file_path.name,
+            db_companies,
+            is_ref_case=is_ref_case,
+        )
         benefit_lines: list[dict] = []
         # Check Gemini Multimodal Vision Extraction + Closed-Loop Accounting Proof Gate
         gemini_res = None
@@ -209,7 +274,7 @@ class ExtractionOrchestrator:
                 db_packs=db_packs,
                 db_corrections=db_corrections,
                 prompt_override=prompt_override,
-                fail_closed=fail_closed,
+                fail_closed=True,
                 warnings=warnings,
                 gemini_telemetry=gemini_telemetry,
                 augment_liberty_fn=_augment_liberty_company_candidates,
@@ -295,8 +360,6 @@ class ExtractionOrchestrator:
                             continue
                         clean_val = parsed_issue.isoformat()
                     if key in {"customer_name", "insured_name", "client_name"}:
-                        from app.extraction.candidate_finder import is_placeholder_customer_name
-
                         if is_placeholder_customer_name(clean_val):
                             continue
                     if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "ic_or_brn", "vehicle_year"} and is_blocked_vehicle_field_value(clean_val):
@@ -589,29 +652,23 @@ class ExtractionOrchestrator:
                                         ]
                                 except Exception:
                                     pass
+            if not gemini_res:
+                raise AIExtractionUnavailableException(
+                    reason="Waiting for Gemini AI / empty AI extraction response.",
+                    status_code=503,
+                    detail="AI Extraction Unavailable / Waiting for Gemini: Empty AI response. Extraction stopped without regex fallback.",
+                )
         except AIExtractionUnavailableException:
             raise
         except Exception as exc:
             import logging
-            logging.getLogger(__name__).warning("Gemini multimodal extraction note: %s", exc)
-            if fail_closed and any(term in str(exc).lower() for term in ["429", "quota", "rate limit", "resourceexhausted", "unauthenticated", "401", "403"]):
-                raise AIExtractionUnavailableException(
-                    reason=str(exc),
-                    status_code=429,
-                    detail=f"AI Extraction Unavailable: {exc}",
-                ) from exc
-            warnings.append(f"Gemini multimodal extraction note: {exc}")
-
-        if operative_page_text:
-            from app.extraction.benefit_lines import extract_purchased_accounting_rider_lines
-
-            rescued_riders = extract_purchased_accounting_rider_lines(
-                operative_page_text,
-                existing_lines=benefit_lines,
-                db_benefit_concepts=db_benefit_concepts,
-            )
-            if rescued_riders:
-                benefit_lines.extend(rescued_riders)
+            logging.getLogger(__name__).error("Gemini multimodal extraction failed (fail-closed): %s", exc)
+            is_quota = any(term in str(exc).lower() for term in ["429", "quota", "rate limit", "resourceexhausted"])
+            raise AIExtractionUnavailableException(
+                reason=str(exc),
+                status_code=429 if is_quota else 503,
+                detail=f"AI Extraction Unavailable / Waiting for Gemini: {exc}. Extraction stopped without regex fallback.",
+            ) from exc
 
         if "engine_no" in candidates:
             candidates["engine_no"] = [
@@ -674,38 +731,6 @@ class ExtractionOrchestrator:
             if detected_packs:
                 candidate_payload["detected_packs"] = detected_packs
         reading_quality = "ready" if draft_status == "Ready" else "cannot_read" if draft_status == "Cannot Read" else "check_needed"
-        fallback_lines = extract_benefit_lines(operative_page_text, concepts=db_benefit_concepts or [])
-        if not benefit_lines:
-            benefit_lines = fallback_lines
-        elif fallback_lines:
-            from app.services.bundle_plan_matcher import is_base_auto365_policy_label
-
-            # Merge only mapped deterministic lines that Gemini genuinely missed (never unmapped scraps or duplicate concepts)
-            existing_labels = {
-                (b.get("normalized_label") or b.get("raw_label") or "").lower().strip()
-                for b in benefit_lines
-            }
-            existing_concept_keys = {
-                str(m.get("concept_key") or "").strip()
-                for b in benefit_lines
-                for m in (b.get("candidate_mappings") or [])
-                if isinstance(m, dict) and m.get("concept_key")
-            }
-            for fl in fallback_lines:
-                fl_lbl = (fl.get("normalized_label") or fl.get("raw_label") or "").lower().strip()
-                if not fl_lbl or is_base_auto365_policy_label(fl_lbl) or is_spurious_benefit_line(fl_lbl):
-                    continue
-                fl_maps = [m for m in (fl.get("candidate_mappings") or []) if isinstance(m, dict) and m.get("concept_key")]
-                if not fl_maps:
-                    continue
-                fl_keys = {str(m.get("concept_key") or "").strip() for m in fl_maps}
-                if fl_keys & existing_concept_keys:
-                    continue
-                if not any(fl_lbl in ex or ex in fl_lbl for ex in existing_labels):
-                    fl["line_id"] = f"det_{len(benefit_lines) + 1}"
-                    benefit_lines.append(fl)
-                    existing_labels.add(fl_lbl)
-                    existing_concept_keys.update(fl_keys)
 
         return {
             "full_record": {

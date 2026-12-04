@@ -20,7 +20,7 @@ import re
 import threading
 from typing import Any, Callable
 
-from app.core.errors import AppError
+from app.core.errors import AIExtractionUnavailableException, AppError
 from app.core.workspace import qc_temp_directory
 from app.extraction import gemini_extractor
 from app.extraction.accounting_proof_gate import AccountingProofVerdict, verify_quotation_accounting
@@ -31,8 +31,6 @@ from app.extraction.brand_logo_scanner import (
     render_page1_logo_crop,
     verify_brand_logo_with_vision,
 )
-from app.extraction.candidate_finder import find_candidates
-from app.extraction.draft_mapper import build_draft
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
@@ -180,17 +178,8 @@ def run_pass1_native_and_crops(
     operative_pdf_bytes = slice_pdf_bytes_excluding_pages(pdf_bytes, pds_pages)
     page1_text = str((operative_pages[0] if operative_pages else (page_text[0] if page_text else {})).get("text") or "")
 
-    candidates = find_candidates(
-        operative_text,
-        operative_pages,
-        operative_words,
-        aliases=db_context.get("db_aliases"),
-        source_filename=source_filename,
-        db_brands=db_context.get("db_brands"),
-        db_models=db_context.get("db_models"),
-        db_companies=db_context.get("db_companies"),
-    )
-    native_fields, _, _ = build_draft(candidates, raw_text=operative_text, source_filename=source_filename)
+    candidates: dict[str, Any] = {}
+    native_fields: dict[str, Any] = {}
     logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
     p1_signals = extract_page1_primary_brand_signals(page1_text)
     spatial_brand = extract_liberty_group_spatial_brand(
@@ -361,7 +350,11 @@ def run_multi_zoom_vision_pipeline(
     pool = gemini_extractor.get_key_pool()
     has_mock_gemini = hasattr(gemini_extractor.extract_with_gemini_sync, "assert_called")
     if not pool.get_all_keys() and not has_mock_gemini:
-        raise AppError("No Gemini API key configured. Please add an API key in Settings -> AI Engine.", 400)
+        raise AIExtractionUnavailableException(
+            reason="No Gemini API key configured in Settings -> AI Engine.",
+            status_code=503,
+            detail="AI Extraction Waiting / Unavailable: No Gemini API key configured. Extraction stopped without regex fallback. Please add an API key in Settings -> AI Engine.",
+        )
 
     brand_verdict: dict[str, Any] | None = None
     passes_used = 1
@@ -483,8 +476,6 @@ def run_multi_zoom_vision_pipeline(
             try:
                 res_a = fut_a.result()
             except Exception as exc:
-                from app.core.errors import AIExtractionUnavailableException
-
                 if isinstance(exc, AIExtractionUnavailableException):
                     quota_exc = exc
                 else:
@@ -492,8 +483,6 @@ def run_multi_zoom_vision_pipeline(
             try:
                 res_b = fut_b.result()
             except Exception as exc:
-                from app.core.errors import AIExtractionUnavailableException
-
                 if isinstance(exc, AIExtractionUnavailableException):
                     if quota_exc is None:
                         quota_exc = exc
@@ -508,8 +497,13 @@ def run_multi_zoom_vision_pipeline(
 
     primary_res, secondary_res = _pick_authoritative_result(res_a, res_b, is_covernote=is_covernote)
     if not primary_res:
-        err = pool.get_last_error_message() or "AI extraction failed or returned an empty result."
-        raise AppError(f"Gemini AI extraction failed: {err}", 502)
+        err = pool.get_last_error_message() or "Waiting for Gemini AI / empty AI response."
+        status_code = 429 if any(k in err.lower() for k in ("429", "quota", "rate", "resourceexhausted")) else 503
+        raise AIExtractionUnavailableException(
+            reason=err,
+            status_code=status_code,
+            detail=f"AI Extraction Unavailable / Waiting for Gemini: {err}. Extraction stopped without regex fallback.",
+        )
     if resolved_ref_case:
         primary_res = sanitize_referred_case_gemini_result(primary_res)
         secondary_res = sanitize_referred_case_gemini_result(secondary_res) if secondary_res else None

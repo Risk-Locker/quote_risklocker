@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { normalizeWhatsAppHref } from "@/components/subagents/types";
-import type { DraftHistoryItem } from "./TeaserPreviewPane";
 import type {
   ConfirmedTeaserRecord,
   TeaserOptions,
@@ -13,6 +12,22 @@ import type {
   TeaserStudioState,
   WhatsAppTeaserTemplate,
 } from "./types";
+
+export type TeaserDraftItem = {
+  text: string;
+  sourceMode: "deterministic" | "ai" | "manual_edit" | "saved_template";
+  mathVerified: boolean;
+  mathWarnings: string[];
+  aiFallbackReason: string | null;
+};
+
+const EMPTY_DRAFT: TeaserDraftItem = {
+  text: "",
+  sourceMode: "deterministic",
+  mathVerified: true,
+  mathWarnings: [],
+  aiFallbackReason: null,
+};
 
 const DEFAULT_OPTIONS: TeaserOptions = {
   format: "executive_points",
@@ -60,8 +75,8 @@ export function useWhatsAppTeaserStudio({
 
   const [isViewingConfirmed, setIsViewingConfirmed] = useState(false);
   const [previewMode, setPreviewMode] = useState<"bubble" | "edit">("bubble");
-  const [history, setHistory] = useState<DraftHistoryItem[]>([]);
-  const [historyIdx, setHistoryIdx] = useState(0);
+  const [currentDraft, setCurrentDraft] = useState<TeaserDraftItem>(EMPTY_DRAFT);
+  const [undoStack, setUndoStack] = useState<TeaserDraftItem[]>([]);
   const [instruction, setInstruction] = useState("");
   const [copied, setCopied] = useState(false);
   const [waMenuOpen, setWaMenuOpen] = useState(false);
@@ -70,26 +85,33 @@ export function useWhatsAppTeaserStudio({
   const [editingTemplate, setEditingTemplate] = useState<WhatsAppTeaserTemplate | null>(null);
   const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
 
-  const currentDraft: DraftHistoryItem = history[historyIdx] || {
-    text: "",
-    sourceMode: "deterministic",
-    mathVerified: true,
-    mathWarnings: [],
-    aiFallbackReason: null,
-  };
+  const requestSeqRef = useRef(0);
+  const currentDraftRef = useRef<TeaserDraftItem>(EMPTY_DRAFT);
+  const undoStackRef = useRef<TeaserDraftItem[]>([]);
+
+  useEffect(() => {
+    currentDraftRef.current = currentDraft;
+  }, [currentDraft]);
+
+  useEffect(() => {
+    undoStackRef.current = undoStack;
+  }, [undoStack]);
 
   const quoteMode: TeaserQuoteMode = selectedEntryIds.length === 1 ? "single" : "multi";
+  const canUndo = undoStack.length > 0;
 
-  const pushHistory = useCallback((item: DraftHistoryItem) => {
-    setHistory((prev) => {
-      const next = [...prev.slice(0, 14), item];
-      setHistoryIdx(next.length - 1);
-      return next;
-    });
+  const applyDraft = useCallback((nextItem: TeaserDraftItem, recordUndo: boolean) => {
+    const prevItem = currentDraftRef.current;
+    if (recordUndo && prevItem.text.trim() && prevItem.text !== nextItem.text) {
+      setUndoStack((stack) => [...stack.slice(-2), prevItem]);
+    }
+    currentDraftRef.current = nextItem;
+    setCurrentDraft(nextItem);
   }, []);
 
   const loadStudio = useCallback(async () => {
     if (!tenureId) return;
+    requestSeqRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -110,16 +132,16 @@ export function useWhatsAppTeaserStudio({
       setIsViewingConfirmed(Boolean(res.confirmed && !initialSessionId));
       setInstruction("");
       setPreviewMode("bubble");
-      setHistory([
-        {
-          text: init.teaser_text,
-          sourceMode: init.source_mode,
-          mathVerified: init.math_verified,
-          mathWarnings: init.math_warnings || [],
-          aiFallbackReason: init.ai_fallback_reason || null,
-        },
-      ]);
-      setHistoryIdx(0);
+      setUndoStack([]);
+      const initDraft: TeaserDraftItem = {
+        text: init.teaser_text,
+        sourceMode: init.source_mode,
+        mathVerified: init.math_verified,
+        mathWarnings: init.math_warnings || [],
+        aiFallbackReason: init.ai_fallback_reason || null,
+      };
+      currentDraftRef.current = initDraft;
+      setCurrentDraft(initDraft);
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -147,9 +169,13 @@ export function useWhatsAppTeaserStudio({
       const effIds = params.entryIds ?? selectedEntryIds;
       if (effIds.length === 0) return;
 
+      const reqSeq = ++requestSeqRef.current;
       setRendering(true);
       setError(null);
       try {
+        const prevTexts = params.regenerate
+          ? [...undoStackRef.current.map((h) => h.text), currentDraftRef.current.text].filter(Boolean)
+          : [];
         const res = await api<TeaserRenderResult>(`/comparison/${tenureId}/whatsapp-teaser/render`, {
           method: "POST",
           body: JSON.stringify({
@@ -159,27 +185,45 @@ export function useWhatsAppTeaserStudio({
             options: params.opts ?? options,
             use_ai: Boolean(params.useAi),
             instruction: params.customPrompt ?? "",
-            current_draft: params.useAi || params.regenerate ? currentDraft.text : null,
-            previous_variants: params.regenerate ? history.map((h) => h.text) : [],
+            current_draft: params.useAi || params.regenerate ? currentDraftRef.current.text : null,
+            previous_variants: prevTexts,
             regenerate: Boolean(params.regenerate),
           }),
         });
+        if (reqSeq !== requestSeqRef.current) return;
+
         setIsViewingConfirmed(false);
-        pushHistory({
-          text: res.teaser_text,
-          sourceMode: res.source_mode,
-          mathVerified: res.math_verified,
-          mathWarnings: res.math_warnings || [],
-          aiFallbackReason: res.ai_fallback_reason || null,
-        });
+        applyDraft(
+          {
+            text: res.teaser_text,
+            sourceMode: res.source_mode,
+            mathVerified: res.math_verified,
+            mathWarnings: res.math_warnings || [],
+            aiFallbackReason: res.ai_fallback_reason || null,
+          },
+          true
+        );
       } catch (err) {
+        if (reqSeq !== requestSeqRef.current) return;
         setError(apiErrorMessage(err));
       } finally {
-        setRendering(false);
+        if (reqSeq === requestSeqRef.current) {
+          setRendering(false);
+        }
       }
     },
-    [tenureId, selectedEntryIds, activeTemplateId, activeBuiltinId, options, currentDraft.text, history, pushHistory]
+    [tenureId, selectedEntryIds, activeTemplateId, activeBuiltinId, options, applyDraft]
   );
+
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const prev = stack[stack.length - 1];
+    setUndoStack(stack.slice(0, -1));
+    currentDraftRef.current = prev;
+    setCurrentDraft(prev);
+    setIsViewingConfirmed(false);
+  }, []);
 
   const handleToggleEntry = (entryId: string) => {
     const exists = selectedEntryIds.includes(entryId);
@@ -227,10 +271,23 @@ export function useWhatsAppTeaserStudio({
   };
 
   const handleAiRewrite = (customInst?: string, patch?: Partial<TeaserOptions>) => {
-    const nextOpts = patch ? { ...options, ...patch } : options;
-    if (patch) setOptions(nextOpts);
     const effectiveInst = (customInst !== undefined ? customInst : instruction).trim();
-    runRender({ opts: nextOpts, useAi: true, customPrompt: effectiveInst, regenerate: false });
+    if (!effectiveInst && !patch) return;
+
+    const nextOpts = patch ? { ...options, ...patch } : options;
+    if (patch) {
+      setOptions(nextOpts);
+      if (patch.format && !activeTemplateId) {
+        setActiveBuiltinId(patch.format);
+      }
+    }
+    runRender({
+      opts: nextOpts,
+      builtinStyleId: patch?.format && !activeTemplateId ? patch.format : undefined,
+      useAi: true,
+      customPrompt: effectiveInst,
+      regenerate: false,
+    });
   };
 
   const handleRegenerate = () => {
@@ -239,7 +296,7 @@ export function useWhatsAppTeaserStudio({
 
   const handleGenerateNewFromLocked = () => {
     setIsViewingConfirmed(false);
-    runRender({ useAi: false });
+    runRender({ useAi: true, regenerate: true });
   };
 
   const handleUnlockConfirmed = async () => {
@@ -260,28 +317,40 @@ export function useWhatsAppTeaserStudio({
   };
 
   const handleConfirmAndFix = async () => {
-    if (!tenureId || !currentDraft.text.trim()) return;
+    const draft = currentDraftRef.current;
+    if (!tenureId || !draft.text.trim()) return;
     setConfirming(true);
     setError(null);
     try {
       const confirmed = await api<ConfirmedTeaserRecord>(`/comparison/${tenureId}/whatsapp-teaser/confirm`, {
         method: "POST",
         body: JSON.stringify({
-          teaser_text: currentDraft.text,
+          teaser_text: draft.text,
           selected_entry_ids: selectedEntryIds,
           template_id: activeTemplateId,
           builtin_style_id: activeTemplateId ? null : activeBuiltinId,
           options,
-          source_mode: currentDraft.sourceMode,
+          source_mode: draft.sourceMode,
         }),
       });
       await navigator.clipboard.writeText(confirmed.teaser_text).catch(() => {});
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
       setStudio((prev) => (prev ? { ...prev, confirmed } : prev));
+      // Remove all old draft versions so only this 1 confirmed teaser remains
+      setUndoStack([]);
+      const lockedDraft: TeaserDraftItem = {
+        text: confirmed.teaser_text,
+        sourceMode: confirmed.source_mode,
+        mathVerified: draft.mathVerified,
+        mathWarnings: draft.mathWarnings,
+        aiFallbackReason: null,
+      };
+      currentDraftRef.current = lockedDraft;
+      setCurrentDraft(lockedDraft);
       setIsViewingConfirmed(true);
       onConfirmedChange?.(confirmed);
-      onNotify?.("success", "Teaser Confirmed & Copied", "Locked for this comparison and copied to clipboard.");
+      onNotify?.("success", "Teaser Confirmed & Copied", "Locked for this comparison and old drafts cleared.");
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -322,6 +391,32 @@ export function useWhatsAppTeaserStudio({
     }
   };
 
+  const handleTemplateSaved = (savedTpl: WhatsAppTeaserTemplate) => {
+    setStudio((prev) => {
+      if (!prev) return prev;
+      const exists = prev.templates.some((t) => t.id === savedTpl.id);
+      const cleared = prev.templates.map((t) => ({
+        ...t,
+        is_default_single: savedTpl.is_default_single && t.scope === savedTpl.scope && t.id !== savedTpl.id ? false : t.is_default_single,
+        is_default_multi: savedTpl.is_default_multi && t.scope === savedTpl.scope && t.id !== savedTpl.id ? false : t.is_default_multi,
+      }));
+      const updatedList = exists
+        ? cleared.map((t) => (t.id === savedTpl.id ? savedTpl : t))
+        : [savedTpl, ...cleared];
+      return { ...prev, templates: updatedList };
+    });
+    setActiveTemplateId(savedTpl.id);
+    const nextOpts: TeaserOptions = { ...options, ...(savedTpl.style_config || {}) };
+    setOptions(nextOpts);
+    runRender({
+      templateId: savedTpl.id,
+      builtinStyleId: null,
+      opts: nextOpts,
+      useAi: savedTpl.render_mode === "ai_styled",
+    });
+    onNotify?.("success", "Template Saved", `"${savedTpl.name}" works for both single & multi quotes across all ledgers.`);
+  };
+
   const whatsappTargets = useMemo(() => {
     if (!studio) return [];
     const list: Array<{ label: string; href: string }> = [];
@@ -344,26 +439,18 @@ export function useWhatsAppTeaserStudio({
 
   const handleManualEditChange = (nextText: string) => {
     setIsViewingConfirmed(false);
-    setHistory((prev) => {
-      const cur = prev[historyIdx];
-      if (cur && cur.sourceMode === "manual_edit") {
-        const clone = [...prev];
-        clone[historyIdx] = { ...cur, text: nextText };
-        return clone;
-      }
-      const next = [
-        ...prev.slice(0, 14),
-        {
-          text: nextText,
-          sourceMode: "manual_edit" as const,
-          mathVerified: true,
-          mathWarnings: [],
-          aiFallbackReason: null,
-        },
-      ];
-      setHistoryIdx(next.length - 1);
-      return next;
-    });
+    const cur = currentDraftRef.current;
+    const recordUndo = cur.sourceMode !== "manual_edit";
+    applyDraft(
+      {
+        text: nextText,
+        sourceMode: "manual_edit",
+        mathVerified: true,
+        mathWarnings: [],
+        aiFallbackReason: null,
+      },
+      recordUndo
+    );
   };
 
   return {
@@ -375,16 +462,13 @@ export function useWhatsAppTeaserStudio({
     error,
     selectedEntryIds,
     activeTemplateId,
-    setActiveTemplateId,
     activeBuiltinId,
     options,
     isViewingConfirmed,
     previewMode,
     setPreviewMode,
-    history,
-    historyIdx,
-    setHistoryIdx,
     currentDraft,
+    canUndo,
     quoteMode,
     instruction,
     setInstruction,
@@ -397,6 +481,7 @@ export function useWhatsAppTeaserStudio({
     setEditingTemplate,
     deletingTemplateId,
     whatsappTargets,
+    handleUndo,
     handleToggleEntry,
     handleSelectAllVisible,
     handleSelectRecommended,
@@ -410,6 +495,7 @@ export function useWhatsAppTeaserStudio({
     handleConfirmAndFix,
     handleCopyOnly,
     handleDeleteTemplate,
+    handleTemplateSaved,
     handleManualEditChange,
   };
 }

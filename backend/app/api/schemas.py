@@ -395,6 +395,7 @@ class CompanyBenefitBundleEffectRequest(StrictRequest):
     display_description: str | None = Field(default=None, max_length=1000)
     icon_hint: str | None = Field(default=None, max_length=80)
     comparison_value: str | None = Field(default=None, max_length=120)
+    show_unchecked_in_box2: bool = False
     sort_order: int = Field(default=0, ge=0)
 
 

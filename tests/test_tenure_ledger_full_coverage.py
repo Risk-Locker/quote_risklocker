@@ -503,3 +503,162 @@ def test_ledger_multi_field_sorting_options(db_session: Session):
     assert plates("quote_amount", "asc") == ["MMM555", "AAA111", "ZAA999"]  # 900 < 1400 < 2200
     assert plates("insurer_name", "asc") == ["MMM555", "AAA111", "ZAA999"]  # Allianz < Etiqa < Zurich
     assert plates("quote_count", "desc") == ["ZAA999", "AAA111", "MMM555"]  # 2 > 1 > 0
+
+
+def test_checked_stage_mark_edit_and_export_auto_advance():
+    """Verify Quotations -> Checked -> Material to Client lifecycle, unrestricted editing, and DB persistence."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import insights as insights_router
+    from app.api.routers import sessions as sessions_router
+    from app.api.routers import tenures as tenures_router
+    from app.api.schemas import QuotationActivityCreateRequest
+    from app.services.workspace_patch_service import apply_workspace_patch
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = SessionLocal()
+
+    staff = User(id=new_id(), email="staff.chk@risklocker.local", password_hash="x", name="Aina", role="staff")
+    db.add(staff)
+    db.flush()
+
+    t_q = resolve_or_create_tenure(
+        db,
+        vehicle_no="CHK 1001",
+        customer_name="Checked Flow A",
+        start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+    )
+    t_export = resolve_or_create_tenure(
+        db,
+        vehicle_no="CHK 2002",
+        customer_name="Export Auto Advance",
+        start_date=datetime(2026, 6, 2, tzinfo=timezone.utc),
+        end_date=datetime(2027, 6, 1, tzinfo=timezone.utc),
+    )
+    t_issued = resolve_or_create_tenure(
+        db,
+        vehicle_no="CHK 3003",
+        customer_name="Already Issued",
+        start_date=datetime(2026, 6, 3, tzinfo=timezone.utc),
+        end_date=datetime(2027, 6, 2, tzinfo=timezone.utc),
+    )
+    t_issued.stage = "Issue Policy"
+
+    q_sess = _make_quote_session(db, owner_id=staff.id, tenure_id=t_q.id, company="Etiqa")
+    exp_sess = _make_quote_session(db, owner_id=staff.id, tenure_id=t_export.id, company="Allianz")
+    iss_sess = _make_quote_session(db, owner_id=staff.id, tenure_id=t_issued.id, company="Zurich")
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(sessions_router.router, prefix="/api")
+    app.include_router(insights_router.router, prefix="/api")
+    app.include_router(tenures_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_user] = lambda: staff
+
+    with TestClient(app) as client:
+        # 1. Mark quotation as Checked via endpoint
+        res_mark = client.post(f"/api/sessions/{q_sess.id}/mark-checked")
+        assert res_mark.status_code == 200
+        body_mark = res_mark.json()
+        assert body_mark["stage"] == "Checked"
+        assert body_mark["checked_by"] == "Aina"
+        assert body_mark["checked_session_id"] == q_sess.id
+        assert body_mark["checked_at"] is not None
+
+        # Verify persistence in a fresh SQLAlchemy session
+        fresh_db = SessionLocal()
+        try:
+            persisted = fresh_db.get(InsuranceTenure, t_q.id)
+            assert persisted is not None
+            assert persisted.stage == "Checked"
+            assert persisted.checked_at is not None
+            assert persisted.checked_by_id == staff.id
+            assert persisted.checked_session_id == q_sess.id
+            assert "Checked" in (persisted.stage_history or {})
+        finally:
+            fresh_db.close()
+
+        # 2. Editing the quotation workspace after Checked remains unrestricted
+        patched_ws = apply_workspace_patch(
+            db,
+            staff,
+            q_sess.draft_id,
+            base_revision=q_sess.draft.revision,
+            operations=[{"op": "scalar_decision", "field": "vehicle_no", "decision": "edit", "value": "CHK1001"}],
+        )
+        assert patched_ws["revision"] >= 2
+        db.refresh(t_q)
+        assert t_q.stage == "Checked"
+
+        # 3. Export (png_export / pdf_export) with sent_to_client=True auto-completes Checked + sets Material to Client
+        res_exp = client.post(
+            f"/api/insights/sessions/{exp_sess.id}/activity",
+            json=QuotationActivityCreateRequest(
+                action_type="png_export",
+                sent_to_client=True,
+                summary="Sent quotation to client (PNG)",
+            ).model_dump(),
+        )
+        assert res_exp.status_code == 200
+        exp_data = res_exp.json()
+        assert exp_data["tenure_stage"] == "Material to Client"
+        assert exp_data["tenure_checked_at"] is not None
+        assert exp_data["tenure_checked_by"] == "Aina"
+
+        fresh_db2 = SessionLocal()
+        try:
+            persisted_exp = fresh_db2.get(InsuranceTenure, t_export.id)
+            assert persisted_exp is not None
+            assert persisted_exp.stage == "Material to Client"
+            assert persisted_exp.checked_at is not None
+            assert "Checked" in (persisted_exp.stage_history or {})
+            assert "Material to Client" in (persisted_exp.stage_history or {})
+        finally:
+            fresh_db2.close()
+
+        # 4. Export with sent_to_client=True on an already Issue Policy tenure must NEVER regress stage
+        res_iss = client.post(
+            f"/api/insights/sessions/{iss_sess.id}/activity",
+            json=QuotationActivityCreateRequest(
+                action_type="pdf_export",
+                sent_to_client=True,
+                summary="Sent quotation to client (PDF)",
+            ).model_dump(),
+        )
+        assert res_iss.status_code == 200
+        db.refresh(t_issued)
+        assert t_issued.stage == "Issue Policy"
+
+        # 5. Stage summary, stage filter, and stage_order sorting
+        res_sum = client.get("/api/tenures/stage-summary?year=2026&anchor=starting")
+        assert res_sum.status_code == 200
+        sum_json = res_sum.json()
+        assert sum_json["checked"] == 1
+        assert sum_json["material_to_client"] == 1
+        assert sum_json["issue_policy"] == 1
+
+        res_list = client.get("/api/tenures?year=2026&anchor=starting&stage=Checked")
+        assert res_list.status_code == 200
+        items = res_list.json()["items"]
+        assert len(items) == 1
+        assert items[0]["vehicle_no"] == "CHK1001"
+        assert items[0]["checked_by_name"] == "Aina"
+        assert items[0]["checked_company_name"] == "Etiqa"
+
+        res_sorted = client.get("/api/tenures?year=2026&anchor=starting&sort_by=stage_order&sort_dir=asc")
+        assert res_sorted.status_code == 200
+        ordered_stages = [row["stage"] for row in res_sorted.json()["items"]]
+        assert ordered_stages == ["Checked", "Material to Client", "Issue Policy"]
+
+    db.close()
+

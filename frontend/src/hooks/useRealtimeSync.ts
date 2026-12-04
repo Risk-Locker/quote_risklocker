@@ -48,6 +48,38 @@ export interface RecentChangeMarker {
   expiresAt: number;
 }
 
+export interface UserActivityItem {
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  user_role: string;
+  tab_id: string;
+  route: string;
+  page_kind: string;
+  page_label: string;
+  resource_scope?: string | null;
+  resource_id?: string | null;
+  vehicle_no?: string | null;
+  customer_name?: string | null;
+  action_label?: string | null;
+  flow_id?: string | null;
+  flow_started_at?: string | null;
+  step_started_at?: string | null;
+  updated_at: string;
+  is_active_tab?: boolean;
+}
+
+export interface UserActivityRealtimeEvent {
+  type: "upsert" | "leave";
+  activity?: UserActivityItem;
+  user_id?: string;
+  tab_id?: string | null;
+  staff?: UserActivityItem[];
+  timestamp: string;
+}
+
+type ActivityListener = (payload: UserActivityRealtimeEvent) => void;
+
 interface RealtimePresenceEvent {
   scope: RealtimeScope;
   resource_id: string;
@@ -74,6 +106,7 @@ class RealtimeClientSingleton {
   private seenKeys = new Set<string>();
   private seenOrder: string[] = [];
   private listeners = new Set<Listener>();
+  private activityListeners = new Set<ActivityListener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
   private consecutiveErrors = 0;
@@ -87,7 +120,18 @@ class RealtimeClientSingleton {
     this.ensureConnected();
     return () => {
       this.listeners.delete(listener);
-      if (this.listeners.size === 0) {
+      if (this.listeners.size === 0 && this.activityListeners.size === 0) {
+        this.teardown();
+      }
+    };
+  }
+
+  subscribeActivity(listener: ActivityListener): () => void {
+    this.activityListeners.add(listener);
+    this.ensureConnected();
+    return () => {
+      this.activityListeners.delete(listener);
+      if (this.listeners.size === 0 && this.activityListeners.size === 0) {
         this.teardown();
       }
     };
@@ -174,13 +218,22 @@ class RealtimeClientSingleton {
         }
       });
 
+      es.addEventListener("user_activity", (ev: MessageEvent) => {
+        try {
+          const data = JSON.parse(ev.data || "{}") as UserActivityRealtimeEvent;
+          this.activityListeners.forEach((l) => l(data));
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+
       es.onerror = () => {
         this.consecutiveErrors += 1;
         this.listeners.forEach((l) => l.onErrorCountChange?.(this.consecutiveErrors));
         this.setConnected(false);
         this.es?.close();
         this.es = null;
-        if (this.listeners.size > 0 && !this.reconnectTimer) {
+        if ((this.listeners.size > 0 || this.activityListeners.size > 0) && !this.reconnectTimer) {
           const wait = this.backoffMs;
           this.backoffMs = Math.min(this.backoffMs * 2, 10000);
           this.reconnectTimer = setTimeout(() => {
@@ -217,6 +270,10 @@ class RealtimeClientSingleton {
 
 const singleton = new RealtimeClientSingleton();
 
+export function subscribeUserActivity(listener: ActivityListener): () => void {
+  return singleton.subscribeActivity(listener);
+}
+
 export interface UseRealtimeSyncOptions {
   scope: RealtimeScope;
   resourceId?: string;
@@ -224,6 +281,7 @@ export interface UseRealtimeSyncOptions {
   onRemoteUpdate?: (event: RealtimeUpdateEvent) => void | Promise<void>;
   enabled?: boolean;
   registerPresenceOnMount?: boolean;
+  observerOnly?: boolean;
 }
 
 function isUserTypingInInput(): boolean {
@@ -241,6 +299,7 @@ export function useRealtimeSync({
   onRemoteUpdate,
   enabled = true,
   registerPresenceOnMount,
+  observerOnly = false,
 }: UseRealtimeSyncOptions) {
   const { user } = useAuth();
   const isActive = Boolean(enabled && user?.id);
@@ -255,7 +314,10 @@ export function useRealtimeSync({
   const [recentChanges, setRecentChanges] = useState<Record<string, RecentChangeMarker>>({});
 
   const shouldRegisterPresence =
-    registerPresenceOnMount ?? (scope === "workspace" || scope === "comparison");
+    !observerOnly && (registerPresenceOnMount ?? (scope === "workspace" || scope === "comparison"));
+
+  const observerOnlyRef = useRef(observerOnly);
+  observerOnlyRef.current = observerOnly;
 
   const hasUnsavedRef = useRef(hasUnsavedChanges);
   hasUnsavedRef.current = hasUnsavedChanges;
@@ -350,15 +412,7 @@ export function useRealtimeSync({
         return next;
       });
     }
-    const isSameAccountOtherTab = Boolean(
-      payload.actor_id &&
-        myId &&
-        payload.actor_id === myId &&
-        payload.origin_tab_id &&
-        payload.origin_tab_id !== CLIENT_TAB_ID,
-    );
-
-    if ((isSameAccountOtherTab || !canEditRef.current) && !hasUnsavedRef.current && !isUserTypingInInput()) {
+    if ((observerOnlyRef.current || !hasUnsavedRef.current) && !isUserTypingInInput()) {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshTimerRef.current = null;
@@ -368,7 +422,7 @@ export function useRealtimeSync({
       return;
     }
 
-    // Never auto-wipe edits when another user changed it, unsaved changes exist, or user is typing
+    // Never auto-wipe edits when unsaved changes exist or user is actively typing
     setPendingUpdate(payload);
   }, []);
 
@@ -500,7 +554,7 @@ export function useRealtimeSync({
 
   const reportEditing = useCallback(
     async (field?: string | null) => {
-      if (!isActive) return;
+      if (!isActive || observerOnlyRef.current) return;
       const cleanField = field ? field.slice(0, 120) : null;
       const now = Date.now();
       // Throttle heartbeats unless the focused field changed.
@@ -642,10 +696,13 @@ export function useRealtimeSync({
 
   useEffect(() => {
     if (!isActive || shouldRegisterPresence) return;
+    if (observerOnly) {
+      void clearEditing();
+    }
     return () => {
       void clearEditing();
     };
-  }, [isActive, shouldRegisterPresence, clearEditing]);
+  }, [isActive, shouldRegisterPresence, observerOnly, clearEditing]);
 
   const sortedActiveEditors = useMemo(() => {
     return [...activeEditors].sort((a, b) => {
@@ -664,11 +721,12 @@ export function useRealtimeSync({
   const myId = user?.id || currentUserIdRef.current;
 
   const canEdit = useMemo(() => {
+    if (observerOnly) return false;
     if (!myId) return true;
     if (lockOwnerId) return lockOwnerId === myId;
     if (!primaryEditor) return true;
     return primaryEditor.user_id === myId;
-  }, [lockOwnerId, primaryEditor, myId]);
+  }, [observerOnly, lockOwnerId, primaryEditor, myId]);
 
   canEditRef.current = canEdit;
   const isPrimaryEditor = canEdit;
@@ -679,7 +737,7 @@ export function useRealtimeSync({
 
   const transferControl = useCallback(
     async (targetUserId: string) => {
-      if (!enabled || !targetUserId) return;
+      if (!enabled || observerOnlyRef.current || !targetUserId) return;
       const res = await api<{
         active_editors?: RealtimeEditor[];
         lock_owner_id?: string | null;
@@ -698,7 +756,7 @@ export function useRealtimeSync({
   );
 
   const forceTakeover = useCallback(async () => {
-    if (!enabled || !myId) return;
+    if (!enabled || observerOnlyRef.current || !myId) return;
     const res = await api<{
       active_editors?: RealtimeEditor[];
       lock_owner_id?: string | null;
@@ -715,7 +773,7 @@ export function useRealtimeSync({
   }, [enabled, scope, resourceId, myId]);
 
   const requestControl = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || observerOnlyRef.current) return;
     const res = await api<{
       active_editors?: RealtimeEditor[];
       lock_owner_id?: string | null;
@@ -735,7 +793,7 @@ export function useRealtimeSync({
 
   const dismissLockRequest = useCallback(
     async (requesterId?: string) => {
-      if (!enabled) return;
+      if (!enabled || observerOnlyRef.current) return;
       const res = await api<{
         pending_requests?: LockRequestItem[];
       }>("/realtime/lock/dismiss", {
