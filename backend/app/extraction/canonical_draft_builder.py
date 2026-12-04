@@ -94,7 +94,7 @@ def run_orchestrator_vision_step(
     source_filename: str,
     operative_text: str,
     operative_page_text: list[dict[str, Any]],
-    pds_page_nums: list[int],
+    pds_page_nums: set[int] | list[int],
     candidates: dict[str, Any],
     db_aliases: Any,
     db_brands: Any,
@@ -129,7 +129,10 @@ def run_orchestrator_vision_step(
         _merge_reconciled_result,
         run_multi_zoom_vision_pipeline,
     )
-    from app.extraction.page_filter import slice_pdf_bytes_excluding_pages
+    from app.extraction.page_filter import (
+        format_page_labeled_operative_text,
+        slice_pdf_bytes_excluding_pages,
+    )
     from app.extraction.visual_zone_crops import (
         render_header_footer_crops,
         render_schedule_and_pricing_crops,
@@ -168,9 +171,18 @@ def run_orchestrator_vision_step(
     gemini_res: dict[str, Any] | None = None
     accounting_verdict: AccountingProofVerdict | None = None
 
+    page_labeled_text = format_page_labeled_operative_text(operative_page_text)
+    operative_page_numbers = [
+        int(p.get("page") or idx)
+        for idx, p in enumerate(operative_page_text, start=1)
+        if isinstance(p, dict)
+    ]
+
     if _has_multi_slot_consensus_fleet(pool):
         precomputed_p1 = {
             "raw_text": operative_text,
+            "page_labeled_text": page_labeled_text,
+            "operative_page_numbers": operative_page_numbers,
             "operative_pdf_bytes": operative_pdf_bytes,
             "page1_text": page1_text,
             "native_fields": {},
@@ -218,11 +230,16 @@ def run_orchestrator_vision_step(
         )
         vision_imgs = [
             *render_header_footer_crops(operative_pdf_bytes, dpi=300),
-            *render_schedule_and_pricing_crops(operative_pdf_bytes, dpi=350, include_pricing_zoom=False),
+            *render_schedule_and_pricing_crops(
+                operative_pdf_bytes,
+                dpi=350,
+                include_pricing_zoom=False,
+                page_number_map=operative_page_numbers or None,
+            ),
         ]
         gemini_res = gemini_extractor.extract_with_gemini_sync(
             operative_pdf_bytes,
-            document_text=operative_text,
+            document_text=page_labeled_text or operative_text,
             source_filename=source_filename or file_path.name,
             db_companies=db_companies,
             db_benefit_concepts=db_benefit_concepts,
@@ -232,7 +249,7 @@ def run_orchestrator_vision_step(
             prompt_override=prompt_override,
             logo_crop_png=logo_crop_png,
             vision_images=vision_imgs or None,
-            inject_document_text=False,
+            inject_document_text=bool(page_labeled_text),
             extra_prompt_guidance=REFERRED_CASE_PROMPT_GUIDANCE if resolved_ref_case else None,
             batch_item_index=item_idx,
             telemetry_log=gemini_telemetry,
@@ -249,6 +266,7 @@ def run_orchestrator_vision_step(
                         dpi=350,
                         zoom_pricing_dpi=400,
                         include_pricing_zoom=True,
+                        page_number_map=operative_page_numbers or None,
                     )
                     guidance = (
                         "400-DPI ACCOUNTING VERIFICATION: Fix these exact equation discrepancies: "
@@ -258,7 +276,7 @@ def run_orchestrator_vision_step(
                         guidance = f"{REFERRED_CASE_PROMPT_GUIDANCE}\n{guidance}"
                     ref_res = gemini_extractor.extract_with_gemini_sync(
                         operative_pdf_bytes,
-                        document_text=operative_text,
+                        document_text=page_labeled_text or operative_text,
                         source_filename=source_filename or file_path.name,
                         db_companies=db_companies,
                         db_benefit_concepts=db_benefit_concepts,
@@ -268,7 +286,8 @@ def run_orchestrator_vision_step(
                         prompt_override=prompt_override,
                         logo_crop_png=logo_crop_png,
                         vision_images=zoom_imgs or vision_imgs or None,
-                        inject_document_text=False,
+                        inject_document_text=bool(page_labeled_text),
+                        temperature=0.15,
                         extra_prompt_guidance=guidance,
                         batch_item_index=item_idx + 1,
                         telemetry_log=gemini_telemetry,

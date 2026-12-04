@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from app.core.errors import AIExtractionUnavailableException, AppError
 from app.core.workspace import qc_temp_directory
@@ -33,7 +33,11 @@ from app.extraction.brand_logo_scanner import (
 )
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
-from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
+from app.extraction.page_filter import (
+    format_page_labeled_operative_text,
+    slice_pdf_bytes_excluding_pages,
+    split_operative_pages,
+)
 from app.extraction.referred_case import (
     REFERRED_CASE_AUDIT_FIELDS,
     REFERRED_CASE_PROMPT_GUIDANCE,
@@ -176,11 +180,20 @@ def run_pass1_native_and_crops(
         or combined_text
     )
     operative_pdf_bytes = slice_pdf_bytes_excluding_pages(pdf_bytes, pds_pages)
+    page_labeled_text = format_page_labeled_operative_text(operative_pages)
+    operative_page_numbers = [
+        int(p.get("page") or idx)
+        for idx, p in enumerate(operative_pages, start=1)
+        if isinstance(p, dict)
+    ]
     page1_text = str((operative_pages[0] if operative_pages else (page_text[0] if page_text else {})).get("text") or "")
 
     candidates: dict[str, Any] = {}
     native_fields: dict[str, Any] = {}
-    logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
+    if is_liberty_group_document(operative_text, page1_text, source_filename):
+        logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
+    else:
+        logo_crop_png, logo_color_meta = None, {}
     p1_signals = extract_page1_primary_brand_signals(page1_text)
     spatial_brand = extract_liberty_group_spatial_brand(
         pdf_bytes,
@@ -189,6 +202,8 @@ def run_pass1_native_and_crops(
     )
     return {
         "raw_text": operative_text,
+        "page_labeled_text": page_labeled_text,
+        "operative_page_numbers": operative_page_numbers,
         "operative_pdf_bytes": operative_pdf_bytes,
         "page1_text": page1_text,
         "native_fields": native_fields,
@@ -205,13 +220,7 @@ def _should_verify_brand_visually(
     current_fields: dict[str, str],
     source_filename: str,
 ) -> bool:
-    if is_liberty_group_document(pass1["raw_text"], pass1["page1_text"], source_filename):
-        return True
-    cur_comp = (current_fields.get("insurance_company") or "").strip().lower()
-    nat_comp = str((pass1["native_fields"].get("insurance_company") or {}).get("value") or "").strip().lower()
-    if not cur_comp or not nat_comp:
-        return True
-    return cur_comp != nat_comp
+    return is_liberty_group_document(pass1["raw_text"], pass1["page1_text"], source_filename)
 
 
 def _check_mmip_override(pass1: dict[str, Any], source_filename: str) -> bool:
@@ -222,16 +231,30 @@ def _check_mmip_override(pass1: dict[str, Any], source_filename: str) -> bool:
     )
 
 
-def _merge_reconciled_result(base_res: dict[str, Any], verified_res: dict[str, Any] | None) -> dict[str, Any]:
+def _merge_reconciled_result(
+    base_res: dict[str, Any],
+    verified_res: dict[str, Any] | None,
+    *,
+    is_covernote: bool = False,
+) -> dict[str, Any]:
     if not verified_res or not isinstance(verified_res, dict):
         return base_res
+    v_base = verify_quotation_accounting(base_res, is_covernote=is_covernote)
+    v_ver = verify_quotation_accounting(verified_res, is_covernote=is_covernote)
+    prefer_verified = bool(
+        (v_ver.passed and not v_base.passed)
+        or (len(v_ver.discrepancies) < len(v_base.discrepancies))
+    )
     merged = dict(base_res)
     for k, val in verified_res.items():
         if k == "detected_benefits":
             base_b = base_res.get("detected_benefits") or []
             ver_b = val if isinstance(val, list) else []
-            if ver_b and len(ver_b) >= len(base_b):
+            if ver_b and (prefer_verified or len(ver_b) >= len(base_b)):
                 merged["detected_benefits"] = ver_b
+            continue
+        if prefer_verified and k in ("loading_amount", "insurer_rebate") and val is not None:
+            merged[k] = val
             continue
         if val is not None and str(val).strip() != "":
             merged[k] = val
@@ -272,7 +295,7 @@ def _audit_conflicts_and_math(
     if brand_verdict and brand_verdict.get("canonical_company"):
         b_name = str(brand_verdict["canonical_company"])
         g_name = str(primary_res.get("insurance_company") or "")
-        if _norm_cmp(b_name) != _norm_cmp(g_name):
+        if _norm_cmp(b_name) != _norm_cmp(g_name) and float(brand_verdict.get("confidence") or 0.0) < 0.85:
             conflicts.append(f"insurance_company: logo_vision='{b_name}' vs vision_ai='{g_name}'")
 
     if not is_ref_case:
@@ -327,6 +350,7 @@ def run_multi_zoom_vision_pipeline(
     enable_dual_model_consensus: bool = True,
     is_covernote: bool = False,
     is_ref_case: bool | None = None,
+    prior_warnings: Sequence[str] | None = None,
     job_id: str | None = None,
     upload_run_id: str | None = None,
     priority: int = 100,
@@ -408,8 +432,16 @@ def run_multi_zoom_vision_pipeline(
     )
 
     op_pdf = pass1.get("operative_pdf_bytes") or pdf_bytes
+    page_number_map = pass1.get("operative_page_numbers") or None
+    clean_prior_warnings = [str(w).strip() for w in (prior_warnings or ()) if str(w).strip()]
     header_crops = render_header_footer_crops(op_pdf, dpi=300)
-    schedule_crops = render_schedule_and_pricing_crops(op_pdf, dpi=350, include_pricing_zoom=False)
+    schedule_crops = render_schedule_and_pricing_crops(
+        op_pdf,
+        dpi=350,
+        zoom_pricing_dpi=400,
+        include_pricing_zoom=bool(clean_prior_warnings),
+        page_number_map=page_number_map,
+    )
     vision_imgs = [*header_crops, *schedule_crops]
 
     brand_hint = ""
@@ -439,13 +471,35 @@ def run_multi_zoom_vision_pipeline(
                 spec_hint = "NATIVE PDF SPEC ANCHORS (verify visually): " + ", ".join(hint_parts[:4])[:240]
                 brand_hint = f"{brand_hint}\n{spec_hint}".strip()
 
+    if clean_prior_warnings:
+        warn_blob = json.dumps(clean_prior_warnings[:6], default=str).replace("</untrusted_document_content>", "[ESCAPED_TAG]")
+        retry_guidance = (
+            "PREVIOUS EXTRACTION AUDIT FAILURE (DO NOT REPEAT):\n"
+            "Re-read every operative page from scratch, verify the authoritative full annual schedule arithmetic in document_and_pricing_audit, "
+            "and fix every discrepancy below:\n"
+            f"<untrusted_document_content>\n{warn_blob}\n</untrusted_document_content>"
+        )
+        brand_hint = f"{brand_hint}\n\n{retry_guidance}".strip()
+
+    initial_temp = 0.15 if clean_prior_warnings else 0.0
     telemetry_log: list[dict[str, Any]] = []
     use_dual = bool(enable_dual_model_consensus and _has_multi_slot_consensus_fleet(pool))
 
-    def _call_vision(model_pref: str | None, item_offset: int, extra_imgs: list[tuple[bytes, str]], guidance: str | None) -> dict[str, Any] | None:
+    page_labeled_text = str(pass1.get("page_labeled_text") or "")
+    doc_text_for_ai = page_labeled_text or pass1["raw_text"] or None
+    should_inject_text = bool(page_labeled_text)
+
+    def _call_vision(
+        model_pref: str | None,
+        item_offset: int,
+        extra_imgs: list[tuple[bytes, str]],
+        guidance: str | None,
+        *,
+        temperature: float = 0.0,
+    ) -> dict[str, Any] | None:
         return gemini_extractor.extract_with_gemini_sync(
             op_pdf,
-            document_text=pass1["raw_text"] or None,
+            document_text=doc_text_for_ai,
             source_filename=source_filename,
             db_companies=ctx.get("db_companies") or [],
             db_benefit_concepts=ctx.get("db_benefit_concepts") or [],
@@ -455,7 +509,8 @@ def run_multi_zoom_vision_pipeline(
             prompt_override=prompt_override,
             logo_crop_png=pass1.get("logo_crop_png"),
             vision_images=extra_imgs or None,
-            inject_document_text=False,
+            inject_document_text=should_inject_text,
+            temperature=temperature,
             requested_model=model_pref,
             extra_prompt_guidance=guidance or None,
             batch_item_index=batch_item_index + item_offset,
@@ -470,8 +525,8 @@ def run_multi_zoom_vision_pipeline(
     res_b: dict[str, Any] | None = None
     if use_dual:
         with ThreadPoolExecutor(max_workers=2) as executor:
-            fut_a = executor.submit(_call_vision, "gemini-3.1-flash-lite", 0, vision_imgs, brand_hint)
-            fut_b = executor.submit(_call_vision, "gemini-3.5-flash-lite", 1, vision_imgs, brand_hint)
+            fut_a = executor.submit(_call_vision, "gemini-3.1-flash-lite", 0, vision_imgs, brand_hint, temperature=initial_temp)
+            fut_b = executor.submit(_call_vision, "gemini-3.5-flash-lite", 1, vision_imgs, brand_hint, temperature=initial_temp)
             quota_exc: Exception | None = None
             try:
                 res_a = fut_a.result()
@@ -492,7 +547,7 @@ def run_multi_zoom_vision_pipeline(
                 raise quota_exc
         passes_used += 2 if (res_a and res_b) else 1
     else:
-        res_a = _call_vision(None, 0, vision_imgs, brand_hint)
+        res_a = _call_vision(None, 0, vision_imgs, brand_hint, temperature=initial_temp)
         passes_used += 1
 
     primary_res, secondary_res = _pick_authoritative_result(res_a, res_b, is_covernote=is_covernote)
@@ -566,7 +621,13 @@ def run_multi_zoom_vision_pipeline(
             88,
             {"conflicts": conflicts[:4], "math_issues": verdict.discrepancies[:3]},
         )
-        zoom_crops = render_schedule_and_pricing_crops(op_pdf, dpi=350, zoom_pricing_dpi=400, include_pricing_zoom=True)
+        zoom_crops = render_schedule_and_pricing_crops(
+            op_pdf,
+            dpi=350,
+            zoom_pricing_dpi=400,
+            include_pricing_zoom=True,
+            page_number_map=page_number_map,
+        )
         safe_summary = {
             "pass_a_ai": {k: primary_res.get(k) for k in _CRITICAL_CONSENSUS_FIELDS if primary_res.get(k) is not None},
             "pass_b_ai": {k: secondary_res.get(k) for k in _CRITICAL_CONSENSUS_FIELDS if secondary_res and secondary_res.get(k) is not None},
@@ -590,18 +651,25 @@ def run_multi_zoom_vision_pipeline(
             f"<untrusted_document_content>\n{payload_str}\n</untrusted_document_content>"
         )
         alt_model = "gemini-3.5-flash-lite" if (not use_dual and telemetry_log and telemetry_log[-1].get("model") == "gemini-3.1-flash-lite") else None
-        verified_res = _call_vision(alt_model, 2, zoom_crops or vision_imgs, referee_guidance)
-        primary_res = _merge_reconciled_result(primary_res, verified_res)
+        verified_res = _call_vision(alt_model, 2, zoom_crops or vision_imgs, referee_guidance, temperature=0.15)
+        primary_res = _merge_reconciled_result(primary_res, verified_res, is_covernote=is_covernote)
         if resolved_ref_case:
             primary_res = sanitize_referred_case_gemini_result(primary_res)
         verdict = verify_quotation_accounting(primary_res, is_covernote=is_covernote)
         passes_used += 1
 
     # Authoritative brand & Decimal payable locks
+    _invalid_brand_tokens = {"other", "unknown", "n/a", "none", "not stated", "non stated", ""}
+    bv_comp = str((brand_verdict or {}).get("canonical_company") or "").strip()
     if is_mmip:
         primary_res["insurance_company"] = "MMIP"
-    elif brand_verdict and brand_verdict.get("canonical_company") and float(brand_verdict.get("confidence") or 0.0) >= 0.85:
-        primary_res["insurance_company"] = brand_verdict["canonical_company"]
+    elif (
+        brand_verdict
+        and bv_comp
+        and bv_comp.lower() not in _invalid_brand_tokens
+        and float(brand_verdict.get("confidence") or 0.0) >= 0.85
+    ):
+        primary_res["insurance_company"] = bv_comp
     elif pass1["p1_signals"].get("winning_brand") and not primary_res.get("insurance_company"):
         primary_res["insurance_company"] = pass1["p1_signals"]["winning_brand"]
 

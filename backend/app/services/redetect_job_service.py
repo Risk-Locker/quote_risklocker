@@ -169,12 +169,30 @@ def _execute_single_session_redetect(
         raise AppError("Quotation draft not found.", 404)
 
     from app.extraction.referred_case import is_referred_case_session
+    from app.services.marketing_comparison.covernote_classifier import is_covernote_document
 
     source_bytes = load_pdf_bytes(uploaded, settings)
     old_scalars = _extract_scalar_values_map(draft.fields)
     context = load_extraction_context(db)
     prompt_override = _load_prompt_override(db)
     is_ref_session = is_referred_case_session(session, uploaded=uploaded, draft=draft)
+    is_cn_session = (getattr(session, "document_type", "") == "covernote") or is_covernote_document(session, db)
+
+    prior_warnings: list[str] = []
+    seen_prior: set[str] = set()
+    for w in (draft.warnings or []):
+        ws = str(w).strip()
+        if ws and ws not in seen_prior:
+            seen_prior.add(ws)
+            prior_warnings.append(ws)
+    for pf in ("premium", "motor_premium", "total_payable", "total_amount"):
+        entry = (draft.fields or {}).get(pf)
+        if isinstance(entry, dict):
+            for w in (entry.get("warnings") or []):
+                ws = str(w).strip()
+                if ws and ws not in seen_prior:
+                    seen_prior.add(ws)
+                    prior_warnings.append(ws)
 
     result = run_deep_redetect_pipeline(
         pdf_bytes=source_bytes,
@@ -185,7 +203,9 @@ def _execute_single_session_redetect(
         on_progress=on_step,
         cancel_event=cancel_event,
         batch_item_index=abs(hash(session.id)) % 100,
+        is_covernote=is_cn_session,
         is_ref_case=is_ref_session,
+        prior_warnings=prior_warnings or None,
     )
     if cancel_event.is_set():
         raise RedetectCancelledError("Re-detection cancelled by user.")

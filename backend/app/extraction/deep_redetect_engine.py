@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from app.core.errors import AppError
 from app.core.workspace import qc_temp_directory
@@ -22,7 +22,11 @@ from app.extraction.brand_logo_scanner import (
 from app.extraction import gemini_extractor
 from app.extraction.native_pdf import extract_native
 from app.extraction.ocr import run_enhanced_reading
-from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
+from app.extraction.page_filter import (
+    format_page_labeled_operative_text,
+    slice_pdf_bytes_excluding_pages,
+    split_operative_pages,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,11 +121,20 @@ def _run_pass1_native_and_logo_crop(
         or combined_text
     )
     operative_pdf_bytes = slice_pdf_bytes_excluding_pages(pdf_bytes, pds_pages)
+    page_labeled_text = format_page_labeled_operative_text(operative_pages)
+    operative_page_numbers = [
+        int(p.get("page") or idx)
+        for idx, p in enumerate(operative_pages, start=1)
+        if isinstance(p, dict)
+    ]
     page1_text = str((operative_pages[0] if operative_pages else (page_text[0] if page_text else {})).get("text") or "")
 
     candidates: dict[str, Any] = {}
     native_fields: dict[str, Any] = {}
-    logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
+    if is_liberty_group_document(operative_text, page1_text, source_filename):
+        logo_crop_png, logo_color_meta = render_page1_logo_crop(pdf_bytes)
+    else:
+        logo_crop_png, logo_color_meta = None, {}
     p1_signals = extract_page1_primary_brand_signals(page1_text)
     spatial_brand = extract_liberty_group_spatial_brand(
         pdf_bytes,
@@ -130,6 +143,8 @@ def _run_pass1_native_and_logo_crop(
     )
     return {
         "raw_text": operative_text,
+        "page_labeled_text": page_labeled_text,
+        "operative_page_numbers": operative_page_numbers,
         "operative_pdf_bytes": operative_pdf_bytes,
         "page1_text": page1_text,
         "native_fields": native_fields,
@@ -146,13 +161,7 @@ def _should_verify_brand_visually(
     current_fields: dict[str, str],
     source_filename: str,
 ) -> bool:
-    if is_liberty_group_document(pass1["raw_text"], pass1["page1_text"], source_filename):
-        return True
-    cur_comp = (current_fields.get("insurance_company") or "").strip().lower()
-    nat_comp = str((pass1["native_fields"].get("insurance_company") or {}).get("value") or "").strip().lower()
-    if not cur_comp or not nat_comp:
-        return True
-    return cur_comp != nat_comp
+    return is_liberty_group_document(pass1["raw_text"], pass1["page1_text"], source_filename)
 
 
 def _check_mmip_override(pass1: dict[str, Any], source_filename: str) -> bool:
@@ -272,6 +281,7 @@ def run_deep_redetect_pipeline(
     batch_item_index: int = 0,
     is_covernote: bool = False,
     is_ref_case: bool | None = None,
+    prior_warnings: Sequence[str] | None = None,
 ) -> DeepRedetectResult:
     """Delegate deep re-detection to the unified Multi-Zoom Gemini Vision + Accounting Proof pipeline."""
     from app.extraction.multi_zoom_pipeline import PipelineCancelledError, run_multi_zoom_vision_pipeline
@@ -317,6 +327,7 @@ def run_deep_redetect_pipeline(
             enable_dual_model_consensus=True,
             is_covernote=is_covernote,
             is_ref_case=is_ref_case,
+            prior_warnings=prior_warnings,
         )
     except PipelineCancelledError as exc:
         raise RedetectCancelledError(str(exc)) from exc

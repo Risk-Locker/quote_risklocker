@@ -148,7 +148,9 @@ def apply_gemini_result(
         "net_motor_premium",
         "valid_until",
         "_accounting_verdict",
+        "document_and_pricing_audit",
     }
+    _INVALID_COMPANY_PLACEHOLDERS = {"other", "unknown", "n/a", "none", "not stated", "non stated", "-"}
     fields = dict(draft.fields or {})
     preserved_pct = to_decimal_clean(fields.get("motor_discount_pct"), Decimal("0.00"))
     preserved_flat = to_decimal_clean(fields.get("quotation_discount"), Decimal("0.00"))
@@ -181,6 +183,8 @@ def apply_gemini_result(
             continue
         clean_val = str(val).strip()
         if not clean_val:
+            continue
+        if key == "insurance_company" and clean_val.lower() in _INVALID_COMPANY_PLACEHOLDERS:
             continue
         if key in _vehicle_auth_keys and is_blocked_vehicle_field_value(clean_val):
             continue
@@ -353,15 +357,19 @@ def apply_gemini_result(
     )
 
     comp_name = str(gemini_res.get("insurance_company") or "").strip()
+    if comp_name.lower() in _INVALID_COMPANY_PLACEHOLDERS:
+        comp_name = ""
+    bv_company = str((brand_verdict or {}).get("canonical_company") or "").strip()
     if (
         brand_verdict
-        and brand_verdict.get("canonical_company")
+        and bv_company
+        and bv_company.lower() not in _INVALID_COMPANY_PLACEHOLDERS
         and float(brand_verdict.get("confidence") or 0.0) >= 0.85
         and "mmip" not in comp_name.lower()
     ):
-        comp_name = str(brand_verdict["canonical_company"]).strip()
+        comp_name = bv_company
     resolved = resolve_company(comp_name, db_companies)
-    if resolved["status"] != "matched" and is_ref_case and getattr(uploaded, "original_filename", None):
+    if resolved["status"] != "matched" and getattr(uploaded, "original_filename", None):
         fn_clean = str(uploaded.original_filename).replace("_", " ").replace("-", " ")
         resolved = resolve_company(fn_clean, db_companies)
     if resolved["status"] == "matched":
@@ -784,6 +792,24 @@ def rescan_session(
     doc_text: str | None = None
     brand_verdict: dict[str, Any] | None = None
 
+    prior_warnings: list[str] = []
+    seen_prior: set[str] = set()
+    for w in (draft.warnings or []):
+        ws = str(w).strip()
+        if ws and ws not in seen_prior:
+            seen_prior.add(ws)
+            prior_warnings.append(ws)
+    for pf in ("premium", "motor_premium", "total_payable", "total_amount"):
+        entry = (draft.fields or {}).get(pf)
+        if isinstance(entry, dict):
+            for w in (entry.get("warnings") or []):
+                ws = str(w).strip()
+                if ws and ws not in seen_prior:
+                    seen_prior.add(ws)
+                    prior_warnings.append(ws)
+
+    is_cn_target = getattr(target_session, "document_type", "") == "covernote"
+
     if engine == "deep":
         from app.extraction.deep_redetect_engine import run_deep_redetect_pipeline
 
@@ -794,6 +820,8 @@ def rescan_session(
             db_context=context,
             prompt_override=prompt_override,
             batch_item_index=abs(hash(target_session.id)) % 100,
+            is_covernote=is_cn_target,
+            prior_warnings=prior_warnings or None,
         )
         gemini_res = deep_out.gemini_res
         doc_text = deep_out.native_raw_text
@@ -844,7 +872,8 @@ def rescan_session(
                     db_context=context,
                     prompt_override=prompt_override,
                     batch_item_index=abs(hash(target_session.id)) % 100,
-                    is_covernote=(getattr(target_session, "document_type", "") == "covernote"),
+                    is_covernote=is_cn_target,
+                    prior_warnings=prior_warnings or None,
                 )
                 gemini_res = mv_out.gemini_res
                 doc_text = mv_out.native_raw_text or doc_text

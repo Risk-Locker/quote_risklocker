@@ -159,6 +159,25 @@ _POLICY_WORDING_SECTION_MARKERS: tuple[str, ...] = (
     "legal liability for death or bodily injury to any passenger in the specified caravan",
     "a private car insurance which is based on individual risk price",
     "policy documents",
+    "avoidance of certain terms and right of recovery",
+    "particular of proposer",
+    "where is the vehicle normally garaged",
+    "have you or any named driver made a claim",
+    "has any insurer declined, cancelled or refused",
+)
+
+_OPERATIVE_PRICING_KEEP_MARKERS: tuple[str, ...] = (
+    "basic premium",
+    "basic contribution",
+    "premium asas",
+    "gross premium",
+    "gross contribution",
+    "premium kasar",
+    "total payable",
+    "total amount due",
+    "total due",
+    "extra benefit",
+    "endorsement clauses",
 )
 
 _ENDORSEMENT_HEADING_RE = re.compile(
@@ -184,7 +203,7 @@ def is_policy_wording_page_text(text: str, *, page_number: int | None = None) ->
 
     if _has_active_schedule_marker(text or "", low) or any(
         marker in low for marker in _COVERNOTE_SCHEDULE_MARKERS
-    ):
+    ) or any(marker in low for marker in _OPERATIVE_PRICING_KEEP_MARKERS):
         return False
 
     if any(marker in low for marker in _POLICY_WORDING_SECTION_MARKERS):
@@ -237,7 +256,142 @@ def split_operative_pages(page_text: list[dict[str, Any]] | None) -> tuple[list[
     if not operative_pages:
         return list(page_text), set()
 
+    # On digital/hybrid PDFs, strip 0-text scanned appendix pages (page 2+) to cut token bloat.
+    # Purely scanned PDFs (digital_page_count == 0) keep all pages intact.
+    digital_page_count = sum(
+        1 for p in operative_pages if len(str(p.get("text") or "").strip()) >= 80
+    )
+    if digital_page_count >= 1:
+        filtered_operative: list[dict[str, Any]] = []
+        for idx, p in enumerate(operative_pages, start=1):
+            raw_pno = p.get("page")
+            try:
+                pno = int(raw_pno) if raw_pno is not None else idx
+            except (TypeError, ValueError):
+                pno = idx
+            if pno > 1 and len(str(p.get("text") or "").strip()) < 20:
+                excluded_page_numbers.add(pno)
+            else:
+                filtered_operative.append(p)
+        if filtered_operative:
+            operative_pages = filtered_operative
+
     return operative_pages, excluded_page_numbers
+
+
+def score_operative_page(text: str) -> dict[str, int]:
+    """Score a PDF page for pricing, vehicle spec, and schedule content."""
+    low = (text or "").lower()
+    if not low.strip():
+        return {"pricing": 0, "vehicle": 0, "schedule": 0, "total": 0}
+
+    pricing = 0
+    if any(k in low for k in ("basic premium", "basic contribution", "premium asas")):
+        pricing += 6
+    if any(k in low for k in ("ncd", "ncb", "no claim discount", "diskaun tanpa tuntutan")):
+        pricing += 5
+    if any(k in low for k in ("gross premium", "gross contribution", "premium kasar")):
+        pricing += 5
+    if any(k in low for k in ("extra benefit", "optional cover", "perlindungan tambahan", "windscreen", "special peril")):
+        pricing += 5
+    if any(k in low for k in ("stamp duty", "duti setem")):
+        pricing += 3
+    if any(k in low for k in ("service tax", "cukai perkhidmatan", "sst")):
+        pricing += 2
+    if any(k in low for k in ("total payable", "total amount due", "total due", "jumlah berbayar")):
+        pricing += 3
+
+    is_midterm_debit_note = (
+        "withdraw / recover ncd" in low
+        or ("debit note" in low and "endorsement" in low)
+        or ("ncd" in low and "withdrawn" in low)
+    )
+    has_full_schedule_base = any(
+        k in low for k in ("basic premium", "basic contribution", "premium asas", "sum insured")
+    )
+    if is_midterm_debit_note and not has_full_schedule_base:
+        pricing = max(0, pricing - 8)
+
+    vehicle = 0
+    if any(k in low for k in ("sum insured", "jumlah diinsuranskan", "agreed value", "market value")):
+        vehicle += 5
+    veh_spec_hits = sum(
+        3
+        for k in ("chassis", "engine no", "cubic capacity", "keupayaan", "year of manufacture", "make &", "make and")
+        if k in low
+    )
+    vehicle += min(12, veh_spec_hits)
+    if any(k in low for k in ("registration no", "vehicle no", "no. pendaftaran")):
+        vehicle += 2
+
+    schedule = 0
+    if any(k in low for k in ("policy schedule", "private car schedule", "jadual kereta persendirian", "quotation slip", "quotation schedule")):
+        schedule += 4
+    if any(k in low for k in ("endorsement clauses", "authorised driver")):
+        schedule += 2
+
+    total = pricing + vehicle + schedule
+    return {"pricing": pricing, "vehicle": vehicle, "schedule": schedule, "total": total}
+
+
+def format_page_labeled_operative_text(
+    operative_pages: list[dict[str, Any]] | None,
+    *,
+    max_chars: int = 24000,
+) -> str:
+    """Format operative pages as crisp `=== PAGE N ===` blocks prioritizing high-score schedule pages."""
+    if not operative_pages:
+        return ""
+
+    non_ocr = [
+        (idx, p)
+        for idx, p in enumerate(operative_pages, start=1)
+        if isinstance(p, dict)
+        and str(p.get("source_method") or "").lower() != "ocr"
+        and str(p.get("text") or "").strip()
+    ]
+    candidates = non_ocr or [
+        (idx, p)
+        for idx, p in enumerate(operative_pages, start=1)
+        if isinstance(p, dict) and str(p.get("text") or "").strip()
+    ]
+    if not candidates:
+        return ""
+
+    entries: list[tuple[int, int, str]] = []
+    for pos_idx, (orig_idx, p) in enumerate(candidates):
+        raw_pno = p.get("page")
+        try:
+            pno = int(raw_pno) if raw_pno is not None else orig_idx
+        except (TypeError, ValueError):
+            pno = orig_idx
+        cleaned_lines = [ln.rstrip() for ln in str(p.get("text") or "").splitlines()]
+        cleaned_txt = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
+        if not cleaned_txt:
+            continue
+        block = f"=== PAGE {pno} ===\n{cleaned_txt}"
+        score = score_operative_page(cleaned_txt)["total"]
+        entries.append((pos_idx, score, block))
+
+    if not entries:
+        return ""
+
+    joined = "\n\n".join(b for _, _, b in entries)
+    if len(joined) <= max_chars:
+        return joined
+
+    ranked = sorted(entries, key=lambda item: (-item[1], item[0]))
+    selected: list[tuple[int, str]] = []
+    running_len = 0
+    for pos_idx, _score, block in ranked:
+        sep = 2 if selected else 0
+        if running_len + sep + len(block) <= max_chars or not selected:
+            selected.append((pos_idx, block))
+            running_len += sep + len(block)
+
+    selected.sort(key=lambda item: item[0])
+    out = "\n\n".join(block for _, block in selected)
+    return out[:max_chars] if len(out) > max_chars else out
 
 
 def extract_operative_text_from_record(
@@ -271,6 +425,6 @@ def slice_pdf_bytes_excluding_pages(pdf_bytes: bytes, excluded_pages: set[int]) 
             if not keep or len(keep) == doc.page_count:
                 return pdf_bytes
             doc.select(keep)
-            return doc.tobytes()
+            return doc.tobytes(garbage=4, deflate=True)
     except Exception:
         return pdf_bytes
