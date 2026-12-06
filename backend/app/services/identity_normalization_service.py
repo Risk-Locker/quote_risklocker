@@ -25,8 +25,14 @@ _CORP_SUFFIX_REPLACEMENTS = [
     (re.compile(r"\bCO\.?\b", re.IGNORECASE), "CO"),
 ]
 
-# Old SSM format: 5 to 9 digits followed by 1 letter (e.g. 123456-X, 001234567-T)
+# Old SSM ROC format: 5 to 9 digits followed by 1 letter (e.g. 123456-X, 001234567-T)
 _OLD_SSM_RE = re.compile(r"^\d{5,9}[A-Z]$")
+
+# Old SSM ROB Enterprise format: 2-letter state prefix + 7 digits + check letter (e.g. JM0436830-U)
+_ROB_OLD_SSM_RE = re.compile(r"^(?:AS|BT|CA|CT|IP|JM|JR|KC|KL|KT|LA|MA|NS|PC|PG|RA|SA|SB|SW|TR|UT)\d{7}[A-Z]$")
+
+# Insurer SST numbers (B16-1808-31015443 -> B16180831015443) or agency codes (V10700-00, R36500-00)
+_INSURER_SST_OR_AGENCY_RE = re.compile(r"^(?:B\d{14}|[VR]\d{5}00)$")
 
 _PLACEHOLDER_IDS = frozenset({
     "NOTSTATED", "NONSTATED", "NA", "NONE", "UNKNOWN", "NIL", "TBA", "TBC", "NULL", "BLANK",
@@ -171,7 +177,12 @@ def _classify_single_id(
                 return nric_digits, "nric"
 
     cleaned = re.sub(r"[^A-Za-z0-9]", "", cleaned_note.upper())
-    if not cleaned or cleaned in _PLACEHOLDER_IDS or cleaned in _INSURER_OWN_BRNS:
+    if (
+        not cleaned
+        or cleaned in _PLACEHOLDER_IDS
+        or cleaned in _INSURER_OWN_BRNS
+        or _INSURER_SST_OR_AGENCY_RE.match(cleaned)
+    ):
         return "", "unknown"
 
     if cleaned.startswith("LLP"):
@@ -198,7 +209,7 @@ def _classify_single_id(
             return cleaned, "nric"
         return cleaned, "brn_new" if is_corp else "nric"
 
-    if _OLD_SSM_RE.match(cleaned):
+    if _OLD_SSM_RE.match(cleaned) or _ROB_OLD_SSM_RE.match(cleaned):
         return cleaned, "brn_old"
 
     if cleaned[0].isalpha() and len(cleaned) >= 6:
@@ -248,10 +259,11 @@ def extract_dual_government_ids(
                         else:
                             pieces.append((seg_c, None))
 
-    has_old = any(
-        _OLD_SSM_RE.match(re.sub(r"[^A-Za-z0-9]", "", re.sub(r"(?i)\((?:new|baru|old|lama)\)", "", p).upper()))
-        for p, _ in pieces
-    )
+    def _is_old_ssm_piece(raw_piece: str) -> bool:
+        alnum = re.sub(r"[^A-Za-z0-9]", "", re.sub(r"(?i)\((?:new|baru|old|lama)\)", "", raw_piece).upper())
+        return bool(_OLD_SSM_RE.match(alnum) or _ROB_OLD_SSM_RE.match(alnum))
+
+    has_old = any(_is_old_ssm_piece(p) for p, _ in pieces)
 
     out_new_brn: str | None = None
     out_old_brn: str | None = None

@@ -29,7 +29,7 @@ WITH unique_old AS (
     FROM public.customer_accounts
     WHERE id_type = 'brn_old'
       AND id_number IS NOT NULL
-      AND REGEXP_REPLACE(id_number, '[^A-Za-z0-9]', '', 'g') ~ '^\d{5,9}[A-Z]$'
+      AND UPPER(REGEXP_REPLACE(id_number, '[^A-Za-z0-9]', '', 'g')) ~ '^(\d{5,9}[A-Z]|(AS|BT|CA|CT|IP|JM|JR|KC|KL|KT|LA|MA|NS|PC|PG|RA|SA|SB|SW|TR|UT)\d{7}[A-Z])$'
 )
 UPDATE public.customer_accounts ca
 SET old_brn = uo.norm_id

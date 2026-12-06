@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/lib/auth";
-import type { VerificationFindingItem } from "./workspace-verification-bar";
+import { getAllowedActions, type VerificationFindingItem } from "./workspace-verification-bar";
 
 interface FindingsPageData {
   items: VerificationFindingItem[];
@@ -386,58 +386,83 @@ export function VerificationQueueClient() {
 
               {f.status === "open" ? (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    disabled={resolvingKey !== null}
-                    onClick={() => handleResolve(f.id, "keep_separate")}
-                    className="text-xs h-7 px-2.5"
-                  >
-                    {resolvingKey === `${f.id}:keep_separate` ? "Saving..." : "Keep Separate Customer"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={resolvingKey !== null}
-                    onClick={() => handleResolve(f.id, "use_pdf_identity")}
-                    className="text-xs h-7 px-2.5"
-                  >
-                    Use PDF Identity
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={resolvingKey !== null}
-                    onClick={() => handleResolve(f.id, "keep_existing_ledger")}
-                    className="text-xs h-7 px-2.5"
-                  >
-                    Keep Existing Ledger
-                  </Button>
-                  {f.candidate_customer_id ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={resolvingKey !== null}
-                      onClick={() => handleResolve(f.id, "merge_into_primary")}
-                      className="text-xs h-7 px-2.5"
-                    >
-                      Merge Accounts
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={resolvingKey !== null}
-                    onClick={() => handleResolve(f.id, "dismiss")}
-                    className="text-xs h-7 px-2"
-                  >
-                    Dismiss
-                  </Button>
+                  {(() => {
+                    const allowed = getAllowedActions(f);
+                    return (
+                      <>
+                        {allowed.includes("keep_separate") ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "keep_separate")}
+                            className="text-xs h-7 px-2.5"
+                          >
+                            {resolvingKey === `${f.id}:keep_separate` ? "Saving..." : "Keep Separate Customer"}
+                          </Button>
+                        ) : null}
+                        {allowed.includes("use_pdf_identity") ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "use_pdf_identity")}
+                            className="text-xs h-7 px-2.5"
+                          >
+                            Use PDF Identity
+                          </Button>
+                        ) : null}
+                        {allowed.includes("keep_existing_ledger") ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "keep_existing_ledger")}
+                            className="text-xs h-7 px-2.5"
+                          >
+                            Keep Existing Ledger
+                          </Button>
+                        ) : null}
+                        {allowed.includes("apply_brn_split") ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "apply_brn_split")}
+                            className="text-xs h-7 px-2.5"
+                          >
+                            {resolvingKey === `${f.id}:apply_brn_split` ? "Splitting..." : "Apply BRN Split"}
+                          </Button>
+                        ) : null}
+                        {allowed.includes("merge_into_primary") ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "merge_into_primary")}
+                            className="text-xs h-7 px-2.5"
+                          >
+                            Merge Accounts
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={resolvingKey !== null}
+                          onClick={() => handleResolve(f.id, "dismiss")}
+                          className="text-xs h-7 px-2"
+                        >
+                          Dismiss
+                        </Button>
+                      </>
+                    );
+                  })()}
                 </div>
               ) : null}
             </div>

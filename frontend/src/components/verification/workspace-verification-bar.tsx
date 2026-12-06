@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { ArrowsClockwise, ShieldCheck, ShieldWarning, Warning } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 
@@ -14,6 +15,7 @@ export interface VerificationFindingItem {
   status: string;
   severity: "blocking" | "warning" | "info";
   conflict_type: string;
+  allowed_actions?: string[];
   session_id?: string | null;
   tenure_id?: string | null;
   customer_id?: string | null;
@@ -25,6 +27,22 @@ export interface VerificationFindingItem {
     extracted_value?: string;
     db_value?: string;
   };
+}
+
+export function getAllowedActions(item: VerificationFindingItem): string[] {
+  if (Array.isArray(item.allowed_actions) && item.allowed_actions.length > 0) {
+    return item.allowed_actions;
+  }
+  if (item.conflict_type === "company_name_mismatch" || item.conflict_type === "brn_owner_collision") {
+    return ["keep_separate", "use_pdf_identity", "keep_existing_ledger", "dismiss"];
+  }
+  if (item.conflict_type === "duplicate_company_candidate") {
+    return item.candidate_customer_id ? ["merge_into_primary", "dismiss"] : ["dismiss"];
+  }
+  if (item.conflict_type === "old_to_new_brn_upgrade") {
+    return ["apply_brn_split", "dismiss"];
+  }
+  return ["dismiss"];
 }
 
 interface FindingsResponse {
@@ -73,6 +91,24 @@ export function WorkspaceVerificationBar({
   useEffect(() => {
     void loadFindings();
   }, [loadFindings]);
+
+  useEffect(() => {
+    const onUpdated = () => {
+      void loadFindings();
+    };
+    window.addEventListener("rl:verification-updated", onUpdated);
+    return () => window.removeEventListener("rl:verification-updated", onUpdated);
+  }, [loadFindings]);
+
+  useRealtimeSync({
+    scope: tenureId ? "comparison" : "ledger",
+    resourceId: tenureId || "all",
+    observerOnly: true,
+    enabled: Boolean(tenureId || compactSummary),
+    onRemoteUpdate: () => {
+      void loadFindings();
+    },
+  });
 
   const handleResolve = async (findingId: string, action: string) => {
     setLoadingAction(`${findingId}:${action}`);
@@ -221,40 +257,71 @@ export function WorkspaceVerificationBar({
                 ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {item.conflict_type === "company_name_mismatch" || item.conflict_type === "brn_owner_collision" ? (
-                  <>
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      disabled={loadingAction !== null}
-                      onClick={() => handleResolve(item.id, "keep_separate")}
-                      className="text-[11px] h-7 px-2"
-                    >
-                      {loadingAction === `${item.id}:keep_separate` ? "Saving..." : "Keep Separate"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={loadingAction !== null}
-                      onClick={() => handleResolve(item.id, "keep_existing_ledger")}
-                      className="text-[11px] h-7 px-2"
-                    >
-                      Keep Ledger
-                    </Button>
-                  </>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={loadingAction !== null}
-                  onClick={() => handleResolve(item.id, "dismiss")}
-                  className="text-[11px] h-7 px-2"
-                >
-                  {loadingAction === `${item.id}:dismiss` ? "..." : "Dismiss"}
-                </Button>
+                {(() => {
+                  const allowed = getAllowedActions(item);
+                  return (
+                    <>
+                      {allowed.includes("keep_separate") ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={loadingAction !== null}
+                          onClick={() => handleResolve(item.id, "keep_separate")}
+                          className="text-[11px] h-7 px-2"
+                        >
+                          {loadingAction === `${item.id}:keep_separate` ? "Saving..." : "Keep Separate"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("keep_existing_ledger") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={loadingAction !== null}
+                          onClick={() => handleResolve(item.id, "keep_existing_ledger")}
+                          className="text-[11px] h-7 px-2"
+                        >
+                          Keep Ledger
+                        </Button>
+                      ) : null}
+                      {allowed.includes("apply_brn_split") ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={loadingAction !== null}
+                          onClick={() => handleResolve(item.id, "apply_brn_split")}
+                          className="text-[11px] h-7 px-2"
+                        >
+                          {loadingAction === `${item.id}:apply_brn_split` ? "Splitting..." : "Apply BRN Split"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("merge_into_primary") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={loadingAction !== null}
+                          onClick={() => handleResolve(item.id, "merge_into_primary")}
+                          className="text-[11px] h-7 px-2"
+                        >
+                          Merge Accounts
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={loadingAction !== null}
+                        onClick={() => handleResolve(item.id, "dismiss")}
+                        className="text-[11px] h-7 px-2"
+                      >
+                        {loadingAction === `${item.id}:dismiss` ? "..." : "Dismiss"}
+                      </Button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           ))}

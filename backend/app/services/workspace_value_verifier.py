@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+import logging
 import re
 from typing import Any
 
@@ -17,6 +18,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.extraction.candidate_finder import is_placeholder_customer_name
 from app.models.tables import (
     AIVerificationFinding,
     CustomerAccount,
@@ -41,11 +43,28 @@ from app.services.vehicle_tracking_service import (
     parse_date_safe,
 )
 
+logger = logging.getLogger(__name__)
 ZERO = Decimal("0.00")
 VALID_MY_NCD_TIERS = (
-    Decimal("0"), Decimal("15"), Decimal("20"), Decimal("25"),
+    Decimal("0"), Decimal("10"), Decimal("15"), Decimal("20"), Decimal("25"),
     Decimal("30"), Decimal("38.33"), Decimal("45"), Decimal("55"),
 )
+
+
+def _is_provisional_plate(plate: str) -> bool:
+    return not plate or plate == "UNREGISTERED" or is_unplated_or_provisional(plate)
+
+
+def safe_run_verification(db: DbSession, fn: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run verification inside a savepoint so an unexpected verifier error never aborts a staff save."""
+    try:
+        if hasattr(db, "begin_nested"):
+            with db.begin_nested():
+                return fn(db, **kwargs)
+        return fn(db, **kwargs)
+    except Exception as exc:
+        logger.warning("Non-fatal verification skipped (%s): %s", getattr(fn, "__name__", "verify"), exc)
+        return {"status": "skipped", "issue_count": 0, "blocking_count": 0, "warning_count": 0, "finding_ids": [], "issues": []}
 
 
 def _scalars_all(db: Any, stmt: Any) -> list[Any]:
@@ -119,34 +138,15 @@ def _issue(
     candidate_customer_id: str | None = None,
     evidence: dict[str, Any] | None = None,
 ) -> None:
-    findings.append(
-        VerificationFindingPayload(
-            conflict_type=conflict_type,
-            severity=severity,
-            summary=summary,
-            field=field,
-            pdf_value=pdf_value,
-            extracted_value=extracted_value,
-            db_value=db_value,
-            customer_id=customer_id,
-            candidate_customer_id=candidate_customer_id,
-            evidence=evidence or {},
-        )
-    )
+    findings.append(VerificationFindingPayload(
+        conflict_type=conflict_type, severity=severity, summary=summary, field=field,
+        pdf_value=pdf_value, extracted_value=extracted_value, db_value=db_value,
+        customer_id=customer_id, candidate_customer_id=candidate_customer_id, evidence=evidence or {},
+    ))
 
 
-def _supersede_scope_findings(
-    db: DbSession,
-    *,
-    scope: str,
-    session_id: str | None = None,
-    tenure_id: str | None = None,
-    entry_id: str | None = None,
-) -> None:
-    stmt = select(AIVerificationFinding).where(
-        AIVerificationFinding.status == "open",
-        AIVerificationFinding.scope == scope,
-    )
+def _supersede_scope_findings(db: DbSession, *, scope: str, session_id: str | None = None, tenure_id: str | None = None, entry_id: str | None = None) -> None:
+    stmt = select(AIVerificationFinding).where(AIVerificationFinding.status == "open", AIVerificationFinding.scope == scope)
     if session_id and tenure_id:
         stmt = stmt.where(or_(AIVerificationFinding.session_id == session_id, AIVerificationFinding.tenure_id == tenure_id))
     elif session_id:
@@ -276,6 +276,16 @@ def verify_quotation_draft_values(
             field="customer_name", extracted_value=cust_name, db_value=ref_name,
             customer_id=linked_cust.id if linked_cust else None,
         )
+    else:
+        cust_node = fields.get("customer_name")
+        det_name = str(cust_node.get("detected_value") or "").strip() if isinstance(cust_node, dict) else ""
+        if det_name and cust_name and not is_placeholder_customer_name(det_name) and are_distinct_companies(det_name, cust_name):
+            _issue(
+                findings, "company_name_mismatch", "warning",
+                f"Saved customer '{cust_name}' differs from PDF-detected customer '{det_name}'.",
+                field="customer_name", pdf_value=det_name, extracted_value=cust_name,
+                customer_id=linked_cust.id if linked_cust else None,
+            )
 
     parsed_ids = extract_dual_government_ids(
         raw_id, new_brn=raw_new_brn or None, old_brn=raw_old_brn or None,
@@ -306,7 +316,7 @@ def verify_quotation_draft_values(
 
     draft_plate = normalize_plate(_field_val(fields, "vehicle_no"))
     ref_plate = normalize_plate((linked_tenure.vehicle_no if linked_tenure else None) or (linked_veh.vehicle_no if linked_veh else None) or "")
-    if draft_plate and ref_plate and not is_unplated_or_provisional(draft_plate) and not is_unplated_or_provisional(ref_plate) and draft_plate != ref_plate:
+    if not _is_provisional_plate(draft_plate) and not _is_provisional_plate(ref_plate) and draft_plate != ref_plate:
         _issue(
             findings, "plate_mismatch", "warning",
             f"Quotation plate '{draft_plate}' does not match linked ledger plate '{ref_plate}'.",
@@ -340,7 +350,7 @@ def verify_quotation_draft_values(
     if ncd is not None and (ncd < ZERO or ncd > Decimal("55") or not any(abs(ncd - t) <= Decimal("0.10") for t in VALID_MY_NCD_TIERS)):
         _issue(
             findings, "pricing_or_benefit_drift", "warning",
-            f"Unusual Malaysian NCD rate '{ncd}%' (expected standard tier: 0, 15, 20, 25, 30, 38.33, 45, 55%).",
+            f"Unusual Malaysian NCD rate '{ncd}%' (expected standard tier: 0–55%).",
             field="ncd_percent", extracted_value=f"{ncd}",
         )
 
@@ -353,19 +363,26 @@ def verify_quotation_draft_values(
         )
 
     if gross is not None and total is not None and gross > ZERO and total > ZERO:
-        expected_sst = gross * Decimal("1.08") + Decimal("10.00")
-        rt = _parse_dec(_field_val(fields, "roadtax", "road_tax_amount")) or ZERO
-        rf = _parse_dec(_field_val(fields, "service_fee", "runner_fee")) or ZERO
-        tol = max(Decimal("5.00"), gross * Decimal("0.15"))
-        if (
-            abs(total - expected_sst) > tol
-            and abs(total - (expected_sst + rt + rf)) > tol
-            and abs(total - gross) > Decimal("5.00")
-            and abs(total - (gross + rt + rf)) > Decimal("5.00")
-        ):
+        d_rt = _parse_dec(_field_val(fields, "roadtax", "road_tax_amount", "road_tax"))
+        d_rf = _parse_dec(_field_val(fields, "service_fee", "runner_fee"))
+        eff_rt = d_rt if (d_rt is not None and d_rt > ZERO) else (
+            Decimal(str(linked_tenure.road_tax or 0)) if (linked_tenure and linked_tenure.include_road_tax is not False) else ZERO
+        )
+        eff_rf = d_rf if (d_rf is not None and d_rf > ZERO) else (
+            Decimal(str(linked_tenure.runner_fee or 0)) if (linked_tenure and linked_tenure.include_runner_fee is not False) else ZERO
+        )
+        mp_val = _parse_dec(_field_val(fields, "motor_premium", "premium_due", "premium"))
+        eff_prem = mp_val if (mp_val is not None and mp_val > ZERO) else total
+        if eff_prem < gross * Decimal("0.85") - Decimal("5.00"):
             _issue(
                 findings, "pricing_or_benefit_drift", "warning",
-                f"Total payable (RM {total:,.2f}) diverges sharply from Gross + 8% SST + RM 10 stamp (approx RM {expected_sst:,.2f}).",
+                f"Motor/total premium (RM {eff_prem:,.2f}) is unexpectedly below Gross Premium (RM {gross:,.2f}); check for mixed schedules or pro-rata mismatch.",
+                field="total_amount", extracted_value=f"RM {eff_prem:,.2f} vs Gross RM {gross:,.2f}",
+            )
+        elif gross >= Decimal("300.00") and (total - eff_rt - eff_rf) > gross * Decimal("2.50"):
+            _issue(
+                findings, "pricing_or_benefit_drift", "warning",
+                f"Total payable net of fees (RM {total - eff_rt - eff_rf:,.2f}) exceeds 2.5x Gross Premium (RM {gross:,.2f}); check for decimal typo.",
                 field="total_amount", extracted_value=f"Total RM {total:,.2f} vs Gross RM {gross:,.2f}",
             )
 
@@ -535,7 +552,7 @@ def verify_tenure_ledger_values(
     veh = db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
     t_plate = normalize_plate(tenure.vehicle_no or "")
     v_plate = normalize_plate((veh.vehicle_no if veh else "") or "")
-    if t_plate and v_plate and not is_unplated_or_provisional(t_plate) and not is_unplated_or_provisional(v_plate) and t_plate != v_plate:
+    if not _is_provisional_plate(t_plate) and not _is_provisional_plate(v_plate) and t_plate != v_plate:
         _issue(
             findings, "plate_mismatch", "warning",
             f"Ledger plate '{t_plate}' differs from TrackedVehicle plate '{v_plate}'.",

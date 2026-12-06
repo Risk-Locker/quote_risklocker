@@ -384,6 +384,33 @@ def start_purity_audit_background(
     threading.Thread(target=_runner, name=f"purity-audit-{run_id[:8]}", daemon=True).start()
 
 
+def mark_stale_audit_runs_interrupted(
+    db: DbSession,
+    *,
+    max_age_minutes: int | None = None,
+) -> int:
+    """Close orphaned queued/running purity audit runs left by a server restart or crash."""
+    now = datetime.now(timezone.utc)
+    stmt = select(AIPurityAuditRun).where(AIPurityAuditRun.status.in_(["queued", "running"]))
+    if max_age_minutes is not None:
+        cutoff = now - timedelta(minutes=max_age_minutes)
+        stmt = stmt.where(
+            or_(
+                AIPurityAuditRun.started_at.is_(None),
+                AIPurityAuditRun.started_at <= cutoff,
+            )
+        )
+    rows = list(db.scalars(stmt).all())
+    for row in rows:
+        row.status = "interrupted"
+        row.finished_at = now
+        if not row.last_error:
+            row.last_error = "Interrupted by server restart or timeout."
+    if rows:
+        db.flush()
+    return len(rows)
+
+
 def maybe_run_routine_purity_audit(db: DbSession) -> AIPurityAuditRun | None:
     """Run zero-cost deterministic purity audit if none completed in the last 20 hours."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=20)

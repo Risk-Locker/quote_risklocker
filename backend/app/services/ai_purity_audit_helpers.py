@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 
+from app.extraction.candidate_finder import is_placeholder_customer_name
 from app.models.tables import (
     AIPurityAuditRun,
     AIVerificationFinding,
@@ -240,6 +241,7 @@ def scan_customer_accounts_readonly(
             )
             flagged = True
 
+        # 3. Pre-2019 corporate 12-digit SSM misclassified as NRIC, or Malaysian ROB Enterprise stored as Passport
         if (cust.id_type or "").lower() == "nric" and parsed["id_type"] == "brn_new":
             findings_created += persist_deduped_payloads(
                 db,
@@ -253,6 +255,45 @@ def scan_customer_accounts_readonly(
                         pdf_value=f"brn_new ({parsed['new_brn']})",
                         customer_id=cust.id,
                         summary=f"Corporate customer '{cust.canonical_name}' ({raw_id}) is misclassified as NRIC instead of brn_new.",
+                    )
+                ],
+                customer_id=cust.id,
+                audit_run_id=run_id,
+            )
+            flagged = True
+        elif (cust.id_type or "").lower() == "passport" and parsed["id_type"] == "brn_old":
+            findings_created += persist_deduped_payloads(
+                db,
+                seen_keys=seen_keys,
+                payloads=[
+                    VerificationFindingPayload(
+                        conflict_type="pdf_value_mismatch",
+                        severity="warning",
+                        field="id_type",
+                        db_value=f"passport ({raw_id})",
+                        pdf_value=f"brn_old ({parsed['old_brn'] or raw_id})",
+                        customer_id=cust.id,
+                        summary=f"Malaysian ROB Enterprise '{cust.canonical_name}' ({raw_id}) is misclassified as passport instead of brn_old.",
+                    )
+                ],
+                customer_id=cust.id,
+                audit_run_id=run_id,
+            )
+            flagged = True
+
+        # 4. Placeholder / document-label string persisted as customer canonical_name
+        if is_placeholder_customer_name(cust.canonical_name):
+            findings_created += persist_deduped_payloads(
+                db,
+                seen_keys=seen_keys,
+                payloads=[
+                    VerificationFindingPayload(
+                        conflict_type="pdf_value_mismatch",
+                        severity="warning",
+                        field="canonical_name",
+                        db_value=str(cust.canonical_name or ""),
+                        customer_id=cust.id,
+                        summary=f"Customer account ({raw_id}) has placeholder/document-label name '{cust.canonical_name}'.",
                     )
                 ],
                 customer_id=cust.id,

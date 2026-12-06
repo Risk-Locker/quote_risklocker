@@ -322,9 +322,9 @@ def create_tenure(
                 tenure.tracked_vehicle.engine_no = norm_e
 
     from app.services.subagent_service import serialize_subagent_assignment
-    from app.services.workspace_value_verifier import verify_tenure_ledger_values
+    from app.services.workspace_value_verifier import safe_run_verification, verify_tenure_ledger_values
 
-    verification_res = verify_tenure_ledger_values(db, tenure=tenure)
+    verification_res = safe_run_verification(db, verify_tenure_ledger_values, tenure=tenure)
     db.commit()
     db.refresh(tenure)
     publish_realtime_update(
@@ -1868,9 +1868,9 @@ def update_tenure_ledger_fields(
             {"vehicle_no": tenure.vehicle_no, "changes": diff, "dates_changed": dates_changed},
             request=request,
         )
-    from app.services.workspace_value_verifier import verify_tenure_ledger_values
+    from app.services.workspace_value_verifier import safe_run_verification, verify_tenure_ledger_values
 
-    verification_res = verify_tenure_ledger_values(db, tenure=tenure)
+    verification_res = safe_run_verification(db, verify_tenure_ledger_values, tenure=tenure)
     db.commit()
     publish_realtime_update(
         scope="ledger",

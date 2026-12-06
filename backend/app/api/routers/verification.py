@@ -31,6 +31,7 @@ from app.services.ai_verification_gate_service import (
     resolve_verification_finding,
     run_multimodal_pre_ledger_verification,
 )
+from app.services.ai_verification_resolution_service import allowed_resolution_actions
 from app.services.identity_normalization_service import (
     extract_dual_government_ids,
     normalize_canonical_name,
@@ -46,6 +47,7 @@ class ResolveFindingRequest(BaseModel):
         "use_pdf_identity",
         "keep_existing_ledger",
         "merge_into_primary",
+        "apply_brn_split",
         "dismiss",
     ]
     target_customer_id: str | None = None
@@ -59,6 +61,10 @@ def _serialize_finding(row: AIVerificationFinding) -> dict[str, Any]:
         "status": row.status,
         "severity": row.severity,
         "conflict_type": row.conflict_type,
+        "allowed_actions": allowed_resolution_actions(
+            row.conflict_type,
+            has_candidate=bool(row.candidate_customer_id),
+        ),
         "session_id": row.session_id,
         "tenure_id": row.tenure_id,
         "customer_id": row.customer_id,
@@ -88,7 +94,30 @@ def list_verification_findings(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Read-only listing of AI verification findings and conflict counts."""
+    is_privileged = (auth.user.role or "").lower() in {
+        Role.SUPER_ADMIN.value,
+        Role.ADMIN.value,
+        Role.DEV.value,
+    }
+
+    owner_filter = None
+    if not is_privileged:
+        allowed_session_ids = [
+            s.id
+            for s in db.scalars(select(QuotationSession)).all()
+            if can_view_owner_record(db, auth.user, s.owner_id)
+        ]
+        if allowed_session_ids:
+            owner_filter = or_(
+                AIVerificationFinding.session_id.is_(None),
+                AIVerificationFinding.session_id.in_(allowed_session_ids),
+            )
+        else:
+            owner_filter = AIVerificationFinding.session_id.is_(None)
+
     stmt = select(AIVerificationFinding)
+    if owner_filter is not None:
+        stmt = stmt.where(owner_filter)
     if status and status != "all":
         stmt = stmt.where(AIVerificationFinding.status == status)
     if scope:
@@ -107,40 +136,20 @@ def list_verification_findings(
         ).all()
     )
 
-    is_privileged = (auth.user.role or "").lower() in {
-        Role.SUPER_ADMIN.value,
-        Role.ADMIN.value,
-        Role.DEV.value,
-    }
-    if not is_privileged:
-        allowed_rows: list[AIVerificationFinding] = []
-        for row in rows:
-            if row.session_id:
-                sess = db.get(QuotationSession, row.session_id)
-                if sess and can_view_owner_record(db, auth.user, sess.owner_id):
-                    allowed_rows.append(row)
-            else:
-                allowed_rows.append(row)
-        rows = allowed_rows
+    blocking_stmt = select(func.count()).where(
+        AIVerificationFinding.status == "open",
+        AIVerificationFinding.severity == "blocking",
+    )
+    warning_stmt = select(func.count()).where(
+        AIVerificationFinding.status == "open",
+        AIVerificationFinding.severity == "warning",
+    )
+    if owner_filter is not None:
+        blocking_stmt = blocking_stmt.where(owner_filter)
+        warning_stmt = warning_stmt.where(owner_filter)
 
-    open_blocking_count = (
-        db.scalar(
-            select(func.count()).where(
-                AIVerificationFinding.status == "open",
-                AIVerificationFinding.severity == "blocking",
-            )
-        )
-        or 0
-    )
-    open_warning_count = (
-        db.scalar(
-            select(func.count()).where(
-                AIVerificationFinding.status == "open",
-                AIVerificationFinding.severity == "warning",
-            )
-        )
-        or 0
-    )
+    open_blocking_count = db.scalar(blocking_stmt) or 0
+    open_warning_count = db.scalar(warning_stmt) or 0
 
     return {
         "items": [_serialize_finding(r) for r in rows],

@@ -5,24 +5,8 @@ import { Button } from "@/components/ui/button";
 import { CheckCircle, Lock, ShieldCheck, ShieldWarning, UserSwitch } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { getAllowedActions, type VerificationFindingItem } from "@/components/verification/workspace-verification-bar";
 import type { WorkspaceSnapshot } from "../types";
-
-interface VerificationFindingItem {
-  id: string;
-  scope: string;
-  status: string;
-  severity: "blocking" | "warning" | "info";
-  conflict_type: string;
-  customer_id?: string | null;
-  candidate_customer_id?: string | null;
-  summary: string;
-  evidence?: {
-    field?: string;
-    pdf_value?: string;
-    extracted_value?: string;
-    db_value?: string;
-  };
-}
 
 export interface ReviewBannersProps {
   ownershipConflict: any;
@@ -71,6 +55,15 @@ export function ReviewBanners({
       setAiFindings([]);
     }
   }, [workspace?.session_id, aiStatus, loadAiFindings]);
+
+  useEffect(() => {
+    if (!workspace?.session_id) return;
+    const onUpdated = () => {
+      void loadAiFindings();
+    };
+    window.addEventListener("rl:verification-updated", onUpdated);
+    return () => window.removeEventListener("rl:verification-updated", onUpdated);
+  }, [workspace?.session_id, loadAiFindings]);
 
   const handleResolveFinding = async (findingId: string, action: string) => {
     setResolvingFindingAction(`${findingId}:${action}`);
@@ -192,66 +185,93 @@ export function ReviewBanners({
                 </div>
               ) : null}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled={resolvingFindingAction !== null}
-                  onClick={() => handleResolveFinding(finding.id, "keep_separate")}
-                  className="bg-red-700 hover:bg-red-800 text-white text-xs h-7 px-2.5"
-                >
-                  {resolvingFindingAction === `${finding.id}:keep_separate`
-                    ? "Saving..."
-                    : "Keep Separate Customer"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={resolvingFindingAction !== null}
-                  onClick={() => handleResolveFinding(finding.id, "use_pdf_identity")}
-                  className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
-                >
-                  {resolvingFindingAction === `${finding.id}:use_pdf_identity`
-                    ? "Updating..."
-                    : "Use PDF Identity"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={resolvingFindingAction !== null}
-                  onClick={() => handleResolveFinding(finding.id, "keep_existing_ledger")}
-                  className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
-                >
-                  {resolvingFindingAction === `${finding.id}:keep_existing_ledger`
-                    ? "Applying..."
-                    : "Keep Existing Ledger"}
-                </Button>
-                {finding.candidate_customer_id ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={resolvingFindingAction !== null}
-                    onClick={() => handleResolveFinding(finding.id, "merge_into_primary")}
-                    className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
-                  >
-                    {resolvingFindingAction === `${finding.id}:merge_into_primary`
-                      ? "Merging..."
-                      : "Merge Accounts"}
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={resolvingFindingAction !== null}
-                  onClick={() => handleResolveFinding(finding.id, "dismiss")}
-                  className="text-xs h-7 px-2 border-red-200 text-red-800 hover:bg-red-100"
-                >
-                  {resolvingFindingAction === `${finding.id}:dismiss` ? "Dismissing..." : "Dismiss"}
-                </Button>
+                {(() => {
+                  const allowed = getAllowedActions(finding);
+                  return (
+                    <>
+                      {allowed.includes("keep_separate") ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "keep_separate")}
+                          className="bg-red-700 hover:bg-red-800 text-white text-xs h-7 px-2.5"
+                        >
+                          {resolvingFindingAction === `${finding.id}:keep_separate`
+                            ? "Saving..."
+                            : "Keep Separate Customer"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("use_pdf_identity") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "use_pdf_identity")}
+                          className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
+                        >
+                          {resolvingFindingAction === `${finding.id}:use_pdf_identity`
+                            ? "Updating..."
+                            : "Use PDF Identity"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("keep_existing_ledger") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "keep_existing_ledger")}
+                          className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
+                        >
+                          {resolvingFindingAction === `${finding.id}:keep_existing_ledger`
+                            ? "Applying..."
+                            : "Keep Existing Ledger"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("apply_brn_split") ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "apply_brn_split")}
+                          className="text-xs h-7 px-2.5"
+                        >
+                          {resolvingFindingAction === `${finding.id}:apply_brn_split`
+                            ? "Splitting..."
+                            : "Apply BRN Split"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("merge_into_primary") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "merge_into_primary")}
+                          className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
+                        >
+                          {resolvingFindingAction === `${finding.id}:merge_into_primary`
+                            ? "Merging..."
+                            : "Merge Accounts"}
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={resolvingFindingAction !== null}
+                        onClick={() => handleResolveFinding(finding.id, "dismiss")}
+                        className="text-xs h-7 px-2 border-red-200 text-red-800 hover:bg-red-100"
+                      >
+                        {resolvingFindingAction === `${finding.id}:dismiss` ? "Dismissing..." : "Dismiss"}
+                      </Button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           ))}

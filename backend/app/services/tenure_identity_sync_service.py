@@ -334,9 +334,21 @@ def _sync_tenure_customer(
                     cust.old_brn = parsed["old_brn"]
                 tenure.customer_id = cust.id
             else:
-                tenure.customer_id = existing_owner.id
-                tenure.customer_name = clean_cust_name or existing_owner.canonical_name
-                cust = existing_owner
+                from app.services.identity_normalization_service import are_distinct_companies
+
+                candidate_name = clean_cust_name or cust.canonical_name
+                if candidate_name and are_distinct_companies(candidate_name, existing_owner.canonical_name):
+                    logger.warning(
+                        "Refused cross-company customer_id reassignment on tenure %s (%s vs %s / %s)",
+                        tenure.id,
+                        candidate_name,
+                        existing_owner.canonical_name,
+                        target_id,
+                    )
+                else:
+                    tenure.customer_id = existing_owner.id
+                    tenure.customer_name = clean_cust_name or existing_owner.canonical_name
+                    cust = existing_owner
         else:
             cust.id_number = target_id
             if norm_type:

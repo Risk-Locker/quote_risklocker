@@ -18,6 +18,7 @@ from app.db.session import get_db
 from app.models.enums import Role
 from app.models.tables import AIPurityAuditRun, new_id
 from app.services.ai_purity_audit_service import (
+    mark_stale_audit_runs_interrupted,
     run_deterministic_purity_audit,
     start_purity_audit_background,
     summarize_audit_run,
@@ -71,6 +72,20 @@ def start_audit_run(
     """Start a read-only deterministic or multimodal Gemini Vision purity audit."""
     ensure_trusted_origin(request, settings)
     require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+
+    if mark_stale_audit_runs_interrupted(db, max_age_minutes=60):
+        db.commit()
+
+    active_run = db.scalar(
+        select(AIPurityAuditRun)
+        .where(AIPurityAuditRun.status.in_(["queued", "running"]))
+        .limit(1)
+    )
+    if active_run is not None:
+        raise AppError(
+            "Another purity audit run is already in progress. Cancel it or wait for it to finish.",
+            409,
+        )
 
     run = AIPurityAuditRun(
         id=new_id(),

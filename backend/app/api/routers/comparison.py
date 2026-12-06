@@ -896,9 +896,9 @@ def upsert_entry(
         )
         verification_res = None
         if tenure_obj is not None and saved_entry is not None:
-            from app.services.workspace_value_verifier import verify_comparison_entry_values
+            from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values
 
-            verification_res = verify_comparison_entry_values(db, tenure=tenure_obj, entry=saved_entry)
+            verification_res = safe_run_verification(db, verify_comparison_entry_values, tenure=tenure_obj, entry=saved_entry)
         record_audit_event(
             db,
             user.id,
@@ -2378,11 +2378,11 @@ def patch_comparison_entry(
         auto_recommend_rank1=False,
     )
     from app.services.session_service import touch_tenure_sessions_activity
-    from app.services.workspace_value_verifier import verify_comparison_entry_values
+    from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values
 
     touch_tenure_sessions_activity(db, tenure_id, user)
     verification_res = (
-        verify_comparison_entry_values(db, tenure=tenure, entry=entry)
+        safe_run_verification(db, verify_comparison_entry_values, tenure=tenure, entry=entry)
         if tenure is not None
         else {"status": "clean", "issue_count": 0, "blocking_count": 0, "warning_count": 0, "finding_ids": [], "issues": []}
     )

@@ -116,8 +116,20 @@ def create_app() -> FastAPI:
             worker_task = asyncio.create_task(_embedded_worker_pool())
 
         purity_audit_task = None
+        if settings.app_env != "test":
+            from app.services.ai_purity_audit_service import (
+                mark_stale_audit_runs_interrupted,
+                maybe_run_routine_purity_audit,
+            )
+
+            try:
+                with SessionLocal() as db:
+                    if mark_stale_audit_runs_interrupted(db):
+                        db.commit()
+            except Exception:
+                logger.warning("Failed to clean up interrupted purity audit runs on startup")
+
         if settings.app_env != "test" and os.getenv("ENABLE_ROUTINE_PURITY_AUDIT", "1") == "1":
-            from app.services.ai_purity_audit_service import maybe_run_routine_purity_audit
 
             async def _routine_purity_loop():
                 await asyncio.sleep(900)

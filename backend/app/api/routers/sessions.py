@@ -768,9 +768,9 @@ def draft_update(
         layout_override=payload.layout_override,
     )
     sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
-    from app.services.workspace_value_verifier import verify_quotation_draft_values
+    from app.services.workspace_value_verifier import safe_run_verification, verify_quotation_draft_values
 
-    verification_res = verify_quotation_draft_values(db, draft=draft, session=sess_rt)
+    verification_res = safe_run_verification(db, verify_quotation_draft_values, draft=draft, session=sess_rt)
     touch_session_activity(db, sess_rt, user)
     record_audit_event(
         db,
@@ -1892,11 +1892,11 @@ def draft_workspace_patch(
         operations=payload.operations,
     )
     sess_rt = db.scalar(select(SessionModel).where(SessionModel.draft_id == draft_id)) if hasattr(db, "scalar") else None
-    from app.services.workspace_value_verifier import verify_quotation_draft_values
+    from app.services.workspace_value_verifier import safe_run_verification, verify_quotation_draft_values
 
     draft_obj = db.get(QuotationDraft, draft_id) if hasattr(db, "get") else None
     verification_res = (
-        verify_quotation_draft_values(db, draft=draft_obj, session=sess_rt)
+        safe_run_verification(db, verify_quotation_draft_values, draft=draft_obj, session=sess_rt)
         if draft_obj is not None
         else {"status": "clean", "issue_count": 0, "blocking_count": 0, "warning_count": 0, "finding_ids": [], "issues": []}
     )

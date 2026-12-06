@@ -856,3 +856,281 @@ def test_read_only_historical_purity_audit_and_api():
         assert len(list_runs.json()["items"]) == 2
     finally:
         db.close()
+
+
+def test_anchored_covernote_upload_hold_quarantines_without_sealing_or_deleting_slot(monkeypatch):
+    """Anchored Cover Note upload for a conflicting company must quarantine instead of sealing or deleting slot."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        user = User(id=new_id(), email="staff@risklocker.com", password_hash="x", role=Role.STAFF.value, status="active", created_at=now, updated_at=now)
+        yi_ding = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_new",
+            id_number="202001000111",
+            new_brn="202001000111",
+            canonical_name="YI DING ENGINEERING SDN BHD",
+            name_aliases=["YI DING ENGINEERING SDN BHD"],
+            is_fleet=True,
+        )
+        veh = TrackedVehicle(id=new_id(), vehicle_no="JXE3890", customer_id=yi_ding.id, vehicle_type="Car")
+        ownership = VehicleOwnership(id=new_id(), vehicle_id=veh.id, customer_name="YI DING ENGINEERING SDN BHD", is_current=True, sequence_order=1)
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=yi_ding.id,
+            vehicle_no="JXE3890",
+            customer_name="YI DING ENGINEERING SDN BHD",
+            coverage_start_date=now,
+            coverage_end_date=now + timedelta(days=364),
+            expiry_month=(now + timedelta(days=364)).strftime("%Y-%m"),
+            stage="Quotations",
+        )
+        pdf_bytes = b"%PDF-1.4 fake alpha covernote"
+        batch = Batch(id=new_id(), owner_id=user.id, name="AnchoredCN", status=RecordStatus.PREPARING.value)
+        up_old = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="20261201_JXE3890_Quotation_QBE.pdf", content_type="application/pdf", storage_path="old.pdf", storage_status="available", storage_sha256="abc", security_scan={"result": "clean"}, size_bytes=10, status="ready")
+        d_old = QuotationDraft(id=new_id(), uploaded_file_id=up_old.id, owner_id=user.id, revision=1, fields={}, scalar_decisions={}, warnings=[], status="ready")
+        existing_slot = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up_old.id, draft_id=d_old.id, tenure_id=tenure.id, customer_id=yi_ding.id, detected_company="QBE", document_type="quotation", status="active", is_tenure_active=True)
+
+        uploaded = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="20261204_JXE3890_CoverNote_QBE.pdf", content_type="application/pdf", storage_path="cn.pdf", storage_status="available", storage_sha256=hashlib.sha256(pdf_bytes).hexdigest(), security_scan={"result": "clean"}, size_bytes=len(pdf_bytes), status=RecordStatus.PREPARING.value)
+        draft = QuotationDraft(id=new_id(), uploaded_file_id=uploaded.id, owner_id=user.id, revision=1, fields={}, scalar_decisions={}, warnings=[], status=RecordStatus.PREPARING.value)
+        session = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=uploaded.id, draft_id=draft.id, tenure_id=tenure.id, document_type="covernote", status="active")
+        job = Job(id=new_id(), owner_id=user.id, session_id=session.id, uploaded_file_id=uploaded.id, job_type="extract_pdf", idempotency_key="idem-cn", state="processing", payload={"enhanced_reading": False}, result={}, safe_error={}, progress=0, attempt=1, max_attempts=3, available_at=now, lease_owner="worker-1", lease_expires_at=now + timedelta(minutes=5))
+        db.add_all([user, yi_ding, veh, ownership, tenure, batch, up_old, d_old, existing_slot, uploaded, draft, session, job])
+        db.commit()
+
+        def _fake_extractor(*_args, **_kwargs):
+            return {
+                "full_record": {"method_summary": ["gemini_vision"], "raw_text": "ALPHA LOGISTICS SDN BHD JXE3890", "ocr_text": "", "page_text": [{"page": 1, "text": "ALPHA LOGISTICS SDN BHD"}], "words": [], "blocks": [], "tables": [], "images": [], "regions": [], "candidates": {}, "benefit_lines": [], "warnings": [], "reading_quality": "ready"},
+                "draft": {
+                    "fields": {
+                        "customer_name": {"value": "ALPHA LOGISTICS SDN BHD", "status": "ready"},
+                        "ic_or_brn": {"value": "201901009999", "status": "ready"},
+                        "new_brn": {"value": "201901009999", "status": "ready"},
+                        "vehicle_no": {"value": "JXE3890", "status": "ready"},
+                        "car_brand": {"value": "TOYOTA", "status": "ready"},
+                        "car_model": {"value": "HILUX", "status": "ready"},
+                        "insurance_company": {"value": "QBE", "status": "ready"},
+                        "coverage_type": {"value": "Comprehensive", "status": "ready"},
+                        "total_amount": {"value": "2500.00", "status": "ready"},
+                    },
+                    "warnings": [],
+                    "status": "Ready",
+                },
+            }
+
+        monkeypatch.setattr("app.services.vehicle_simplifier_service.simplify_vehicle_name_with_ai", lambda b, m, **_kw: (b, m, f"{b} {m}".strip()))
+        monkeypatch.setattr("app.services.realtime_hub.publish_realtime_update", lambda **_kw: None)
+
+        process_extraction_job(
+            db,
+            SimpleNamespace(app_env="test"),
+            job,
+            worker_id="worker-1",
+            storage=SimpleNamespace(download_bytes=lambda _p: pdf_bytes),
+            extractor=_fake_extractor,
+            context_loader=lambda *_a, **_kw: {"db_aliases": {}, "db_brands": [], "db_models": [], "db_companies": [], "db_benefit_concepts": [], "db_packs": {}, "db_corrections": []},
+        )
+
+        db.expire_all()
+        saved_sess = db.get(QuotationSession, session.id)
+        saved_draft = db.get(QuotationDraft, draft.id)
+        saved_tenure = db.get(InsuranceTenure, tenure.id)
+        saved_slot = db.get(QuotationSession, existing_slot.id)
+        findings = db.scalars(select(AIVerificationFinding).where(AIVerificationFinding.session_id == session.id)).all()
+
+        assert saved_draft.display_options.get("ai_verification_status") == "hold"
+        assert saved_draft.display_options.get("unassigned_reason") == "ai_verification_hold"
+        assert saved_sess.tenure_id is None
+        assert saved_sess.customer_id is None
+        assert saved_sess.tracked_vehicle_id is None
+        assert saved_tenure.covernote_session_id is None  # Did NOT seal!
+        assert saved_slot.status == "active"  # Existing quote NOT deleted/replaced!
+        assert len(findings) >= 1 and findings[0].tenure_id == tenure.id
+    finally:
+        db.close()
+
+
+def test_strict_resolution_matrix_and_apply_brn_split():
+    """Invalid (conflict_type, action) rejects with 422 and apply_brn_split splits glued SSM numbers safely."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        staff = User(id=new_id(), email="staff@risklocker.com", password_hash="x", role=Role.STAFF.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(id=new_id(), user_id=staff.id, token_hash="h-mat", last_activity_at=now, idle_expires_at=now + timedelta(hours=8), absolute_expires_at=now + timedelta(days=30))
+        cust_glued = CustomerAccount(
+            id=new_id(),
+            entity_type="corporate",
+            id_type="brn_old",
+            id_number="2022010221451467842K",
+            canonical_name="MRT SOLUTIONS SDN BHD",
+            name_aliases=["MRT SOLUTIONS SDN BHD"],
+            is_fleet=True,
+        )
+        math_finding = AIVerificationFinding(
+            id=new_id(),
+            scope="workspace_input",
+            status="open",
+            severity="warning",
+            conflict_type="pricing_or_benefit_drift",
+            summary="Check sum insured vs total",
+            evidence_json={"field": "total_amount", "extracted_value": "3090.40"},
+        )
+        split_finding = AIVerificationFinding(
+            id=new_id(),
+            scope="historical_audit",
+            status="open",
+            severity="warning",
+            conflict_type="old_to_new_brn_upgrade",
+            customer_id=cust_glued.id,
+            summary="Split glued BRN 2022010221451467842K",
+            evidence_json={"field": "ic_or_brn", "db_value": "2022010221451467842K"},
+        )
+        db.add_all([staff, auth_sess, cust_glued, math_finding, split_finding])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(app_env="test", cors_origins=("http://localhost:3000",), session_cookie_name="risklocker_session", session_cookie_secure=False)
+        app.dependency_overrides[current_auth] = lambda: AuthContext(user=staff, session=auth_sess, raw_token="tok-mat")
+        client = TestClient(app)
+        hdrs = {"Origin": "http://localhost:3000"}
+
+        listed = client.get("/api/verification/findings?status=open").json()["items"]
+        by_id = {x["id"]: x for x in listed}
+        assert by_id[math_finding.id]["allowed_actions"] == ["dismiss"]
+        assert by_id[split_finding.id]["allowed_actions"] == ["apply_brn_split", "dismiss"]
+
+        # Reject invalid identity action on math warning
+        bad_act = client.post(
+            f"/api/verification/findings/{math_finding.id}/resolve",
+            headers=hdrs,
+            json={"action": "keep_separate"},
+        )
+        assert bad_act.status_code == 422
+
+        # Valid apply_brn_split splits 2022010221451467842K safely
+        ok_split = client.post(
+            f"/api/verification/findings/{split_finding.id}/resolve",
+            headers=hdrs,
+            json={"action": "apply_brn_split"},
+        )
+        assert ok_split.status_code == 200
+        assert ok_split.json()["finding"]["status"] == "resolved"
+        db.expire_all()
+        reloaded = db.get(CustomerAccount, cust_glued.id)
+        assert reloaded.new_brn == "202201022145"
+        assert reloaded.old_brn == "1467842K"
+        assert reloaded.id_number == "202201022145"
+        assert reloaded.id_type == "brn_new"
+    finally:
+        db.close()
+
+
+def test_live_data_identity_rules_false_positive_tuning_and_detected_override(db_session):
+    """Validate ROB JM... as brn_old, agency/SST ID rejection, tuned SST/NCD rules, and detected_value catch."""
+    from app.services.workspace_value_verifier import safe_run_verification, verify_quotation_draft_values
+
+    assert normalize_government_id("JM0436830-U", customer_name="KEI WEI TRADING") == ("JM0436830U", "brn_old")
+    assert normalize_government_id("B16-1808-31015443") == ("", "unknown")
+    assert normalize_government_id("V10700-00") == ("", "unknown")
+
+    now = datetime.now(timezone.utc)
+    user = User(id=new_id(), email="fp@risklocker.com", password_hash="x", role=Role.ADMIN.value, status="active", created_at=now, updated_at=now)
+    cust = CustomerAccount(id=new_id(), entity_type="corporate", id_type="brn_new", id_number="202001000555", new_brn="202001000555", canonical_name="MASLEE EXPRESS SDN BHD", name_aliases=["MASLEE EXPRESS SDN BHD"])
+    veh = TrackedVehicle(id=new_id(), vehicle_no="VCC89", customer_id=cust.id)
+    ten = InsuranceTenure(id=new_id(), tracked_vehicle_id=veh.id, customer_id=cust.id, vehicle_no="VCC89", customer_name="MASLEE EXPRESS SDN BHD", coverage_start_date=now, coverage_end_date=now + timedelta(days=364), expiry_month=(now + timedelta(days=364)).strftime("%Y-%m"), stage="Quotations")
+    batch = Batch(id=new_id(), owner_id=user.id, name="FP", status="ready")
+    up = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="fp.pdf", content_type="application/pdf", storage_path="fp.pdf", size_bytes=50, status="ready")
+
+    # 1. Valid low-premium motorcycle / UNREGISTERED plate / 10% NCD / +RM100 agency fee -> CLEAN (no false positive!)
+    draft_clean = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up.id,
+        owner_id=user.id,
+        fields={
+            "customer_name": {"value": "MASLEE EXPRESS SDN BHD", "detected_value": "MASLEE EXPRESS SDN BHD", "status": "ready"},
+            "vehicle_no": {"value": "UNREGISTERED", "status": "ready"},
+            "coverage_type": {"value": "Third Party", "status": "ready"},
+            "coverage_amount": {"value": "5000.00", "status": "ready"},
+            "ncd_percent": {"value": "10", "status": "ready"},
+            "gross_premium": {"value": "99.12", "status": "ready"},
+            "total_amount": {"value": "239.05", "status": "ready"},
+        },
+    )
+    sess_clean = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up.id, draft_id=draft_clean.id, customer_id=cust.id, tracked_vehicle_id=veh.id, tenure_id=ten.id, status="active")
+    db_session.add_all([user, cust, veh, ten, batch, up, draft_clean, sess_clean])
+    db_session.flush()
+
+    res_clean = verify_quotation_draft_values(db_session, draft=draft_clean, session=sess_clean)
+    assert res_clean["status"] == "clean"
+
+    # 2. Truncated total < gross * 0.85 + silent manual_override contamination -> FLAGS BOTH!
+    up2 = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="fp2.pdf", content_type="application/pdf", storage_path="fp2.pdf", size_bytes=50, status="ready")
+    draft_bad = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up2.id,
+        owner_id=user.id,
+        fields={
+            "customer_name": {"value": "MASLEE EXPRESS SDN BHD", "detected_value": "MEGA MIX CONCRETE SDN BHD", "status": "manual_override"},
+            "gross_premium": {"value": "2022.81", "status": "ready"},
+            "total_amount": {"value": "547.67", "status": "ready"},
+        },
+    )
+    sess_bad = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up2.id, draft_id=draft_bad.id, customer_id=cust.id, tracked_vehicle_id=veh.id, tenure_id=ten.id, status="active")
+    db_session.add_all([up2, draft_bad, sess_bad])
+    db_session.flush()
+
+    res_bad = verify_quotation_draft_values(db_session, draft=draft_bad, session=sess_bad)
+    types = {i["conflict_type"] for i in res_bad["issues"]}
+    assert "company_name_mismatch" in types
+    assert "pricing_or_benefit_drift" in types
+
+    # 3. Savepoint isolation: exception inside safe_run_verification must NOT roll back caller edits
+    cust.phone = "012-3456789"
+    skip_res = safe_run_verification(db_session, lambda _db, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert skip_res["status"] == "skipped"
+    assert cust.phone == "012-3456789"
+
+
+def test_audit_run_concurrency_lock_and_interrupted_cleanup():
+    """Only one purity audit run may execute at once; restart cleanup marks stale running rows interrupted."""
+    from app.services.ai_purity_audit_service import mark_stale_audit_runs_interrupted
+
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        admin = User(id=new_id(), email="admin2@risklocker.com", password_hash="x", role=Role.ADMIN.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(id=new_id(), user_id=admin.id, token_hash="h-lock", last_activity_at=now, idle_expires_at=now + timedelta(hours=8), absolute_expires_at=now + timedelta(days=30))
+        active_run = AIPurityAuditRun(id=new_id(), mode="multimodal_suspicious", status="running", started_at=now)
+        db.add_all([admin, auth_sess, active_run])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(app_env="test", cors_origins=("http://localhost:3000",), session_cookie_name="risklocker_session", session_cookie_secure=False)
+        app.dependency_overrides[current_auth] = lambda: AuthContext(user=admin, session=auth_sess, raw_token="tok-lock")
+        client = TestClient(app)
+        hdrs = {"Origin": "http://localhost:3000"}
+
+        conflict = client.post("/api/verification/audit-runs", headers=hdrs, json={"mode": "deterministic_only"})
+        assert conflict.status_code == 409
+
+        closed = mark_stale_audit_runs_interrupted(db)
+        db.commit()
+        assert closed == 1
+        assert db.get(AIPurityAuditRun, active_run.id).status == "interrupted"
+
+        ok_run = client.post("/api/verification/audit-runs", headers=hdrs, json={"mode": "deterministic_only"})
+        assert ok_run.status_code == 202
+        assert ok_run.json()["run"]["status"] == "completed"
+    finally:
+        db.close()

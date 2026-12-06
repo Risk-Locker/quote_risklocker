@@ -1034,6 +1034,8 @@ def process_extraction_job(
         ai_hold_snapshot: dict[str, Any] = {}
         pre_veh: TrackedVehicle | None = None
         pre_tenure: InsuranceTenure | None = None
+        pre_tenure_cust: CustomerAccount | None = None
+        hold_conflict_cust_id: str | None = None
         ref_matched_tenure: InsuranceTenure | None = None
         ref_match_reason: str | None = None
         ref_candidate_tenure_ids: list[str] = []
@@ -1224,9 +1226,13 @@ def process_extraction_job(
                         ai_hold_findings_pending = gate_res.findings
                         ai_hold_summary = gate_res.reasoning
                         ai_hold_snapshot = gate_res.verified_snapshot
-                        curr_opts["ai_verification_status"] = "hold"
-                        curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
-                    if cust_account:
+                        if gate_res.verdict == "HOLD_CONFLICT":
+                            hold_conflict_cust_id = cust_account.id if cust_account else None
+                            curr_opts["ai_verification_status"] = "hold"
+                            curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
+                            session.customer_id = None
+                            cust_account = None
+                    if cust_account and curr_opts.get("ai_verification_status") != "hold":
                         session.customer_id = cust_account.id
                 else:
                     curr_opts.pop("ledger_plate_mismatch", None)
@@ -1336,17 +1342,16 @@ def process_extraction_job(
             )
 
             if gate_res.verdict == "HOLD_CONFLICT":
-                # HARD STOP: keep draft.fields intact from PDF and never overwrite existing CustomerAccount/TrackedVehicle/Tenure!
+                # HARD STOP: keep draft.fields intact from PDF and never overwrite or join existing CustomerAccount/TrackedVehicle/Tenure!
                 has_ledger_mismatch = True
                 ai_hold_findings_pending = gate_res.findings
                 ai_hold_summary = gate_res.reasoning
                 ai_hold_snapshot = gate_res.verified_snapshot
+                hold_conflict_cust_id = pre_tenure_cust.id if pre_tenure_cust is not None else None
                 curr_opts["ai_verification_status"] = "hold"
                 curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
-                if pre_tenure_cust is not None:
-                    session.customer_id = pre_tenure_cust.id
-                if pre_veh is not None:
-                    session.tracked_vehicle_id = pre_veh.id
+                session.customer_id = None
+                session.tracked_vehicle_id = None
             else:
                 if customer or raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport:
                     cust_account, discrepancies = resolve_or_create_customer(
@@ -1543,11 +1548,13 @@ def process_extraction_job(
                     tenure.customer_id = cust_account.id
 
         quarantine_reason: str | None = None
-        if not tenure:
+        if has_ledger_mismatch and curr_opts.get("ai_verification_status") == "hold":
+            quarantine_reason = "ai_verification_hold"
+            session.customer_id = None
+            session.tracked_vehicle_id = None
+        elif not tenure:
             if is_ref_case:
                 quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger"} else "ref_no_matching_ledger"
-            elif has_ledger_mismatch and curr_opts.get("ai_verification_status") == "hold":
-                quarantine_reason = "ai_verification_hold"
             elif effective_veh_no == "N/A" and not clean_chassis and len(clean_engine) < 5 and not customer:
                 quarantine_reason = "missing_vehicle_and_customer"
 
@@ -1722,9 +1729,13 @@ def process_extraction_job(
                 scope="upload_gate",
                 findings=ai_hold_findings_pending,
                 session_id=session.id,
-                tenure_id=(tenure.id if tenure else (anchored_tenure.id if anchored_tenure else (pre_tenure.id if pre_tenure else None))),
-                customer_id=cust_account.id if cust_account else (session.customer_id or None),
-                tracked_vehicle_id=(veh.id if veh else (pre_veh.id if pre_veh else None)),
+                tenure_id=(anchored_tenure.id if anchored_tenure else (tenure.id if tenure else (pre_tenure.id if pre_tenure else None))),
+                customer_id=(
+                    cust_account.id
+                    if cust_account
+                    else (hold_conflict_cust_id or (pre_tenure_cust.id if pre_tenure_cust else (anchored_tenure.customer_id if anchored_tenure else (session.customer_id or None))))
+                ),
+                tracked_vehicle_id=(veh.id if veh else (pre_veh.id if pre_veh else (anchored_veh.id if anchored_veh else None))),
                 verified_snapshot=ai_hold_snapshot,
             )
             if curr_opts.get("ai_verification_status") == "hold":
