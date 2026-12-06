@@ -45,6 +45,7 @@ export const config = {
     "/comparison/:path*",
     "/ledger/:path*",
     "/insights/:path*",
+    "/verification/:path*",
     "/ai-context/:path*",
     "/copilot/:path*",
   ],

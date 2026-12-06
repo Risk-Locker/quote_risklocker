@@ -186,6 +186,8 @@ def apply_gemini_result(
             continue
         if key == "insurance_company" and clean_val.lower() in _INVALID_COMPANY_PLACEHOLDERS:
             continue
+        if key in {"ic_or_brn", "new_brn", "old_brn", "nric_or_passport"} and is_blocked_vehicle_field_value(clean_val):
+            continue
         if key in _vehicle_auth_keys and is_blocked_vehicle_field_value(clean_val):
             continue
         if key == "vehicle_no" and not is_valid_malaysian_plate(clean_val):

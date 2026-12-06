@@ -742,5 +742,7 @@ def test_ssm_brn_pair_and_resolve_or_create_customer_reuses_and_upgrades(db: Orm
 
     assert resolved is not None
     assert resolved.id == existing.id
-    assert resolved.id_number == "2014010407091116859T"
+    assert resolved.id_number == "201401040709"
+    assert resolved.new_brn == "201401040709"
+    assert resolved.old_brn == "1116859T"
     assert len(db.scalars(select(CustomerAccount)).all()) == 1

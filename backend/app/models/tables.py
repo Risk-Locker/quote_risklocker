@@ -240,6 +240,8 @@ class CustomerAccount(Base, TimestampMixin):
     entity_type: Mapped[str] = mapped_column(String(20), nullable=False, default="individual")
     id_type: Mapped[str] = mapped_column(String(30), nullable=False, default="nric")
     id_number: Mapped[str] = mapped_column(String(50), nullable=False, unique=True, index=True)
+    new_brn: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    old_brn: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     canonical_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     name_aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -1951,6 +1953,60 @@ class WindscreenPriceCatalog(TimestampMixin, Base):
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AIPurityAuditRun(Base, TimestampMixin):
+    __tablename__ = "ai_purity_audit_runs"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    mode: Mapped[str] = mapped_column(String(30), nullable=False, default="readonly_full", server_default=text("'readonly_full'"))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="queued", server_default=text("'queued'"))
+    total_targets: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    processed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    verified_clean_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    findings_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    cursor_session_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    started_by: Mapped["User | None"] = relationship(foreign_keys=[started_by_id])
+
+
+class AIVerificationFinding(Base, TimestampMixin):
+    __tablename__ = "ai_verification_findings"
+    __table_args__ = (
+        Index("ix_ai_verification_findings_status_scope_created", "status", "scope", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    scope: Mapped[str] = mapped_column(String(30), nullable=False, default="upload_gate", server_default=text("'upload_gate'"))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="open", server_default=text("'open'"))
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="blocking", server_default=text("'blocking'"))
+    conflict_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True, index=True)
+    tenure_id: Mapped[str | None] = mapped_column(ForeignKey("insurance_tenures.id", ondelete="SET NULL"), nullable=True, index=True)
+    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
+    candidate_customer_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True)
+    tracked_vehicle_id: Mapped[str | None] = mapped_column(ForeignKey("tracked_vehicles.id", ondelete="SET NULL"), nullable=True)
+    audit_run_id: Mapped[str | None] = mapped_column(ForeignKey("ai_purity_audit_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    resolution_action: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    session: Mapped["Session | None"] = relationship(foreign_keys=[session_id])
+    tenure: Mapped["InsuranceTenure | None"] = relationship(foreign_keys=[tenure_id])
+    customer: Mapped["CustomerAccount | None"] = relationship(foreign_keys=[customer_id])
+    candidate_customer: Mapped["CustomerAccount | None"] = relationship(foreign_keys=[candidate_customer_id])
+    tracked_vehicle: Mapped["TrackedVehicle | None"] = relationship(foreign_keys=[tracked_vehicle_id])
+    audit_run: Mapped["AIPurityAuditRun | None"] = relationship(foreign_keys=[audit_run_id])
+    resolved_by: Mapped["User | None"] = relationship(foreign_keys=[resolved_by_id])
+
 
 
 

@@ -80,7 +80,19 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "ic_or_brn": {
             "type": "string",
-            "description": "Extract the Customer IC No. (if Private) or Business Registration No. / ROC / ROB (if Company). Look for 'New IC No.', 'NRIC', 'Business Regist. No.', 'Company Registration'. If not printed on the document/screenshot, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
+            "description": "Primary Customer IC No. (if Private) or primary 12-digit New SSM Business Registration No. / Legacy BRN (if Company). If both New and Old BRN appear (e.g. '201401009536(New);1085614-T(Old)'), output the New 12-digit BRN here (NEVER glue New + Old together). NEVER copy the insurance company's own SSM number from letterheads/footers. If not printed, return empty string \"\" (NEVER output 'Not Stated', 'Non Stated', 'N/A', 'None', or 'Unknown').",
+        },
+        "new_brn": {
+            "type": "string",
+            "description": "12-digit Malaysian SSM Business Registration No. (e.g. '201401009536') for Companies ONLY. Empty string if individual or not printed.",
+        },
+        "old_brn": {
+            "type": "string",
+            "description": "Legacy Malaysian SSM Business Registration No. (e.g. '1085614-T', '44191-P') for Companies ONLY. Empty string if individual or not printed.",
+        },
+        "nric_or_passport": {
+            "type": "string",
+            "description": "Personal Malaysian NRIC (12 digits) or Passport No. for Private individuals ONLY. Empty string for Companies or if not printed.",
         },
         "representative_name": {
             "type": "string",
@@ -439,6 +451,7 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - Extract the customer/policyholder name (e.g. under 'The Insured / Pihak Diinsuranskan', 'Insured Name', 'Participant').
    - NEVER extract the Agent's Name, Broker Name, Agency Name, or Account Number (e.g. IGNORE 'Account No. / Agent\'s Name', 'Nama Ejen', '02103586', 'AGENCY NAME SDN. BHD.').
    - **CLIENT TYPE**: Cross-confirm whether the customer name represents an Individual person (Private) or a Business / Legal entity (Company). If the name contains words like 'SDN BHD', 'BHD', 'ENTERPRISE', 'TRADING', 'PLT', 'LTD', 'CORP', 'CO.', 'PERUSAHAAN', or has a Business Registration Number (BRN/ROC/ROB/SSM), classify `client_type` strictly as 'Company'. Only classify as 'Private' if the insured is a natural human person with a personal IC number.
+   - **DUAL SSM BRN EXTRACTION**: When a document prints combined SSM numbers like `201401009536(New);1085614-T(Old)` or `201401009536 (1085614-T)`, put `201401009536` in `new_brn`, `1085614-T` in `old_brn`, and the primary ID (`201401009536`) in `ic_or_brn`. NEVER glue both together into one string, and NEVER extract the insurer's own SSM number (from letterhead/footer) as the customer's BRN.
 2. **COVERAGE TYPE**:
    - MUST be normalized to 'Comprehensive', 'Third Party Fire & Theft', or 'Third Party'.
    - NEVER output 'Jenis Perlindungan' (which is simply the Malay translation of 'Cover Type').

@@ -803,6 +803,16 @@ def process_extraction_job(
     customer = "" if is_placeholder_customer_name(raw_cust) else raw_cust
     raw_id_cand = _fval("ic_or_brn") or _fval("customer_ic_no")
     raw_id = "" if is_blocked_vehicle_field_value(raw_id_cand) else raw_id_cand
+    raw_new_brn_cand = _fval("new_brn")
+    raw_new_brn = "" if is_blocked_vehicle_field_value(raw_new_brn_cand) else raw_new_brn_cand
+    raw_old_brn_cand = _fval("old_brn")
+    raw_old_brn = "" if is_blocked_vehicle_field_value(raw_old_brn_cand) else raw_old_brn_cand
+    raw_nric_cand = _fval("nric_or_passport")
+    raw_nric_or_passport = "" if is_blocked_vehicle_field_value(raw_nric_cand) else raw_nric_cand
+    accounting_quarantine = next(
+        (str(w) for w in (draft.warnings or []) if "Accounting Proof Gate:" in str(w)),
+        None,
+    )
 
     # Universal Tenure Dates Fallback: cover_start -> issue_date -> valid_until -> today
     cover_start = _fval("cover_start_date") or _fval("issue_date") or _fval("valid_until")
@@ -1019,11 +1029,95 @@ def process_extraction_job(
         veh: TrackedVehicle | None = None
         owner_alert: dict[str, Any] | None = None
         has_ledger_mismatch = False
+        ai_hold_findings_pending: list[Any] = []
+        ai_hold_summary: str | None = None
+        ai_hold_snapshot: dict[str, Any] = {}
+        pre_veh: TrackedVehicle | None = None
+        pre_tenure: InsuranceTenure | None = None
+        pre_tenure_cust: CustomerAccount | None = None
+        hold_conflict_cust_id: str | None = None
         ref_matched_tenure: InsuranceTenure | None = None
         ref_match_reason: str | None = None
         ref_candidate_tenure_ids: list[str] = []
         ref_detected_plate: str | None = None
         fn_date = extract_issue_date_from_filename(uploaded.original_filename) if is_ref_case else None
+
+        from app.extraction import gemini_extractor as _ge
+        from app.services.ai_verification_gate_service import (
+            persist_verification_findings,
+            run_multimodal_pre_ledger_verification,
+        )
+        from app.services.customer_account_service import find_customer_by_government_ids
+        from app.services.gemini_account_service import GeminiAccountManager as _GAM
+        from app.services.identity_normalization_service import (
+            extract_dual_government_ids,
+            normalize_canonical_name,
+        )
+
+        _allow_live_gate = bool(
+            not is_ref_case
+            and isinstance(_ge.get_key_pool(), _GAM)
+            and _ge.get_key_pool().get_all_keys()
+            and not hasattr(_ge.extract_with_gemini_sync, "assert_called")
+            and not hasattr(extractor, "assert_called")
+        )
+        _gate_extracted_payload = {
+            "customer_name": customer,
+            "ic_or_brn": raw_id,
+            "new_brn": raw_new_brn,
+            "old_brn": raw_old_brn,
+            "nric_or_passport": raw_nric_or_passport,
+            "vehicle_no": clean_plate or effective_veh_no,
+            "chassis_no": clean_chassis,
+            "insurance_company": session.detected_company,
+            "coverage_amount": _fval("coverage_amount"),
+            "basic_premium": _fval("basic_premium"),
+            "ncd_percent": _fval("ncd_percent"),
+            "gross_premium": _fval("gross_premium"),
+            "total_amount": _fval("total_amount"),
+        }
+
+        def _collect_customer_candidates(extra_cust: CustomerAccount | None = None) -> list[CustomerAccount]:
+            cands: list[CustomerAccount] = []
+            seen_ids: set[str] = set()
+            if extra_cust is not None:
+                cands.append(extra_cust)
+                seen_ids.add(extra_cust.id)
+            parsed_ids = extract_dual_government_ids(
+                raw_id,
+                new_brn=raw_new_brn or None,
+                old_brn=raw_old_brn or None,
+                nric_or_passport=raw_nric_or_passport or None,
+                customer_name=customer or None,
+            )
+            id_tokens = [
+                tok
+                for tok in (parsed_ids["new_brn"], parsed_ids["primary_id"], parsed_ids["old_brn"])
+                if tok and not str(tok).upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+            ]
+            if id_tokens:
+                matched_by_id = list(
+                    db.scalars(
+                        select(CustomerAccount).where(
+                            or_(
+                                func.upper(CustomerAccount.id_number).in_(id_tokens),
+                                func.upper(CustomerAccount.new_brn).in_(id_tokens),
+                                func.upper(CustomerAccount.old_brn).in_(id_tokens),
+                            )
+                        )
+                    ).all()
+                )
+                for row in matched_by_id:
+                    if row.id not in seen_ids:
+                        cands.append(row)
+                        seen_ids.add(row.id)
+            canon = normalize_canonical_name(customer)
+            if canon:
+                for row in db.scalars(select(CustomerAccount).where(CustomerAccount.canonical_name == canon)).all():
+                    if row.id not in seen_ids:
+                        cands.append(row)
+                        seen_ids.add(row.id)
+            return cands
 
         if anchored_tenure is not None and anchored_veh is not None:
             veh = anchored_veh
@@ -1056,8 +1150,8 @@ def process_extraction_job(
 
                 led_ic_raw = str(getattr(cust_account, "id_number", None) or "").strip() if cust_account else ""
                 if raw_id and led_ic_raw and not led_ic_raw.upper().startswith(("AUTO-", "TEMP-", "PENDING-")):
-                    ext_id_norm, ext_id_t = normalize_government_id(raw_id)
-                    led_id_norm, led_id_t = normalize_government_id(led_ic_raw)
+                    ext_id_norm, ext_id_t = normalize_government_id(raw_id, customer_name=customer or None)
+                    led_id_norm, led_id_t = normalize_government_id(led_ic_raw, customer_name=getattr(cust_account, "canonical_name", None))
                     if (
                         ext_id_t in {"nric", "brn_new", "brn_old", "passport"}
                         and led_id_t in {"nric", "brn_new", "brn_old", "passport"}
@@ -1100,31 +1194,69 @@ def process_extraction_job(
                             "ledger": " ".join(p for p in (led_brand, veh.car_model) if p),
                         })
 
-                if mismatched_fields:
+                cand_customers = _collect_customer_candidates(cust_account)
+                gate_res = run_multimodal_pre_ledger_verification(
+                    pdf_bytes=source_bytes,
+                    source_filename=source_filename,
+                    extracted=_gate_extracted_payload,
+                    candidate_customers=cand_customers,
+                    matched_vehicle=veh,
+                    target_tenure=anchored_tenure,
+                    target_tenure_customer=cust_account,
+                    operative_pages=full.get("page_text") or [],
+                    accounting_quarantine_reason=accounting_quarantine,
+                    allow_live_ai=_allow_live_gate,
+                    job_id=job_id,
+                    upload_run_id=upload_run_id,
+                )
+
+                if mismatched_fields or gate_res.verdict == "HOLD_CONFLICT":
                     has_ledger_mismatch = True
-                    curr_opts["ledger_plate_mismatch"] = {
-                        "extracted_plate": pdf_real_plate or None,
-                        "extracted_chassis": pdf_real_chassis or None,
-                        "ledger_plate": veh_real_plate or anchored_tenure.vehicle_no,
-                        "ledger_chassis": veh_real_chassis,
-                        "filename": uploaded.original_filename,
-                        "detected_company": session.detected_company,
-                        "mismatched_fields": mismatched_fields,
-                    }
-                    if cust_account:
+                    if mismatched_fields:
+                        curr_opts["ledger_plate_mismatch"] = {
+                            "extracted_plate": pdf_real_plate or None,
+                            "extracted_chassis": pdf_real_chassis or None,
+                            "ledger_plate": veh_real_plate or anchored_tenure.vehicle_no,
+                            "ledger_chassis": veh_real_chassis,
+                            "filename": uploaded.original_filename,
+                            "detected_company": session.detected_company,
+                            "mismatched_fields": mismatched_fields,
+                        }
+                    if gate_res.findings:
+                        ai_hold_findings_pending = gate_res.findings
+                        ai_hold_summary = gate_res.reasoning
+                        ai_hold_snapshot = gate_res.verified_snapshot
+                        if gate_res.verdict == "HOLD_CONFLICT":
+                            hold_conflict_cust_id = cust_account.id if cust_account else None
+                            curr_opts["ai_verification_status"] = "hold"
+                            curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
+                            session.customer_id = None
+                            cust_account = None
+                    if cust_account and curr_opts.get("ai_verification_status") != "hold":
                         session.customer_id = cust_account.id
                 else:
                     curr_opts.pop("ledger_plate_mismatch", None)
-                    if cust_account is None and (customer or raw_id):
+                    curr_opts["ai_verification_status"] = "verified"
+                    curr_opts["ai_verified_at"] = datetime.now(timezone.utc).isoformat()
+                    curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
+                    curr_opts.pop("ai_verification_finding_ids", None)
+                    if cust_account is None and (customer or raw_id or raw_new_brn or raw_old_brn):
                         cust_account, _ = resolve_or_create_customer(
                             db=db,
                             raw_name=customer or None,
                             raw_id=raw_id or None,
+                            new_brn=raw_new_brn or None,
+                            old_brn=raw_old_brn or None,
+                            nric_or_passport=raw_nric_or_passport or None,
+                            auto_upgrade_brn=True,
                         )
                         if cust_account:
                             anchored_tenure.customer_id = cust_account.id
                             if not veh.customer_id:
                                 veh.customer_id = cust_account.id
+                    if gate_res.findings:
+                        ai_hold_findings_pending = gate_res.findings
+                        ai_hold_snapshot = gate_res.verified_snapshot
                     if cust_account:
                         session.customer_id = cust_account.id
         elif is_ref_case:
@@ -1155,33 +1287,134 @@ def process_extraction_job(
             if cust_account:
                 session.customer_id = cust_account.id
         else:
-            # Standalone upload or unanchored tenure: resolve customer & vehicle normally
-            if customer or raw_id:
-                cust_account, discrepancies = resolve_or_create_customer(
-                    db=db,
-                    raw_name=customer or None,
-                    raw_id=raw_id or None,
+            # Standalone / batch upload: run Multimodal AI Pre-Ledger Verification Gate BEFORE creating/mutating records!
+            if is_valid_malaysian_plate(clean_plate):
+                pre_veh = db.scalar(
+                    select(TrackedVehicle).where(
+                        func.upper(func.replace(TrackedVehicle.vehicle_no, " ", "")) == normalize_plate(clean_plate)
+                    )
                 )
-                if cust_account:
-                    session.customer_id = cust_account.id
-                    if discrepancies:
-                        curr_opts = draft.display_options or {}
-                        curr_opts["customer_discrepancies"] = discrepancies
-                        draft.display_options = curr_opts
+            if pre_veh is None and clean_chassis:
+                strict_ch = normalize_chassis_strict(clean_chassis)
+                if strict_ch:
+                    pre_veh = db.scalar(select(TrackedVehicle).where(TrackedVehicle.chassis_no == strict_ch))
 
-            veh, owner_alert = get_or_create_vehicle_tracking(
-                db=db,
-                vehicle_no=clean_plate or None,
-                customer_name=customer or None,
-                validity_date=cover_end or cover_start or None,
-                session_id=session.id,
-                brand=effective_brand,
-                model=effective_model,
-                engine_cc=raw_cc or None,
-                chassis_no=clean_chassis or None,
-                engine_no=clean_engine or None,
-                customer_id=cust_account.id if cust_account else None,
+            pre_tenure: InsuranceTenure | None = None
+            if pre_veh is not None:
+                pre_tenure = db.scalar(
+                    select(InsuranceTenure)
+                    .where(
+                        InsuranceTenure.tracked_vehicle_id == pre_veh.id,
+                        InsuranceTenure.deleted_at.is_(None),
+                    )
+                    .order_by(InsuranceTenure.coverage_start_date.desc())
+                )
+            elif effective_veh_no != "N/A":
+                pre_tenure = db.scalar(
+                    select(InsuranceTenure)
+                    .where(
+                        func.upper(func.replace(InsuranceTenure.vehicle_no, " ", "")) == effective_veh_no,
+                        InsuranceTenure.deleted_at.is_(None),
+                    )
+                    .order_by(InsuranceTenure.coverage_start_date.desc())
+                )
+
+            pre_tenure_cust: CustomerAccount | None = None
+            if pre_tenure and pre_tenure.customer_id:
+                pre_tenure_cust = db.get(CustomerAccount, pre_tenure.customer_id)
+            elif pre_veh and pre_veh.customer_id:
+                pre_tenure_cust = db.get(CustomerAccount, pre_veh.customer_id)
+
+            cand_customers = _collect_customer_candidates(pre_tenure_cust)
+            gate_res = run_multimodal_pre_ledger_verification(
+                pdf_bytes=source_bytes,
+                source_filename=source_filename,
+                extracted=_gate_extracted_payload,
+                candidate_customers=cand_customers,
+                matched_vehicle=pre_veh,
+                target_tenure=pre_tenure,
+                target_tenure_customer=pre_tenure_cust,
+                operative_pages=full.get("page_text") or [],
+                accounting_quarantine_reason=accounting_quarantine,
+                allow_live_ai=_allow_live_gate,
+                job_id=job_id,
+                upload_run_id=upload_run_id,
             )
+
+            if gate_res.verdict == "HOLD_CONFLICT":
+                # HARD STOP: keep draft.fields intact from PDF and never overwrite or join existing CustomerAccount/TrackedVehicle/Tenure!
+                has_ledger_mismatch = True
+                ai_hold_findings_pending = gate_res.findings
+                ai_hold_summary = gate_res.reasoning
+                ai_hold_snapshot = gate_res.verified_snapshot
+                hold_conflict_cust_id = pre_tenure_cust.id if pre_tenure_cust is not None else None
+                curr_opts["ai_verification_status"] = "hold"
+                curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
+                session.customer_id = None
+                session.tracked_vehicle_id = None
+            else:
+                if customer or raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport:
+                    cust_account, discrepancies = resolve_or_create_customer(
+                        db=db,
+                        raw_name=customer or None,
+                        raw_id=raw_id or None,
+                        new_brn=raw_new_brn or None,
+                        old_brn=raw_old_brn or None,
+                        nric_or_passport=raw_nric_or_passport or None,
+                        auto_upgrade_brn=True,
+                    )
+                    blocking_disc = [d for d in discrepancies if d.get("severity") == "blocking"]
+                    if blocking_disc:
+                        has_ledger_mismatch = True
+                        from app.services.ai_verification_gate_service import VerificationFindingPayload
+
+                        ai_hold_findings_pending = [
+                            VerificationFindingPayload(
+                                conflict_type=str(d.get("conflict_type") or "brn_owner_collision"),
+                                severity="blocking",
+                                field=str(d.get("field") or "ic_or_brn"),
+                                pdf_value=str(d.get("id_value") or ""),
+                                extracted_value=str(d.get("detected") or ""),
+                                db_value=str(d.get("current") or ""),
+                                candidate_customer_id=d.get("matched_customer_id"),
+                                summary=str(d.get("message") or "Customer identity collision."),
+                            )
+                            for d in blocking_disc
+                        ]
+                        ai_hold_summary = ai_hold_findings_pending[0].summary
+                        ai_hold_snapshot = gate_res.verified_snapshot
+                        curr_opts["ai_verification_status"] = "hold"
+                        curr_opts["ai_verification_summary"] = ai_hold_summary[:300]
+                        cust_account = None
+                    elif cust_account:
+                        session.customer_id = cust_account.id
+                        non_blocking_disc = [d for d in discrepancies if d.get("severity") not in ("blocking", "info")]
+                        if non_blocking_disc:
+                            curr_opts = draft.display_options or {}
+                            curr_opts["customer_discrepancies"] = non_blocking_disc
+                            draft.display_options = curr_opts
+
+                if not has_ledger_mismatch:
+                    curr_opts["ai_verification_status"] = "verified"
+                    curr_opts["ai_verified_at"] = datetime.now(timezone.utc).isoformat()
+                    curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
+                    curr_opts.pop("ai_verification_finding_ids", None)
+                    if gate_res.findings:
+                        ai_hold_findings_pending = gate_res.findings
+                        ai_hold_snapshot = gate_res.verified_snapshot
+                    veh, owner_alert = get_or_create_vehicle_tracking(
+                        db=db,
+                        vehicle_no=clean_plate or None,
+                        customer_name=customer or None,
+                        validity_date=cover_end or cover_start or None,
+                        session_id=session.id,
+                        brand=effective_brand,
+                        model=effective_model,
+                        engine_cc=raw_cc or None,
+                        chassis_no=clean_chassis or None,
+                        engine_no=clean_engine or None,
+                        customer_id=cust_account.id if cust_account else None,
+                    )
 
         autofill_mutated = False
         if veh:
@@ -1315,7 +1548,11 @@ def process_extraction_job(
                     tenure.customer_id = cust_account.id
 
         quarantine_reason: str | None = None
-        if not tenure:
+        if has_ledger_mismatch and curr_opts.get("ai_verification_status") == "hold":
+            quarantine_reason = "ai_verification_hold"
+            session.customer_id = None
+            session.tracked_vehicle_id = None
+        elif not tenure:
             if is_ref_case:
                 quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger"} else "ref_no_matching_ledger"
             elif effective_veh_no == "N/A" and not clean_chassis and len(clean_engine) < 5 and not customer:
@@ -1485,6 +1722,26 @@ def process_extraction_job(
             draft.display_options = dict(curr_opts)
             flag_modified(draft, "display_options")
             tenure_id_out = tenure.id
+
+        if ai_hold_findings_pending:
+            saved_ai_findings = persist_verification_findings(
+                db,
+                scope="upload_gate",
+                findings=ai_hold_findings_pending,
+                session_id=session.id,
+                tenure_id=(anchored_tenure.id if anchored_tenure else (tenure.id if tenure else (pre_tenure.id if pre_tenure else None))),
+                customer_id=(
+                    cust_account.id
+                    if cust_account
+                    else (hold_conflict_cust_id or (pre_tenure_cust.id if pre_tenure_cust else (anchored_tenure.customer_id if anchored_tenure else (session.customer_id or None))))
+                ),
+                tracked_vehicle_id=(veh.id if veh else (pre_veh.id if pre_veh else (anchored_veh.id if anchored_veh else None))),
+                verified_snapshot=ai_hold_snapshot,
+            )
+            if curr_opts.get("ai_verification_status") == "hold":
+                curr_opts["ai_verification_finding_ids"] = [f.id for f in saved_ai_findings if f.status == "open"]
+                draft.display_options = dict(curr_opts)
+                flag_modified(draft, "display_options")
         _trace(
             95,
             "tenure_ingestion",

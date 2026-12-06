@@ -13,6 +13,7 @@ import { InsightsAnalyticsView } from "@/components/insights/insights-analytics-
 import { SyncSessionsModal } from "@/components/insights/sync-sessions-modal";
 import { VehicleHistoryModal } from "@/components/insights/vehicle-history-modal";
 import { TenureTimelineLedger } from "@/components/tenures/tenure-timeline-ledger";
+import { WorkspaceVerificationBar } from "@/components/verification/workspace-verification-bar";
 import { Button } from "@/components/ui/button";
 
 type TabKey = "timeline" | "analytics";
@@ -102,6 +103,9 @@ function LedgerContent() {
           </Button>
         </div>
       </div>
+
+      {/* AI Verification Summary Strip */}
+      <WorkspaceVerificationBar scopeLabel="Motor Renewal Ledger" compactSummary />
 
       {/* Active View */}
       <div>

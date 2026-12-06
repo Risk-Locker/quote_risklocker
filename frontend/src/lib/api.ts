@@ -78,6 +78,14 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     err.status = response.status;
     throw err;
   }
+  if (
+    typeof window !== "undefined" &&
+    payload &&
+    typeof payload === "object" &&
+    "verification" in (payload as Record<string, unknown>)
+  ) {
+    window.dispatchEvent(new CustomEvent("rl:verification-updated", { detail: { path } }));
+  }
   return payload as T;
 }
 

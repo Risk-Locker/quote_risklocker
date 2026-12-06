@@ -362,7 +362,7 @@ class ExtractionOrchestrator:
                     if key in {"customer_name", "insured_name", "client_name"}:
                         if is_placeholder_customer_name(clean_val):
                             continue
-                    if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "ic_or_brn", "vehicle_year"} and is_blocked_vehicle_field_value(clean_val):
+                    if key in {"vehicle_no", "car_brand", "car_model", "chassis_no", "engine_no", "ic_or_brn", "new_brn", "old_brn", "nric_or_passport", "vehicle_year"} and is_blocked_vehicle_field_value(clean_val):
                         continue
                     if key == "engine_no":
                         strict_eng = normalize_engine_strict(clean_val)
