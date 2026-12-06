@@ -80,7 +80,6 @@ def create_app() -> FastAPI:
         SupabaseStorage(settings).ensure_bucket()
         worker_task = None
         if settings.app_env != "test" and os.getenv("ENABLE_EMBEDDED_WORKER", "1") == "1":
-            import asyncio
             import socket
             from app.workers.extraction_worker import run_one_job
 

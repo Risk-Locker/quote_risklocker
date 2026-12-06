@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import os
 import sys
 from pathlib import Path
@@ -41,6 +42,9 @@ class FakeSessionContext:
 
     def get_bind(self):
         return object()
+
+    def commit(self):
+        return None
 
 
 def test_web_startup_checks_dependencies_without_mutating_schema_credentials_or_retention(monkeypatch):
@@ -103,3 +107,42 @@ def test_default_data_seed_never_bootstraps_or_resets_primary_admin(monkeypatch)
     init_db.seed_defaults(db, cast(Any, SimpleNamespace()))
 
     bootstrap.assert_not_called()
+
+
+def test_production_lifespan_without_embedded_worker_starts_routine_purity_audit(monkeypatch):
+    from app.services import ai_purity_audit_service, realtime_pg_bridge
+
+    base_settings = main_module.get_settings()
+    cleanup_calls = 0
+
+    def fake_cleanup(_db):
+        nonlocal cleanup_calls
+        cleanup_calls += 1
+        return 0
+
+    class FakeStorage:
+        def __init__(self, _settings):
+            pass
+
+        def ensure_bucket(self):
+            return None
+
+    monkeypatch.setattr(main_module, "get_settings", lambda: replace(base_settings, app_env="production"))
+    monkeypatch.setenv("ENABLE_EMBEDDED_WORKER", "0")
+    monkeypatch.setenv("ENABLE_ROUTINE_PURITY_AUDIT", "1")
+    monkeypatch.setattr(main_module, "verify_database_connection", lambda: None)
+    monkeypatch.setattr(main_module, "verify_schema_version", lambda: None)
+    monkeypatch.setattr(main_module, "SupabaseStorage", FakeStorage)
+    monkeypatch.setattr(main_module, "SessionLocal", FakeSessionContext)
+    monkeypatch.setattr(ai_purity_audit_service, "mark_stale_audit_runs_interrupted", fake_cleanup)
+    monkeypatch.setattr(realtime_pg_bridge, "start_pg_realtime_listener", lambda _hub: None)
+
+    application = main_module.create_app()
+
+    async def exercise_lifecycle() -> None:
+        async with application.router.lifespan_context(application):
+            await asyncio.sleep(0)
+
+    asyncio.run(exercise_lifecycle())
+
+    assert cleanup_calls == 1
