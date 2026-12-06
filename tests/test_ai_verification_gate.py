@@ -17,6 +17,14 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+os.environ["APP_ENV"] = "test"
+os.environ.setdefault("DATABASE_PROVIDER", "supabase_postgres")
+os.environ.setdefault("DATABASE_URL", "postgresql://postgres:password@db.test.supabase.co:5432/postgres")
+os.environ.setdefault("AUTH_HASH_SECRET", "test-auth-hash-secret-that-is-long-enough")
+os.environ.setdefault("STORAGE_DRIVER", "supabase")
+os.environ.setdefault("SUPABASE_URL", "https://project-ref.supabase.co")
+os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+
 from app.api import routes
 from app.api.deps import AuthContext, current_auth, current_user, settings_dep
 from app.core.errors import register_error_handlers
