@@ -1078,6 +1078,25 @@ def test_live_data_identity_rules_false_positive_tuning_and_detected_override(db
     res_clean = verify_quotation_draft_values(db_session, draft=draft_clean, session=sess_clean)
     assert res_clean["status"] == "clean"
 
+    # 1b. Valid quotation with riders where base motor_premium < gross_premium, total_amount = gross + SST + stamp -> CLEAN
+    up_riders = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="riders.pdf", content_type="application/pdf", storage_path="riders.pdf", size_bytes=50, status="ready")
+    draft_riders_clean = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up_riders.id,
+        owner_id=user.id,
+        fields={
+            "customer_name": {"value": "MASLEE EXPRESS SDN BHD", "detected_value": "MASLEE EXPRESS SDN BHD", "status": "ready"},
+            "motor_premium": {"value": "2657.39", "status": "ready"},
+            "premium_due": {"value": "2657.39", "status": "ready"},
+            "gross_premium": {"value": "3369.85", "status": "ready"},
+            "total_amount": {"value": "3649.44", "status": "ready"},
+        },
+    )
+    sess_riders_clean = QuotationSession(id=new_id(), owner_id=user.id, uploaded_file_id=up_riders.id, draft_id=draft_riders_clean.id, customer_id=cust.id, tracked_vehicle_id=veh.id, tenure_id=ten.id, status="active")
+    db_session.add_all([up_riders, draft_riders_clean, sess_riders_clean])
+    db_session.flush()
+    assert verify_quotation_draft_values(db_session, draft=draft_riders_clean, session=sess_riders_clean)["status"] == "clean"
+
     # 2. Truncated total < gross * 0.85 + silent manual_override contamination -> FLAGS BOTH!
     up2 = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=user.id, original_filename="fp2.pdf", content_type="application/pdf", storage_path="fp2.pdf", size_bytes=50, status="ready")
     draft_bad = QuotationDraft(

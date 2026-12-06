@@ -371,13 +371,12 @@ def verify_quotation_draft_values(
         eff_rf = d_rf if (d_rf is not None and d_rf > ZERO) else (
             Decimal(str(linked_tenure.runner_fee or 0)) if (linked_tenure and linked_tenure.include_runner_fee is not False) else ZERO
         )
-        mp_val = _parse_dec(_field_val(fields, "motor_premium", "premium_due", "premium"))
-        eff_prem = mp_val if (mp_val is not None and mp_val > ZERO) else total
-        if eff_prem < gross * Decimal("0.85") - Decimal("5.00"):
+        total_only = _parse_dec(_field_val(fields, "total_amount"))
+        if total_only is not None and total_only > ZERO and total_only < gross * Decimal("0.85") - Decimal("5.00"):
             _issue(
                 findings, "pricing_or_benefit_drift", "warning",
-                f"Motor/total premium (RM {eff_prem:,.2f}) is unexpectedly below Gross Premium (RM {gross:,.2f}); check for mixed schedules or pro-rata mismatch.",
-                field="total_amount", extracted_value=f"RM {eff_prem:,.2f} vs Gross RM {gross:,.2f}",
+                f"Total payable (RM {total_only:,.2f}) is unexpectedly below Gross Premium (RM {gross:,.2f}); check for mixed schedules or pro-rata mismatch.",
+                field="total_amount", extracted_value=f"Total RM {total_only:,.2f} vs Gross RM {gross:,.2f}",
             )
         elif gross >= Decimal("300.00") and (total - eff_rt - eff_rf) > gross * Decimal("2.50"):
             _issue(
