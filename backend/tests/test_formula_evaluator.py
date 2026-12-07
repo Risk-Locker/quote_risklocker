@@ -15,6 +15,8 @@ from app.services.formula_evaluator import (
 )
 from app.services.windscreen_catalog_service import (
     lookup_windscreen_coverage,
+    lookup_windscreen_coverage_detailed,
+    resolve_draft_windscreen_context,
     sync_windscreen_price_catalog,
 )
 
@@ -269,9 +271,9 @@ def test_render_context_zero_fallback_and_no_15pct_vsi_leak():
     assert card_u["price"] is None
     assert card_u["value_source"] is None
 
-    # Case 2: Unambiguous Windscreen2U auto_calc = RM 1,500 -> works for ALL insurers, 15% = RM 225.00, tagged auto_calc
+    # Case 2: Unselected available_addon Windscreen card MUST stay blank even if auto_calc metadata exists
     ctx_auto = extract_evaluation_context({"vehicle_sum_insured": "100000"}, auto_windscreen_amount=Decimal("1500.00"))
-    res_auto = resolve_benefit_cards(
+    res_unselected_auto = resolve_benefit_cards(
         selections=[sel_ws],
         offerings=[o_ws],
         concepts=[c_ws],
@@ -282,7 +284,25 @@ def test_render_context_zero_fallback_and_no_15pct_vsi_leak():
         company_configs=[cfg_ws],
         windscreen_meta={"source": "auto_calc", "matched_label": "Honda City GN (2020+)"},
     )
-    card_a = res_auto["available_addons"][0]
+    card_unselected = res_unselected_auto["available_addons"][0]
+    assert card_unselected["value"] == ""
+    assert card_unselected["price"] is None
+    assert card_unselected["value_source"] is None
+
+    # Case 2b: Active (state='current') Windscreen selection missing amount (Case A) -> auto_calc fills RM 1,500.00 & RM 225.00
+    sel_ws_active = SimpleNamespace(**{**sel_ws.__dict__, "state": "current", "cost_status": "paid"})
+    res_auto = resolve_benefit_cards(
+        selections=[sel_ws_active],
+        offerings=[o_ws],
+        concepts=[c_ws],
+        relations=[],
+        facets=[],
+        eval_context=ctx_auto,
+        insurer_catalog=[],
+        company_configs=[cfg_ws],
+        windscreen_meta={"source": "auto_calc", "matched_label": "Honda City GN (2020+)"},
+    )
+    card_a = res_auto["current_benefits"][0]
     assert card_a["value"] == "RM 1,500.00"
     assert card_a["price"]["amount"] == Decimal("225.00")
     assert card_a["is_detected"] is False
@@ -290,7 +310,7 @@ def test_render_context_zero_fallback_and_no_15pct_vsi_leak():
     assert "Honda City GN" in (card_a["auto_calc_detail"] or "")
 
     # Customer-facing matrix output MUST NOT contain internal provenance tags
-    matrix = build_unified_matrix_cards([], res_auto["available_addons"], fill_to_slots=8, insurer_name="Allianz")
+    matrix = build_unified_matrix_cards(res_auto["current_benefits"], [], fill_to_slots=8, insurer_name="Allianz")
     ws_matrix = next(item for item in matrix if item["id"] == "windscreen")
     assert ws_matrix["value"] == "RM 1,500.00"
     assert "value_source" not in ws_matrix
@@ -314,3 +334,58 @@ def test_render_context_zero_fallback_and_no_15pct_vsi_leak():
     card_d = res_det["available_addons"][0]
     assert card_d["is_detected"] is True
     assert card_d["value_source"] == "detected"
+
+
+def test_resolve_draft_windscreen_context_case_a_gate_and_motorcycle_exclusion():
+    """Windscreen2U never runs on drafts without windscreen mention, and motorcycles exclude windscreen matrix slot."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    filler = "\n".join(
+        f"<tr><td>Proton Model{i}</td><td>1000</td><td>150</td></tr>" for i in range(45)
+    )
+    html_full = _SAMPLE_WINDSCREEN2U_HTML + f"<h3>Proton Windscreen Price List 2026</h3><table><tr><th>Car Model</th><th>Coverage Value (RM)</th><th>Price to Pay (RM)</th></tr>{filler}</table>"
+
+    with Session(engine) as db:
+        sync_windscreen_price_catalog(db, html_text=html_full)
+
+        # 1. Draft with NO windscreen mention -> source is None, windscreen_sum_insured absent from eval_context
+        draft_no_ws = SimpleNamespace(
+            id="d-no-ws",
+            fields={"car_brand": {"value": "Proton"}, "car_model": {"value": "Exora"}, "year_of_manufacture": {"value": "2016"}},
+            product=SimpleNamespace(name="Private Car"),
+        )
+        ctx_none, meta_none = resolve_draft_windscreen_context(db, draft_no_ws, extras_list=[], selections=[])
+        assert meta_none["source"] is None
+        assert "windscreen_sum_insured" not in ctx_none
+
+        # 2. Draft with active Windscreen selection missing amount (Case A) -> resolves via Windscreen2U
+        sel_active_ws = SimpleNamespace(
+            id="s-ws-active",
+            concept_id=None,
+            selection_key="windscreen",
+            label_override="Windscreen Coverage",
+            state="current",
+            typed_value_override=None,
+        )
+        ctx_case_a, meta_case_a = resolve_draft_windscreen_context(
+            db, draft_no_ws, extras_list=[], selections=[sel_active_ws]
+        )
+        assert meta_case_a["source"] == "auto_calc"
+        assert ctx_case_a["windscreen_sum_insured"] == Decimal("800.00")
+
+        # 3. Detailed lookup returns match & human-readable non-match reasons
+        det_ok = lookup_windscreen_coverage_detailed(db, brand="Proton", model="Exora", manufacture_year=2016)
+        assert det_ok["matched"] is True and det_ok["coverage_amount"] == Decimal("800.00")
+
+        det_ambig = lookup_windscreen_coverage_detailed(db, brand="Perodua", model="Myvi", manufacture_year=2020)
+        assert det_ambig["matched"] is False and "Multiple variants" in (det_ambig["reason"] or "")
+
+        det_moto = lookup_windscreen_coverage_detailed(db, brand="Proton", model="Exora", vehicle_type="Motorcycle")
+        assert det_moto["matched"] is False and "motorcycle" in (det_moto["reason"] or "").lower()
+
+    # 4. Motorcycle Design 2 matrix excludes windscreen even with fill_to_slots=8
+    moto_matrix = build_unified_matrix_cards(
+        [], [], fill_to_slots=8, insurer_name="Etiqa", vehicle_type="Motorcycle", car_model="Yamaha Y15ZR"
+    )
+    assert all(card["id"] != "windscreen" for card in moto_matrix)

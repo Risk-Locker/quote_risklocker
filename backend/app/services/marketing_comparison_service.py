@@ -1732,13 +1732,25 @@ def _build_marketing_comparison_payload(
     from app.services.windscreen_catalog_service import lookup_windscreen_coverage
 
     resolved_ws_brand = (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand
-    ws_auto = lookup_windscreen_coverage(
-        db,
-        brand=resolved_ws_brand,
-        model=veh_model,
-        manufacture_year=veh_yom,
-        vehicle_type=resolved_vtype,
-    )
+    _ws_auto_cache: list[Any] = []
+
+    def _get_ws_auto():
+        if not _ws_auto_cache:
+            _ws_auto_cache.append(
+                lookup_windscreen_coverage(
+                    db,
+                    brand=resolved_ws_brand,
+                    model=veh_model,
+                    manufacture_year=veh_yom,
+                    vehicle_type=resolved_vtype,
+                )
+            )
+        return _ws_auto_cache[0]
+
+    ws_target_raw = tenure.windscreen_target
+    ws_target_cleared = ws_target_raw is not None and q2(ws_target_raw) == ZERO
+    ws_target_positive = ws_target_raw is not None and q2(ws_target_raw) > ZERO
+    ws_tenure_auto = _get_ws_auto() if (not ws_target_positive and not ws_target_cleared) else None
 
     # 9. Format Entry Payloads
     entry_dicts = []
@@ -1850,6 +1862,11 @@ def _build_marketing_comparison_payload(
             elif e.llp_llop:
                 resp_llp = e.llp_llop
 
+        entry_ws_overridden = is_field_overridden(e, "windscreen_sum_insured")
+        entry_ws_mentioned = bool(entry_b_res.get("windscreen_mentioned")) if s_obj else False
+        entry_ws_case_a = (not e.windscreen_sum_insured) and (not entry_ws_overridden) and entry_ws_mentioned
+        entry_ws_auto = _get_ws_auto() if entry_ws_case_a else None
+
         entry_dicts.append({
             "id": e.id,
             "tenure_id": e.tenure_id,
@@ -1901,12 +1918,12 @@ def _build_marketing_comparison_payload(
             "windscreen_sum_insured": q2(e.windscreen_sum_insured) if e.windscreen_sum_insured else None,
             "windscreen_source": (
                 "manual"
-                if is_field_overridden(e, "windscreen_sum_insured")
-                else ("detected" if e.windscreen_sum_insured else ("auto_calc" if ws_auto else None))
+                if entry_ws_overridden
+                else ("detected" if e.windscreen_sum_insured else ("auto_calc" if entry_ws_auto else None))
             ),
-            "windscreen_auto_calc_amount": ws_auto.coverage_amount if (not e.windscreen_sum_insured and ws_auto) else None,
-            "windscreen_auto_calc_premium": ws_auto.premium_amount if (not e.windscreen_sum_insured and ws_auto) else None,
-            "windscreen_auto_calc_label": ws_auto.matched_label if (not e.windscreen_sum_insured and ws_auto) else None,
+            "windscreen_auto_calc_amount": entry_ws_auto.coverage_amount if entry_ws_auto else None,
+            "windscreen_auto_calc_premium": entry_ws_auto.premium_amount if entry_ws_auto else None,
+            "windscreen_auto_calc_label": entry_ws_auto.matched_label if entry_ws_auto else None,
             "special_perils": e.special_perils,
             "llp": resp_llp,
             "llop": resp_llop,
@@ -2267,10 +2284,11 @@ def _build_marketing_comparison_payload(
             "quotation_discount": q2(getattr(tenure, "quotation_discount", ZERO) or ZERO),
             "motor_discount_pct": q2(getattr(tenure, "motor_discount_pct", ZERO) or ZERO),
             "comparison_remarks": getattr(tenure, "comparison_remarks", None) or "",
-            "windscreen_target": q2(tenure.windscreen_target) if tenure.windscreen_target else None,
-            "windscreen_auto_calc_amount": ws_auto.coverage_amount if ws_auto else None,
-            "windscreen_auto_calc_premium": ws_auto.premium_amount if ws_auto else None,
-            "windscreen_auto_calc_label": ws_auto.matched_label if ws_auto else None,
+            "windscreen_target": q2(ws_target_raw) if ws_target_positive else None,
+            "windscreen_target_cleared": ws_target_cleared,
+            "windscreen_auto_calc_amount": ws_tenure_auto.coverage_amount if ws_tenure_auto else None,
+            "windscreen_auto_calc_premium": ws_tenure_auto.premium_amount if ws_tenure_auto else None,
+            "windscreen_auto_calc_label": ws_tenure_auto.matched_label if ws_tenure_auto else None,
             "ncd_percentage": cand_ncd,
             "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand,
             "vehicle_model": veh_model or "Motor Vehicle",

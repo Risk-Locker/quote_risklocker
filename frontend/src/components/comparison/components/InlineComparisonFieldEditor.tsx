@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowCounterClockwise, Check, PencilSimple, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
+import type { WindscreenLookupPayload } from "@/lib/windscreen-calculator";
 import { useFloatingPopover } from "../hooks/useFloatingPopover";
 import {
   BettermentEditorControls,
@@ -57,6 +59,7 @@ interface InlineComparisonFieldEditorProps {
   runnerFee?: number;
   includeRoadTax?: boolean;
   includeRunnerFee?: boolean;
+  windscreenLookupContext?: WindscreenLookupPayload;
   onSave: (patch: Record<string, any>) => Promise<void>;
   children: React.ReactNode;
 }
@@ -104,6 +107,7 @@ export function InlineComparisonFieldEditor({
   runnerFee = 0,
   includeRoadTax = true,
   includeRunnerFee = true,
+  windscreenLookupContext,
   onSave,
   children,
 }: InlineComparisonFieldEditorProps) {
@@ -118,6 +122,7 @@ export function InlineComparisonFieldEditor({
   const [incRfDraft, setIncRfDraft] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wsCalcInfo, setWsCalcInfo] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   const isExtraAddonField = field.startsWith("extra_addon:");
@@ -155,6 +160,7 @@ export function InlineComparisonFieldEditor({
     setIncRtDraft(includeRoadTax !== false);
     setIncRfDraft(includeRunnerFee !== false);
     setError(null);
+    setWsCalcInfo(null);
     const timer = setTimeout(() => inputRef.current?.focus(), 20);
     return () => clearTimeout(timer);
   }, [
@@ -184,6 +190,7 @@ export function InlineComparisonFieldEditor({
 
   const handleCommit = async (overrideVal?: string) => {
     setError(null);
+    setWsCalcInfo(null);
 
     if (isDatePeriodField) {
       if (!startDateDraft || !endDateDraft) {
@@ -321,6 +328,7 @@ export function InlineComparisonFieldEditor({
     try {
       setSaving(true);
       setError(null);
+    setWsCalcInfo(null);
       await onSave(patch);
       setOpen(false);
     } catch (err: any) {
@@ -346,6 +354,7 @@ export function InlineComparisonFieldEditor({
     try {
       setSaving(true);
       setError(null);
+    setWsCalcInfo(null);
       await onSave({ clear_override_field: field });
       setOpen(false);
     } catch (err: any) {
@@ -563,42 +572,67 @@ export function InlineComparisonFieldEditor({
             !isDatePeriodField &&
             !isPerilsField &&
             !isFixedCostsField && (
-              <div className="flex items-center gap-1.5">
-                {field === "notes" ? (
-                  <textarea
-                    ref={(el) => {
-                      inputRef.current = el;
-                    }}
-                    rows={2}
-                    maxLength={160}
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    placeholder="Enter note (max 160 chars)..."
-                    className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-1 text-xs text-[#1b1717] focus:border-[#1b1717] focus:outline-none"
-                  />
-                ) : (
-                  <input
-                    ref={(el) => {
-                      inputRef.current = el;
-                    }}
-                    type={isNumericField || field === "manufacture_year" ? "number" : "text"}
-                    step={field === "manufacture_year" ? "1" : isNumericField ? "0.01" : undefined}
-                    min={isNumericField ? "0" : field === "manufacture_year" ? "1950" : undefined}
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    placeholder={isNumericField ? "0.00" : `Enter ${label.toLowerCase()}...`}
-                    className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-1 text-xs text-[#1b1717] focus:border-[#1b1717] focus:outline-none"
-                  />
+              <div className="space-y-1.5">
+                {field === "windscreen_sum_insured" && windscreenLookupContext && (
+                  <div className="flex items-center justify-end">
+                    <WindscreenCalcButton
+                      compact
+                      label="Auto-calc"
+                      lookupPayload={windscreenLookupContext}
+                      onCalculated={(res) => {
+                        if (res.coverage_amount != null) {
+                          setDraftValue(String(res.coverage_amount));
+                        }
+                      }}
+                      onStatusChange={({ info, error: calcErr }) => {
+                        setWsCalcInfo(info);
+                        if (calcErr) setError(calcErr);
+                        else setError(null);
+                      }}
+                    />
+                  </div>
                 )}
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleCommit()}
-                  title="Save (Enter)"
-                  className="shrink-0 rounded-[var(--rl-radius-sm)] bg-[#1b1717] text-white p-1.5 hover:bg-black disabled:opacity-50 cursor-pointer"
-                >
-                  <Check size={12} weight="bold" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {field === "notes" ? (
+                    <textarea
+                      ref={(el) => {
+                        inputRef.current = el;
+                      }}
+                      rows={2}
+                      maxLength={160}
+                      value={draftValue}
+                      onChange={(e) => setDraftValue(e.target.value)}
+                      placeholder="Enter note (max 160 chars)..."
+                      className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-1 text-xs text-[#1b1717] focus:border-[#1b1717] focus:outline-none"
+                    />
+                  ) : (
+                    <input
+                      ref={(el) => {
+                        inputRef.current = el;
+                      }}
+                      type={isNumericField || field === "manufacture_year" ? "number" : "text"}
+                      step={field === "manufacture_year" ? "1" : isNumericField ? "0.01" : undefined}
+                      min={isNumericField ? "0" : field === "manufacture_year" ? "1950" : undefined}
+                      value={draftValue}
+                      onChange={(e) => {
+                        setDraftValue(e.target.value);
+                        if (wsCalcInfo) setWsCalcInfo(null);
+                      }}
+                      placeholder={isNumericField ? "0.00" : `Enter ${label.toLowerCase()}...`}
+                      className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-1 text-xs text-[#1b1717] focus:border-[#1b1717] focus:outline-none"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleCommit()}
+                    title="Save (Enter)"
+                    className="shrink-0 rounded-[var(--rl-radius-sm)] bg-[#1b1717] text-white p-1.5 hover:bg-black disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check size={12} weight="bold" />
+                  </button>
+                </div>
+                {wsCalcInfo && <p className="text-[10px] font-medium text-blue-700">{wsCalcInfo}</p>}
               </div>
             )}
 

@@ -405,7 +405,12 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
 
     # Needs to be called with db, draft, decisions (empty list is fine for generation), selections
     extras_section = _workspace_extracted_benefits_section(db, draft, [], selections, concepts=concepts)
-    eval_context, windscreen_meta = resolve_draft_windscreen_context(db, draft, extras_section.get("extras", []))
+    eval_context, windscreen_meta = resolve_draft_windscreen_context(
+        db,
+        draft,
+        extras_section.get("extras", []),
+        selections=selections,
+    )
     company = getattr(draft, "company", None)
     product = getattr(draft, "product", None)
     insurer_key = get_company_catalog_key(company)

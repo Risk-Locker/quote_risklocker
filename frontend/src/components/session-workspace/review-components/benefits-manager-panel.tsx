@@ -507,6 +507,7 @@ export function BenefitsManagerPanel({
                       onQueue={onQueue}
                       hideColumnButtons={false}
                       companyName={companyName}
+                      sessionId={workspace.session_id}
                       isHighlighted={Boolean(highlightedSelectionId && (highlightedSelectionId === cardSelId || highlightedSelectionId === card.card_key))}
                       onApproveBenefit={onApproveBenefit}
                     />
@@ -704,6 +705,7 @@ export function BenefitsManagerPanel({
                         onToggleSelect={(willSelect) => handleToggleSelect(card, willSelect)}
                         onQueue={onQueue}
                         companyName={companyName}
+                        sessionId={workspace.session_id}
                         isHighlighted={Boolean(highlightedSelectionId && (highlightedSelectionId === cardSelId || highlightedSelectionId === card.card_key))}
                         onApproveBenefit={onApproveBenefit}
                       />
@@ -727,6 +729,7 @@ export function BenefitsManagerPanel({
                         onToggleSelect={(willSelect) => handleToggleSelect(card, willSelect)}
                         onQueue={onQueue}
                         companyName={companyName}
+                        sessionId={workspace.session_id}
                         isHighlighted={Boolean(highlightedSelectionId && (highlightedSelectionId === cardSelId || highlightedSelectionId === card.card_key))}
                         onApproveBenefit={onApproveBenefit}
                       />

@@ -786,6 +786,23 @@ ICE_EXCLUDED_MATRIX_IDS = frozenset({
     "ev_charger_liability",
 })
 
+MOTORCYCLE_EXCLUDED_MATRIX_IDS = frozenset({
+    "windscreen",
+    "child_seat",
+    "ehailing",
+    "ev_wall_charger",
+    "ev_out_of_charge",
+    "ev_charger_liability",
+    "non_fare_passenger",
+    "third_party_working",
+    "boom_damage",
+    "overturning",
+})
+
+MOTORCYCLE_KEYWORDS = (
+    "motorcycle", "motorbike", "moped", "kapcai", "scooter", "superbike",
+)
+
 COMMERCIAL_KEYWORDS = (
     "lorry", "truck", "hino", "fuso", "canter", "rigid", "trailer", "tipper",
     "prime mover", "c permit", "a permit", "haulage", "commercial", "isuzu npr",
@@ -819,6 +836,23 @@ def is_commercial_vehicle(
         ]
     ).lower()
     return any(k in raw for k in COMMERCIAL_KEYWORDS) or bool(re.search(r"\bkg\b|\bbdm\b", raw))
+
+
+def is_motorcycle_vehicle(
+    vehicle_type: str = "",
+    car_model: str = "",
+    fields: dict[str, Any] | None = None,
+) -> bool:
+    """Returns True if the vehicle is classified as a motorcycle / motorbike / scooter."""
+    raw = " ".join(
+        [
+            vehicle_type or "",
+            car_model or "",
+            _field_scalar(fields, "vehicle_type"),
+            _field_scalar(fields, "car_model"),
+        ]
+    ).lower()
+    return any(k in raw for k in MOTORCYCLE_KEYWORDS) or bool(re.search(r"\bbike\b", raw))
 
 
 def is_ev_vehicle(
@@ -1087,9 +1121,12 @@ def build_unified_matrix_cards(
     if "mmip" in ins_low or "motor insurance pool" in ins_low:
         return []
     is_comm = is_commercial_vehicle(vehicle_type, car_model, fields)
+    is_moto = is_motorcycle_vehicle(vehicle_type, car_model, fields) and not is_comm
     is_ev = is_ev_vehicle(vehicle_type, car_model, fields)
     if is_comm:
         excluded_ids = set(COMMERCIAL_EXCLUDED_MATRIX_IDS)
+    elif is_moto:
+        excluded_ids = set(MOTORCYCLE_EXCLUDED_MATRIX_IDS) if is_ev else set(MOTORCYCLE_EXCLUDED_MATRIX_IDS | ICE_EXCLUDED_MATRIX_IDS)
     elif not is_ev:
         excluded_ids = set(PRIVATE_CAR_EXCLUDED_MATRIX_IDS | ICE_EXCLUDED_MATRIX_IDS)
     else:
@@ -1284,7 +1321,7 @@ def build_unified_matrix_cards(
     # 1. Add provided canonical overrides (in canonical catalog sequence)
     for cat in CANONICAL_24_CATALOG:
         cat_id = cat["id"]
-        if is_comm and cat_id in excluded_ids and not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected")):
+        if (is_comm or is_moto) and cat_id in excluded_ids and not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected")):
             continue
         if (
             cat_id == "towing"
@@ -1301,7 +1338,7 @@ def build_unified_matrix_cards(
     # 2. Add active draft benefits matching other canonical slots
     for cat_id in ordered_active_ids:
         if cat_id not in seen_in_output and cat_id in canonical_overrides:
-            if is_comm and cat_id in excluded_ids and not canonical_overrides[cat_id].get("is_selected"):
+            if (is_comm or is_moto) and cat_id in excluded_ids and not canonical_overrides[cat_id].get("is_selected"):
                 continue
             if _is_engine_mismatched(canonical_overrides[cat_id]):
                 continue

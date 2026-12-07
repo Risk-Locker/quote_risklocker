@@ -768,6 +768,23 @@ export const ICE_EXCLUDED_MATRIX_IDS = new Set([
   "ev_charger_liability",
 ]);
 
+export const MOTORCYCLE_EXCLUDED_MATRIX_IDS = new Set([
+  "windscreen",
+  "child_seat",
+  "ehailing",
+  "ev_wall_charger",
+  "ev_out_of_charge",
+  "ev_charger_liability",
+  "non_fare_passenger",
+  "third_party_working",
+  "boom_damage",
+  "overturning",
+]);
+
+export const MOTORCYCLE_KEYWORDS = [
+  "motorcycle", "motorbike", "moped", "kapcai", "scooter", "superbike",
+];
+
 function fieldScalar(fields: Record<string, any> | undefined, key: string): string {
   if (!fields || typeof fields !== "object") return "";
   const v = fields[key];
@@ -826,6 +843,22 @@ export function isCommercialVehicle(
     .join(" ")
     .toLowerCase();
   return COMMERCIAL_KEYWORDS.some((k) => raw.includes(k)) || /\bkg\b|\bbdm\b/.test(raw);
+}
+
+export function isMotorcycleVehicle(
+  vehicleType: string = "",
+  carModel: string = "",
+  fields?: Record<string, any>
+): boolean {
+  const raw = [
+    vehicleType || "",
+    carModel || "",
+    fieldScalar(fields, "vehicle_type"),
+    fieldScalar(fields, "car_model"),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return MOTORCYCLE_KEYWORDS.some((k) => raw.includes(k)) || /\bbike\b/.test(raw);
 }
 
 export function extractFreeCoverageItems(
@@ -1038,13 +1071,18 @@ export function buildUnifiedMatrixCards(
     return [];
   }
   const isComm = isCommercialVehicle(vehicleType, carModel, fields);
+  const isMoto = isMotorcycleVehicle(vehicleType, carModel, fields) && !isComm;
   const isEv = isEVVehicle(vehicleType, carModel, fields);
   const excludedIds = new Set(
     isComm
       ? [...COMMERCIAL_EXCLUDED_MATRIX_IDS]
-      : !isEv
-        ? [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS, ...ICE_EXCLUDED_MATRIX_IDS]
-        : [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS]
+      : isMoto
+        ? isEv
+          ? [...MOTORCYCLE_EXCLUDED_MATRIX_IDS]
+          : [...MOTORCYCLE_EXCLUDED_MATRIX_IDS, ...ICE_EXCLUDED_MATRIX_IDS]
+        : !isEv
+          ? [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS, ...ICE_EXCLUDED_MATRIX_IDS]
+          : [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS]
   );
 
   const selSet =
@@ -1234,7 +1272,7 @@ export function buildUnifiedMatrixCards(
 
   // 1. Add provided canonical overrides (in canonical catalog sequence)
   for (const cat of CANONICAL_24_CATALOG) {
-    if (isComm && excludedIds.has(cat.id) && !canonicalOverrides[cat.id]?.is_selected) {
+    if ((isComm || isMoto) && excludedIds.has(cat.id) && !canonicalOverrides[cat.id]?.is_selected) {
       continue;
     }
     if (
@@ -1254,7 +1292,7 @@ export function buildUnifiedMatrixCards(
   // 2. Add active draft benefits matching other canonical slots
   for (const cid of orderedActiveIds) {
     if (!seenInOutput.has(cid) && canonicalOverrides[cid]) {
-      if (isComm && excludedIds.has(cid) && !canonicalOverrides[cid]?.is_selected) {
+      if ((isComm || isMoto) && excludedIds.has(cid) && !canonicalOverrides[cid]?.is_selected) {
         continue;
       }
       if (isEngineMismatched(canonicalOverrides[cid])) continue;

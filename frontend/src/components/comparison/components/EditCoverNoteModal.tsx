@@ -5,6 +5,7 @@ import { FloppyDisk, ShieldCheck } from "@phosphor-icons/react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
 import {
   BettermentEditorControls,
   type BettermentModeSelection,
@@ -23,6 +24,9 @@ export interface EditCoverNoteModalProps {
   includeRoadTax?: boolean;
   includeRunnerFee?: boolean;
   vehicleModel?: string;
+  carBrand?: string | null;
+  vehicleType?: string | null;
+  tenureId?: string | null;
   manufactureYear?: number | null;
   dynamicAddonCatalog?: DynamicAddonDefinition[];
   title?: string;
@@ -53,6 +57,9 @@ export function EditCoverNoteModal({
   includeRoadTax = true,
   includeRunnerFee = true,
   vehicleModel = "",
+  carBrand = null,
+  vehicleType = null,
+  tenureId = null,
   manufactureYear = null,
   dynamicAddonCatalog = DEFAULT_DYNAMIC_ADDON_CATALOG,
   title,
@@ -76,6 +83,10 @@ export function EditCoverNoteModal({
   const [valuationType, setValuationType] = useState<"agreed_value" | "market_value" | "not_applicable">("market_value");
   const [excess, setExcess] = useState("");
   const [windscreen, setWindscreen] = useState("");
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({
+    info: null,
+    error: null,
+  });
   const [towingLimit, setTowingLimit] = useState("Unlimited");
   const [specialPerils, setSpecialPerils] = useState<"Included" | "Not Included">("Not Included");
   const [llp, setLlp] = useState<"Included" | "Not Included">("Not Included");
@@ -121,6 +132,7 @@ export function EditCoverNoteModal({
     );
     setExcess(covernotePolicy.excess != null ? String(covernotePolicy.excess) : "0");
     setWindscreen(covernotePolicy.windscreen_sum_insured != null ? String(covernotePolicy.windscreen_sum_insured) : "0");
+    setWsCalcStatus({ info: null, error: null });
     setTowingLimit(String(covernotePolicy.towing_limit || covernotePolicy.towing_km || "Unlimited"));
     setSpecialPerils(
       covernotePolicy.special_perils && !String(covernotePolicy.special_perils).toLowerCase().includes("not")
@@ -529,9 +541,30 @@ export function EditCoverNoteModal({
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
-                Windscreen (RM)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
+                  Windscreen (RM)
+                </label>
+                <WindscreenCalcButton
+                  compact
+                  label="Calculate"
+                  lookupPayload={{
+                    tenure_id: covernotePolicy?.tenure_id || tenureId,
+                    session_id: covernotePolicy?.session_id,
+                    brand: carBrand || undefined,
+                    model: modelInput.trim() || vehicleModel || undefined,
+                    manufacture_year: yomInput.trim() || manufactureYear || undefined,
+                    vehicle_type: vehicleType || undefined,
+                  }}
+                  onCalculated={(res) => {
+                    if (res.coverage_amount != null) {
+                      setWindscreen(String(res.coverage_amount));
+                      setIncludedPerils((prev) => Array.from(new Set([...prev, "WINDSCREEN"])));
+                    }
+                  }}
+                  onStatusChange={setWsCalcStatus}
+                />
+              </div>
               <Input
                 type="number"
                 step="0.01"
@@ -540,6 +573,7 @@ export function EditCoverNoteModal({
                 onChange={(e) => {
                   const v = e.target.value;
                   setWindscreen(v);
+                  setWsCalcStatus({ info: null, error: null });
                   const num = parseFloat(v || "0");
                   setIncludedPerils((prev) =>
                     Number.isFinite(num) && num > 0
@@ -549,6 +583,12 @@ export function EditCoverNoteModal({
                 }}
                 className="font-mono text-xs"
               />
+              {wsCalcStatus.error && (
+                <p className="mt-1 text-[10px] font-medium text-red-600">{wsCalcStatus.error}</p>
+              )}
+              {wsCalcStatus.info && (
+                <p className="mt-1 text-[10px] font-medium text-blue-700">{wsCalcStatus.info}</p>
+              )}
             </div>
           </div>
 

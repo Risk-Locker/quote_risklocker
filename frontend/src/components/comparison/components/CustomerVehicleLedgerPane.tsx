@@ -49,6 +49,7 @@ interface CustomerVehicleLedgerPaneProps {
   setIncludeRunnerFeeInput: (v: boolean) => void;
   windscreenInput: string;
   setWindscreenInput: (v: string) => void;
+  setWindscreenTouched?: (v: boolean) => void;
   engineCcInput: string;
   setEngineCcInput: (v: string) => void;
   engineNoInput: string;
@@ -107,6 +108,7 @@ export function CustomerVehicleLedgerPane({
   setIncludeRunnerFeeInput,
   windscreenInput,
   setWindscreenInput,
+  setWindscreenTouched,
   engineCcInput,
   setEngineCcInput,
   engineNoInput,
@@ -534,14 +536,14 @@ export function CustomerVehicleLedgerPane({
                   <span className="font-mono font-bold text-[#1b1717]">
                     {`RM ${tenure.windscreen_target.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}
                   </span>
-                ) : tenure.windscreen_auto_calc_amount ? (
+                ) : !tenure.windscreen_target_cleared && tenure.windscreen_auto_calc_amount ? (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="font-mono font-bold text-[#1b1717]">
                       {`RM ${tenure.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`}
                     </span>
                     <span
                       className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
-                      title={`Auto-calculated from Windscreen2U (${tenure.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(tenure.windscreen_auto_calc_premium ?? tenure.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
+                      title={`Vehicle costing estimate from Windscreen2U (${tenure.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(tenure.windscreen_auto_calc_premium ?? tenure.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })}) — open Edit to clear`}
                     >
                       (auto calc.)
                     </span>
@@ -640,6 +642,7 @@ export function CustomerVehicleLedgerPane({
       <EditCustomerVehicleModal
         isOpen={editingFixedCosts}
         onClose={() => setEditingFixedCosts(false)}
+        tenureId={tenure.id}
         customerNameInput={customerNameInput}
         setCustomerNameInput={setCustomerNameInput}
         icNoInput={icNoInput}
@@ -676,6 +679,7 @@ export function CustomerVehicleLedgerPane({
         setIncludeRunnerFeeInput={setIncludeRunnerFeeInput}
         windscreenInput={windscreenInput}
         setWindscreenInput={setWindscreenInput}
+        setWindscreenTouched={setWindscreenTouched}
         motorDiscountPctInput={motorDiscountPctInput}
         setMotorDiscountPctInput={setMotorDiscountPctInput}
         savingFixedCosts={savingFixedCosts}
