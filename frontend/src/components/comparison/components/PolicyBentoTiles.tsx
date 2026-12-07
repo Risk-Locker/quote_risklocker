@@ -228,6 +228,14 @@ export function PolicyBentoTiles({
               field="windscreen_sum_insured"
               label="Windscreen (RM)"
               currentValue={windscreenVal}
+              windscreenLookupContext={{
+                tenure_id: card?.tenure_id || tenure?.id,
+                session_id: sessionId || card?.session_id,
+                brand: tenure?.car_brand,
+                model: card?.vehicle_model || tenure?.vehicle_model,
+                manufacture_year: card?.manufacture_year ?? tenure?.manufacture_year,
+                vehicle_type: tenure?.vehicle_type,
+              }}
               onSave={onSave}
             >
               <span className="font-mono font-medium text-[#1b1717]">

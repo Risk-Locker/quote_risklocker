@@ -2443,6 +2443,171 @@ def test_shared_ledger_coverage_type_fee_toggle_preservation_and_peril_isolation
     assert _fval(d2.fields, "coverage_type") == "Third Party"
 
 
+def test_windscreen_strict_two_trigger_contract_and_clearable_ledger(db_session: Session, test_user: User):
+    """Verify strict Windscreen2U rules: dormant on quotes without windscreen, Case A fallback,
+    no bleed onto negated/RM 0.00 quotes, and clearable left-pane vehicle estimate."""
+    from app.models.tables import ExtractionRecord, WindscreenPriceCatalog
+    from app.services.marketing_comparison.benefits_extractor import _resolve_comparison_benefits
+
+    db_session.add(
+        WindscreenPriceCatalog(
+            id=new_id(),
+            brand="Perodua",
+            brand_key="perodua",
+            raw_model_label="Perodua Aruz",
+            normalized_model="aruz",
+            chassis_codes=[],
+            year_from=None,
+            year_to=None,
+            variant_tags=[],
+            coverage_min=Decimal("1000.00"),
+            coverage_max=Decimal("1000.00"),
+            is_range=False,
+            source_url="https://www.windscreen2u.com/windscreen-price-list-in-malaysia/",
+            is_active=True,
+        )
+    )
+    vehicle = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="WSK1122",
+        car_brand="Perodua",
+        car_model="Aruz 1.5 AV",
+        manufacture_year=2021,
+        vehicle_type="Private Car",
+    )
+    db_session.add(vehicle)
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="WSK1122",
+        customer_name="Windscreen Test Owner",
+        windscreen_target=None,
+        coverage_start_date=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 9, 30, tzinfo=timezone.utc),
+        expiry_month="2027-09",
+    )
+    db_session.add(tenure)
+    batch = Batch(id=new_id(), owner_id=test_user.id, name="WS Batch")
+    db_session.add(batch)
+    db_session.flush()
+
+    def _make_quote(fname: str, company: str, raw_text: str, fields: dict):
+        uf = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=test_user.id,
+            original_filename=fname,
+            content_type="application/pdf",
+            storage_path=f"q/{fname}",
+        )
+        db_session.add(uf)
+        db_session.flush()
+        db_session.add(
+            ExtractionRecord(
+                id=new_id(),
+                uploaded_file_id=uf.id,
+                method_summary=[],
+                raw_text=raw_text,
+                ocr_text="",
+                page_text=[],
+                words=[],
+                blocks=[],
+                tables=[],
+                images=[],
+                regions=[],
+                candidates={},
+                warnings=[],
+                reading_quality="ready",
+            )
+        )
+        dr = QuotationDraft(
+            id=new_id(),
+            owner_id=test_user.id,
+            uploaded_file_id=uf.id,
+            revision=1,
+            fields=fields,
+        )
+        db_session.add(dr)
+        db_session.flush()
+        s = SessionModel(
+            id=new_id(),
+            owner_id=test_user.id,
+            uploaded_file_id=uf.id,
+            draft_id=dr.id,
+            tenure_id=tenure.id,
+            detected_company=company,
+            tenure_version=1,
+            is_tenure_active=True,
+        )
+        db_session.add(s)
+        return s
+
+    # Quote 1: No windscreen mentioned at all
+    s_none = _make_quote(
+        "q1.pdf",
+        "Allianz",
+        "Comprehensive Motor Quote Sum Insured RM 50,000.00",
+        {"sum_insured": "50000.00", "motor_premium": "1400.00"},
+    )
+    # Quote 2: Explicitly negated / RM 0.00 windscreen
+    s_neg = _make_quote(
+        "q2.pdf",
+        "Etiqa",
+        "Windscreen: Not Included\nWindscreen Cover: RM 0.00\nEndorsement 89: Not Covered",
+        {"sum_insured": "50000.00", "motor_premium": "1450.00"},
+    )
+    # Quote 3: Case A — mentions windscreen (Endorsement 89 / Windscreen Cover) with NO amount
+    s_case_a = _make_quote(
+        "q3.pdf",
+        "QBE",
+        "Optional Benefits Included:\nWindscreen Protection (Endorsement 89)",
+        {"sum_insured": "50000.00", "motor_premium": "1550.00"},
+    )
+    db_session.commit()
+
+    # Check Quote 2 negation guard directly (even if tenure target is 1500, negated quote must NOT inherit it)
+    neg_res = _resolve_comparison_benefits(db_session, s_neg, None, s_neg.draft.fields, windscreen_target=1500.0)
+    assert neg_res["windscreen_mentioned"] is False
+    assert neg_res["windscreen_sum_insured"] is None
+    assert "WINDSCREEN" not in neg_res["canonical_perils"]
+
+    comp = get_marketing_comparison(db_session, tenure.id, allow_commit=True)
+    # Left-side vehicle ledger shows Windscreen2U estimate when untouched (windscreen_target is None)
+    assert comp["tenure"]["windscreen_target"] is None
+    assert comp["tenure"]["windscreen_target_cleared"] is False
+    assert comp["tenure"]["windscreen_auto_calc_amount"] == Decimal("1000.00")
+
+    by_comp = {e["company_name"]: e for e in comp["entries"]}
+    # Quote 1 (no windscreen) -> Not Included, source None, no auto_calc
+    assert by_comp["Allianz"]["windscreen_sum_insured"] is None
+    assert by_comp["Allianz"]["windscreen_source"] is None
+    assert by_comp["Allianz"]["windscreen_auto_calc_amount"] is None
+
+    # Quote 2 (negated / RM 0.00) -> Not Included, source None, no auto_calc
+    assert by_comp["Etiqa"]["windscreen_sum_insured"] is None
+    assert by_comp["Etiqa"]["windscreen_source"] is None
+    assert by_comp["Etiqa"]["windscreen_auto_calc_amount"] is None
+
+    # Quote 3 (Case A: mentions windscreen without amount) -> auto_calc triggered
+    assert by_comp["QBE"]["windscreen_sum_insured"] is None
+    assert by_comp["QBE"]["windscreen_source"] == "auto_calc"
+    assert by_comp["QBE"]["windscreen_auto_calc_amount"] == Decimal("1000.00")
+
+    # Clearing Target Windscreen on left pane (saving 0) persists cleared state in fresh DB session
+    update_tenure_fixed_costs(
+        db_session,
+        tenure.id,
+        road_tax=90.0,
+        runner_fee=20.0,
+        windscreen_target=0.0,
+    )
+    db_session.expire_all()
+    comp_cleared = get_marketing_comparison(db_session, tenure.id)
+    assert comp_cleared["tenure"]["windscreen_target"] is None
+    assert comp_cleared["tenure"]["windscreen_target_cleared"] is True
+    assert comp_cleared["tenure"]["windscreen_auto_calc_amount"] is None
+
+
 
 
 

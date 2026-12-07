@@ -12,6 +12,7 @@ import {
   FileText,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
 import { api } from "@/lib/api";
 import { extractDateFromFilename } from "@/components/upload/upload-workspace";
 import {
@@ -73,6 +74,10 @@ export function ManualQuoteModal({
   const [extraAddons, setExtraAddons] = useState<Record<string, string>>({});
   const [excess, setExcess] = useState("0");
   const [windscreen, setWindscreen] = useState("");
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({
+    info: null,
+    error: null,
+  });
   const [specialPerils, setSpecialPerils] = useState("");
   const [llp, setLlp] = useState("");
   const [llop, setLlop] = useState("");
@@ -120,6 +125,7 @@ export function ManualQuoteModal({
           : {}
       );
       setFormError(null);
+      setWsCalcStatus({ info: null, error: null });
       setExcess(initialData.excess !== undefined && initialData.excess !== null ? String(initialData.excess) : "0");
       setWindscreen(initialData.windscreen_sum_insured ? String(initialData.windscreen_sum_insured) : "");
       setSpecialPerils(initialData.special_perils || "");
@@ -153,6 +159,7 @@ export function ManualQuoteModal({
       setBettermentMode("auto");
       setExtraAddons({});
       setFormError(null);
+      setWsCalcStatus({ info: null, error: null });
       setExcess("0");
       setWindscreen("");
       setSpecialPerils("");
@@ -791,17 +798,42 @@ export function ManualQuoteModal({
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#6e6e73] mb-1.5">
-                  Windscreen Coverage (RM)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#6e6e73]">
+                    Windscreen Coverage (RM)
+                  </label>
+                  <WindscreenCalcButton
+                    compact
+                    label="Calculate"
+                    lookupPayload={{
+                      tenure_id: tenureId,
+                      session_id: initialData?.session_id,
+                    }}
+                    onCalculated={(res) => {
+                      if (res.coverage_amount != null) {
+                        setWindscreen(String(res.coverage_amount));
+                      }
+                    }}
+                    onStatusChange={setWsCalcStatus}
+                  />
+                </div>
                 <input
                   type="text"
                   step="0.01"
                   placeholder="e.g. 1500"
                   value={windscreen}
-                  onChange={(e) => setWindscreen(e.target.value)}
+                  onChange={(e) => {
+                    setWindscreen(e.target.value);
+                    setWsCalcStatus({ info: null, error: null });
+                  }}
                   className="w-full rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-3 py-2 text-sm font-mono text-[#1b1717] focus:outline-none focus:ring-2 focus:ring-[#1b1717]"
                 />
+                {wsCalcStatus.error && (
+                  <p className="mt-1 text-[10px] font-medium text-red-600">{wsCalcStatus.error}</p>
+                )}
+                {wsCalcStatus.info && (
+                  <p className="mt-1 text-[10px] font-medium text-blue-700">{wsCalcStatus.info}</p>
+                )}
               </div>
             </div>
 

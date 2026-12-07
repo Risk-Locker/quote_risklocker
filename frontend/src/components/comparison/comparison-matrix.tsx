@@ -1033,6 +1033,7 @@ export function ComparisonMatrix({
   const [runnerFeeInput, setRunnerFeeInput] = useState("50");
   const [includeRunnerFeeInput, setIncludeRunnerFeeInput] = useState(true);
   const [windscreenInput, setWindscreenInput] = useState("");
+  const [windscreenTouched, setWindscreenTouched] = useState(false);
   const [motorDiscountPctInput, setMotorDiscountPctInput] = useState<string>("0");
   const [currentPolicyDiscount, setCurrentPolicyDiscount] = useState<number>(0);
   const [previousPolicyDiscount, setPreviousPolicyDiscount] = useState<number>(0);
@@ -1107,7 +1108,14 @@ export function ComparisonMatrix({
     setIncludeRoadTaxInput(tenure.include_road_tax !== false);
     setRunnerFeeInput(String(tenure.runner_fee));
     setIncludeRunnerFeeInput(tenure.include_runner_fee !== false);
-    setWindscreenInput(tenure.windscreen_target ? String(tenure.windscreen_target) : "");
+    setWindscreenInput(
+      tenure.windscreen_target != null && tenure.windscreen_target > 0
+        ? String(tenure.windscreen_target)
+        : !tenure.windscreen_target_cleared && tenure.windscreen_auto_calc_amount
+          ? String(tenure.windscreen_auto_calc_amount)
+          : ""
+    );
+    setWindscreenTouched(false);
     setMotorDiscountPctInput(tenure.motor_discount_pct != null ? String(tenure.motor_discount_pct) : "0");
     setEngineCcInput(tenure.engine_cc || "");
     setEngineNoInput(tenure.engine_no || "");
@@ -1375,7 +1383,12 @@ export function ComparisonMatrix({
           runner_fee: tPrev.runner_fee,
           include_road_tax: tPrev.include_road_tax !== false,
           include_runner_fee: tPrev.include_runner_fee !== false,
-          windscreen_target: tPrev.windscreen_target ?? 0,
+          windscreen_target:
+            tPrev.windscreen_target != null
+              ? tPrev.windscreen_target
+              : tPrev.windscreen_target_cleared
+                ? 0
+                : undefined,
           quotation_discount: 0,
           motor_discount_pct: Number(tPrev.motor_discount_pct || 0),
           coverage_start_date: tPrev.coverage_start_date || undefined,
@@ -1398,7 +1411,12 @@ export function ComparisonMatrix({
       runner_fee: parseFloat(runnerFeeInput) || 0,
       include_road_tax: includeRoadTaxInput,
       include_runner_fee: includeRunnerFeeInput,
-      windscreen_target: parseFloat(windscreenInput) || 0,
+      windscreen_target:
+        !windscreenTouched && tPrev?.windscreen_target == null && !tPrev?.windscreen_target_cleared
+          ? undefined
+          : windscreenInput.trim() === ""
+            ? 0
+            : parseFloat(windscreenInput) || 0,
       quotation_discount: 0,
       motor_discount_pct: Math.min(100, Math.max(0, parseFloat(motorDiscountPctInput) || 0)),
       coverage_start_date: startDateInput || undefined,
@@ -3240,6 +3258,7 @@ export function ComparisonMatrix({
               setIncludeRunnerFeeInput={setIncludeRunnerFeeInput}
               windscreenInput={windscreenInput}
               setWindscreenInput={setWindscreenInput}
+              setWindscreenTouched={setWindscreenTouched}
               motorDiscountPctInput={motorDiscountPctInput}
               setMotorDiscountPctInput={setMotorDiscountPctInput}
               entries={data.entries}
@@ -3860,6 +3879,9 @@ export function ComparisonMatrix({
             editingTimelineCard ? editingTimelineCard.include_runner_fee !== false : tenure.include_runner_fee !== false
           }
           vehicleModel={tenure.vehicle_model}
+          carBrand={tenure.car_brand}
+          vehicleType={tenure.vehicle_type}
+          tenureId={tenure.id}
           manufactureYear={tenure.manufacture_year}
           dynamicAddonCatalog={data?.dynamic_addon_catalog}
           title={

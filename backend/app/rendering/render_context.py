@@ -474,6 +474,21 @@ def _card(
 
     auto_cov_domain = benefit_auto_coverage_domain(getattr(concept, "concept_key", None), getattr(concept, "label", None))
     is_windscreen_concept = auto_cov_domain == "windscreen"
+    is_active_selection_card = selection is not None and getattr(selection, "state", None) == "current"
+    suppress_ws_auto_calc = (
+        is_windscreen_concept
+        and (windscreen_meta or {}).get("source") == "auto_calc"
+        and not is_active_selection_card
+    )
+    card_eval_context = (
+        {
+            k: v
+            for k, v in (eval_context or {}).items()
+            if k not in {"windscreen_sum_insured", "windscreen_sum_covered", "windscreen"}
+        }
+        if suppress_ws_auto_calc
+        else eval_context
+    )
 
     price = getattr(selection, "price", None) or getattr(offering, "optional_price", None)
     cost_status = getattr(selection, "cost_status", None) or getattr(offering, "cost_status", "foc")
@@ -517,9 +532,9 @@ def _card(
                     is_windscreen_cost = is_windscreen_concept or "windscreen" in s_cost.lower()
                     if is_windscreen_cost:
                         windscreen_val = (
-                            (eval_context or {}).get("windscreen_sum_covered")
-                            or (eval_context or {}).get("windscreen")
-                            or (eval_context or {}).get("windscreen_sum_insured")
+                            (card_eval_context or {}).get("windscreen_sum_covered")
+                            or (card_eval_context or {}).get("windscreen")
+                            or (card_eval_context or {}).get("windscreen_sum_insured")
                         )
                         clean_w = re.sub(r"[^0-9.]", "", str(windscreen_val)) if windscreen_val is not None else ""
                         w_dec = to_decimal(clean_w, ZERO) if clean_w else ZERO
@@ -561,11 +576,11 @@ def _card(
                 catalog_def = item
                 break
 
-    if catalog_def and eval_context:
+    if catalog_def and card_eval_context:
         from app.services.formula_evaluator import evaluate_formula
         if catalog_def.get("coverage_formula") and not has_selection_typed:
             try:
-                calc_val = evaluate_formula(catalog_def["coverage_formula"], eval_context)
+                calc_val = evaluate_formula(catalog_def["coverage_formula"], card_eval_context)
                 if calc_val is not None:
                     if is_windscreen_concept and isinstance(calc_val, Decimal):
                         calc_dec = q2(calc_val)
@@ -577,7 +592,7 @@ def _card(
 
         if catalog_def.get("cost_formula") and not has_selection_price and not is_selection_explicit_foc:
             try:
-                cost_res = evaluate_formula(catalog_def["cost_formula"], eval_context)
+                cost_res = evaluate_formula(catalog_def["cost_formula"], card_eval_context)
                 if cost_res is not None:
                     cost_dec = q2(cost_res)
                     price = {"amount": cost_dec, "currency": "MYR"}
@@ -590,8 +605,8 @@ def _card(
             except Exception:
                 pass
 
-    # Universal Windscreen2U / evaluated windscreen coverage & 15% premium across ALL insurers
-    ws_eval_raw = (eval_context or {}).get("windscreen_sum_insured") or (eval_context or {}).get("windscreen_sum_covered")
+    # Universal Windscreen2U / evaluated windscreen coverage & 15% premium across ALL insurers (active selections only for auto_calc)
+    ws_eval_raw = (card_eval_context or {}).get("windscreen_sum_insured") or (card_eval_context or {}).get("windscreen_sum_covered")
     ws_eval_dec = q2(to_decimal(ws_eval_raw, ZERO)) if ws_eval_raw is not None else ZERO
     if is_windscreen_concept and not has_selection_typed and ws_eval_dec > ZERO:
         typed_value = {"type": "money", "value": ws_eval_dec, "currency": "MYR", "display_text": f"RM {ws_eval_dec:,.2f}"}
@@ -961,7 +976,7 @@ def _card(
                 if (is_detected or (is_windscreen_concept and bool(resolved_value) and (windscreen_meta or {}).get("source") == "detected"))
                 else (
                     "auto_calc"
-                    if (is_windscreen_concept and bool(resolved_value) and (windscreen_meta or {}).get("source") == "auto_calc")
+                    if (is_windscreen_concept and is_active_selection_card and bool(resolved_value) and (windscreen_meta or {}).get("source") == "auto_calc")
                     else None
                 )
             )
@@ -970,6 +985,7 @@ def _card(
             f"Windscreen2U: {windscreen_meta['matched_label']}"
             if (
                 is_windscreen_concept
+                and is_active_selection_card
                 and bool(resolved_value)
                 and not (is_manual_target_edit or has_selection_value_override)
                 and not is_detected

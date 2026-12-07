@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { ArrowCounterClockwise, ArrowLeft, ArrowRight, Check, Eye, EyeSlash, Lock, PencilSimple, Plus, Sparkle, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
 import { Design2BenefitIconSvg } from "@/components/template-canvas/design2-icons";
 import { fileUrl } from "@/lib/api";
 import type { BenefitCardSummary } from "../types";
@@ -21,6 +22,7 @@ export function IncludedCard({
   isPurchasedAddon = false,
   hideColumnButtons = false,
   companyName,
+  sessionId,
   isHighlighted = false,
   onApproveBenefit,
 }: {
@@ -33,6 +35,7 @@ export function IncludedCard({
   isPurchasedAddon?: boolean;
   hideColumnButtons?: boolean;
   companyName?: string | null;
+  sessionId?: string | null;
   isHighlighted?: boolean;
   onApproveBenefit?: (card: BenefitCardSummary) => void;
 }) {
@@ -75,10 +78,14 @@ export function IncludedCard({
   const [isEditingDesc, setIsEditingDesc] = useState(false);
   const [descInput, setDescInput] = useState(card.description || "");
   const [savedField, setSavedField] = useState<string | null>(null);
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({ info: null, error: null });
 
   useEffect(() => { setTitleInput(card.label); }, [card.label]);
   useEffect(() => { setLimitInput(displayLimitVal || ""); }, [displayLimitVal]);
   useEffect(() => { setDescInput(card.description || ""); }, [card.description]);
+  useEffect(() => {
+    if (!isEditingLimit) setWsCalcStatus({ info: null, error: null });
+  }, [isEditingLimit]);
 
   const flashSaved = (field: string) => {
     setSavedField(field);
@@ -456,19 +463,41 @@ export function IncludedCard({
         <div className="flex items-center gap-2 flex-wrap mt-0.5 text-[18px]">
           <span className="text-[18px] font-semibold text-[var(--rl-text-muted)]">Coverage:</span>
           {isEditingLimit ? (
-            <input
-              type="text"
-              placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage (e.g. RM 1,000, 50 km)"}
-              value={limitInput}
-              autoFocus
-              onChange={(e) => setLimitInput(e.target.value)}
-              onBlur={() => handleLimitCommit(limitInput)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleLimitCommit(limitInput);
-                if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
-              }}
-              className="h-8 w-56 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
-            />
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <input
+                  type="text"
+                  placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage (e.g. RM 1,000, 50 km)"}
+                  value={limitInput}
+                  autoFocus
+                  onChange={(e) => {
+                    setLimitInput(e.target.value);
+                    if (wsCalcStatus.info || wsCalcStatus.error) setWsCalcStatus({ info: null, error: null });
+                  }}
+                  onBlur={() => handleLimitCommit(limitInput)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleLimitCommit(limitInput);
+                    if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
+                  }}
+                  className="h-8 w-56 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
+                />
+                {isWindscreen && sessionId && (
+                  <WindscreenCalcButton
+                    label="Calculate"
+                    lookupPayload={{ session_id: sessionId }}
+                    onCalculated={(res) => {
+                      if (res.coverage_amount != null) {
+                        const fmt = `RM ${Number(res.coverage_amount).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                        setLimitInput(fmt);
+                      }
+                    }}
+                    onStatusChange={setWsCalcStatus}
+                  />
+                )}
+              </div>
+              {wsCalcStatus.error && <span className="text-[11px] font-medium text-red-600">{wsCalcStatus.error}</span>}
+              {wsCalcStatus.info && <span className="text-[11px] font-medium text-blue-700">{wsCalcStatus.info}</span>}
+            </div>
           ) : displayLimitVal && !["", "Included standard cover", "Included", "FOC", "As quoted", "Optional", "Standard"].includes(displayLimitVal) ? (
             <div className="group/limit flex items-center gap-1.5 flex-wrap">
               <button
@@ -636,6 +665,7 @@ export function AddonCard({
   assetUrl,
   onQueue,
   companyName,
+  sessionId,
   isHighlighted = false,
   onApproveBenefit,
 }: {
@@ -644,6 +674,7 @@ export function AddonCard({
   assetUrl?: string | null;
   onQueue: (operation: Record<string, unknown> & { op: string }, path: string, revertOp?: Record<string, unknown> & { op: string }) => void;
   companyName?: string | null;
+  sessionId?: string | null;
   isHighlighted?: boolean;
   onApproveBenefit?: (card: BenefitCardSummary) => void;
 }) {
@@ -670,10 +701,14 @@ export function AddonCard({
   const [isEditingDesc, setIsEditingDesc] = useState(false);
   const [descInput, setDescInput] = useState(card.description || "");
   const [savedField, setSavedField] = useState<string | null>(null);
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({ info: null, error: null });
 
   useEffect(() => { setTitleInput(card.label); }, [card.label]);
   useEffect(() => { setLimitInput(card.value || ""); }, [card.value]);
   useEffect(() => { setDescInput(card.description || ""); }, [card.description]);
+  useEffect(() => {
+    if (!isEditingLimit) setWsCalcStatus({ info: null, error: null });
+  }, [isEditingLimit]);
 
   const flashSaved = (field: string) => {
     setSavedField(field);
@@ -1025,19 +1060,42 @@ export function AddonCard({
 
         {/* Coverage Limit */}
         {isEditingLimit ? (
-          <input
-            type="text"
-            placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage (e.g. RM 1,000, 50 km)"}
-            value={limitInput}
-            autoFocus
-            onChange={(e) => setLimitInput(e.target.value)}
-            onBlur={() => handleLimitCommit(limitInput)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleLimitCommit(limitInput);
-              if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
-            }}
-            className="h-5 w-44 rounded border border-[var(--rl-black)] px-1 font-mono text-[11px] font-bold text-[var(--rl-text-strong)] focus:outline-none mt-0.5"
-          />
+          <div className="flex flex-col gap-0.5 mt-0.5">
+            <div className="flex items-center gap-1 flex-wrap">
+              <input
+                type="text"
+                placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage (e.g. RM 1,000, 50 km)"}
+                value={limitInput}
+                autoFocus
+                onChange={(e) => {
+                  setLimitInput(e.target.value);
+                  if (wsCalcStatus.info || wsCalcStatus.error) setWsCalcStatus({ info: null, error: null });
+                }}
+                onBlur={() => handleLimitCommit(limitInput)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleLimitCommit(limitInput);
+                  if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
+                }}
+                className="h-5 w-44 rounded border border-[var(--rl-black)] px-1 font-mono text-[11px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
+              />
+              {isWindscreen && sessionId && (
+                <WindscreenCalcButton
+                  compact
+                  label="Calculate"
+                  lookupPayload={{ session_id: sessionId }}
+                  onCalculated={(res) => {
+                    if (res.coverage_amount != null) {
+                      const fmt = `RM ${Number(res.coverage_amount).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                      setLimitInput(fmt);
+                    }
+                  }}
+                  onStatusChange={setWsCalcStatus}
+                />
+              )}
+            </div>
+            {wsCalcStatus.error && <span className="text-[10px] font-medium text-red-600">{wsCalcStatus.error}</span>}
+            {wsCalcStatus.info && <span className="text-[10px] font-medium text-blue-700">{wsCalcStatus.info}</span>}
+          </div>
         ) : displayLimitVal && !["", "Optional payable add-on", "Included", "FOC", "As quoted", "Optional"].includes(displayLimitVal) ? (
           <div className="group/limit flex items-center gap-1 mt-0.5 flex-wrap">
             <p className={`text-[11px] font-bold leading-tight break-words transition-colors ${isLimitHidden ? "text-[var(--rl-text-muted)] line-through" : "text-[#5ABA00]"}`}>
@@ -1211,6 +1269,7 @@ export function MatrixAddonCard({
   onToggleSelect,
   onQueue,
   companyName,
+  sessionId,
   isHighlighted = false,
   onApproveBenefit,
 }: {
@@ -1222,6 +1281,7 @@ export function MatrixAddonCard({
   onToggleSelect: (willSelect: boolean) => void;
   onQueue: (operation: Record<string, unknown> & { op: string }, path: string, revertOp?: Record<string, unknown> & { op: string }) => void;
   companyName?: string | null;
+  sessionId?: string | null;
   isHighlighted?: boolean;
   onApproveBenefit?: (card: BenefitCardSummary) => void;
 }) {
@@ -1264,10 +1324,14 @@ export function MatrixAddonCard({
   const [isEditingDesc, setIsEditingDesc] = useState(false);
   const [descInput, setDescInput] = useState(card.description || "");
   const [savedField, setSavedField] = useState<string | null>(null);
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({ info: null, error: null });
 
   useEffect(() => { setTitleInput(card.label); }, [card.label]);
   useEffect(() => { setLimitInput(displayLimitVal || ""); }, [displayLimitVal]);
   useEffect(() => { setDescInput(card.description || ""); }, [card.description]);
+  useEffect(() => {
+    if (!isEditingLimit) setWsCalcStatus({ info: null, error: null });
+  }, [isEditingLimit]);
 
   const flashSaved = (field: string) => {
     setSavedField(field);
@@ -1694,19 +1758,41 @@ export function MatrixAddonCard({
               {isBundlePreview ? (
                 <span className="font-bold text-[#5ABA00] break-words">{displayLimitVal}</span>
               ) : isEditingLimit ? (
-                <input
-                  type="text"
-                  placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage Limit (e.g. RM 1,000)"}
-                  value={limitInput}
-                  autoFocus
-                  onChange={(e) => setLimitInput(e.target.value)}
-                  onBlur={() => handleLimitCommit(limitInput)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleLimitCommit(limitInput);
-                    if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
-                  }}
-                  className="h-8 w-52 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
-                />
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <input
+                      type="text"
+                      placeholder={isBetterment ? `Coverage (e.g. ${defaultBetterment})` : "Coverage Limit (e.g. RM 1,000)"}
+                      value={limitInput}
+                      autoFocus
+                      onChange={(e) => {
+                        setLimitInput(e.target.value);
+                        if (wsCalcStatus.info || wsCalcStatus.error) setWsCalcStatus({ info: null, error: null });
+                      }}
+                      onBlur={() => handleLimitCommit(limitInput)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleLimitCommit(limitInput);
+                        if (e.key === "Escape") { setIsEditingLimit(false); setLimitInput(displayLimitVal || ""); }
+                      }}
+                      className="h-8 w-52 rounded border border-[var(--rl-black)] px-2 font-mono text-[18px] font-bold text-[var(--rl-text-strong)] focus:outline-none"
+                    />
+                    {isWindscreen && sessionId && (
+                      <WindscreenCalcButton
+                        label="Calculate"
+                        lookupPayload={{ session_id: sessionId }}
+                        onCalculated={(res) => {
+                          if (res.coverage_amount != null) {
+                            const fmt = `RM ${Number(res.coverage_amount).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                            setLimitInput(fmt);
+                          }
+                        }}
+                        onStatusChange={setWsCalcStatus}
+                      />
+                    )}
+                  </div>
+                  {wsCalcStatus.error && <span className="text-[11px] font-medium text-red-600">{wsCalcStatus.error}</span>}
+                  {wsCalcStatus.info && <span className="text-[11px] font-medium text-blue-700">{wsCalcStatus.info}</span>}
+                </div>
               ) : displayLimitVal && !["", "Included standard cover", "Included", "FOC", "As quoted", "Optional", "Standard"].includes(displayLimitVal) ? (
                 <div className="group/limit flex items-center gap-1.5 flex-wrap">
                   <button

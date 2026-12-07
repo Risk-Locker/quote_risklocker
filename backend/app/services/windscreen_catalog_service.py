@@ -396,44 +396,46 @@ def get_windscreen_catalog_status(db: Session) -> dict[str, Any]:
     }
 
 
-def lookup_windscreen_coverage(
+def lookup_windscreen_coverage_detailed(
     db: Session | None,
     *,
     brand: str | None,
     model: str | None,
     manufacture_year: int | str | None = None,
     vehicle_type: str | None = None,
-) -> WindscreenLookupResult | None:
-    """Strictly deterministic Windscreen2U lookup.
+) -> dict[str, Any]:
+    """Deterministic Windscreen2U lookup returning either match details or an explicit non-match reason."""
+    def _miss(reason: str) -> dict[str, Any]:
+        return {
+            "matched": False,
+            "coverage_amount": None,
+            "premium_amount": None,
+            "matched_label": None,
+            "matched_brand": None,
+            "reason": reason,
+        }
 
-    Zero-fallback contract:
-    - Returns None if vehicle_type is motorcycle/lorry/heavy commercial.
-    - Returns None if brand/model is missing or generic.
-    - Returns None if matched row is a range (e.g. 1000-2000).
-    - Returns None if multiple candidates remain with different prices (ambiguous year/variant).
-    """
     if db is None:
-        return None
+        return _miss("Windscreen catalog database session is unavailable.")
 
     # Gate 1: Vehicle type exclusion
     if vehicle_type:
         vt_low = vehicle_type.strip().lower()
         if any(ex in vt_low for ex in _EXCLUDED_VEHICLE_TYPES):
-            return None
+            return _miss("Windscreen auto-calculation is not applicable for motorcycles or commercial vehicles.")
 
     raw_model = (model or "").strip()
     if not raw_model or raw_model.lower() in _GENERIC_MODEL_TOKENS:
-        return None
+        return _miss("Enter vehicle brand and model to calculate windscreen coverage.")
 
     # Gate 2: Resolve canonical brand
     brand_pair = canonicalize_windscreen_brand(brand)
     if brand_pair is None:
-        # Infer ONLY if model explicitly starts with a known brand token
         from app.extraction.windscreen_scraper import _brand_from_row_prefix
 
         brand_pair = _brand_from_row_prefix(raw_model)
     if brand_pair is None:
-        return None
+        return _miss("Enter a valid vehicle brand and model to calculate windscreen coverage.")
 
     brand_name, brand_key = brand_pair
     brand_keys_to_query = _BRAND_QUERY_GROUPS.get(brand_key, (brand_key,))
@@ -448,16 +450,15 @@ def lookup_windscreen_coverage(
             ).all()
         )
     except Exception:
-        # Graceful degradation in minimal test schemas without the catalog table
-        return None
+        return _miss("Windscreen catalog is currently unavailable.")
 
     if not brand_rows:
-        return None
+        return _miss(f"No Windscreen2U catalog entries found for brand '{brand_name}'.")
 
     # Gate 3: Strict model matching
     incoming_tokens, incoming_raw_low = _normalize_incoming_model(raw_model, brand_name)
     if not incoming_tokens:
-        return None
+        return _miss("Enter a specific vehicle model to calculate windscreen coverage.")
 
     scored_matches: list[tuple[int, WindscreenPriceCatalog]] = []
     for row in brand_rows:
@@ -476,7 +477,7 @@ def lookup_windscreen_coverage(
             scored_matches.append((best_row_score, row))
 
     if not scored_matches:
-        return None
+        return _miss(f"No exact Windscreen2U match for '{brand_name} {raw_model}' — enter amount manually.")
 
     max_score = max(sc for sc, _ in scored_matches)
     candidates = [row for sc, row in scored_matches if sc == max_score]
@@ -491,12 +492,11 @@ def lookup_windscreen_coverage(
             and (row.year_to is None or year_int <= row.year_to)
         ]
         if not year_filtered:
-            return None
+            return _miss(f"No Windscreen2U entry for '{brand_name} {raw_model}' ({year_int}) — enter amount manually.")
         candidates = year_filtered
 
     # Gate 5: Explicit chassis / variant disambiguation (never guess!)
     if len(candidates) > 1:
-        # 5a. Chassis code match (only if incoming explicitly mentions a chassis code present in subset)
         incoming_compact_tokens = {_compact_token(t) for t in incoming_tokens}
         chassis_matched = [
             row
@@ -507,7 +507,6 @@ def lookup_windscreen_coverage(
             candidates = chassis_matched
 
     if len(candidates) > 1:
-        # 5b. Variant tags (camera / sensor / hud / sensing / standard / executive / premium / etc.)
         explicit_tags: set[str] = set()
         for tag_name, pattern in _DISAMBIGUATION_TAG_PATTERNS:
             if pattern.search(incoming_raw_low):
@@ -523,25 +522,156 @@ def lookup_windscreen_coverage(
 
     # Gate 6: Unambiguity & No-Range Gate
     if not candidates:
-        return None
+        return _miss(f"No exact Windscreen2U match for '{brand_name} {raw_model}' — enter amount manually.")
     if any(bool(row.is_range) for row in candidates):
-        return None
+        return _miss(f"Catalog lists a price range for '{candidates[0].raw_model_label}' — enter exact amount manually.")
 
     distinct_amounts = {q2(to_decimal(row.coverage_min, ZERO)) for row in candidates}
     if len(distinct_amounts) != 1:
-        return None
+        labels_preview = ", ".join(row.raw_model_label for row in candidates[:3])
+        if len(candidates) > 3:
+            labels_preview += f" (+{len(candidates) - 3} more)"
+        return _miss(f"Multiple variants found ({labels_preview}) — specify variant or enter amount manually.")
 
     cov_amt = next(iter(distinct_amounts))
     if cov_amt <= ZERO:
-        return None
+        return _miss(f"No valid windscreen coverage price found for '{candidates[0].raw_model_label}'.")
 
     prem_amt = q2(cov_amt * Decimal("0.15"))
-    return WindscreenLookupResult(
-        coverage_amount=cov_amt,
-        premium_amount=prem_amt,
-        matched_label=candidates[0].raw_model_label,
-        matched_brand=candidates[0].brand,
+    return {
+        "matched": True,
+        "coverage_amount": cov_amt,
+        "premium_amount": prem_amt,
+        "matched_label": candidates[0].raw_model_label,
+        "matched_brand": candidates[0].brand,
+        "reason": None,
+    }
+
+
+def lookup_windscreen_coverage(
+    db: Session | None,
+    *,
+    brand: str | None,
+    model: str | None,
+    manufacture_year: int | str | None = None,
+    vehicle_type: str | None = None,
+) -> WindscreenLookupResult | None:
+    """Strictly deterministic Windscreen2U lookup.
+
+    Zero-fallback contract:
+    - Returns None if vehicle_type is motorcycle/lorry/heavy commercial.
+    - Returns None if brand/model is missing or generic.
+    - Returns None if matched row is a range (e.g. 1000-2000).
+    - Returns None if multiple candidates remain with different prices (ambiguous year/variant).
+    """
+    res = lookup_windscreen_coverage_detailed(
+        db,
+        brand=brand,
+        model=model,
+        manufacture_year=manufacture_year,
+        vehicle_type=vehicle_type,
     )
+    if not res["matched"] or res["coverage_amount"] is None or res["premium_amount"] is None:
+        return None
+    return WindscreenLookupResult(
+        coverage_amount=res["coverage_amount"],
+        premium_amount=res["premium_amount"],
+        matched_label=res["matched_label"] or "",
+        matched_brand=res["matched_brand"] or "",
+    )
+
+
+_WS_DRAFT_NEG_RE = re.compile(
+    r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada\s+perlindungan|excluded|excluding|without|no\s+windscreen)\b",
+    re.IGNORECASE,
+)
+
+
+def _draft_mentions_windscreen_without_amount(
+    db: Session | None,
+    draft: Any,
+    fields: dict[str, Any],
+    extras_list: list | None,
+    selections: list | None,
+) -> bool:
+    """Return True ONLY when the draft/quotation actively mentions windscreen without a detected amount (Case A)."""
+    # 1. Inspect selections if provided or queryable
+    sel_list = list(selections) if selections is not None else []
+    if selections is None and db is not None and hasattr(db, "scalars") and getattr(draft, "id", None):
+        try:
+            from app.models.tables import DraftBenefitSelection
+
+            sel_list = list(
+                db.scalars(
+                    select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == draft.id)
+                ).all()
+            )
+        except Exception:
+            sel_list = []
+
+    ws_concept_ids: set[str] = set()
+    if sel_list and db is not None and hasattr(db, "scalars"):
+        cids = {getattr(s, "concept_id", None) for s in sel_list if getattr(s, "concept_id", None)}
+        if cids:
+            try:
+                from app.models.tables import BenefitConcept
+
+                for c in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(list(cids)))).all():
+                    ck = str(getattr(c, "concept_key", "") or "").lower()
+                    cl = str(getattr(c, "label", "") or "").lower()
+                    if any(w in f"{ck} {cl}" for w in ("windscreen", "w/screen", "cermin")):
+                        ws_concept_ids.add(str(c.id))
+            except Exception:
+                pass
+
+    has_removed_ws = False
+    for sel in sel_list:
+        s_blob = f"{getattr(sel, 'selection_key', '') or ''} {getattr(sel, 'label_override', '') or ''}".lower()
+        is_ws_sel = (
+            str(getattr(sel, "concept_id", "") or "") in ws_concept_ids
+            or any(w in s_blob for w in ("windscreen", "w/screen", "cermin"))
+        )
+        if not is_ws_sel:
+            continue
+        state = str(getattr(sel, "state", "") or "").lower()
+        if state == "current":
+            tv = getattr(sel, "typed_value_override", None)
+            if isinstance(tv, dict) and (
+                tv.get("hide_limit") is True
+                or tv.get("hideCoverage") is True
+                or ("display_text" in tv and str(tv.get("display_text") or "").strip() == "" and tv.get("value") in (None, ""))
+            ):
+                continue
+            return True
+        if state == "removed":
+            has_removed_ws = True
+
+    if has_removed_ws:
+        return False
+
+    # 2. Inspect extracted extras lines
+    for ex in extras_list or ():
+        if not isinstance(ex, dict):
+            continue
+        ck = str(ex.get("concept_key") or "").lower()
+        lbl = f"{ex.get('label') or ''} {ex.get('raw_text') or ''}".lower()
+        if ck == "windscreen" or any(w in lbl for w in ("windscreen", "w/screen", "cermin")):
+            if _WS_DRAFT_NEG_RE.search(lbl):
+                continue
+            return True
+
+    # 3. Inspect scalar draft fields for non-numeric positive indicators (e.g. "Included" / "Yes")
+    for k in ("windscreen_sum_insured", "windscreen_coverage", "windscreen"):
+        raw = _field_val(fields.get(k))
+        if raw is None or isinstance(raw, bool):
+            continue
+        s_raw = str(raw).strip()
+        if not s_raw or _WS_DRAFT_NEG_RE.search(s_raw):
+            continue
+        if s_raw.lower() in {"included", "yes", "true", "covered", "1"}:
+            return True
+
+    return False
 
 
 def resolve_draft_windscreen_context(
@@ -549,6 +679,7 @@ def resolve_draft_windscreen_context(
     draft: Any,
     extras_list: list | None = None,
     *,
+    selections: list | None = None,
     session_obj: Any = None,
 ) -> tuple[dict[str, Decimal], dict[str, Any]]:
     """Build evaluation context and Windscreen2U provenance metadata for a quotation draft."""
@@ -566,6 +697,10 @@ def resolve_draft_windscreen_context(
             "premium_amount": q2(ws_dec * Decimal("0.15")),
             "matched_label": None,
         }
+
+    # Strict Case A gate: NEVER auto-calculate when the quotation/draft does not mention windscreen
+    if not _draft_mentions_windscreen_without_amount(db, draft, fields, extras_list, selections):
+        return base_ctx, {"source": None}
 
     tracked_vehicle = None
     tenure = None

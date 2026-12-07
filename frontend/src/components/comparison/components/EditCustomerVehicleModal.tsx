@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowsClockwise, FloppyDisk, PencilSimple, X } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
 import {
   formatCapacityInput,
   getCapacityConversionHint,
@@ -15,6 +16,7 @@ import {
 interface EditCustomerVehicleModalProps {
   isOpen: boolean;
   onClose: () => void;
+  tenureId?: string;
   customerNameInput: string;
   setCustomerNameInput: (v: string) => void;
   icNoInput: string;
@@ -51,6 +53,7 @@ interface EditCustomerVehicleModalProps {
   setIncludeRunnerFeeInput: (v: boolean) => void;
   windscreenInput: string;
   setWindscreenInput: (v: string) => void;
+  setWindscreenTouched?: (v: boolean) => void;
   motorDiscountPctInput: string;
   setMotorDiscountPctInput: (v: string) => void;
   savingFixedCosts: boolean;
@@ -71,6 +74,7 @@ const INPUT_CLS =
 export function EditCustomerVehicleModal({
   isOpen,
   onClose,
+  tenureId,
   customerNameInput,
   setCustomerNameInput,
   icNoInput,
@@ -107,6 +111,7 @@ export function EditCustomerVehicleModal({
   setIncludeRunnerFeeInput,
   windscreenInput,
   setWindscreenInput,
+  setWindscreenTouched,
   motorDiscountPctInput,
   setMotorDiscountPctInput,
   savingFixedCosts,
@@ -114,6 +119,10 @@ export function EditCustomerVehicleModal({
 }: EditCustomerVehicleModalProps) {
   const [recalculatingTax, setRecalculatingTax] = useState(false);
   const [taxError, setTaxError] = useState<string | null>(null);
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({
+    info: null,
+    error: null,
+  });
   const [draftNum, setDraftNum] = useState<string>("");
   const [selectedUnit, setSelectedUnit] = useState<CapacityUnit>(() =>
     parseVehicleCapacity(engineCcInput, vehicleTypeInput).unit
@@ -129,6 +138,7 @@ export function EditCustomerVehicleModal({
     if (isOpen && !wasOpenRef.current) {
       const parsed = parseVehicleCapacity(engineCcInput, vehicleTypeInput);
       setTaxError(null);
+      setWsCalcStatus({ info: null, error: null });
       setUnitPrompt(null);
       setDraftNum(parsed.num);
       setSelectedUnit(parsed.unit);
@@ -534,15 +544,62 @@ export function EditCustomerVehicleModal({
               </div>
 
               <div>
-                <label className="text-[11px] font-semibold text-[#454545] block mb-1">Target Windscreen (RM)</label>
-                <input
-                  type="number"
-                  step="100"
-                  value={windscreenInput}
-                  onChange={(e) => setWindscreenInput(e.target.value)}
-                  placeholder="e.g. 1000"
-                  className={`${INPUT_CLS} font-mono`}
-                />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-[#454545]">Target Windscreen (RM)</label>
+                  <WindscreenCalcButton
+                    compact
+                    label="Calculate"
+                    lookupPayload={{
+                      tenure_id: tenureId,
+                      brand: carBrandInput.trim() || undefined,
+                      model: vehicleModelInput.trim() || undefined,
+                      manufacture_year: manufactureYearInput.trim() || undefined,
+                      vehicle_type: vehicleTypeInput || undefined,
+                    }}
+                    onCalculated={(res) => {
+                      if (res.coverage_amount != null) {
+                        setWindscreenInput(String(res.coverage_amount));
+                        setWindscreenTouched?.(true);
+                      }
+                    }}
+                    onStatusChange={setWsCalcStatus}
+                  />
+                </div>
+                <div className="relative flex items-center">
+                  <input
+                    type="number"
+                    step="100"
+                    min="0"
+                    value={windscreenInput}
+                    onChange={(e) => {
+                      setWindscreenInput(e.target.value);
+                      setWindscreenTouched?.(true);
+                      setWsCalcStatus({ info: null, error: null });
+                    }}
+                    placeholder="Leave blank for None"
+                    className={`${INPUT_CLS} font-mono pr-7`}
+                  />
+                  {windscreenInput !== "" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWindscreenInput("");
+                        setWindscreenTouched?.(true);
+                        setWsCalcStatus({ info: null, error: null });
+                      }}
+                      className="absolute right-1.5 p-1 rounded text-[#6e6e73] hover:text-[#1b1717] hover:bg-neutral-100 cursor-pointer"
+                      title="Clear Target Windscreen (sets None)"
+                    >
+                      <X size={12} weight="bold" />
+                    </button>
+                  )}
+                </div>
+                {wsCalcStatus.error && (
+                  <p className="mt-1 text-[10px] font-medium text-red-600">{wsCalcStatus.error}</p>
+                )}
+                {wsCalcStatus.info && (
+                  <p className="mt-1 text-[10px] font-medium text-blue-700">{wsCalcStatus.info}</p>
+                )}
               </div>
 
               <div>

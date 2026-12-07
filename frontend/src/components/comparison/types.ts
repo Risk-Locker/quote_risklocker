@@ -47,6 +47,7 @@ export interface TenureSpec {
   motor_discount_pct?: number;
   comparison_remarks?: string | null;
   windscreen_target: number | null;
+  windscreen_target_cleared?: boolean;
   windscreen_auto_calc_amount?: number | null;
   windscreen_auto_calc_premium?: number | null;
   windscreen_auto_calc_label?: string | null;

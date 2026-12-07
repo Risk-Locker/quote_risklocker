@@ -873,6 +873,77 @@ def _extract_excess(f: dict[str, Any], s_obj: Any = None) -> Decimal:
     return ZERO
 
 
+_WS_NEG_CLAUSE_RE = re.compile(
+    r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada\s+perlindungan|excluded|excluding|without|no\s+windscreen)\b",
+    re.IGNORECASE,
+)
+_WS_ZERO_MONEY_RE = re.compile(r"\b(?:rm|myr)\s*0+(?:\.0+)?\b|\b0+\.00\s*$", re.IGNORECASE)
+_WS_POSITIVE_MONEY_RE = re.compile(r"\b(?:rm|myr)\s*[1-9][0-9,]*(?:\.[0-9]+)?\b", re.IGNORECASE)
+
+
+def _has_positive_windscreen_mention(
+    *,
+    ws_explicitly_removed: bool,
+    active_domains: set[str],
+    ext_lines: list[Any],
+    peril_tokens: list[str],
+    end_tokens: set[str],
+    fields: dict[str, Any],
+) -> bool:
+    """Return True ONLY when the source quotation positively mentions windscreen as an active cover."""
+    if ws_explicitly_removed:
+        return False
+    if "windscreen" in active_domains:
+        return True
+
+    for el in ext_lines or ():
+        el_text = f"{getattr(el, 'raw_label', '') or ''} {getattr(el, 'normalized_label', '') or ''}".lower()
+        if any(w in el_text for w in ("windscreen", "w/screen", "cermin")):
+            if _WS_NEG_CLAUSE_RE.search(el_text):
+                continue
+            ev_blob = ""
+            if isinstance(getattr(el, "extracted_value", None), dict):
+                ev_blob = " ".join(str(v) for v in el.extracted_value.values() if v is not None)
+            if ev_blob and _WS_NEG_CLAUSE_RE.search(ev_blob):
+                continue
+            return True
+
+    for tok in peril_tokens or ():
+        for raw_ln in str(tok).splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            low = ln.lower()
+            has_ws_kw = (
+                any(w in low for w in ("windscreen", "w/screen", "cermin", "pecahan cermin"))
+                or bool(re.search(r"\b(?:endorsement|end|end\.)\s*89\b", low))
+            )
+            if not has_ws_kw:
+                continue
+            if _WS_NEG_CLAUSE_RE.search(ln):
+                continue
+            # Reject explicit zero-only lines such as "Windscreen Cover: RM 0.00" or "Windscreen 0.00"
+            if _WS_ZERO_MONEY_RE.search(ln) and not _WS_POSITIVE_MONEY_RE.search(ln):
+                continue
+            return True
+
+    if "89" in end_tokens:
+        return True
+
+    for k in ("windscreen_sum_insured", "windscreen_coverage", "windscreen"):
+        raw = _extract_val(fields.get(k)) if isinstance(fields, dict) else None
+        if raw is None or isinstance(raw, bool):
+            continue
+        s_raw = str(raw).strip()
+        if not s_raw or _WS_NEG_CLAUSE_RE.search(s_raw):
+            continue
+        low_raw = s_raw.lower()
+        if low_raw in {"included", "yes", "true", "covered", "1"} or _is_valid_windscreen_amt(_to_float(raw)):
+            return True
+
+    return False
+
+
 def _is_valid_windscreen_amt(val: float | None) -> bool:
     """Validate windscreen coverage amount bounds.
     
@@ -1471,12 +1542,17 @@ def _resolve_comparison_benefits(
                         windscreen_amount = amt
                         break
 
-    # Priority 5: Fallback to tenure target windscreen if windscreen is covered in quote or endorsements
-    if not ws_explicitly_removed and windscreen_amount is None and (
-        any(w in peril_combined_text for w in ("windscreen", "w/screen", "cermin"))
-        or bool(re.search(r"\b(?:endorsement|end|end\.)\s*(?:89|97)\b", peril_combined_text))
-        or bool({"89", "97"}.intersection(end_tokens))
-    ):
+    windscreen_mentioned = _has_positive_windscreen_mention(
+        ws_explicitly_removed=ws_explicitly_removed,
+        active_domains=active_domains,
+        ext_lines=ext_lines,
+        peril_tokens=peril_tokens,
+        end_tokens=end_tokens,
+        fields=f,
+    )
+
+    # Priority 5: Fallback to tenure target windscreen ONLY when windscreen is positively mentioned
+    if not ws_explicitly_removed and windscreen_amount is None and windscreen_mentioned:
         if windscreen_target and _is_valid_windscreen_amt(to_decimal(windscreen_target, ZERO)):
             windscreen_amount = to_decimal(windscreen_target, ZERO)
 
@@ -2185,6 +2261,7 @@ def _resolve_comparison_benefits(
     return {
         "special_perils": special_perils_val,
         "windscreen_sum_insured": windscreen_amount,
+        "windscreen_mentioned": bool(not ws_explicitly_removed and (windscreen_mentioned or (windscreen_amount is not None and windscreen_amount > 0))),
         "llp": llp_val,
         "llop": llop_val,
         "llp_llop": llp_llop_val,

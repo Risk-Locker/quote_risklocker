@@ -295,7 +295,12 @@ def _workspace_benefit_cards(
     from app.services.windscreen_catalog_service import resolve_draft_windscreen_context
 
     extras_section = extras_section if extras_section is not None else _workspace_extracted_benefits_section(db, draft, decisions, selections, concepts=concepts)
-    eval_context, windscreen_meta = resolve_draft_windscreen_context(db, draft, extras_section.get("extras", []))
+    eval_context, windscreen_meta = resolve_draft_windscreen_context(
+        db,
+        draft,
+        extras_section.get("extras", []),
+        selections=valid_selections,
+    )
     
     # Try to determine insurer_key and product_type
     draft_company = getattr(draft, "company", None)

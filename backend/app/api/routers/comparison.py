@@ -187,6 +187,15 @@ class RoadTaxPreviewRequest(BaseModel):
     jurisdiction: str = "West Malaysia"
 
 
+class WindscreenPreviewRequest(BaseModel):
+    brand: str | None = None
+    model: str | None = None
+    manufacture_year: int | str | None = None
+    vehicle_type: str | None = None
+    tenure_id: str | None = None
+    session_id: str | None = None
+
+
 @router.post("/calculate-road-tax")
 def preview_road_tax(
     payload: RoadTaxPreviewRequest,
@@ -208,6 +217,81 @@ def preview_road_tax(
     except Exception as e:
         logger.exception("Failed to calculate road tax preview: %s", e)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/calculate-windscreen")
+def preview_windscreen_coverage(
+    payload: WindscreenPreviewRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """On-demand read-only Windscreen2U catalog calculator for manual staff inputs."""
+    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    from app.services.windscreen_catalog_service import (
+        extract_vehicle_identity_for_windscreen,
+        lookup_windscreen_coverage_detailed,
+    )
+
+    brand = (payload.brand or "").strip() or None
+    model = (payload.model or "").strip() or None
+    yom: int | str | None = payload.manufacture_year
+    if isinstance(yom, str) and not yom.strip():
+        yom = None
+    vtype = (payload.vehicle_type or "").strip() or None
+
+    sess = db.get(SessionModel, payload.session_id) if payload.session_id else None
+    if sess is not None:
+        draft = getattr(sess, "draft", None)
+        fields = (draft.fields or {}) if draft and isinstance(draft.fields, dict) else {}
+        s_brand, s_model, s_year, s_vtype = extract_vehicle_identity_for_windscreen(
+            fields,
+            tracked_vehicle=getattr(sess, "tracked_vehicle", None),
+            tenure=getattr(sess, "tenure", None),
+            product=getattr(draft, "product", None) if draft else None,
+        )
+        brand = brand or s_brand
+        model = model or s_model
+        yom = yom if yom is not None else s_year
+        vtype = vtype or s_vtype
+
+    target_tenure_id = payload.tenure_id or (getattr(sess, "tenure_id", None) if sess else None)
+    if target_tenure_id:
+        ten = db.get(InsuranceTenure, target_tenure_id)
+        if ten is not None:
+            tv = getattr(ten, "tracked_vehicle", None)
+            t_brand = getattr(tv, "car_brand", None) or getattr(ten, "car_brand", None)
+            t_model = getattr(tv, "car_model", None) or getattr(ten, "vehicle_model", None)
+            t_year = getattr(tv, "manufacture_year", None) or getattr(ten, "manufacture_year", None)
+            t_vtype = getattr(tv, "vehicle_type", None) or getattr(ten, "vehicle_type", None)
+            brand = brand or t_brand
+            model = model or t_model
+            yom = yom if yom is not None else t_year
+            vtype = vtype or t_vtype
+
+            if not (brand and model):
+                for t_sess in getattr(ten, "sessions", None) or ():
+                    t_draft = getattr(t_sess, "draft", None)
+                    t_fields = (t_draft.fields or {}) if t_draft and isinstance(t_draft.fields, dict) else {}
+                    sb, sm, sy, sv = extract_vehicle_identity_for_windscreen(
+                        t_fields,
+                        tracked_vehicle=tv,
+                        tenure=ten,
+                        product=getattr(t_draft, "product", None) if t_draft else None,
+                    )
+                    brand = brand or sb
+                    model = model or sm
+                    yom = yom if yom is not None else sy
+                    vtype = vtype or sv
+                    if brand and model:
+                        break
+
+    return lookup_windscreen_coverage_detailed(
+        db,
+        brand=brand,
+        model=model,
+        manufacture_year=yom,
+        vehicle_type=vtype,
+    )
 
 
 class ToggleFeesRequest(BaseModel):

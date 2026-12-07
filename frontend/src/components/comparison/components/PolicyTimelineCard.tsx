@@ -406,6 +406,12 @@ export function PolicyTimelineCard({
                   field="windscreen_sum_insured"
                   label="Windscreen (RM)"
                   currentValue={card.windscreen_sum_insured ?? 0}
+                  windscreenLookupContext={{
+                    tenure_id: card.tenure_id,
+                    session_id: card.session_id,
+                    model: card.vehicle_model,
+                    manufacture_year: card.manufacture_year,
+                  }}
                   onSave={savePatch}
                 >
                   <span className="font-mono font-medium text-neutral-800">

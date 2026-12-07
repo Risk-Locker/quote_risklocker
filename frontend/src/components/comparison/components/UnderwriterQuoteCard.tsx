@@ -827,7 +827,7 @@ export function UnderwriterQuoteCard({
             </span>
           </div>
 
-          {/* Windscreen (Target vs Sourced / Windscreen2U Auto-Calc) */}
+          {/* Windscreen (Target vs Sourced / Case A Windscreen2U Auto-Calc) */}
           <div className="min-h-[38px] flex items-center justify-between pt-2">
             <span className="text-[#6e6e73] flex items-center gap-1">
               <span>Windscreen:</span>
@@ -841,12 +841,20 @@ export function UnderwriterQuoteCard({
                     label="Windscreen (RM)"
                     currentValue={entry.windscreen_sum_insured ?? ""}
                     isOverridden={isFieldOverridden("windscreen_sum_insured")}
+                    windscreenLookupContext={{
+                      tenure_id: tenure.id,
+                      session_id: entry.session_id,
+                      brand: tenure.car_brand,
+                      model: tenure.vehicle_model,
+                      manufacture_year: tenure.manufacture_year,
+                      vehicle_type: tenure.vehicle_type,
+                    }}
                     onSave={(patch) => onPatchEntryField(entry, patch)}
                   >
                     <span className="font-mono font-bold text-[#1b1717]">
                       {entry.windscreen_sum_insured
                         ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                        : entry.windscreen_auto_calc_amount
+                        : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
                           ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
                           : "Not Included"}
                     </span>
@@ -855,7 +863,7 @@ export function UnderwriterQuoteCard({
                   <span className="font-mono font-bold text-[#1b1717]">
                     {entry.windscreen_sum_insured
                       ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                      : entry.windscreen_auto_calc_amount
+                      : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
                         ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
                         : "Not Included"}
                   </span>
@@ -864,10 +872,10 @@ export function UnderwriterQuoteCard({
                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">
                     Detected
                   </span>
-                ) : !entry.windscreen_sum_insured && entry.windscreen_auto_calc_amount ? (
+                ) : !entry.windscreen_sum_insured && entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount ? (
                   <span
                     className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
-                    title={`Not in quotation — auto-calculated from Windscreen2U (${entry.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(entry.windscreen_auto_calc_premium ?? entry.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
+                    title={`Windscreen covered on quote without printed sum — auto-calculated from Windscreen2U (${entry.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(entry.windscreen_auto_calc_premium ?? entry.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
                   >
                     (auto calc.)
                   </span>

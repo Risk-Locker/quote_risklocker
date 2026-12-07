@@ -1383,6 +1383,113 @@ def test_ledger_reextract_not_applicable_non_blocking_lock_and_sessions_activity
     assert db_session.get(SessionModel, sess_orphan.id) is None
 
 
+def test_calculate_windscreen_preview_endpoint(client: TestClient, db_session: Session):
+    """POST /api/comparison/calculate-windscreen returns Windscreen2U match or explicit non-match reason."""
+    from decimal import Decimal
+    from app.models.tables import WindscreenPriceCatalog
+
+    db_session.add_all([
+        WindscreenPriceCatalog(
+            id=new_id(),
+            brand="Proton",
+            brand_key="proton",
+            raw_model_label="Proton Exora",
+            normalized_model="exora",
+            chassis_codes=[],
+            year_from=None,
+            year_to=None,
+            variant_tags=[],
+            coverage_min=Decimal("800.00"),
+            coverage_max=Decimal("800.00"),
+            is_range=False,
+            source_url="https://www.windscreen2u.com/windscreen-price-list-in-malaysia/",
+            is_active=True,
+        ),
+        WindscreenPriceCatalog(
+            id=new_id(),
+            brand="Perodua",
+            brand_key="perodua",
+            raw_model_label="Perodua Myvi (2018+)",
+            normalized_model="myvi",
+            chassis_codes=[],
+            year_from=2018,
+            year_to=None,
+            variant_tags=[],
+            coverage_min=Decimal("800.00"),
+            coverage_max=Decimal("800.00"),
+            is_range=False,
+            source_url="https://www.windscreen2u.com/windscreen-price-list-in-malaysia/",
+            is_active=True,
+        ),
+        WindscreenPriceCatalog(
+            id=new_id(),
+            brand="Perodua",
+            brand_key="perodua",
+            raw_model_label="Perodua Myvi (Camera) (2018-2021)",
+            normalized_model="myvi",
+            chassis_codes=[],
+            year_from=2018,
+            year_to=2021,
+            variant_tags=["camera"],
+            coverage_min=Decimal("1000.00"),
+            coverage_max=Decimal("1000.00"),
+            is_range=False,
+            source_url="https://www.windscreen2u.com/windscreen-price-list-in-malaysia/",
+            is_active=True,
+        ),
+    ])
+    tv = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="WSX7788",
+        car_brand="Proton",
+        car_model="Exora 1.6T",
+        manufacture_year=2019,
+        vehicle_type="Private Car",
+    )
+    db_session.add(tv)
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        vehicle_no="WSX7788",
+        customer_name="Windscreen Preview Tester",
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+    )
+    db_session.add(tenure)
+    db_session.commit()
+
+    # 1. Resolve via tenure_id -> unambiguous Proton Exora match + 15% premium
+    res_ok = client.post("/api/comparison/calculate-windscreen", json={"tenure_id": tenure.id})
+    assert res_ok.status_code == 200
+    body_ok = res_ok.json()
+    assert body_ok["matched"] is True
+    assert float(body_ok["coverage_amount"]) == 800.0
+    assert float(body_ok["premium_amount"]) == 120.0
+    assert body_ok["matched_label"] == "Proton Exora"
+
+    # 2. Ambiguous model -> matched=False with explicit reason
+    res_ambig = client.post(
+        "/api/comparison/calculate-windscreen",
+        json={"brand": "Perodua", "model": "Myvi", "manufacture_year": 2020},
+    )
+    assert res_ambig.status_code == 200
+    body_ambig = res_ambig.json()
+    assert body_ambig["matched"] is False
+    assert body_ambig["coverage_amount"] is None
+    assert "Multiple variants" in (body_ambig["reason"] or "")
+
+    # 3. Motorcycle -> excluded cleanly
+    res_moto = client.post(
+        "/api/comparison/calculate-windscreen",
+        json={"brand": "Proton", "model": "Exora", "vehicle_type": "Motorcycle"},
+    )
+    assert res_moto.status_code == 200
+    body_moto = res_moto.json()
+    assert body_moto["matched"] is False
+    assert "motorcycle" in (body_moto["reason"] or "").lower()
+
+
 
 
 

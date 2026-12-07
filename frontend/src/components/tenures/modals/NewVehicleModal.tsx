@@ -1,9 +1,10 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import { Car, XCircle, FilePdf, ArrowRight, ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
+import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
 import type { SubagentItem } from "@/components/subagents/types";
 import { POPULAR_BRANDS } from "../types";
 
@@ -74,7 +75,18 @@ export function AddCustomVehicleModal({
   savingNewVehicle,
   onCreateVehicle,
 }: AddCustomVehicleModalProps) {
+  const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({
+    info: null,
+    error: null,
+  });
+  useEffect(() => {
+    if (isOpen) {
+      setWsCalcStatus({ info: null, error: null });
+    }
+  }, [isOpen]);
   if (!isOpen) return null;
+
+  const effectiveBrand = newVehBrand === "Other" ? newVehCustomBrand.trim() : newVehBrand.trim();
 
   return (
     <div
@@ -291,17 +303,43 @@ export function AddCustomVehicleModal({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-neutral-800 mb-1">
-                Target Windscreen (RM)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-neutral-800">
+                  Target Windscreen (RM)
+                </label>
+                <WindscreenCalcButton
+                  compact
+                  label="Calculate"
+                  lookupPayload={{
+                    brand: effectiveBrand || undefined,
+                    model: newVehModel.trim() || undefined,
+                    manufacture_year: newVehYom.trim() || undefined,
+                  }}
+                  onCalculated={(res) => {
+                    if (res.coverage_amount != null) {
+                      setNewVehWindscreen(String(res.coverage_amount));
+                    }
+                  }}
+                  onStatusChange={setWsCalcStatus}
+                />
+              </div>
               <input
                 type="number"
                 step="100"
                 value={newVehWindscreen}
-                onChange={(e) => setNewVehWindscreen(e.target.value)}
+                onChange={(e) => {
+                  setNewVehWindscreen(e.target.value);
+                  setWsCalcStatus({ info: null, error: null });
+                }}
                 placeholder="e.g. 1000 or 1500"
                 className="w-full px-3 py-2 text-xs rounded-[var(--rl-radius-sm)] border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
               />
+              {wsCalcStatus.error && (
+                <p className="mt-1 text-[10px] font-medium text-red-600">{wsCalcStatus.error}</p>
+              )}
+              {wsCalcStatus.info && (
+                <p className="mt-1 text-[10px] font-medium text-blue-700">{wsCalcStatus.info}</p>
+              )}
             </div>
 
             {setNewVehSubagent && (
