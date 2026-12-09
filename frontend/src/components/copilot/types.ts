@@ -15,11 +15,92 @@ export type CopilotVerifiedLink = {
 };
 
 export type CopilotArtifactPreview = {
-  columns: string[];
-  rows: Array<Record<string, unknown>>;
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
   totals?: Record<string, number>;
   truncated?: boolean;
   elapsed_ms?: number;
+  text_preview?: string;
+  entries?: Array<{ name: string; size: number }>;
+  paragraphs?: string[];
+  table_count?: number;
+  slides?: Array<{ index: number; title: string; lines: string[] }>;
+  preview_url?: string;
+};
+
+export type CopilotPlanEvidenceLink = {
+  label: string;
+  href: string;
+};
+
+export type CopilotActionPlanItem = {
+  item_id: string;
+  action_type: string;
+  label: string;
+  target_entity?: string;
+  target_id?: string;
+  field?: string;
+  current_value?: unknown;
+  proposed_value?: unknown;
+  reason?: string;
+  evidence_links?: CopilotPlanEvidenceLink[];
+  payload?: Record<string, unknown>;
+  checked_by_default?: boolean;
+};
+
+export type CopilotActionPlan = {
+  type: "action_plan";
+  plan_id: string;
+  thread_id: string;
+  message_id?: string | null;
+  title: string;
+  summary: string;
+  plan_kind: string;
+  status: "pending" | "applied" | "partially_applied" | "rejected" | "failed" | string;
+  items: CopilotActionPlanItem[];
+  execution_result?: {
+    applied_count?: number;
+    failed_count?: number;
+    rejected?: boolean;
+    item_results?: Record<string, { status: string; error?: string; reason?: string; archived_as?: string }>;
+    artifacts?: Array<{
+      id: string;
+      filename: string;
+      kind: string;
+      size_bytes: number;
+      row_count: number;
+      download_url: string;
+    }>;
+  };
+  executed_at?: string | null;
+  created_at?: string | null;
+};
+
+export type CopilotMemoryItem = {
+  id: string;
+  scope: "user" | "global" | string;
+  owner_user_id?: string | null;
+  category: string;
+  title: string;
+  content: string;
+  tags: string[];
+  is_active: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type CopilotSkillItem = {
+  id: string;
+  scope: "user" | "global" | string;
+  owner_user_id?: string | null;
+  slug: string;
+  name: string;
+  description: string;
+  instructions_markdown: string;
+  trigger_hints: string[];
+  is_active: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
 };
 
 export type CopilotArtifact = {
@@ -131,11 +212,27 @@ export type CopilotUserQuota = {
   dedicated_copilot_keys_count?: number;
 };
 
+export type CopilotInspectedElement = {
+  tag: string;
+  text: string;
+  id?: string;
+  classes?: string;
+  width_px: number;
+  height_px: number;
+  padding?: string;
+  font_size?: string;
+  font_weight?: string;
+  border_radius?: string;
+  color?: string;
+  background?: string;
+};
+
 export type CopilotPageContext = {
   pathname: string;
   anchor_type?: "tenure" | "session" | "vehicle" | "client" | null;
   anchor_id?: string | null;
   anchor_label?: string | null;
+  inspected_element?: CopilotInspectedElement | null;
 };
 
 export type CopilotDrawerMode = "compact" | "wide" | "modal";

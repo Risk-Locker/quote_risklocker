@@ -69,6 +69,9 @@ class Settings:
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = ""
+    google_maps_browser_key: str = ""
+    google_maps_geocoding_api_key: str = ""
+    geoapify_api_key: str = ""
     resend_api_key: str = ""
     resend_from_email: str = "RiskLocker Security <no-reply@quote.risklocker.com>"
     trust_cloudflare_headers: bool = False
@@ -351,7 +354,7 @@ def get_settings() -> Settings:
         rate_limit_download_window_seconds=_bounded_int("RATE_LIMIT_DOWNLOAD_WINDOW_SECONDS", 60, 1, 86_400),
         rate_limit_import_attempts=_bounded_int("RATE_LIMIT_IMPORT_ATTEMPTS", 50, 1, 10_000),
         rate_limit_import_window_seconds=_bounded_int("RATE_LIMIT_IMPORT_WINDOW_SECONDS", 3_600, 1, 86_400),
-        rate_limit_copilot_attempts=_bounded_int("RATE_LIMIT_COPILOT_ATTEMPTS", 6, 1, 120),
+        rate_limit_copilot_attempts=_bounded_int("RATE_LIMIT_COPILOT_ATTEMPTS", 30, 1, 240),
         rate_limit_copilot_window_seconds=_bounded_int("RATE_LIMIT_COPILOT_WINDOW_SECONDS", 60, 1, 3_600),
         auth_hash_secret=_auth_hash_secret(app_env),
         session_idle_hours=session_idle_hours,
@@ -367,6 +370,16 @@ def get_settings() -> Settings:
             os.getenv("GOOGLE_REDIRECT_URI", "").strip()
             or f"{app_origin}/api/auth/google/callback"
         ),
+        google_maps_browser_key=(
+            os.getenv("GOOGLE_MAPS_BROWSER_KEY", "").strip()
+            or os.getenv("NEXT_PUBLIC_GOOGLE_MAPS_API_KEY", "").strip()
+            or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+        ),
+        google_maps_geocoding_api_key=(
+            os.getenv("GOOGLE_MAPS_GEOCODING_API_KEY", "").strip()
+            or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+        ),
+        geoapify_api_key=os.getenv("GEOAPIFY_API_KEY", "").strip(),
         resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
         resend_from_email=(
             os.getenv("RESEND_FROM_EMAIL", "").strip()

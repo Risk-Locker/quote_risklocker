@@ -1412,3 +1412,632 @@ def test_pre_deploy_cidr_floor_dev_self_identity_and_intrusion_email_details():
     delete_user(db, dev, staff)
     assert db.get(User, staff.id) is None
     db.close()
+
+
+def test_migration_122_legacy_cleanup_and_reverse_geocoding(monkeypatch):
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from unittest.mock import MagicMock
+
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.models.tables import AuthSession, Base, GeoAddressCache, User, new_id
+    from app.services import reverse_geocoding_service as rg
+
+    migrations = discover_migrations(ROOT / "migrations")
+    versions = [m.version for m in migrations]
+    assert 122 in versions
+    assert any(m.name == "122_security_gps_address_otp_alerts_and_legacy_cleanup.sql" for m in migrations)
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    inspector = inspect(engine)
+    assert "geo_address_cache" in set(inspector.get_table_names())
+    assert "gps_address" in {c["name"] for c in inspector.get_columns("auth_sessions")}
+    assert {"gps_address", "attempt_alert_sent_at"} <= {c["name"] for c in inspector.get_columns("auth_otp_challenges")}
+    assert "gps_address" in {c["name"] for c in inspector.get_columns("security_threat_events")}
+
+    db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+    staff = User(id=new_id(), email="staff.clean@risklocker.com", name="Staff", role="staff", status="active", password_hash="x")
+    db.add(staff)
+    db.flush()
+
+    now = datetime.now(timezone.utc)
+    legacy_expired = AuthSession(
+        id=new_id(),
+        user_id=staff.id,
+        token_hash="legacy-expired-1",
+        last_activity_at=now - timedelta(days=5),
+        idle_expires_at=now - timedelta(days=4),
+        absolute_expires_at=now - timedelta(days=4),
+        browser_geo_lat=None,
+        browser_geo_lng=None,
+    )
+    legacy_revoked = AuthSession(
+        id=new_id(),
+        user_id=staff.id,
+        token_hash="legacy-revoked-2",
+        last_activity_at=now - timedelta(hours=2),
+        idle_expires_at=now + timedelta(hours=6),
+        absolute_expires_at=now + timedelta(hours=6),
+        revoked_at=now - timedelta(hours=1),
+        browser_geo_lat=None,
+        browser_geo_lng=None,
+    )
+    gps_old_session = AuthSession(
+        id=new_id(),
+        user_id=staff.id,
+        token_hash="gps-kept-3",
+        last_activity_at=now - timedelta(days=2),
+        idle_expires_at=now - timedelta(days=1),
+        absolute_expires_at=now - timedelta(days=1),
+        browser_geo_lat=Decimal("1.546900"),
+        browser_geo_lng=Decimal("103.712800"),
+    )
+    db.add_all([legacy_expired, legacy_revoked, gps_old_session])
+    db.commit()
+    staff_id = staff.id
+    legacy_expired_id = legacy_expired.id
+    legacy_revoked_id = legacy_revoked.id
+    gps_old_id = gps_old_session.id
+
+    # Run the exact cleanup predicate from migration 123
+    db.execute(
+        text(
+            "DELETE FROM auth_sessions "
+            "WHERE browser_geo_lat IS NULL "
+            "AND (revoked_at IS NOT NULL OR absolute_expires_at <= :now OR idle_expires_at <= :now)"
+        ),
+        {"now": now},
+    )
+    db.commit()
+    db.expire_all()
+
+    assert db.get(User, staff_id) is not None
+    assert db.get(AuthSession, legacy_expired_id) is None
+    assert db.get(AuthSession, legacy_revoked_id) is None
+    assert db.get(AuthSession, gps_old_id) is not None
+
+    # Reverse geocoding: Google primary + Plus Code stripping + DB coordinate cache
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.delenv("GEOAPIFY_API_KEY", raising=False)
+    settings_google = replace(get_settings(), geoapify_api_key="", google_maps_geocoding_api_key="test-geocode-key")
+    http_calls = {"count": 0}
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, headers=None):
+            http_calls["count"] += 1
+            if "googleapis.com" in url:
+                return _FakeResp(
+                    {
+                        "status": "OK",
+                        "results": [
+                            {
+                                "types": ["plus_code"],
+                                "formatted_address": "GPV7+4W Skudai, Johor, Malaysia",
+                                "address_components": [],
+                            },
+                            {
+                                "types": ["street_address"],
+                                "formatted_address": "GPV7+4W 77-01, Jalan 4, Taman Skudai Baru, 81300 Skudai, Johor, Malaysia",
+                                "address_components": [
+                                    {"long_name": "77-01", "types": ["street_number"]},
+                                    {"long_name": "Jalan 4", "types": ["route"]},
+                                    {"long_name": "Taman Skudai Baru", "types": ["sublocality_level_1"]},
+                                    {"long_name": "Skudai", "types": ["locality"]},
+                                    {"long_name": "Johor", "types": ["administrative_area_level_1"]},
+                                    {"long_name": "81300", "types": ["postal_code"]},
+                                    {"long_name": "Malaysia", "types": ["country"]},
+                                ],
+                            },
+                        ],
+                    }
+                )
+            return _FakeResp(
+                {
+                    "address": {
+                        "house_number": "12",
+                        "road": "Jalan Sutera",
+                        "suburb": "Taman Sutera Utama",
+                        "postcode": "81300",
+                        "city": "Skudai",
+                        "state": "Johor",
+                        "country": "Malaysia",
+                    }
+                }
+            )
+
+    monkeypatch.setattr(rg.httpx, "Client", _FakeClient)
+    first = rg.reverse_geocode_gps(db, settings_google, 1.53912, 103.65789)
+    assert first is not None
+    assert first["provider"] == "google"
+    assert first["formatted_address"] == "77-01, Jalan 4, Taman Skudai Baru, 81300 Skudai, Johor, Malaysia"
+    assert http_calls["count"] == 1
+
+    # Second call within ~11m grid hits DB cache with zero HTTP calls
+    second = rg.reverse_geocode_gps(db, settings_google, 1.53911, 103.65791)
+    assert second is not None
+    assert second["formatted_address"] == first["formatted_address"]
+    assert http_calls["count"] == 1
+    assert db.get(GeoAddressCache, first["coord_key"]) is not None
+
+    # Nominatim fallback when Google key is absent (new coordinates)
+    settings_no_key = replace(get_settings(), google_maps_geocoding_api_key="")
+    monkeypatch.setattr(rg, "_NOMINATIM_LAST_CALL", 0.0)
+    third = rg.reverse_geocode_gps(db, settings_no_key, 1.55123, 103.68123)
+    assert third is not None
+    assert third["provider"] == "nominatim"
+    assert "12, Jalan Sutera, Taman Sutera Utama, 81300 Skudai, Johor, Malaysia" == third["formatted_address"]
+    assert http_calls["count"] == 2
+    db.close()
+
+
+def test_strict_login_email_lifecycle_abandoned_otp_and_soc_map(monkeypatch):
+    import json
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import patch
+    from urllib.parse import parse_qs, urlparse
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from jwt.algorithms import RSAAlgorithm
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import routes
+    from app.api.deps import settings_dep
+    from app.core.config import get_settings
+    from app.core.errors import register_error_handlers
+    from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
+    from app.core.security import csrf_token_for_session
+    from app.db.session import get_db
+    from app.models.tables import AuthOtpChallenge, AuthSession, Base, SecurityPolicy, User, new_id
+    from app.services import google_oauth_service, otp_service, reverse_geocoding_service
+    from app.services.security_ban_service import ban_cache
+    from app.services.security_notification_service import reset_notification_state_for_tests
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.threat_aggregator_service import threat_aggregator
+
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+    reset_notification_state_for_tests()
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_lifecycle")
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+
+    sadik = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="x",
+        role="dev",
+        status="active",
+        google_email="sadik.dev@gmail.com",
+        otp_email="sadik@risklocker.com",
+        alert_email="sadik@risklocker.com",
+    )
+    db.add(sadik)
+    db.add(
+        SecurityPolicy(
+            id=1,
+            auth_mode="google_otp_only",
+            require_live_geolocation=True,
+            auto_ban_unauthorized_google=True,
+            notify_user_on_login=True,
+            alert_recipient_user_ids_json=[sadik.id],
+        )
+    )
+    # Seed a legacy active-looking IP-only session (no GPS) to ensure /security/map hides it
+    now_dt = datetime.now(timezone.utc)
+    db.add(
+        AuthSession(
+            id=new_id(),
+            user_id=sadik.id,
+            token_hash="ip-only-legacy",
+            last_activity_at=now_dt,
+            idle_expires_at=now_dt + timedelta(hours=4),
+            absolute_expires_at=now_dt + timedelta(hours=4),
+            ip_address="203.0.113.99",
+            last_ip="203.0.113.99",
+            geo_city="Kuala Lumpur",
+            geo_country="Malaysia",
+            browser_geo_lat=None,
+            browser_geo_lng=None,
+        )
+    )
+    db.commit()
+
+    settings = replace(
+        get_settings(),
+        app_origin="http://localhost:3000",
+        cors_origins=("http://localhost:3000",),
+        google_client_id="692462833904-life.apps.googleusercontent.com",
+        google_client_secret="life-secret",
+        google_redirect_uri="http://localhost:3000/api/auth/google/callback",
+        google_maps_browser_key="AIzaSyBrowserKeyTest",
+        resend_api_key="re_test_lifecycle",
+    )
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.add_middleware(RequestSecurityMiddleware, settings=settings, csrf_exempt_paths={"/api/auth/google/init"})
+    app.add_middleware(SecurityHeadersMiddleware, production=False)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[settings_dep] = lambda: settings
+
+    client = TestClient(app, base_url="http://localhost:3000", follow_redirects=False)
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk_pub = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk_pub["kid"] = "life-kid"
+    monkeypatch.setattr(google_oauth_service, "_fetch_google_jwks", lambda force_refresh=False: [jwk_pub])
+    monkeypatch.setattr(
+        google_oauth_service,
+        "reverse_geocode_gps",
+        lambda *_a, **_kw: {"formatted_address": "77-01, Jalan 4, Skudai, Johor, Malaysia", "provider": "google"},
+    )
+
+    sent_emails: list[dict] = []
+
+    def _capture_resend(api_key, payload):
+        sent_emails.append(payload)
+        return True, 200, "ok"
+
+    monkeypatch.setattr("app.services.security_notification_service._post_resend_single", _capture_resend)
+
+    def _start_oauth_and_callback(email: str, sub: str):
+        init_res = client.post(
+            "/api/auth/google/init",
+            json={"redirect_to": "/sessions", "gps_lat": 1.5469, "gps_lng": 103.7128, "gps_accuracy_m": 6.0},
+            headers={"Origin": "http://localhost:3000", "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+        )
+        assert init_res.status_code == 200
+        qs = parse_qs(urlparse(init_res.json()["authorize_url"]).query)
+        id_tok = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": settings.google_client_id,
+                "sub": sub,
+                "email": email,
+                "email_verified": True,
+                "nonce": qs["nonce"][0],
+                "iat": int(now_dt.timestamp()),
+                "exp": int((now_dt + timedelta(minutes=5)).timestamp()),
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "life-kid"},
+        )
+        with patch.object(google_oauth_service, "_exchange_code_for_tokens", return_value={"id_token": id_tok}):
+            return client.get(
+                f"/api/auth/google/callback?code=c1&state={qs['state'][0]}",
+                headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+            )
+
+    # Case A: Registered member starts login -> receives ONLY OTP email (no admin attempt email yet)
+    sent_emails.clear()
+    cb_a = _start_oauth_and_callback("sadik.dev@gmail.com", "sub-sadik-life")
+    assert cb_a.status_code == 302 and "/login/verify-otp" in cb_a.headers["location"]
+    assert len(sent_emails) == 1
+    assert "verification code" in sent_emails[0]["subject"].lower()
+    assert "77-01, Jalan 4, Skudai, Johor, Malaysia" in sent_emails[0]["html"]
+
+    # Case B: Member abandons OTP until 2m expiry -> background sweeper sends ONLY 1 attempt email
+    ch = db.scalar(select(AuthOtpChallenge).order_by(AuthOtpChallenge.created_at.desc()))
+    assert ch is not None
+    ch.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+    db.commit()
+
+    sent_emails.clear()
+    swept = otp_service.sweep_abandoned_otp_challenges(db, settings)
+    assert swept == 1
+    assert len(sent_emails) == 1
+    assert "attempt not completed" in sent_emails[0]["subject"].lower()
+    assert "77-01, Jalan 4, Skudai, Johor, Malaysia" in sent_emails[0]["html"]
+    # Second sweep is an idempotent 0-email no-op
+    assert otp_service.sweep_abandoned_otp_challenges(db, settings) == 0
+
+    # Case C: Complete OAuth + OTP -> sends OTP first, then ONLY login confirmation email with street address
+    sent_emails.clear()
+    cb_ok = _start_oauth_and_callback("sadik.dev@gmail.com", "sub-sadik-life")
+    assert cb_ok.status_code == 302 and "/login/verify-otp" in cb_ok.headers["location"]
+    assert len(sent_emails) == 1
+    otp_code = sent_emails[0]["subject"].split(":")[-1].strip()
+    sent_emails.clear()
+
+    otp_tok = client.cookies.get("rl_otp_pending")
+    otp_csrf = csrf_token_for_session(otp_tok, settings.auth_hash_secret)
+    ver = client.post(
+        "/api/auth/otp/verify",
+        json={"code": otp_code},
+        headers={"Origin": "http://localhost:3000", "X-CSRF-Token": otp_csrf, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert ver.status_code == 200
+    assert len(sent_emails) == 1
+    assert "sign-in recorded" in sent_emails[0]["subject"].lower()
+    assert "77-01, Jalan 4, Skudai, Johor, Malaysia" in sent_emails[0]["html"]
+
+    # Case D: Outsider unauthorized Google login (separate client/device) -> sends ONLY 1 intrusion email
+    outsider_client = TestClient(app, base_url="http://localhost:3000", follow_redirects=False)
+    sent_emails.clear()
+    init_out = outsider_client.post(
+        "/api/auth/google/init",
+        json={"redirect_to": "/sessions", "gps_lat": 1.5469, "gps_lng": 103.7128, "gps_accuracy_m": 6.0},
+        headers={"Origin": "http://localhost:3000", "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert init_out.status_code == 200
+    qs_out = parse_qs(urlparse(init_out.json()["authorize_url"]).query)
+    id_tok_out = jwt.encode(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": settings.google_client_id,
+            "sub": "sub-outsider",
+            "email": "outsider@gmail.com",
+            "email_verified": True,
+            "nonce": qs_out["nonce"][0],
+            "iat": int(now_dt.timestamp()),
+            "exp": int((now_dt + timedelta(minutes=5)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "life-kid"},
+    )
+    with patch.object(google_oauth_service, "_exchange_code_for_tokens", return_value={"id_token": id_tok_out}):
+        cb_out = outsider_client.get(
+            f"/api/auth/google/callback?code=c1&state={qs_out['state'][0]}",
+            headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+        )
+    assert cb_out.status_code == 302 and "unauthorized_google_account" in cb_out.headers["location"]
+    assert len(sent_emails) == 1
+    assert "unauthorized sign-in attempt blocked" in sent_emails[0]["subject"].lower()
+    assert "77-01, Jalan 4, Skudai, Johor, Malaysia" in sent_emails[0]["html"]
+
+    # Case E: /security/map excludes legacy IP-only staff session & exposes GPS address + Google browser key
+    map_res = client.get("/api/security/map", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
+    assert map_res.status_code == 200
+    map_json = map_res.json()
+    assert map_json["google_maps_browser_key"] == "AIzaSyBrowserKeyTest"
+    sess_markers = [m for m in map_json["markers"] if m["kind"] in {"active_session", "recent_login"}]
+    assert len(sess_markers) == 1
+    assert sess_markers[0]["gps_address"] == "77-01, Jalan 4, Skudai, Johor, Malaysia"
+    assert sess_markers[0]["coord_source"] == "browser_gps"
+
+    # Case F: Auth audit filter & failed/blocked 24h KPI include Google/OTP events
+    audit_res = client.get("/api/security/audit-events?category=auth", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
+    assert audit_res.status_code == 200
+    actions = {ev["action"] for ev in audit_res.json()["events"]}
+    assert {"login_google_otp_verified", "unauthorized_google_login_blocked"} <= actions
+
+    ov_res = client.get("/api/security/overview", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
+    assert ov_res.status_code == 200
+    assert ov_res.json()["kpis"]["failed_logins_24h"] >= 1
+
+    db.close()
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+    reset_notification_state_for_tests()
+
+
+def test_geoapify_photon_search_and_security_map_search_endpoint(monkeypatch):
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import routes
+    from app.api.deps import settings_dep
+    from app.core.config import get_settings
+    from app.core.errors import register_error_handlers
+    from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
+    from app.core.security import generate_session_token, hash_session_token
+    from app.db.session import get_db
+    from app.models.tables import AuthSession, Base, GeoAddressCache, User, new_id
+    from app.services import reverse_geocoding_service as rg
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+
+    monkeypatch.setenv("APP_ENV", "local")
+    settings_geoapify = replace(get_settings(), geoapify_api_key="geoapify-free-key", google_maps_geocoding_api_key="")
+    settings_zero_key = replace(get_settings(), geoapify_api_key="", google_maps_geocoding_api_key="")
+    calls = {"count": 0}
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None, headers=None):
+            calls["count"] += 1
+            if "api.geoapify.com/v1/geocode/reverse" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "housenumber": "77-01",
+                                "street": "Jalan 4",
+                                "suburb": "Taman Skudai Baru",
+                                "postcode": "81300",
+                                "city": "Skudai",
+                                "state": "Johor",
+                                "country": "Malaysia",
+                            }
+                        ]
+                    }
+                )
+            if "api.geoapify.com/v1/geocode/autocomplete" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "address_line1": "77-01, Jalan 4",
+                                "address_line2": "Taman Skudai Baru, 81300 Skudai, Johor, Malaysia",
+                                "lat": 1.5391,
+                                "lon": 103.6579,
+                                "bbox": {"lon1": 103.65, "lat1": 1.53, "lon2": 103.66, "lat2": 1.54},
+                            }
+                        ]
+                    }
+                )
+            if "photon.komoot.io/api" in url:
+                return _FakeResp(
+                    {
+                        "features": [
+                            {
+                                "geometry": {"coordinates": [103.6579, 1.5391]},
+                                "properties": {
+                                    "name": "Skudai",
+                                    "city": "Johor Bahru",
+                                    "state": "Johor",
+                                    "country": "Malaysia",
+                                    "extent": [103.62, 1.58, 103.69, 1.51],
+                                },
+                            }
+                        ]
+                    }
+                )
+            return _FakeResp(
+                {
+                    "address": {
+                        "road": "Jalan Kempas Baru",
+                        "suburb": "Kempas",
+                        "postcode": "81200",
+                        "city": "Johor Bahru",
+                        "state": "Johor",
+                        "country": "Malaysia",
+                    }
+                }
+            )
+
+    monkeypatch.setattr(rg.httpx, "Client", _FakeHttpClient)
+
+    # 1. Geoapify reverse geocoding + DB cache hit
+    res1 = rg.reverse_geocode_gps(db, settings_geoapify, 1.53912, 103.65789)
+    assert res1 is not None
+    assert res1["provider"] == "geoapify"
+    assert res1["formatted_address"] == "77-01, Jalan 4, Taman Skudai Baru, 81300 Skudai, Johor, Malaysia"
+    assert calls["count"] == 1
+    res1_cached = rg.reverse_geocode_gps(db, settings_geoapify, 1.53911, 103.65791)
+    assert res1_cached is not None and res1_cached["formatted_address"] == res1["formatted_address"]
+    assert calls["count"] == 1
+    assert db.get(GeoAddressCache, res1["coord_key"]) is not None
+
+    # 2. Zero-key Nominatim fallback when Geoapify key is blank
+    monkeypatch.setattr(rg, "_NOMINATIM_LAST_CALL", 0.0)
+    res2 = rg.reverse_geocode_gps(db, settings_zero_key, 1.54500, 103.71100)
+    assert res2 is not None and res2["provider"] == "nominatim"
+    assert "Jalan Kempas Baru" in res2["formatted_address"]
+
+    # 3. search_map_places: Geoapify primary + Photon zero-key fallback
+    g_search = rg.search_map_places(settings_geoapify, "Skudai")
+    assert g_search["provider"] == "geoapify"
+    assert g_search["results"][0]["label"] == "77-01, Jalan 4"
+    assert g_search["results"][0]["bbox"] == [103.65, 1.53, 103.66, 1.54]
+
+    p_search = rg.search_map_places(settings_zero_key, "Skudai")
+    assert p_search["provider"] == "photon"
+    assert p_search["results"][0]["label"] == "Skudai"
+    assert p_search["results"][0]["bbox"] == [103.62, 1.51, 103.69, 1.58]
+
+    # 4. Endpoint /api/security/map/search RBAC (200 for Admin/Dev, 403 for Staff)
+    admin = User(id=new_id(), email="admin.map@risklocker.com", name="Admin", role="admin", status="active", password_hash="x")
+    staff = User(id=new_id(), email="staff.map@risklocker.com", name="Staff", role="staff", status="active", password_hash="x")
+    db.add_all([admin, staff])
+    db.flush()
+
+    now_dt = datetime.now(timezone.utc)
+    admin_tok = generate_session_token()
+    staff_tok = generate_session_token()
+    db.add_all(
+        [
+            AuthSession(
+                id=new_id(),
+                user_id=admin.id,
+                token_hash=hash_session_token(admin_tok),
+                last_activity_at=now_dt,
+                idle_expires_at=now_dt + timedelta(hours=2),
+                absolute_expires_at=now_dt + timedelta(hours=4),
+            ),
+            AuthSession(
+                id=new_id(),
+                user_id=staff.id,
+                token_hash=hash_session_token(staff_tok),
+                last_activity_at=now_dt,
+                idle_expires_at=now_dt + timedelta(hours=2),
+                absolute_expires_at=now_dt + timedelta(hours=4),
+            ),
+        ]
+    )
+    db.commit()
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.add_middleware(RequestSecurityMiddleware, settings=settings_geoapify, csrf_exempt_paths=set())
+    app.add_middleware(SecurityHeadersMiddleware, production=False)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[settings_dep] = lambda: settings_geoapify
+
+    admin_client = TestClient(app, base_url="http://localhost:3000")
+    admin_client.cookies.set(settings_geoapify.effective_session_cookie_name, admin_tok)
+    ok_res = admin_client.get("/api/security/map/search?q=Skudai", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0"})
+    assert ok_res.status_code == 200
+    assert ok_res.json()["provider"] == "geoapify"
+    assert len(ok_res.json()["results"]) == 1
+
+    staff_client = TestClient(app, base_url="http://localhost:3000")
+    staff_client.cookies.set(settings_geoapify.effective_session_cookie_name, staff_tok)
+    forb_res = staff_client.get("/api/security/map/search?q=Skudai", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0"})
+    assert forb_res.status_code == 403
+
+    db.close()
+
+

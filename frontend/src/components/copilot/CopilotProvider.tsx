@@ -8,6 +8,7 @@ import type {
   CopilotAdminUser,
   CopilotArtifact,
   CopilotDrawerMode,
+  CopilotInspectedElement,
   CopilotMessage,
   CopilotPageContext,
   CopilotQueueStatus,
@@ -51,6 +52,8 @@ type CopilotContextValue = {
   pageContext: CopilotPageContext;
   contextPinned: boolean;
   setContextPinned: (pinned: boolean) => void;
+  inspectedElement: CopilotInspectedElement | null;
+  setInspectedElement: (el: CopilotInspectedElement | null) => void;
   activeArtifact: CopilotArtifact | null;
   setActiveArtifact: (art: CopilotArtifact | null) => void;
   // Admin oversight
@@ -138,6 +141,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
   const [quota, setQuota] = useState<CopilotUserQuota | null>(null);
   const [pageContext, setPageContext] = useState<CopilotPageContext>({ pathname });
   const [contextPinned, setContextPinned] = useState(true);
+  const [inspectedElement, setInspectedElement] = useState<CopilotInspectedElement | null>(null);
   const [activeArtifact, setActiveArtifact] = useState<CopilotArtifact | null>(null);
 
   // Admin oversight state
@@ -559,15 +563,24 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
       abortRef.current = controller;
 
       try {
+        const effectivePageContext =
+          opts?.usePageContext !== false && contextPinned
+            ? { ...pageContext, ...(inspectedElement ? { inspected_element: inspectedElement } : {}) }
+            : inspectedElement
+            ? { pathname: pageContext.pathname, inspected_element: inspectedElement }
+            : null;
         const res = await apiRaw(`/copilot/threads/${targetThreadId}/stream`, {
           method: "POST",
           signal: controller.signal,
           body: JSON.stringify({
             message: cleaned,
-            enable_web_research: !!opts?.enableWebResearch,
-            page_context: opts?.usePageContext !== false && contextPinned ? pageContext : null,
+            enable_web_research: opts?.enableWebResearch ?? true,
+            page_context: effectivePageContext,
           }),
         });
+        if (inspectedElement) {
+          setInspectedElement(null);
+        }
 
         if (!res.ok) {
           let errMsg = `Request failed (${res.status})`;
@@ -705,7 +718,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)));
       }
     },
-    [activeThreadId, contextPinned, createNewThread, isStaffOrAdmin, isReadOnlyOversight, pageContext, streaming]
+    [activeThreadId, contextPinned, createNewThread, inspectedElement, isStaffOrAdmin, isReadOnlyOversight, pageContext, streaming]
   );
 
   const submitFeedback = useCallback(async (messageId: string, feedback: "up" | "down" | null) => {
@@ -753,6 +766,8 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
     pageContext,
     contextPinned,
     setContextPinned,
+    inspectedElement,
+    setInspectedElement,
     activeArtifact,
     setActiveArtifact,
     isAdminUser,

@@ -251,6 +251,7 @@ def _create_session(
     raw_lat = tel.get("browser_geo_lat")
     raw_lng = tel.get("browser_geo_lng")
     raw_acc = tel.get("browser_geo_accuracy_m")
+    raw_gps_addr = tel.get("gps_address")
     raw_dist = tel.get("gps_ip_distance_km")
 
     max_sessions = max(1, int(policy.max_active_sessions_per_user))
@@ -294,6 +295,7 @@ def _create_session(
         browser_geo_lat=Decimal(str(round(float(raw_lat), 6))) if raw_lat is not None else None,
         browser_geo_lng=Decimal(str(round(float(raw_lng), 6))) if raw_lng is not None else None,
         browser_geo_accuracy_m=Decimal(str(round(float(raw_acc), 2))) if raw_acc is not None else None,
+        gps_address=(str(raw_gps_addr).strip()[:320] if isinstance(raw_gps_addr, str) and raw_gps_addr.strip() else None),
         gps_ip_distance_km=Decimal(str(round(float(raw_dist), 2))) if raw_dist is not None else None,
         login_telemetry_json=dict(tel.get("login_telemetry_json") or {}),
         otp_verified_at=tel.get("otp_verified_at"),

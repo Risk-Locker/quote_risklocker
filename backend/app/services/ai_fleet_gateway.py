@@ -82,15 +82,15 @@ DEFAULT_COPILOT_QUOTA_POLICY: dict[str, Any] = {
     "enabled": True,
     "shared_copilot_rpd_pct": 20,
     "shared_interactive_reserve_pct": 10,
-    "staff_daily_turns": 40,
-    "staff_daily_tokens": 80_000,
-    "admin_daily_turns": 150,
-    "admin_daily_tokens": 250_000,
-    "max_tool_hops": 4,
-    "max_input_tokens_per_turn": 200_000,
-    "max_tokens_per_turn": 150_000,
-    "staff_max_tokens_per_turn": 60_000,
-    "warn_turn_tokens": 15_000,
+    "staff_daily_turns": 100,
+    "staff_daily_tokens": 2_000_000,
+    "admin_daily_turns": 500,
+    "admin_daily_tokens": 15_000_000,
+    "max_tool_hops": 20,
+    "max_input_tokens_per_turn": 220_000,
+    "max_tokens_per_turn": 2_000_000,
+    "staff_max_tokens_per_turn": 500_000,
+    "warn_turn_tokens": 100_000,
     "copilot_allow_shared_spillover": False,
 }
 
@@ -102,15 +102,15 @@ def normalize_copilot_quota_policy(raw: dict[str, Any] | None) -> dict[str, Any]
         "enabled": bool(src.get("enabled", True)),
         "shared_copilot_rpd_pct": max(5, min(80, int(src.get("shared_copilot_rpd_pct", 20) or 20))),
         "shared_interactive_reserve_pct": max(0, min(40, int(src.get("shared_interactive_reserve_pct", 10) or 10))),
-        "staff_daily_turns": max(5, min(500, int(src.get("staff_daily_turns", 40) or 40))),
-        "staff_daily_tokens": max(5_000, min(2_000_000, int(src.get("staff_daily_tokens", 80_000) or 80_000))),
-        "admin_daily_turns": max(10, min(1_000, int(src.get("admin_daily_turns", 150) or 150))),
-        "admin_daily_tokens": max(10_000, min(5_000_000, int(src.get("admin_daily_tokens", 250_000) or 250_000))),
-        "max_tool_hops": max(1, min(8, int(src.get("max_tool_hops", 4) or 4))),
-        "max_input_tokens_per_turn": max(2_000, min(220_000, int(src.get("max_input_tokens_per_turn", 200_000) or 200_000))),
-        "max_tokens_per_turn": max(10_000, min(440_000, int(src.get("max_tokens_per_turn", 150_000) or 150_000))),
-        "staff_max_tokens_per_turn": max(5_000, min(220_000, int(src.get("staff_max_tokens_per_turn", 60_000) or 60_000))),
-        "warn_turn_tokens": max(2_000, min(100_000, int(src.get("warn_turn_tokens", 15_000) or 15_000))),
+        "staff_daily_turns": max(5, min(2_000, int(src.get("staff_daily_turns", 100) or 100))),
+        "staff_daily_tokens": max(10_000, min(25_000_000, int(src.get("staff_daily_tokens", 2_000_000) or 2_000_000))),
+        "admin_daily_turns": max(10, min(5_000, int(src.get("admin_daily_turns", 500) or 500))),
+        "admin_daily_tokens": max(10_000, min(100_000_000, int(src.get("admin_daily_tokens", 15_000_000) or 15_000_000))),
+        "max_tool_hops": max(1, min(30, int(src.get("max_tool_hops", 20) or 20))),
+        "max_input_tokens_per_turn": max(2_000, min(220_000, int(src.get("max_input_tokens_per_turn", 220_000) or 220_000))),
+        "max_tokens_per_turn": max(10_000, min(10_000_000, int(src.get("max_tokens_per_turn", 2_000_000) or 2_000_000))),
+        "staff_max_tokens_per_turn": max(5_000, min(5_000_000, int(src.get("staff_max_tokens_per_turn", 500_000) or 500_000))),
+        "warn_turn_tokens": max(2_000, min(2_000_000, int(src.get("warn_turn_tokens", 100_000) or 100_000))),
         "copilot_allow_shared_spillover": bool(src.get("copilot_allow_shared_spillover", False)),
     }
 
@@ -1578,6 +1578,324 @@ class GeminiFleetGateway:
                     upload_run_id=upload_run_id,
                     cool_slot=True,
                     endpoint_slot_override=slot_override,
+                )
+                if telemetry_log is not None:
+                    telemetry_log.append(
+                        {
+                            "stage": purpose,
+                            "model": res.model,
+                            "slot_id": res.lane_id,
+                            "status_code": 500,
+                            "is_success": False,
+                            "latency_ms": latency_ms,
+                            "error": str(exc)[:200],
+                        }
+                    )
+                excluded.add(res.lane_id)
+
+        return None
+
+    def execute_gemini_stream_request(
+        self,
+        *,
+        payload: dict[str, Any] | None = None,
+        payload_builder: Callable[[str], dict[str, Any]] | None = None,
+        estimated_tokens: int | None = None,
+        requested_model: str | None = None,
+        exclude_slot_ids: set[str] | None = None,
+        timeout_seconds: float = 120.0,
+        max_attempts: int = 3,
+        max_wait_seconds: float = 95.0,
+        purpose: str = "copilot_agent",
+        actor_user_id: str | None = None,
+        priority: int = 10,
+        telemetry_log: list[dict[str, Any]] | None = None,
+        allow_quota_raise: bool = True,
+        cool_slot_on_429: bool = True,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        on_wait_cb: Callable[[dict[str, Any]], None] | None = None,
+        on_delta_cb: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        stream_lines_fn: Callable[[str, dict[str, Any], float], Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Execute a streaming Gemini streamGenerateContent?alt=sse call through the 2D Fleet Gateway."""
+        if payload is None and payload_builder is None:
+            raise ValueError("Either payload or payload_builder is required.")
+
+        base_payload = payload if payload is not None else payload_builder(resolve_active_gemini_model(requested_model))  # type: ignore[misc]
+        est_tok = estimated_tokens if estimated_tokens is not None else estimate_payload_tokens(base_payload)
+        excluded = set(exclude_slot_ids or ())
+        deadline = time.monotonic() + max(0.0, max_wait_seconds)
+        effective_read_timeout = max(timeout_seconds, 30.0)
+
+        attempts_used = 0
+        while attempts_used < max_attempts:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled by user.")
+
+            res: LaneReservation | None = None
+            wait_sec = 0.0
+            is_daily = False
+
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Request cancelled by user.")
+
+                res, wait_sec, is_daily = self.reserve_lane(
+                    estimated_tokens=est_tok,
+                    requested_model=requested_model,
+                    exclude_lane_ids=excluded,
+                    purpose=purpose,
+                    actor_user_id=actor_user_id,
+                    priority=priority,
+                )
+                if res is not None:
+                    break
+                if is_daily:
+                    resume_at = compute_next_pt_midnight_utc()
+                    msg = "All active Gemini lanes reached daily RPD quota; waiting until Pacific Time midnight reset."
+                    if allow_quota_raise:
+                        raise QuotaExhaustedError(
+                            msg,
+                            is_daily_exhausted=True,
+                            wait_seconds=float("inf"),
+                            resume_at_utc=resume_at,
+                        )
+                    return None
+
+                if wait_sec == float("inf"):
+                    msg = f"Single request step (~{est_tok:,} tok) exceeds per-model {SAFE_TPM_CEILING:,} TPM safety cap."
+                    if allow_quota_raise:
+                        raise QuotaExhaustedError(
+                            msg,
+                            is_daily_exhausted=False,
+                            wait_seconds=float("inf"),
+                            resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=RATE_WINDOW_SECONDS),
+                        )
+                    return None
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.1 or wait_sec > remaining:
+                    msg = f"Gemini lanes temporarily busy (~{wait_sec:.1f}s wait exceeds remaining budget {max(0.0, remaining):.1f}s)."
+                    if allow_quota_raise:
+                        raise QuotaExhaustedError(
+                            msg,
+                            is_daily_exhausted=False,
+                            wait_seconds=wait_sec,
+                            resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=min(wait_sec, 120.0)),
+                        )
+                    return None
+
+                sleep_dur = min(wait_sec + 0.05, remaining)
+                if on_wait_cb is not None and sleep_dur >= 0.4:
+                    try:
+                        on_wait_cb(
+                            {
+                                "reason": "barrel_reload",
+                                "wait_seconds": round(sleep_dur, 1),
+                                "estimated_tokens": est_tok,
+                            }
+                        )
+                    except Exception:
+                        pass
+                sleep_fn(sleep_dur)
+
+            attempts_used += 1
+            req_payload = payload if payload is not None else payload_builder(res.model)  # type: ignore[misc]
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{res.model}:streamGenerateContent?alt=sse&key={res.api_key}"
+            start_t = time.perf_counter()
+
+            merged_parts: list[dict[str, Any]] = []
+            finish_reason: str | None = None
+            usage: dict[str, Any] = {}
+            status_code = 200
+            err_msg = ""
+
+            try:
+                def _process_chunk(chunk_data: dict[str, Any]) -> None:
+                    nonlocal finish_reason, usage
+                    if not isinstance(chunk_data, dict):
+                        return
+                    if isinstance(chunk_data.get("usageMetadata"), dict):
+                        usage = chunk_data["usageMetadata"]
+                    for cand in chunk_data.get("candidates") or []:
+                        if cand.get("finishReason"):
+                            finish_reason = str(cand.get("finishReason"))
+                        content = cand.get("content") or {}
+                        for part in content.get("parts") or []:
+                            if not isinstance(part, dict):
+                                continue
+                            if "text" in part and "functionCall" not in part:
+                                txt = str(part.get("text") or "")
+                                is_thought = bool(part.get("thought"))
+                                if txt and not is_thought and on_delta_cb is not None:
+                                    on_delta_cb(txt)
+                                if (
+                                    merged_parts
+                                    and "text" in merged_parts[-1]
+                                    and "functionCall" not in merged_parts[-1]
+                                    and bool(merged_parts[-1].get("thought")) == is_thought
+                                ):
+                                    merged_parts[-1]["text"] = f"{merged_parts[-1]['text']}{txt}"
+                                    if part.get("thoughtSignature"):
+                                        merged_parts[-1]["thoughtSignature"] = part["thoughtSignature"]
+                                else:
+                                    merged_parts.append(dict(part))
+                            else:
+                                merged_parts.append(dict(part))
+
+                if stream_lines_fn is not None:
+                    for raw_line in stream_lines_fn(url, req_payload, effective_read_timeout):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("Request cancelled by user.")
+                        line = raw_line.decode("utf-8", errors="ignore") if isinstance(raw_line, bytes) else str(raw_line)
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        json_str = line[5:].strip()
+                        if not json_str or json_str == "[DONE]":
+                            continue
+                        try:
+                            _process_chunk(json.loads(json_str))
+                        except json.JSONDecodeError:
+                            continue
+                else:
+                    timeout_cfg = httpx.Timeout(connect=15.0, read=effective_read_timeout, write=30.0, pool=15.0)
+                    with httpx.Client(timeout=timeout_cfg, http2=False) as client:
+                        with client.stream("POST", url, json=req_payload) as response:
+                            status_code = response.status_code
+                            if status_code != 200:
+                                body_bytes = response.read()
+                                body_txt = body_bytes.decode("utf-8", errors="ignore")
+                                try:
+                                    err_msg = json.loads(body_txt).get("error", {}).get("message", "")
+                                except Exception:
+                                    err_msg = body_txt[:250]
+                            else:
+                                for line in response.iter_lines():
+                                    if cancel_event is not None and cancel_event.is_set():
+                                        raise InterruptedError("Request cancelled by user.")
+                                    s_line = (line or "").strip()
+                                    if not s_line.startswith("data:"):
+                                        continue
+                                    json_str = s_line[5:].strip()
+                                    if not json_str or json_str == "[DONE]":
+                                        continue
+                                    try:
+                                        _process_chunk(json.loads(json_str))
+                                    except json.JSONDecodeError:
+                                        continue
+
+                latency_ms = int((time.perf_counter() - start_t) * 1000)
+                if status_code == 200 and merged_parts:
+                    p_tok = int(usage.get("promptTokenCount", 0) or 0)
+                    c_tok = int(usage.get("candidatesTokenCount", 0) or 0)
+                    t_tok = int(usage.get("totalTokenCount", p_tok + c_tok) or 0)
+                    self.commit_lane(
+                        res,
+                        prompt_tokens=p_tok,
+                        candidate_tokens=c_tok,
+                        total_tokens=t_tok,
+                        latency_ms=latency_ms,
+                        purpose=purpose,
+                    )
+                    if telemetry_log is not None:
+                        telemetry_log.append(
+                            {
+                                "stage": purpose,
+                                "model": res.model,
+                                "slot_id": res.lane_id,
+                                "status_code": 200,
+                                "is_success": True,
+                                "prompt_tokens": p_tok,
+                                "candidate_tokens": c_tok,
+                                "total_tokens": t_tok,
+                                "latency_ms": latency_ms,
+                            }
+                        )
+                    return {
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": merged_parts},
+                                "finishReason": finish_reason or "STOP",
+                            }
+                        ],
+                        "usageMetadata": usage,
+                    }
+
+                if status_code == 200 and not merged_parts:
+                    status_code = 500
+                    err_msg = "Empty streaming Gemini response"
+                if not err_msg:
+                    err_msg = f"HTTP {status_code}"
+
+                should_cool = cool_slot_on_429 if status_code == 429 else True
+                self.release_lane(
+                    res,
+                    status_code=status_code,
+                    error_message=err_msg,
+                    latency_ms=latency_ms,
+                    purpose=purpose,
+                    cool_slot=should_cool,
+                )
+                if telemetry_log is not None:
+                    telemetry_log.append(
+                        {
+                            "stage": purpose,
+                            "model": res.model,
+                            "slot_id": res.lane_id,
+                            "status_code": status_code,
+                            "is_success": False,
+                            "latency_ms": latency_ms,
+                            "error": err_msg[:200],
+                        }
+                    )
+                excluded.add(res.lane_id)
+                if requested_model is not None and status_code in (404, 429):
+                    requested_model = None
+            except InterruptedError:
+                latency_ms = int((time.perf_counter() - start_t) * 1000)
+                self.release_lane(
+                    res,
+                    status_code=499,
+                    error_message="Cancelled by user",
+                    latency_ms=latency_ms,
+                    purpose=purpose,
+                    cool_slot=False,
+                )
+                raise
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                latency_ms = int((time.perf_counter() - start_t) * 1000)
+                self.release_lane(
+                    res,
+                    status_code=504,
+                    error_message=f"Stream timeout after {effective_read_timeout}s: {exc}",
+                    latency_ms=latency_ms,
+                    purpose=purpose,
+                    cool_slot=True,
+                )
+                if telemetry_log is not None:
+                    telemetry_log.append(
+                        {
+                            "stage": purpose,
+                            "model": res.model,
+                            "slot_id": res.lane_id,
+                            "status_code": 504,
+                            "is_success": False,
+                            "latency_ms": latency_ms,
+                            "error": str(exc)[:200],
+                        }
+                    )
+                excluded.add(res.lane_id)
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - start_t) * 1000)
+                self.release_lane(
+                    res,
+                    status_code=500,
+                    error_message=str(exc)[:250],
+                    latency_ms=latency_ms,
+                    purpose=purpose,
+                    cool_slot=True,
                 )
                 if telemetry_log is not None:
                     telemetry_log.append(

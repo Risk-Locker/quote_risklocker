@@ -279,3 +279,36 @@ def test_proof_first_bulk_mode_skips_second_call_when_math_passes_and_escalates_
     assert len(calls_bad) == 2
     assert "REFEREE PASS" in calls_bad[1]
     assert Decimal(res_bad.gemini_res["total_amount"]) == Decimal("1090.00")
+
+
+def test_gateway_sse_stream_and_strict_flash_lite_model_lock(monkeypatch):
+    from app.core.config import resolve_active_gemini_model
+    from app.extraction.model_discovery_service import ALLOWED_PRODUCTION_MODELS
+
+    assert ALLOWED_PRODUCTION_MODELS == frozenset({"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"})
+    assert resolve_active_gemini_model("gemini-2.5-pro") == "gemini-3.1-flash-lite"
+
+    acc = GeminiAccount(id="cop_0", key="AIzaCopilotKey1234567", label="Copilot Key", status="ready", workload_scope="copilot_only")
+    _mock_pool_accounts(monkeypatch, [acc])
+    gateway = GeminiFleetGateway(force_memory=True)
+
+    sse_lines = [
+        'data: {"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}',
+        'data: {"candidates":[{"content":{"parts":[{"text":"World!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":15,"totalTokenCount":135}}',
+        "data: [DONE]",
+    ]
+    deltas: list[str] = []
+    tel: list[dict] = []
+    resp = gateway.execute_gemini_stream_request(
+        payload={"contents": [{"role": "user", "parts": [{"text": "Hi"}]}]},
+        purpose="copilot_agent",
+        telemetry_log=tel,
+        on_delta_cb=lambda txt: deltas.append(txt),
+        stream_lines_fn=lambda url, payload, timeout: sse_lines,
+    )
+    assert resp is not None
+    assert deltas == ["Hello ", "World!"]
+    assert resp["candidates"][0]["content"]["parts"][0]["text"] == "Hello World!"
+    assert tel[-1]["total_tokens"] == 135
+    assert tel[-1]["model"] in ALLOWED_PRODUCTION_MODELS
+

@@ -3,11 +3,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Route } from "next";
-import { Check, Copy, MagnifyingGlass } from "@phosphor-icons/react";
+import { Check, Copy, DownloadSimple, MagnifyingGlass } from "@phosphor-icons/react";
 
 function renderInline(text: string, onNavigateDeepLink?: () => void): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((\/[^)\s]+)\)|\*[^*]+\*)/g;
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(((?:\/|https?:\/\/)[^)\s]+)\)|\*[^*]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let keyIdx = 0;
@@ -35,16 +35,31 @@ function renderInline(text: string, onNavigateDeepLink?: () => void): React.Reac
     } else if (raw.startsWith("[") && match[2]) {
       const label = raw.slice(1, raw.indexOf("]("));
       const href = match[2];
-      tokens.push(
-        <Link
-          key={`l-${keyIdx++}`}
-          href={href as Route}
-          onClick={() => onNavigateDeepLink?.()}
-          className="font-semibold text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
-        >
-          {label}
-        </Link>
-      );
+      const isExternalOrApi = href.startsWith("http://") || href.startsWith("https://") || href.startsWith("/api/");
+      if (isExternalOrApi) {
+        tokens.push(
+          <a
+            key={`a-${keyIdx++}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+          >
+            {label}
+          </a>
+        );
+      } else {
+        tokens.push(
+          <Link
+            key={`l-${keyIdx++}`}
+            href={href as Route}
+            onClick={() => onNavigateDeepLink?.()}
+            className="font-semibold text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+          >
+            {label}
+          </Link>
+        );
+      }
     } else if (raw.startsWith("*") && raw.endsWith("*")) {
       tokens.push(
         <em key={`i-${keyIdx++}`} className="italic">
@@ -61,6 +76,69 @@ function renderInline(text: string, onNavigateDeepLink?: () => void): React.Reac
     tokens.push(text.slice(lastIndex));
   }
   return tokens;
+}
+
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  function handleDownloadCode() {
+    const extMap: Record<string, string> = {
+      json: "json",
+      python: "py",
+      py: "py",
+      sql: "sql",
+      csv: "csv",
+      html: "html",
+      svg: "svg",
+      typescript: "ts",
+      ts: "ts",
+      javascript: "js",
+      js: "js",
+      markdown: "md",
+      md: "md",
+    };
+    const ext = extMap[lang.toLowerCase()] || "txt";
+    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `copilot_snippet.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="my-2 overflow-hidden rounded-[var(--rl-radius-sm)] border border-neutral-800 bg-neutral-900">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-neutral-950/70 border-b border-neutral-800 text-[10px] font-mono text-neutral-300">
+        <span className="uppercase">{lang || "text"}</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.writeText(code);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }}
+            className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
+          >
+            {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadCode}
+            className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
+          >
+            <DownloadSimple size={11} />
+            <span>Download</span>
+          </button>
+        </div>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-xs text-neutral-100">{code}</pre>
+    </div>
+  );
 }
 
 function stripMarkdownToPlain(cell: string): string {
@@ -349,6 +427,7 @@ export function CopilotMarkdown({
 
     // Fenced code block
     if (line.trim().startsWith("```")) {
+      const lang = line.trim().slice(3).trim();
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].trim().startsWith("```")) {
@@ -356,14 +435,20 @@ export function CopilotMarkdown({
         i += 1;
       }
       i += 1;
+      blocks.push(<CodeBlock key={`pre-${i}`} lang={lang} code={codeLines.join("\n")} />);
+      continue;
+    }
+
+    // Safe inline artifact image ![alt](/api/copilot/artifacts/...)
+    const imgMatch = line.trim().match(/^!\[([^\]]*)\]\((\/api\/copilot\/artifacts\/[^)\s]+)\)$/);
+    if (imgMatch) {
       blocks.push(
-        <pre
-          key={`pre-${i}`}
-          className="my-2 overflow-x-auto rounded-[var(--rl-radius-sm)] bg-neutral-900 p-3 font-mono text-xs text-neutral-100"
-        >
-          {codeLines.join("\n")}
-        </pre>
+        <div key={`img-${i}`} className="my-2 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-neutral-50 p-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={imgMatch[2]} alt={imgMatch[1] || "Copilot chart"} className="max-w-full h-auto rounded" />
+        </div>
       );
+      i += 1;
       continue;
     }
 

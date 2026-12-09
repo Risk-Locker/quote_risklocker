@@ -801,12 +801,53 @@ class CopilotThreadUpdateRequest(StrictRequest):
 
 class CopilotStreamRequest(StrictRequest):
     message: str = Field(min_length=1, max_length=400000)
-    enable_web_research: bool = False
+    enable_web_research: bool = True
     page_context: dict[str, Any] | None = None
 
 
 class CopilotFeedbackRequest(StrictRequest):
     feedback: Literal["up", "down"] | None = None
+
+
+class CopilotMemoryCreateRequest(StrictRequest):
+    title: str = Field(min_length=1, max_length=180)
+    content: str = Field(min_length=1, max_length=20000)
+    category: str = Field(default="general", max_length=60)
+    scope: Literal["user", "global"] = "user"
+    tags: list[str] = Field(default_factory=list)
+
+
+class CopilotMemoryUpdateRequest(StrictRequest):
+    title: str | None = Field(default=None, min_length=1, max_length=180)
+    content: str | None = Field(default=None, min_length=1, max_length=20000)
+    category: str | None = Field(default=None, max_length=60)
+    scope: Literal["user", "global"] | None = None
+    tags: list[str] | None = None
+    is_active: bool | None = None
+
+
+class CopilotSkillCreateRequest(StrictRequest):
+    slug: str | None = Field(default=None, max_length=100)
+    name: str = Field(min_length=1, max_length=180)
+    description: str = Field(default="", max_length=1000)
+    instructions_markdown: str = Field(min_length=1, max_length=40000)
+    trigger_hints: list[str] = Field(default_factory=list)
+    scope: Literal["user", "global"] = "user"
+
+
+class CopilotSkillUpdateRequest(StrictRequest):
+    slug: str | None = Field(default=None, max_length=100)
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    description: str | None = Field(default=None, max_length=1000)
+    instructions_markdown: str | None = Field(default=None, min_length=1, max_length=40000)
+    trigger_hints: list[str] | None = None
+    scope: Literal["user", "global"] | None = None
+    is_active: bool | None = None
+
+
+class CopilotPlanExecuteRequest(StrictRequest):
+    approved_item_ids: list[str] = Field(default_factory=list)
+    reject: bool = False
 
 
 class GeminiWorkloadScopeRequest(StrictRequest):
@@ -817,15 +858,15 @@ class CopilotPolicyUpdateRequest(StrictRequest):
     enabled: bool | None = None
     shared_copilot_rpd_pct: int | None = Field(default=None, ge=5, le=80)
     shared_interactive_reserve_pct: int | None = Field(default=None, ge=0, le=40)
-    staff_daily_turns: int | None = Field(default=None, ge=5, le=500)
-    staff_daily_tokens: int | None = Field(default=None, ge=5000, le=2000000)
-    admin_daily_turns: int | None = Field(default=None, ge=10, le=1000)
-    admin_daily_tokens: int | None = Field(default=None, ge=10000, le=5000000)
-    max_tool_hops: int | None = Field(default=None, ge=1, le=8)
+    staff_daily_turns: int | None = Field(default=None, ge=5, le=2000)
+    staff_daily_tokens: int | None = Field(default=None, ge=10000, le=25000000)
+    admin_daily_turns: int | None = Field(default=None, ge=10, le=5000)
+    admin_daily_tokens: int | None = Field(default=None, ge=10000, le=100000000)
+    max_tool_hops: int | None = Field(default=None, ge=1, le=30)
     max_input_tokens_per_turn: int | None = Field(default=None, ge=2000, le=220000)
-    max_tokens_per_turn: int | None = Field(default=None, ge=10000, le=440000)
-    staff_max_tokens_per_turn: int | None = Field(default=None, ge=5000, le=220000)
-    warn_turn_tokens: int | None = Field(default=None, ge=2000, le=100000)
+    max_tokens_per_turn: int | None = Field(default=None, ge=10000, le=10000000)
+    staff_max_tokens_per_turn: int | None = Field(default=None, ge=5000, le=5000000)
+    warn_turn_tokens: int | None = Field(default=None, ge=2000, le=2000000)
     copilot_allow_shared_spillover: bool | None = None
 
 

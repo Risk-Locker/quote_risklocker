@@ -172,6 +172,9 @@ def create_app() -> FastAPI:
                 logger.warning("Failed to hydrate security policy / ban cache on startup")
 
             async def _security_flush_loop():
+                from app.services.otp_service import sweep_abandoned_otp_challenges
+                from app.services.reverse_geocoding_service import backfill_missing_gps_addresses
+
                 ticks = 0
                 while True:
                     await asyncio.sleep(5.0)
@@ -180,8 +183,10 @@ def create_app() -> FastAPI:
                         def _flush():
                             with SessionLocal() as db:
                                 threat_aggregator.flush_to_db(db, settings)
+                                sweep_abandoned_otp_challenges(db, settings)
                                 if ticks % 12 == 0:
                                     ban_cache.maybe_reconcile(db, max_age_seconds=60.0)
+                                    backfill_missing_gps_addresses(db, settings, limit=5)
 
                         await asyncio.to_thread(_flush)
                     except asyncio.CancelledError:

@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
@@ -19,6 +19,11 @@ from app.api.schemas import (
     CopilotChatRequest,
     CopilotChatResponse,
     CopilotFeedbackRequest,
+    CopilotMemoryCreateRequest,
+    CopilotMemoryUpdateRequest,
+    CopilotPlanExecuteRequest,
+    CopilotSkillCreateRequest,
+    CopilotSkillUpdateRequest,
     CopilotStreamRequest,
     CopilotThreadCreateRequest,
     CopilotThreadUpdateRequest,
@@ -32,7 +37,15 @@ from app.core.config import Settings, resolve_active_gemini_model
 from app.core.errors import AppError
 from app.db.session import SessionLocal, get_db
 from app.models.enums import Role
-from app.models.tables import AuditEvent, CopilotArtifact, CopilotMessage, CopilotThread, GeminiApiCallLog, User
+from app.models.tables import (
+    AuditEvent,
+    CopilotActionPlan,
+    CopilotArtifact,
+    CopilotMessage,
+    CopilotThread,
+    GeminiApiCallLog,
+    User,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +489,7 @@ def copilot_thread_detail(
     """Fetch a single thread, its messages, and attached artifacts (owner or admin oversight)."""
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.copilot_agent_service import serialize_artifact, serialize_message, serialize_thread
+    from app.services.copilot_plan_service import serialize_plan
 
     thread = db.get(CopilotThread, thread_id)
     if not thread or thread.deleted_at is not None:
@@ -499,6 +513,15 @@ def copilot_thread_detail(
             .order_by(CopilotArtifact.created_at.desc())
         ).all()
     )
+    plans = list(
+        db.scalars(
+            select(CopilotActionPlan)
+            .where(CopilotActionPlan.thread_id == thread.id)
+            .order_by(CopilotActionPlan.created_at.desc())
+        ).all()
+    )
+    plan_by_id = {str(p.id): serialize_plan(p) for p in plans}
+
     art_by_msg: dict[str, list[CopilotArtifact]] = {}
     orphan_arts: list[CopilotArtifact] = []
     for art in artifacts:
@@ -507,12 +530,25 @@ def copilot_thread_detail(
         else:
             orphan_arts.append(art)
 
+    serialized_msgs = []
+    for m in msgs:
+        sm = serialize_message(m, art_by_msg.get(str(m.id), []))
+        refreshed_cards = []
+        for card in sm.get("action_cards") or []:
+            if isinstance(card, dict) and card.get("type") == "action_plan" and card.get("plan_id") in plan_by_id:
+                refreshed_cards.append(plan_by_id[str(card["plan_id"])])
+            else:
+                refreshed_cards.append(card)
+        sm["action_cards"] = refreshed_cards
+        serialized_msgs.append(sm)
+
     return {
         "thread": serialize_thread(thread, owner=owner),
         "read_only": not is_owner,
-        "messages": [serialize_message(m, art_by_msg.get(str(m.id), [])) for m in msgs],
+        "messages": serialized_msgs,
         "artifacts": [serialize_artifact(a) for a in artifacts],
         "unlinked_artifacts": [serialize_artifact(a) for a in orphan_arts],
+        "plans": [serialize_plan(p) for p in plans],
     }
 
 
@@ -647,7 +683,7 @@ def copilot_artifact_download(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
-    """Download a generated Excel/table artifact (owner or admin only)."""
+    """Download a generated Copilot artifact (owner or admin only)."""
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.copilot_excel_service import resolve_artifact_file_path
 
@@ -667,3 +703,243 @@ def copilot_artifact_download(
         media_type=artifact.mime_type,
         filename=artifact.filename,
     )
+
+
+@router.get("/copilot/artifacts/{artifact_id}/preview")
+def copilot_artifact_preview(
+    artifact_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Inline preview for images, PDFs, SVGs, and sandboxed HTML charts/infographics."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_excel_service import resolve_artifact_file_path
+
+    artifact = db.get(CopilotArtifact, artifact_id)
+    if not artifact:
+        raise AppError("Artifact not found.", 404)
+    is_admin = user.role in {Role.DEV.value, Role.ADMIN.value}
+    if str(artifact.owner_id) != str(user.id) and not is_admin:
+        raise AppError("You do not have permission to view this artifact.", 403)
+
+    file_path = resolve_artifact_file_path(artifact)
+    if not file_path:
+        raise AppError("Artifact file has expired or is no longer available.", 404)
+
+    kind = (artifact.kind or "").lower()
+    if kind in {"png", "svg", "pdf"}:
+        return FileResponse(
+            path=str(file_path),
+            media_type=artifact.mime_type,
+            headers={"Content-Disposition": f'inline; filename="{artifact.filename}"'},
+        )
+    if kind == "html":
+        raw_html = file_path.read_bytes()
+        return Response(
+            content=raw_html,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Security-Policy": "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: https://cdn.jsdelivr.net https://unpkg.com",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    return {
+        "id": str(artifact.id),
+        "kind": artifact.kind,
+        "filename": artifact.filename,
+        "preview": artifact.preview_json or {},
+    }
+
+
+@router.get("/copilot/memories")
+def copilot_memories_list(
+    scope: str | None = Query(default=None, max_length=20),
+    category: str | None = Query(default=None, max_length=60),
+    search: str | None = Query(default=None, max_length=120),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import list_memories
+
+    return {"items": list_memories(db, user, scope=scope, category=category, search=search)}
+
+
+@router.post("/copilot/memories")
+def copilot_memories_create(
+    payload: CopilotMemoryCreateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import save_memory
+
+    item = save_memory(
+        db,
+        user,
+        title=payload.title,
+        content=payload.content,
+        category=payload.category,
+        scope=payload.scope,
+        tags=payload.tags,
+    )
+    return {"item": item}
+
+
+@router.patch("/copilot/memories/{memory_id}")
+def copilot_memories_update(
+    memory_id: str,
+    payload: CopilotMemoryUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.models.tables import CopilotMemory
+    from app.services.copilot_brain_service import save_memory
+
+    existing = db.get(CopilotMemory, memory_id)
+    if not existing:
+        raise AppError("Memory not found.", 404)
+    item = save_memory(
+        db,
+        user,
+        memory_id=memory_id,
+        title=payload.title if payload.title is not None else existing.title,
+        content=payload.content if payload.content is not None else existing.content,
+        category=payload.category if payload.category is not None else existing.category,
+        scope=payload.scope if payload.scope is not None else existing.scope,
+        tags=payload.tags,
+        is_active=payload.is_active,
+    )
+    return {"item": item}
+
+
+@router.delete("/copilot/memories/{memory_id}")
+def copilot_memories_delete(
+    memory_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import delete_memory
+
+    return delete_memory(db, user, memory_id)
+
+
+@router.get("/copilot/skills")
+def copilot_skills_list(
+    scope: str | None = Query(default=None, max_length=20),
+    search: str | None = Query(default=None, max_length=120),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import list_skills
+
+    return {"items": list_skills(db, user, scope=scope, search=search)}
+
+
+@router.post("/copilot/skills")
+def copilot_skills_create(
+    payload: CopilotSkillCreateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import save_skill
+
+    item = save_skill(
+        db,
+        user,
+        slug=payload.slug,
+        name=payload.name,
+        description=payload.description,
+        instructions_markdown=payload.instructions_markdown,
+        trigger_hints=payload.trigger_hints,
+        scope=payload.scope,
+    )
+    return {"item": item}
+
+
+@router.patch("/copilot/skills/{skill_id}")
+def copilot_skills_update(
+    skill_id: str,
+    payload: CopilotSkillUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.models.tables import CopilotSkill
+    from app.services.copilot_brain_service import save_skill
+
+    existing = db.get(CopilotSkill, skill_id)
+    if not existing:
+        raise AppError("Skill not found.", 404)
+    item = save_skill(
+        db,
+        user,
+        skill_id=skill_id,
+        slug=payload.slug if payload.slug is not None else existing.slug,
+        name=payload.name if payload.name is not None else existing.name,
+        description=payload.description if payload.description is not None else existing.description,
+        instructions_markdown=(
+            payload.instructions_markdown
+            if payload.instructions_markdown is not None
+            else existing.instructions_markdown
+        ),
+        trigger_hints=payload.trigger_hints,
+        scope=payload.scope if payload.scope is not None else existing.scope,
+        is_active=payload.is_active,
+    )
+    return {"item": item}
+
+
+@router.delete("/copilot/skills/{skill_id}")
+def copilot_skills_delete(
+    skill_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_brain_service import delete_skill
+
+    return delete_skill(db, user, skill_id)
+
+
+@router.get("/copilot/plans/{plan_id}")
+def copilot_plan_detail(
+    plan_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_plan_service import serialize_plan
+
+    plan = db.get(CopilotActionPlan, plan_id)
+    if not plan:
+        raise AppError("Action plan not found.", 404)
+    if str(plan.user_id) != str(user.id) and not _is_admin_role(user):
+        raise AppError("Action plan not found.", 404)
+    return {"plan": serialize_plan(plan)}
+
+
+@router.post("/copilot/plans/{plan_id}/execute")
+def copilot_plan_execute(
+    plan_id: str,
+    payload: CopilotPlanExecuteRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict:
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_plan_service import execute_action_plan
+
+    plan = execute_action_plan(
+        db,
+        settings,
+        user,
+        plan_id,
+        approved_item_ids=payload.approved_item_ids,
+        reject=payload.reject,
+    )
+    return {"plan": plan}

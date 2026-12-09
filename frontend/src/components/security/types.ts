@@ -78,6 +78,7 @@ export type SecuritySessionItem = {
   browser_geo_lat?: number | null;
   browser_geo_lng?: number | null;
   browser_geo_accuracy_m?: number | null;
+  gps_address?: string | null;
   gps_ip_distance_km?: number | null;
   revocation_reason?: string | null;
   otp_verified_at?: string | null;
@@ -244,6 +245,7 @@ export type SecurityThreatItem = {
   longitude: number | null;
   browser_geo_lat: number | null;
   browser_geo_lng: number | null;
+  gps_address?: string | null;
   gps_ip_distance_km: number | null;
   device_type: string | null;
   device_os: string | null;
@@ -261,6 +263,7 @@ export type SecurityMapMarker = {
   lng: number;
   accuracy_m?: number | null;
   coord_source: "browser_gps" | "ip_geo";
+  gps_address?: string | null;
   title: string;
   subtitle: string | null;
   role?: string;
@@ -280,6 +283,14 @@ export type SecurityMapMarker = {
   timestamp: string | null;
 };
 
+export type SecurityMapSearchResult = {
+  label: string;
+  subtitle: string;
+  lat: number;
+  lng: number;
+  bbox?: [number, number, number, number] | null;
+};
+
 export type SecurityMapFeed = {
   markers: SecurityMapMarker[];
   geofence: {
@@ -289,6 +300,8 @@ export type SecurityMapFeed = {
     radius_km: number;
     action: string;
   } | null;
+  google_maps_browser_key?: string | null;
+  geocoding_provider?: string | null;
   counts: {
     active_sessions: number;
     recent_logins: number;

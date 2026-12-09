@@ -61,6 +61,7 @@ def _build_attempt_info(
         "user_agent": user_agent or tel.get("user_agent"),
         "browser_geo_lat": tel.get("browser_geo_lat"),
         "browser_geo_lng": tel.get("browser_geo_lng"),
+        "gps_address": challenge.gps_address or tel.get("gps_address"),
         "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
         "anomalies": list(tel.get("anomalies") or []),
     }
@@ -90,13 +91,15 @@ def create_otp_challenge(
             AuthOtpChallenge.consumed_at.is_(None),
             AuthOtpChallenge.invalidated_at.is_(None),
         )
-        .values(invalidated_at=now)
+        .values(invalidated_at=now, attempt_alert_sent_at=now)
     )
 
     pending_token = secrets.token_urlsafe(36)
     plaintext_code = generate_numeric_otp(policy.otp_length)
     pending_hash = hash_session_token(pending_token)
     otp_hash = keyed_hash(f"otp:{pending_token}:{plaintext_code}", settings.auth_hash_secret)
+    gps_address = getattr(completion, "gps_address", None)
+    clean_gps_address = gps_address[:320] if isinstance(gps_address, str) and gps_address.strip() else None
 
     challenge = AuthOtpChallenge(
         user_id=user.id,
@@ -109,6 +112,7 @@ def create_otp_challenge(
         ip_address=completion.ip_address[:64],
         transport_fingerprint=completion.transport_fingerprint,
         device_fingerprint=completion.device_fingerprint,
+        gps_address=clean_gps_address,
         telemetry_json={
             "network_prefix": completion.network_prefix,
             "device_token_hash": completion.device_token_hash,
@@ -116,6 +120,7 @@ def create_otp_challenge(
             "browser_geo_lat": completion.browser_geo_lat,
             "browser_geo_lng": completion.browser_geo_lng,
             "browser_geo_accuracy_m": completion.browser_geo_accuracy_m,
+            "gps_address": clean_gps_address,
             "gps_ip_distance_km": completion.gps_ip_distance_km,
             "ip_geo": {
                 k: (float(v) if hasattr(v, "as_tuple") else v)
@@ -174,6 +179,7 @@ def verify_otp_challenge(
             failure_reason="Verification code expired before completion",
         )
         challenge.invalidated_at = now
+        challenge.attempt_alert_sent_at = now
         db.commit()
         raise OtpChallengeTerminatedError(
             "Your verification code has expired. Please sign in again.",
@@ -217,6 +223,7 @@ def verify_otp_challenge(
                 failure_reason="Maximum verification attempts exceeded",
             )
             challenge.invalidated_at = now
+            challenge.attempt_alert_sent_at = now
             threat_aggregator.record(
                 category="otp_bruteforce",
                 severity="high",
@@ -277,6 +284,7 @@ def verify_otp_challenge(
             "browser_geo_lat": tel.get("browser_geo_lat"),
             "browser_geo_lng": tel.get("browser_geo_lng"),
             "browser_geo_accuracy_m": tel.get("browser_geo_accuracy_m"),
+            "gps_address": challenge.gps_address or tel.get("gps_address"),
             "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
             "login_telemetry_json": {
                 "google_email": challenge.google_email,
@@ -317,6 +325,86 @@ def verify_otp_challenge(
         "parsed_ua": parsed_ua,
         "browser_geo_lat": tel.get("browser_geo_lat"),
         "browser_geo_lng": tel.get("browser_geo_lng"),
+        "gps_address": challenge.gps_address or tel.get("gps_address"),
         "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
         "anomalies": tel.get("anomalies") or [],
     }
+
+
+def sweep_abandoned_otp_challenges(db: Session, settings: Settings) -> int:
+    """Dispatch a single incomplete-attempt alert for OTP challenges that expired without being submitted."""
+    from app.services.reverse_geocoding_service import resolve_location_label
+    from app.services.security_notification_service import (
+        collect_login_alert_recipients,
+        collect_privileged_alert_recipients,
+        send_signin_attempt_alert_batch,
+    )
+    from app.services.security_telemetry_service import parse_user_agent
+
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(AuthOtpChallenge)
+        .where(
+            AuthOtpChallenge.consumed_at.is_(None),
+            AuthOtpChallenge.attempt_alert_sent_at.is_(None),
+            AuthOtpChallenge.expires_at <= now,
+        )
+        .order_by(AuthOtpChallenge.expires_at.asc())
+        .limit(25)
+    )
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name == "postgresql":
+        stmt = stmt.with_for_update(skip_locked=True)
+
+    rows = list(db.scalars(stmt).all())
+    if not rows:
+        return 0
+
+    pending_dispatches: list[dict[str, Any]] = []
+    for ch in rows:
+        tel = dict(ch.telemetry_json or {})
+        actor = db.get(User, ch.user_id)
+        recipients = (
+            collect_login_alert_recipients(db, actor)
+            if actor is not None
+            else collect_privileged_alert_recipients(db)
+        )
+        ch.invalidated_at = ch.invalidated_at or now
+        ch.attempt_alert_sent_at = now
+        if not recipients:
+            continue
+        ip_geo = dict(tel.get("ip_geo") or {})
+        ua = tel.get("user_agent")
+        parsed_ua = parse_user_agent(ua)
+        gps_addr = ch.gps_address or tel.get("gps_address")
+        pending_dispatches.append(
+            {
+                "recipients": recipients,
+                "actor_name": actor.name if actor is not None else None,
+                "actor_email": (actor.email if actor is not None else None) or ch.otp_sent_to,
+                "actor_role": actor.role if actor is not None else "staff",
+                "google_email": ch.google_email,
+                "ip_address": ch.ip_address,
+                "location_label": resolve_location_label(gps_addr, ip_geo),
+                "isp": ip_geo.get("isp"),
+                "device_summary": parsed_ua.get("summary"),
+                "user_agent": ua,
+                "gps_lat": tel.get("browser_geo_lat"),
+                "gps_lng": tel.get("browser_geo_lng"),
+                "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
+                "anomalies": list(tel.get("anomalies") or []),
+                "failure_reason": "Verification code expired without being entered",
+                "attempt_time_utc": now,
+            }
+        )
+
+    db.commit()
+
+    dispatched = 0
+    for item in pending_dispatches:
+        try:
+            if send_signin_attempt_alert_batch(settings, **item):
+                dispatched += 1
+        except Exception as exc:
+            logger.warning("Abandoned OTP attempt alert dispatch failed: %s", exc)
+    return dispatched

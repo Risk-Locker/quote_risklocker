@@ -470,8 +470,9 @@ def auth_google_callback(
     from app.core.client_address import resolve_request_client_ip
     from app.services.google_oauth_service import GoogleOAuthBlockedError, complete_google_oauth
     from app.services.otp_service import create_otp_challenge
+    from app.services.reverse_geocoding_service import resolve_location_label
     from app.services.security_policy_service import get_security_policy
-    from app.services.security_telemetry_service import format_location_label, parse_user_agent
+    from app.services.security_telemetry_service import parse_user_agent
 
     client_ip = resolve_request_client_ip(
         request,
@@ -508,7 +509,7 @@ def auth_google_callback(
             otp_code=plaintext_code,
             ttl_seconds=policy.otp_ttl_seconds,
             ip_address=client_ip,
-            location_label=format_location_label(completion.ip_geo),
+            location_label=resolve_location_label(completion.gps_address, completion.ip_geo),
             device_summary=device_summary,
         )
         if not sent:
@@ -564,7 +565,8 @@ def auth_otp_verify(
 ):
     from app.core.client_address import resolve_request_client_ip
     from app.services.otp_service import OtpChallengeTerminatedError, verify_otp_challenge
-    from app.services.security_telemetry_service import format_location_label, parse_user_agent
+    from app.services.reverse_geocoding_service import resolve_location_label
+    from app.services.security_telemetry_service import parse_user_agent
 
     ensure_trusted_origin(request, settings)
     client_ip = resolve_request_client_ip(
@@ -610,7 +612,7 @@ def auth_otp_verify(
                     actor_role=info.get("user_role") or "staff",
                     google_email=info.get("google_email"),
                     ip_address=info.get("ip_address") or client_ip,
-                    location_label=format_location_label(ip_geo),
+                    location_label=resolve_location_label(info.get("gps_address"), ip_geo),
                     isp=ip_geo.get("isp"),
                     device_summary=parsed_attempt_ua.get("summary"),
                     user_agent=attempt_ua,
@@ -645,7 +647,7 @@ def auth_otp_verify(
             actor_role=user.role,
             google_email=summary.get("google_email"),
             ip_address=client_ip,
-            location_label=format_location_label(ip_geo),
+            location_label=resolve_location_label(summary.get("gps_address"), ip_geo),
             isp=ip_geo.get("isp"),
             device_summary=parsed_ua.get("summary"),
             user_agent=request.headers.get("user-agent"),

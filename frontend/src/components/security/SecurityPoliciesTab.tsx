@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { ArrowsClockwise, Bell, FloppyDisk, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bell, FloppyDisk, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +12,7 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import type { AlertRecipientOption, SecurityPolicyConfig } from "./types";
 
-export function SecurityPoliciesTab() {
+export function SecurityPoliciesTab({ refreshNonce = 0 }: { refreshNonce?: number }) {
   const { toast } = useToast();
   const [policy, setPolicy] = useState<SecurityPolicyConfig | null>(null);
   const [availableRecipients, setAvailableRecipients] = useState<AlertRecipientOption[]>([]);
@@ -20,6 +20,7 @@ export function SecurityPoliciesTab() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const prevRefreshRef = useRef(refreshNonce);
 
   const loadPolicy = useCallback(async () => {
     setLoading(true);
@@ -42,6 +43,13 @@ export function SecurityPoliciesTab() {
   useEffect(() => {
     void loadPolicy();
   }, [loadPolicy]);
+
+  useEffect(() => {
+    if (refreshNonce !== prevRefreshRef.current) {
+      prevRefreshRef.current = refreshNonce;
+      void loadPolicy();
+    }
+  }, [refreshNonce, loadPolicy]);
 
   async function savePolicy(e: React.FormEvent) {
     e.preventDefault();
@@ -123,9 +131,6 @@ export function SecurityPoliciesTab() {
               Changes take effect immediately across all workers. Switching to strict Google+OTP requires Dev Google &amp; Outlook emails set.
             </p>
           </div>
-          <Button type="button" variant="secondary" size="sm" loading={loading} icon={<ArrowsClockwise size={14} weight="bold" />} onClick={() => void loadPolicy()}>
-            Reload
-          </Button>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
