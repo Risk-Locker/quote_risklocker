@@ -10,6 +10,7 @@ const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
   { href: "/settings/security" as Route, label: "Security & Access", adminOnly: true },
   { href: "/settings/users" as Route, label: "Users" },
   { href: "/settings/ai-engine" as Route, label: "Gemini AI Fleet" },
+  { href: "/settings/backups" as Route, label: "Backups & Staging", adminOnly: true },
   { href: "/settings/system-checks" as Route, label: "System Checks" },
   { href: "/settings/storage" as Route, label: "Storage" },
   { href: "/settings/workflow" as Route, label: "Workflow" },

@@ -27,9 +27,19 @@ import {
   UserCheck,
   Buildings,
   ShieldCheck,
+  Car,
+  Stack,
+  SlidersHorizontal,
+  FilePlus,
+  HardDrives,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
-import { useAuth, clearAuthCache } from "@/lib/auth";
+import {
+  clearAuthCache,
+  hasPortalAccess,
+  hasPortalAdmin,
+  useAuth,
+} from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { CopilotProvider } from "@/components/copilot/CopilotProvider";
@@ -82,6 +92,35 @@ const navSections: NavSection[] = [
       { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
       { href: "/inbox", label: "Inbox", icon: Bell, staffRestricted: true },
       { href: "/trash", label: "Trash", icon: Trash, staffRestricted: true },
+    ],
+  },
+];
+
+const nonMotorNavSections: NavSection[] = [
+  {
+    title: "NON-MOTOR WORKSPACE",
+    items: [
+      { href: "/non-motor" as Route, label: "Overview", icon: SquaresFour },
+      { href: "/non-motor/ledger" as Route, label: "Client Policy Ledgers", icon: CalendarBlank },
+      { href: "/non-motor/compare" as Route, label: "Side-by-Side Comparison", icon: Columns },
+      { href: "/non-motor/intake" as Route, label: "Document Intake", icon: FilePlus },
+    ],
+  },
+  {
+    title: "CONFIGURATION",
+    staffRestricted: true,
+    items: [
+      { href: "/non-motor/structure" as Route, label: "Policy Structure", icon: SlidersHorizontal, staffRestricted: true },
+    ],
+  },
+  {
+    title: "PLATFORM",
+    staffRestricted: true,
+    items: [
+      { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
+      { href: "/settings/users" as Route, label: "Users & Portals", icon: Users, staffRestricted: true },
+      { href: "/settings/backups" as Route, label: "Backups & Staging", icon: HardDrives, staffRestricted: true },
+      { href: "/settings/system-checks" as Route, label: "System Checks", icon: Gear, staffRestricted: true },
     ],
   },
 ];
@@ -171,9 +210,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [authLoading, user, router]);
 
-  // Client-side route guard: Staff users cannot view admin/builder/settings/extraction/system pages
+  const stageLabel = user?.stage_label || "";
+
+  const isNonMotorRoute = Boolean(pathname?.startsWith("/non-motor"));
+  const isSettingsRoute = Boolean(pathname?.startsWith("/settings"));
+  const canMotor = hasPortalAccess(user, "motor");
+  const canNonMotor = hasPortalAccess(user, "non_motor");
+  const isPlatformAdmin = user?.role === "dev" || user?.role === "admin";
   const isStaff = user?.role === "staff";
-  const isRestrictedForStaff =
+
+  // Client-side route guard:
+  // 1) Staff users cannot view platform admin/builder/settings/extraction/system pages
+  // 2) Portal-specific users cannot open a hidden portal (Motor vs Non-Motor)
+  const isRestrictedPlatformRoute =
     Boolean(isStaff) &&
     (pathname.startsWith("/builder") ||
       pathname.startsWith("/extraction") ||
@@ -183,11 +232,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       pathname === "/inbox" ||
       pathname === "/trash");
 
+  const isRestrictedNonMotorConfig =
+    Boolean(user) &&
+    pathname.startsWith("/non-motor/structure") &&
+    !hasPortalAdmin(user, "non_motor");
+
+  const isMotorRoute = !isNonMotorRoute && !isSettingsRoute && !pathname?.startsWith("/hub");
+  const isPortalDenied =
+    Boolean(user) &&
+    ((isNonMotorRoute && !canNonMotor) || (isMotorRoute && !canMotor));
+
+  const isRestrictedForStaff = isRestrictedPlatformRoute || isRestrictedNonMotorConfig || isPortalDenied;
+
   useEffect(() => {
     if (!authLoading && user && isRestrictedForStaff) {
-      router.replace("/upload/marketing-comparison");
+      if (isPortalDenied) {
+        router.replace("/hub" as Route);
+      } else if (isNonMotorRoute) {
+        router.replace("/non-motor" as Route);
+      } else {
+        router.replace("/upload/marketing-comparison" as Route);
+      }
     }
-  }, [authLoading, user, isRestrictedForStaff, router]);
+  }, [authLoading, user, isRestrictedForStaff, isPortalDenied, isNonMotorRoute, router]);
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -242,19 +309,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // All nav sections are kept so staff can faintly see them in a disabled state ("unclickable and slightly hidden")
-  const filteredSections = navSections;
+  const filteredSections = isNonMotorRoute ? nonMotorNavSections : navSections;
   const isSessionWorkspace = /^\/sessions\/[^/]+/.test(pathname || "");
-  const isComparisonWorkspace = Boolean(pathname?.startsWith("/comparison"));
+  const isComparisonWorkspace = Boolean(pathname?.startsWith("/comparison") || pathname?.startsWith("/non-motor/compare"));
+  const showPortalSwitcher = Boolean((canMotor && canNonMotor) || isPlatformAdmin);
+  const logoHref = (isNonMotorRoute ? "/non-motor" : showPortalSwitcher ? "/hub?choose=1" : "/upload") as Route;
+  const showMotorCopilot = !isNonMotorRoute && !isSettingsRoute && canMotor;
 
   return (
     <CopilotProvider>
     <AdminFollowProvider>
     <div className="min-h-screen bg-[var(--rl-bg)]">
+      {stageLabel ? (
+        <div className="w-full bg-[var(--rl-red)] text-white px-4 py-1.5 text-center text-[11px] font-bold uppercase tracking-wider">
+          {stageLabel} ENVIRONMENT — ISOLATED TEST DATABASE (PRODUCTION UNTOUCHED)
+        </div>
+      ) : null}
       {/* Header */}
       <header className="relative z-40 w-full border-b border-[var(--rl-border)] bg-[var(--rl-surface)]">
         <div className={`mx-auto flex w-full items-center justify-between ${isSessionWorkspace ? "h-[44px] px-3" : "h-[56px] px-4 sm:px-5"}`}>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             {/* Mobile menu hamburger button */}
             <button
               type="button"
@@ -265,7 +339,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <List size={20} weight="bold" />
             </button>
 
-            <Link href="/upload" className="flex items-center gap-2.5">
+            <Link href={logoHref} className="flex items-center gap-2.5">
               <img
                 src="/assets/brand/logo-black.png"
                 alt="Risklocker"
@@ -273,28 +347,72 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </Link>
 
+            {showPortalSwitcher && (
+              <div
+                className="hidden sm:inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-0.5 gap-0.5 ml-1"
+                role="navigation"
+                aria-label="Portal switcher"
+              >
+                <Link
+                  href={"/hub?choose=1" as Route}
+                  title="Portal Hub"
+                  className="grid size-7 place-items-center rounded-[4px] text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)] transition-colors"
+                >
+                  <SquaresFour size={14} weight="bold" />
+                </Link>
+                {canMotor && (
+                  <Link
+                    href={"/upload/marketing-comparison" as Route}
+                    className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
+                      !isNonMotorRoute && !isSettingsRoute
+                        ? "bg-[var(--rl-black)] text-white"
+                        : "text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)]"
+                    }`}
+                  >
+                    <Car size={13} weight="bold" />
+                    <span>Motor</span>
+                  </Link>
+                )}
+                {canNonMotor && (
+                  <Link
+                    href={"/non-motor" as Route}
+                    className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
+                      isNonMotorRoute
+                        ? "bg-[var(--rl-red)] text-white"
+                        : "text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)]"
+                    }`}
+                  >
+                    <Stack size={13} weight="bold" />
+                    <span>Non-Motor</span>
+                  </Link>
+                )}
+              </div>
+            )}
+
             {/* Sidebar toggle button (desktop) */}
             <button
               type="button"
               onClick={toggleCollapse}
               aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="hidden md:grid size-8 place-items-center rounded-[var(--rl-radius-sm)] text-[var(--rl-text-muted)] hover:bg-black/5 hover:text-[var(--rl-text-strong)] transition-colors ml-1 cursor-pointer"
+              className="hidden md:grid size-8 place-items-center rounded-[var(--rl-radius-sm)] text-[var(--rl-text-muted)] hover:bg-black/5 hover:text-[var(--rl-text-strong)] transition-colors ml-0.5 cursor-pointer"
             >
               <SidebarSimple size={18} weight={isCollapsed ? "fill" : "bold"} />
             </button>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            {isStaff ? (
-              <span
-                className="hidden sm:inline-flex items-center rounded-md border border-[var(--rl-border)] bg-black/[0.03] px-2.5 py-1 text-[11px] font-medium text-[var(--rl-text-muted)] opacity-60 select-none"
-                title="AI Fleet metrics are restricted to administrators"
-              >
-                AI Engine: Managed
-              </span>
-            ) : (
-              <GeminiHeaderMeter />
-            )}
+            {showMotorCopilot ? (
+              isStaff ? (
+                <span
+                  className="hidden sm:inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-black/[0.03] px-2.5 py-1 text-[11px] font-medium text-[var(--rl-text-muted)] opacity-60 select-none"
+                  title="AI Fleet metrics are restricted to administrators"
+                >
+                  AI Engine: Managed
+                </span>
+              ) : (
+                <GeminiHeaderMeter />
+              )
+            ) : null}
             <AdminLiveStaffMenu />
             <span className="text-[13px] font-medium text-[var(--rl-text-strong)] hidden sm:inline">
               {user?.name || user?.email}
@@ -312,8 +430,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      {/* Top Banner: Real-time Policy Issued Notification (suppressed in quotation workspace and builder) */}
-      {latestPolicyIssue && !(pathname?.startsWith("/workspace") || pathname?.startsWith("/builder") || pathname?.includes("/review")) && (
+      {/* Top Banner: Real-time Policy Issued Notification (Motor portal only, suppressed in workspace and builder) */}
+      {showMotorCopilot && latestPolicyIssue && !(pathname?.startsWith("/workspace") || pathname?.startsWith("/builder") || pathname?.includes("/review")) && (
         <aside
           aria-label="Policy Issued Notification"
           className="sticky top-0 z-30 w-full bg-emerald-900 border-b border-emerald-700 text-white px-4 py-2 shadow-md flex items-center justify-between gap-3 text-xs transition-all animate-fade-in"
@@ -408,7 +526,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
               <nav className="flex flex-col gap-4">
                 {filteredSections.map((section, sIdx) => {
-                  const isSectionLocked = isStaff && section.staffRestricted;
+                  const isSectionLocked =
+                    Boolean(section.staffRestricted) &&
+                    (isNonMotorRoute
+                      ? section.title === "CONFIGURATION"
+                        ? !hasPortalAdmin(user, "non_motor")
+                        : isStaff
+                      : isStaff);
                   return (
                     <div
                       key={sIdx}
@@ -501,7 +625,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <aside className={`hidden md:block ${isSessionWorkspace ? "py-2 pl-1.5 pr-1 border-r border-[var(--rl-border)] bg-[var(--rl-surface)]/50" : ""}`}>
           <nav className={`flex flex-col gap-3 sticky ${isSessionWorkspace ? "top-2" : "top-4"}`}>
             {filteredSections.map((section, sIdx) => {
-              const isSectionLocked = isStaff && section.staffRestricted;
+              const isSectionLocked =
+                Boolean(section.staffRestricted) &&
+                (isNonMotorRoute
+                  ? section.title === "CONFIGURATION"
+                    ? !hasPortalAdmin(user, "non_motor")
+                    : isStaff
+                  : isStaff);
               return (
                 <div
                   key={sIdx}
@@ -545,7 +675,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             : "gap-3 px-3 py-2 text-[13px] font-medium"
                         } ${
                           active
-                            ? "bg-[var(--rl-black)] text-white shadow-card"
+                            ? isNonMotorRoute
+                              ? "bg-[var(--rl-red)] text-white shadow-card"
+                              : "bg-[var(--rl-black)] text-white shadow-card"
                             : "text-[var(--rl-text)] hover:bg-[var(--rl-surface)] hover:text-[var(--rl-text-strong)]"
                         }`}
                       >
@@ -590,7 +722,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="min-w-0 w-full animate-fade-in">{children}</main>
       </div>
       {/* Global AI Copilot & Admin Live Follow Overlay */}
-      <GlobalAiCopilot />
+      {showMotorCopilot ? <GlobalAiCopilot /> : null}
       <AdminFollowHud />
     </div>
     </AdminFollowProvider>

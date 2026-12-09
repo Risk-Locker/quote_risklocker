@@ -129,30 +129,24 @@ def test_supabase_bucket_reconciles_asset_mime_types():
     client.close()
 
 
-def test_scanner_prefers_clamdscan_over_clamscan(monkeypatch):
+def test_scanner_status_reports_builtin_structural_when_external_disabled(monkeypatch):
+    from app.services.document_security import scanner_status
+
     monkeypatch.setenv("ProgramData", r"C:\__no_such_programdata__")
-    monkeypatch.setattr(
-        "app.services.document_security.shutil.which",
-        lambda name: "/usr/bin/clamdscan" if name == "clamdscan" else ("/usr/bin/clamscan" if name == "clamscan" else None),
-    )
-    command = _defender_command(Path("sample.pdf"))
-    assert command is not None
-    args, engine = command
-    assert args[0] == "/usr/bin/clamdscan"
-    assert engine == "ClamAV"
+    monkeypatch.setattr("app.services.document_security.shutil.which", lambda _name: None)
+    settings = cast(Settings, SimpleNamespace(require_malware_scanner=False, max_pdf_pages=100))
+    ok, msg = scanner_status(settings)
+    assert ok is True
+    assert "pikepdf + PyMuPDF" in msg
 
 
-def test_scanner_falls_back_to_clamscan_when_clamdscan_missing(monkeypatch):
-    monkeypatch.setenv("ProgramData", r"C:\__no_such_programdata__")
-    monkeypatch.setattr(
-        "app.services.document_security.shutil.which",
-        lambda name: "/usr/bin/clamscan" if name == "clamscan" else None,
-    )
-    command = _defender_command(Path("sample.pdf"))
-    assert command is not None
-    args, engine = command
-    assert args[0] == "/usr/bin/clamscan"
-    assert engine == "ClamAV"
+def test_scan_malware_uses_builtin_structural_when_not_required(monkeypatch):
+    from app.services.document_security import _scan_malware
+
+    monkeypatch.setattr("app.services.document_security.shutil.which", lambda _name: None)
+    result = _scan_malware(Path("sample.pdf"), required=False)
+    assert result["engine"] == "builtin_structural"
+    assert result["result"] == "clean"
 
 
 def test_quarantine_rejects_active_pdf_content(monkeypatch, tmp_path):

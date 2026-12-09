@@ -12,9 +12,10 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import AuthContext, current_auth, current_user, settings_dep
 from app.api.routers.common import DecimalNumberAPIRoute
-from app.auth.rbac import require_role
+from app.auth.rbac import require_role, resolve_observer_portals
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.models.enums import Role
 from app.models.tables import User
 from app.services.realtime_hub import format_sse_message, realtime_hub
@@ -54,6 +55,7 @@ class UserActivityUpdateRequest(BaseModel):
     route: str = Field(min_length=1, max_length=300)
     page_kind: str = Field(default="other", min_length=1, max_length=60)
     page_label: str = Field(default="Workspace", min_length=1, max_length=120)
+    portal: Literal["motor", "non_motor", "platform"] = "motor"
     resource_scope: str | None = Field(default=None, max_length=60)
     resource_id: str | None = Field(default=None, max_length=120)
     vehicle_no: str | None = Field(default=None, max_length=64)
@@ -85,6 +87,7 @@ async def stream_realtime_events(
         session_id=auth.session.id,
         user_email=user.email,
         user_role=getattr(user, "role", None),
+        observer_portals=resolve_observer_portals(user),
         ip_address=client_ip,
     )
 
@@ -319,6 +322,7 @@ def update_realtime_activity(
         route=payload.route,
         page_kind=payload.page_kind,
         page_label=payload.page_label,
+        portal=payload.portal,
         resource_scope=payload.resource_scope,
         resource_id=payload.resource_id,
         vehicle_no=payload.vehicle_no,
@@ -358,5 +362,12 @@ def get_realtime_live_staff(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Return active staff navigation snapshot exclusively for admin and dev observers."""
-    require_role(user, Role.DEV, Role.ADMIN)
-    return {"staff": realtime_hub.get_live_staff_snapshot(exclude_user_id=user.id)}
+    observer_portals = resolve_observer_portals(user)
+    if not observer_portals:
+        raise AppError("You do not have permission to view live staff activity.", 403)
+    return {
+        "staff": realtime_hub.get_live_staff_snapshot(
+            exclude_user_id=user.id,
+            allowed_portals=observer_portals,
+        )
+    }

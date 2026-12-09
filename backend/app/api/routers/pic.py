@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user
+from app.api.deps import current_user, require_motor_portal_user
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
 from app.db.session import get_db
@@ -23,7 +23,7 @@ from app.services.pic_service import (
     update_pic,
 )
 
-router = APIRouter(prefix="/pics", tags=["person-in-charge"], route_class=DecimalNumberAPIRoute)
+router = APIRouter(prefix="/pics", tags=["person-in-charge"], route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 
 class CreatePicRequest(BaseModel):

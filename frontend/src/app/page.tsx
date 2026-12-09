@@ -1,3 +1,4 @@
+import type { Route } from "next";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { RestrictedGateView } from "@/components/auth/RestrictedGateView";
@@ -9,7 +10,7 @@ export default async function Home() {
     cookieStore.get(`__Host-${baseName}`)?.value || cookieStore.get(baseName)?.value,
   );
   if (hasSession) {
-    redirect("/upload/marketing-comparison");
+    redirect("/hub" as Route);
   }
   return <RestrictedGateView />;
 }

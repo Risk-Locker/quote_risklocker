@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from app.auth.cookies import read_verified_device_token_hash, set_session_cookies
+from app.auth.rbac import require_portal_access
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -80,6 +81,16 @@ def current_auth(
 
 def current_user(auth: AuthContext = Depends(current_auth)) -> User:
     return auth.user
+
+
+def require_motor_portal_user(user: User = Depends(current_user)) -> User:
+    require_portal_access(user, "motor")
+    return user
+
+
+def require_nonmotor_portal_user(user: User = Depends(current_user)) -> User:
+    require_portal_access(user, "non_motor")
+    return user
 
 
 def current_auth_optional(

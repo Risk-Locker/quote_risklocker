@@ -22,6 +22,7 @@ from app.db.session import _sqlalchemy_url
 
 MIGRATION_NAME = re.compile(r"^(?P<version>\d{3})_[a-z0-9][a-z0-9_-]*\.sql$")
 MIGRATION_LOCK_KEY = 7_621_326_744
+MIGRATION_LOCK_KEY_NON_MOTOR = 7_621_326_745
 
 
 class MigrationError(RuntimeError):
@@ -123,6 +124,10 @@ def default_migration_root() -> Path:
     return Path(__file__).resolve().parents[3] / "migrations"
 
 
+def default_non_motor_migration_root() -> Path:
+    return Path(__file__).resolve().parents[3] / "migrations_non_motor"
+
+
 def _ensure_ledger(connection: Connection) -> None:
     connection.execute(
         text(
@@ -192,9 +197,10 @@ def apply_migrations(
     *,
     dry_run: bool = False,
     max_connect_attempts: int = 15,
+    lock_key: int = MIGRATION_LOCK_KEY,
 ) -> list[Migration]:
     with connect_with_retry(engine, max_attempts=max_connect_attempts) as connection:
-        connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": MIGRATION_LOCK_KEY})
+        connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key})
         try:
             with connection.begin_nested():
                 _ensure_ledger(connection)
@@ -217,14 +223,15 @@ def apply_migrations(
                     )
             return plan
         finally:
-            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": MIGRATION_LOCK_KEY})
+            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
             connection.commit()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Apply ordered Risklocker Postgres migrations safely.")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--root", type=Path, default=default_migration_root())
+    parser.add_argument("--target", choices=("primary", "non_motor"), default="primary")
+    parser.add_argument("--root", type=Path, default=None)
     parser.add_argument(
         "--allow-local",
         action="store_true",
@@ -239,13 +246,23 @@ def main() -> None:
             "Re-run with --allow-local only when intentionally migrating a local/development database."
             % settings.app_env
         )
+    if args.target == "non_motor":
+        target_url = settings.non_motor_database_url
+        if not target_url:
+            raise SystemExit("NON_MOTOR_DATABASE_URL is not configured.")
+        root = args.root or default_non_motor_migration_root()
+        lock_key = MIGRATION_LOCK_KEY_NON_MOTOR
+    else:
+        target_url = settings.database_url
+        root = args.root or default_migration_root()
+        lock_key = MIGRATION_LOCK_KEY
     engine = create_engine(
-        _sqlalchemy_url(settings.database_url),
+        _sqlalchemy_url(target_url),
         poolclass=NullPool,
         pool_pre_ping=True,
     )
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    plan = apply_migrations(engine, discover_migrations(args.root), dry_run=args.dry_run)
+    plan = apply_migrations(engine, discover_migrations(root), dry_run=args.dry_run, lock_key=lock_key)
     verb = "Would apply" if args.dry_run else "Applied"
     for migration in plan:
         logger.info("%s %s", verb, migration.name)

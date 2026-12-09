@@ -59,6 +59,7 @@ class UserActivityEntry:
     route: str
     page_kind: str
     page_label: str
+    portal: str = "motor"
     resource_scope: str | None = None
     resource_id: str | None = None
     vehicle_no: str | None = None
@@ -81,6 +82,7 @@ class UserActivityEntry:
             "route": self.route,
             "page_kind": self.page_kind,
             "page_label": self.page_label,
+            "portal": self.portal,
             "resource_scope": self.resource_scope,
             "resource_id": self.resource_id,
             "vehicle_no": self.vehicle_no,
@@ -103,6 +105,7 @@ class _Subscriber:
     session_id: str | None = None
     user_email: str | None = None
     user_role: str | None = None
+    observer_portals: frozenset[str] = frozenset()
     ip_address: str | None = None
     connected_at: str = ""
 
@@ -139,9 +142,17 @@ class RealtimeHub:
         session_id: str | None = None,
         user_email: str | None = None,
         user_role: str | None = None,
+        observer_portals: Iterable[str] | None = None,
         ip_address: str | None = None,
     ) -> tuple[int, asyncio.Queue[dict[str, Any]]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._max_queue_size)
+        norm_role = str(user_role).lower() if user_role else None
+        if observer_portals is not None:
+            resolved_observer_portals = frozenset(str(p).strip().lower() for p in observer_portals if str(p).strip())
+        elif norm_role in ADMIN_SPECTATOR_ROLES:
+            resolved_observer_portals = frozenset({"motor", "non_motor", "platform"})
+        else:
+            resolved_observer_portals = frozenset()
         with self._lock:
             sub_id = self._next_sub_id
             self._next_sub_id += 1
@@ -152,7 +163,8 @@ class RealtimeHub:
                 queue=queue,
                 session_id=session_id,
                 user_email=user_email,
-                user_role=(str(user_role).lower() if user_role else None),
+                user_role=norm_role,
+                observer_portals=resolved_observer_portals,
                 ip_address=ip_address,
                 connected_at=_utc_iso(),
             )
@@ -237,20 +249,48 @@ class RealtimeHub:
         for sub in list(self._subscribers.values()):
             self._enqueue_on_subscriber(sub, event)
 
+    def _observer_can_see_portal(self, observer_portals: frozenset[str], portal: str) -> bool:
+        if not observer_portals:
+            return False
+        norm_portal = (portal or "motor").strip().lower()
+        if norm_portal == "platform":
+            return "platform" in observer_portals or len(observer_portals) >= 2
+        return norm_portal in observer_portals
+
     def _broadcast_user_activity_locked(self, event: dict[str, Any]) -> None:
+        raw_data = event.get("data") or {}
+        activity = raw_data.get("activity")
+        raw_staff = raw_data.get("staff") or []
         for sub in list(self._subscribers.values()):
-            if (sub.user_role or "").lower() in ADMIN_SPECTATOR_ROLES:
-                self._enqueue_on_subscriber(sub, event)
+            if not (sub.observer_portals and ((sub.user_role or "").lower() in ADMIN_SPECTATOR_ROLES or sub.observer_portals)):
+                continue
+            if activity and not self._observer_can_see_portal(sub.observer_portals, str(activity.get("portal") or "motor")):
+                continue
+            filtered_staff = [
+                item for item in raw_staff
+                if self._observer_can_see_portal(sub.observer_portals, str(item.get("portal") or "motor"))
+            ]
+            sub_event = {
+                "event": event["event"],
+                "data": {**raw_data, "staff": filtered_staff},
+            }
+            self._enqueue_on_subscriber(sub, sub_event)
 
     def _prune_expired_activity_locked(self, now_mono: float) -> None:
         expired = [k for k, v in self._user_activity.items() if now_mono - v.updated_at_mono > self._activity_ttl]
         for k in expired:
             self._user_activity.pop(k, None)
 
-    def _snapshot_live_staff_locked(self, exclude_user_id: str | None = None) -> list[dict[str, Any]]:
+    def _snapshot_live_staff_locked(
+        self,
+        exclude_user_id: str | None = None,
+        allowed_portals: frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
         by_user: dict[str, UserActivityEntry] = {}
         for entry in self._user_activity.values():
             if exclude_user_id and entry.user_id == exclude_user_id:
+                continue
+            if allowed_portals is not None and not self._observer_can_see_portal(allowed_portals, entry.portal):
                 continue
             prev = by_user.get(entry.user_id)
             if prev is None:
@@ -274,6 +314,7 @@ class RealtimeHub:
         route: str,
         page_kind: str,
         page_label: str,
+        portal: str = "motor",
         resource_scope: str | None = None,
         resource_id: str | None = None,
         vehicle_no: str | None = None,
@@ -290,6 +331,9 @@ class RealtimeHub:
         clean_route = (route or "/").strip() or "/"
         clean_kind = (page_kind or "other").strip() or "other"
         clean_label = (page_label or "Workspace").strip() or "Workspace"
+        clean_portal = (portal or "motor").strip().lower()
+        if clean_portal not in {"motor", "non_motor", "platform"}:
+            clean_portal = "motor"
         entry = UserActivityEntry(
             user_id=user_id,
             user_email=user_email,
@@ -299,6 +343,7 @@ class RealtimeHub:
             route=clean_route,
             page_kind=clean_kind,
             page_label=clean_label,
+            portal=clean_portal,
             resource_scope=(resource_scope.strip() if resource_scope and resource_scope.strip() else None),
             resource_id=(resource_id.strip() if resource_id and resource_id.strip() else None),
             vehicle_no=(vehicle_no.strip() if vehicle_no and vehicle_no.strip() else None),
@@ -363,11 +408,18 @@ class RealtimeHub:
             notify_pg_realtime(envelope)
         return staff
 
-    def get_live_staff_snapshot(self, exclude_user_id: str | None = None) -> list[dict[str, Any]]:
+    def get_live_staff_snapshot(
+        self,
+        exclude_user_id: str | None = None,
+        allowed_portals: frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_activity_locked(now_mono)
-            return self._snapshot_live_staff_locked(exclude_user_id=exclude_user_id)
+            return self._snapshot_live_staff_locked(
+                exclude_user_id=exclude_user_id,
+                allowed_portals=allowed_portals,
+            )
 
     def _prune_expired_locked(self, now_mono: float) -> list[tuple[str, str]]:
         expired_keys = [

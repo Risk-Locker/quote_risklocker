@@ -84,6 +84,11 @@ class Settings:
     gemini_max_prompt_tokens: int = 60_000
     gemini_max_accounts: int = 16
     ai_readonly_database_url: str = ""
+    non_motor_database_url: str = ""
+    non_motor_storage_bucket: str = "risklocker-nonmotor-pdfs"
+    disable_outbound_emails: bool = False
+    app_stage_label: str = ""
+    backup_status_file: str = "/var/lib/risklocker-backups/status.json"
 
     @property
     def max_upload_bytes(self) -> int:
@@ -242,6 +247,27 @@ def _database_url(app_env: str) -> str:
     return database_url
 
 
+def _non_motor_database_url(app_env: str) -> str:
+    env_name = "TEST_NON_MOTOR_DATABASE_URL" if app_env == "test" and os.getenv("TEST_NON_MOTOR_DATABASE_URL") else "NON_MOTOR_DATABASE_URL"
+    database_url = os.getenv(env_name, "").strip()
+    if not database_url:
+        return ""
+    lowered = database_url.lower()
+    if lowered.startswith("sqlite"):
+        if app_env != "test":
+            raise RuntimeError("SQLite is not supported for NON_MOTOR_DATABASE_URL outside test mode.")
+        return database_url
+    if not lowered.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("NON_MOTOR_DATABASE_URL must be a Supabase/Postgres connection string.")
+    if "host.docker.internal" in database_url:
+        import socket
+        try:
+            socket.gethostbyname("host.docker.internal")
+        except (socket.gaierror, OSError):
+            database_url = database_url.replace("host.docker.internal", "127.0.0.1")
+    return database_url
+
+
 def _database_provider(database_url: str) -> str:
     provider = os.getenv("DATABASE_PROVIDER", "").strip().lower()
     if provider:
@@ -317,6 +343,11 @@ def get_settings() -> Settings:
         raise RuntimeError("MAX_UPLOAD_FILES must be 1 for the v7 upload contract.")
     if app_env == "production" and not session_cookie_secure:
         raise RuntimeError("SESSION_COOKIE_SECURE must be enabled in production.")
+    non_motor_database_url = _non_motor_database_url(app_env)
+    non_motor_storage_bucket = (os.getenv("SUPABASE_NON_MOTOR_BUCKET", "risklocker-nonmotor-pdfs").strip() or "risklocker-nonmotor-pdfs")
+    disable_outbound_emails = _bool("DISABLE_OUTBOUND_EMAILS", False)
+    app_stage_label = os.getenv("APP_STAGE_LABEL", "").strip().upper()
+    backup_status_file = os.getenv("BACKUP_STATUS_FILE", "/var/lib/risklocker-backups/status.json").strip() or "/var/lib/risklocker-backups/status.json"
     return Settings(
         app_name=os.getenv("APP_NAME", "Risklocker Quotation Converter"),
         app_env=app_env,
@@ -395,6 +426,11 @@ def get_settings() -> Settings:
         gemini_max_prompt_tokens=_bounded_int("GEMINI_MAX_PROMPT_TOKENS", 60_000, 1000, 1_000_000),
         gemini_max_accounts=_bounded_int("GEMINI_MAX_ACCOUNTS", 16, 1, 32),
         ai_readonly_database_url=os.getenv("AI_READONLY_DATABASE_URL", "").strip(),
+        non_motor_database_url=non_motor_database_url,
+        non_motor_storage_bucket=non_motor_storage_bucket,
+        disable_outbound_emails=disable_outbound_emails,
+        app_stage_label=app_stage_label,
+        backup_status_file=backup_status_file,
     )
 
 

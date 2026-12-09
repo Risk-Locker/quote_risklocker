@@ -220,7 +220,18 @@ def collect_login_alert_recipients(db: Session, actor: User) -> list[str]:
     return _dedupe_emails(targets)
 
 
+def _outbound_emails_disabled(settings: Settings | None = None) -> bool:
+    if os.getenv("DISABLE_OUTBOUND_EMAILS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    if settings is not None and getattr(settings, "disable_outbound_emails", False):
+        return True
+    return False
+
+
 def _post_resend_single(api_key: str, payload: dict[str, Any]) -> tuple[bool, int, str]:
+    if _outbound_emails_disabled():
+        logger.info("[STAGING] Outbound email suppressed (to=%s subject=%s)", payload.get("to"), payload.get("subject"))
+        return True, 200, "suppressed_by_staging_guard"
     with httpx.Client(timeout=10.0) as client:
         resp = client.post(
             "https://api.resend.com/emails",
@@ -236,6 +247,9 @@ def _post_resend_group(api_key: str, payload: dict[str, Any]) -> bool:
     """Send one alert to configured targets via /emails so inline CID logo attachments are supported."""
     if not payload.get("to"):
         return False
+    if _outbound_emails_disabled():
+        logger.info("[STAGING] Outbound alert email suppressed (to=%s subject=%s)", payload.get("to"), payload.get("subject"))
+        return True
     if _circuit_open():
         logger.warning("Resend circuit breaker is open; skipping security alert dispatch.")
         return False
@@ -261,6 +275,9 @@ def send_otp_email(
     device_summary: str | None = None,
 ) -> tuple[bool, str | None]:
     """Synchronously send the verification code strictly to the staff user's registered inbox."""
+    if _outbound_emails_disabled(settings):
+        logger.info("[STAGING] Suppressed OTP email to %s", recipient_email)
+        return True, None
     api_key, from_email = _resolve_resend_credentials(settings)
     if not api_key:
         logger.warning("RESEND_API_KEY missing; cannot deliver OTP to %s.", recipient_email)

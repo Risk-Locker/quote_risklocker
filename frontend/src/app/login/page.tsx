@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Envelope, GoogleLogo, Lock, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
-import { useAuth, clearAuthCache } from "@/lib/auth";
+import { useAuth, clearAuthCache, getDefaultLandingRoute, type User } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BlockedAccessCard } from "@/components/auth/BlockedAccessCard";
@@ -19,11 +19,9 @@ type AuthModeInfo = {
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const rawRedirect = searchParams?.get("redirect") || "/upload/marketing-comparison";
-  const redirectTarget =
-    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
-      ? rawRedirect
-      : "/upload/marketing-comparison";
+  const rawRedirect = searchParams?.get("redirect") || "";
+  const hasExplicitRedirect = Boolean(rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//"));
+  const redirectTarget = hasExplicitRedirect ? rawRedirect : "/hub";
   const urlError = searchParams?.get("error") || "";
 
   const { user, loading: authLoading } = useAuth();
@@ -42,8 +40,11 @@ function LoginForm() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (user) router.replace(redirectTarget as never);
-  }, [user, router, redirectTarget]);
+    if (user) {
+      const target = hasExplicitRedirect ? redirectTarget : getDefaultLandingRoute(user);
+      router.replace(target as never);
+    }
+  }, [user, router, redirectTarget, hasExplicitRedirect]);
 
   useEffect(() => {
     api<AuthModeInfo>("/auth/mode")
@@ -133,7 +134,7 @@ function LoginForm() {
         typeof window !== "undefined" && window.screen
           ? `${window.screen.width}x${window.screen.height}`
           : "";
-      await api("/auth/login", {
+      const loginRes = await api<{ user?: User; redirect_to?: string }>("/auth/login", {
         method: "POST",
         headers: {
           ...(tz ? { "X-Client-Tz": tz } : {}),
@@ -142,7 +143,10 @@ function LoginForm() {
         body: JSON.stringify({ email, password }),
       });
       clearAuthCache();
-      router.replace(redirectTarget as never);
+      const target = hasExplicitRedirect
+        ? redirectTarget
+        : (loginRes?.redirect_to || getDefaultLandingRoute(loginRes?.user));
+      router.replace(target as never);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not sign in.");
     } finally {

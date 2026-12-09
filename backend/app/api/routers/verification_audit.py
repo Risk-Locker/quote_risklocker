@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import AuthContext, current_auth, ensure_trusted_origin, settings_dep
+from app.api.deps import AuthContext, current_auth, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -24,7 +24,7 @@ from app.services.ai_purity_audit_service import (
     summarize_audit_run,
 )
 
-router = APIRouter(prefix="/verification", tags=["verification"])
+router = APIRouter(prefix="/verification", tags=["verification"], dependencies=[Depends(require_motor_portal_user)])
 
 
 class StartAuditRunRequest(BaseModel):

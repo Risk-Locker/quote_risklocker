@@ -172,6 +172,58 @@ def get_system_checks(settings: Settings, db: Session) -> list[dict]:
     except Exception as exc:
         logger.warning("Database health check failed: %s", exc)
         checks.append({"name": "Database", "status": "Needs Setup", "message": "Database connection failed.", "group": "Required Setup"})
+
+    if getattr(settings, "non_motor_database_url", ""):
+        try:
+            from app.non_motor.db import verify_nonmotor_database_connection, verify_nonmotor_schema_version
+
+            verify_nonmotor_database_connection(settings)
+            verify_nonmotor_schema_version(settings)
+            checks.append({
+                "name": "Non-Motor Isolated Database",
+                "status": "Ready",
+                "message": f"Connected & schema verified (bucket: {getattr(settings, 'non_motor_storage_bucket', 'risklocker-nonmotor-pdfs')}).",
+                "group": "Required Setup",
+            })
+        except Exception as exc:
+            logger.warning("Non-Motor DB health check failed: %s", exc)
+            checks.append({
+                "name": "Non-Motor Isolated Database",
+                "status": "Needs Setup",
+                "message": f"Non-Motor DB check failed: {exc}",
+                "group": "Required Setup",
+            })
+    else:
+        checks.append({
+            "name": "Non-Motor Isolated Database",
+            "status": "Needs Setup",
+            "message": "NON_MOTOR_DATABASE_URL is not configured.",
+            "group": "Required Setup",
+        })
+
+    try:
+        from app.services.backup_status_service import get_backup_and_staging_status
+
+        bstat = get_backup_and_staging_status(settings)
+        b_health = bstat.get("health")
+        checks.append({
+            "name": "Automated Backup & Recovery",
+            "status": "Ready" if b_health in {"ready", "local_only"} else "Needs Setup",
+            "message": bstat.get("summary") or "Check backup status.",
+            "group": "Required Setup",
+        })
+        stg = bstat.get("staging") or {}
+        checks.append({
+            "name": "Isolated Staging Environment",
+            "status": "Ready" if stg.get("provisioned") else "Unavailable",
+            "message": (
+                "Running (:3010 / :8110)" if stg.get("running")
+                else ("Provisioned & stopped (0 MB RAM idle)" if stg.get("provisioned") else "Run deploy/staging-ctl.sh refresh on VPS to initialize.")
+            ),
+            "group": "Advanced Enhanced Reading",
+        })
+    except Exception as exc:
+        logger.warning("Backup status check failed: %s", exc)
     return checks
 
 

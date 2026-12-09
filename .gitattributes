@@ -2,3 +2,5 @@
 # computed from line-ending-normalized bytes (see app/db/migrations.py), so
 # CRLF/LF checkout differences can no longer cause checksum drift.
 migrations/*.sql text eol=lf
+migrations_non_motor/*.sql text eol=lf
+*.sh text eol=lf

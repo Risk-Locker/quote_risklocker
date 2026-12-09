@@ -112,8 +112,23 @@ export function AdminLiveStaffMenu() {
                         <span className="text-xs font-bold text-[var(--rl-text-strong)] truncate">
                           {staff.user_name}
                         </span>
-                        <span className="rounded bg-white border border-[var(--rl-border)] px-1 py-0 text-[9px] font-semibold uppercase text-[var(--rl-text-muted)]">
+                        <span className="rounded-[var(--rl-radius-sm)] bg-white border border-[var(--rl-border)] px-1 py-0 text-[9px] font-semibold uppercase text-[var(--rl-text-muted)]">
                           {staff.user_role}
+                        </span>
+                        <span
+                          className={`rounded-[var(--rl-radius-sm)] px-1.5 py-0 text-[9px] font-bold uppercase tracking-wide ${
+                            staff.portal === "non_motor"
+                              ? "bg-[var(--rl-red)] text-white"
+                              : staff.portal === "platform"
+                                ? "bg-black/10 text-[var(--rl-text-strong)]"
+                                : "bg-[var(--rl-black)] text-white"
+                          }`}
+                        >
+                          {staff.portal === "non_motor"
+                            ? "Non-Motor"
+                            : staff.portal === "platform"
+                              ? "Platform"
+                              : "Motor"}
                         </span>
                       </div>
                       <div className="text-[11px] font-medium text-[var(--rl-text)] truncate">

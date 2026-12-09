@@ -51,7 +51,7 @@ function VerifyOtpInner() {
         body: JSON.stringify({ code: cleanDigits }),
       });
       clearAuthCache();
-      router.replace((res.redirect_to || "/upload/marketing-comparison") as never);
+      router.replace((res.redirect_to || "/hub") as never);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Verification failed.";
       setError(msg);

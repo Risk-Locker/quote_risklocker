@@ -113,7 +113,7 @@ from app.auth.cookies import (
     set_otp_pending_cookies,
     set_session_cookies,
 )
-from app.auth.rbac import can_view_owner_record, require_role
+from app.auth.rbac import can_view_owner_record, require_role, resolve_default_landing_route
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.extraction.company_resolution import build_companies_payload, resolve_company
@@ -658,7 +658,8 @@ def auth_otp_verify(
             login_time_utc=datetime.now(timezone.utc),
         )
 
-    return {"user": serialize_user(user), "redirect_to": summary.get("redirect_to") or "/upload/marketing-comparison"}
+    landing = resolve_default_landing_route(user, summary.get("redirect_to"))
+    return {"user": serialize_user(user), "redirect_to": landing}
 
 
 @router.post("/auth/login")
@@ -726,7 +727,7 @@ def auth_login(
         )
     _ = record_audit_event
 
-    return {"user": serialize_user(user)}
+    return {"user": serialize_user(user), "redirect_to": resolve_default_landing_route(user)}
 
 
 
@@ -760,8 +761,12 @@ def auth_logout(
 
 
 @router.get("/auth/me")
-def me(user: User = Depends(current_user)) -> dict:
-    return {**serialize_user(user), "capabilities": workspace_capabilities(user)}
+def me(user: User = Depends(current_user), settings: Settings = Depends(settings_dep)) -> dict:
+    return {
+        **serialize_user(user),
+        "capabilities": workspace_capabilities(user),
+        "stage_label": getattr(settings, "app_stage_label", "") or "",
+    }
 
 
 
@@ -777,6 +782,7 @@ def user_create(payload: UserCreateRequest, db: Session = Depends(get_db), user:
         google_email=payload.google_email,
         otp_email=payload.otp_email,
         alert_email=payload.alert_email,
+        portal_roles=payload.portal_roles,
     )
     return serialize_user(created)
 
@@ -828,6 +834,7 @@ def users_update(user_id: str, payload: UserUpdateRequest, db: Session = Depends
         otp_email=payload.otp_email,
         alert_email=payload.alert_email,
         reset_google_sub=payload.reset_google_sub,
+        portal_roles=payload.portal_roles,
     )
     return serialize_user(updated)
 

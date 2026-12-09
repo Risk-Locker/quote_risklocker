@@ -4,7 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { usePathname, useRouter } from "next/navigation";
 import type { Route } from "next";
 import { API_BASE, CLIENT_TAB_ID, api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { hasPortalAdmin, useAuth } from "@/lib/auth";
 import { subscribeUserActivity, type UserActivityItem } from "@/hooks/useRealtimeSync";
 
 export interface PartialActivityReport {
@@ -47,15 +47,71 @@ const WORKFLOW_PAGE_KINDS = new Set(["upload", "staging", "comparison", "quotati
 function classifyRoute(pathname: string): {
   pageKind: string;
   pageLabel: string;
+  portal: "motor" | "non_motor" | "platform";
   resourceScope: string | null;
   resourceId: string | null;
 } {
   const path = pathname || "/";
+  if (path.startsWith("/non-motor/compare")) {
+    return {
+      pageKind: "comparison",
+      pageLabel: "Non-Motor Comparison",
+      portal: "non_motor",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
+  if (path.startsWith("/non-motor/ledger")) {
+    return {
+      pageKind: "ledger",
+      pageLabel: "Non-Motor Ledger",
+      portal: "non_motor",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
+  if (path.startsWith("/non-motor/intake")) {
+    return {
+      pageKind: "upload",
+      pageLabel: "Non-Motor Intake",
+      portal: "non_motor",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
+  if (path.startsWith("/non-motor/structure")) {
+    return {
+      pageKind: "other",
+      pageLabel: "Non-Motor Structure",
+      portal: "non_motor",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
+  if (path.startsWith("/non-motor")) {
+    return {
+      pageKind: "dashboard",
+      pageLabel: "Non-Motor Overview",
+      portal: "non_motor",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
+  if (path === "/hub" || path.startsWith("/hub?")) {
+    return {
+      pageKind: "dashboard",
+      pageLabel: "Portal Hub",
+      portal: "platform",
+      resourceScope: null,
+      resourceId: null,
+    };
+  }
   if (path.startsWith("/upload/batches/") || path.startsWith("/upload/runs/")) {
     const parts = path.split("/").filter(Boolean);
     return {
       pageKind: "staging",
       pageLabel: "Upload Staging",
+      portal: "motor",
       resourceScope: "upload_runs",
       resourceId: parts[2] || null,
     };
@@ -64,6 +120,7 @@ function classifyRoute(pathname: string): {
     return {
       pageKind: "upload",
       pageLabel: "Upload Screen",
+      portal: "motor",
       resourceScope: "upload",
       resourceId: null,
     };
@@ -73,6 +130,7 @@ function classifyRoute(pathname: string): {
     return {
       pageKind: "comparison",
       pageLabel: "Comparison Workspace",
+      portal: "motor",
       resourceScope: "comparison",
       resourceId: parts[1] || null,
     };
@@ -83,6 +141,7 @@ function classifyRoute(pathname: string): {
     return {
       pageKind: "quotation",
       pageLabel: "Quotation Workspace",
+      portal: "motor",
       resourceScope: "workspace",
       resourceId: sid || null,
     };
@@ -91,6 +150,7 @@ function classifyRoute(pathname: string): {
     return {
       pageKind: "ledger",
       pageLabel: "Motor Renewal Ledger",
+      portal: "motor",
       resourceScope: "ledger",
       resourceId: "all",
     };
@@ -99,17 +159,18 @@ function classifyRoute(pathname: string): {
     return {
       pageKind: "dashboard",
       pageLabel: path === "/sessions" ? "Sessions Directory" : "Main Page",
+      portal: "motor",
       resourceScope: null,
       resourceId: null,
     };
   }
   if (path.startsWith("/client-records")) {
-    return { pageKind: "other", pageLabel: "Client Records", resourceScope: null, resourceId: null };
+    return { pageKind: "other", pageLabel: "Client Records", portal: "motor", resourceScope: null, resourceId: null };
   }
   if (path.startsWith("/settings")) {
-    return { pageKind: "other", pageLabel: "Settings", resourceScope: null, resourceId: null };
+    return { pageKind: "other", pageLabel: "Platform Settings", portal: "platform", resourceScope: null, resourceId: null };
   }
-  return { pageKind: "other", pageLabel: "Workspace", resourceScope: null, resourceId: null };
+  return { pageKind: "other", pageLabel: "Workspace", portal: "motor", resourceScope: null, resourceId: null };
 }
 
 export function AdminFollowProvider({ children }: { children: React.ReactNode }) {
@@ -118,7 +179,11 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
   const { user } = useAuth();
 
   const roleLower = (user?.role || "").toLowerCase();
-  const isObserverRole = roleLower === "admin" || roleLower === "dev";
+  const isObserverRole =
+    roleLower === "dev" ||
+    roleLower === "admin" ||
+    hasPortalAdmin(user, "motor") ||
+    hasPortalAdmin(user, "non_motor");
 
   const [liveStaff, setLiveStaff] = useState<UserActivityItem[]>([]);
   const [followedUserId, setFollowedUserId] = useState<string | null>(null);
@@ -273,6 +338,7 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
         route: fullRoute.slice(0, 300),
         page_kind: pageKind,
         page_label: pageLabel,
+        portal: base.portal,
         resource_scope: resourceScope,
         resource_id: resourceId,
         vehicle_no: override.vehicle_no || null,

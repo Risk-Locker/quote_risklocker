@@ -75,9 +75,26 @@ export function AdminFollowHud() {
       {followedActivity ? (
         <div className="rounded-[var(--rl-radius-sm)] bg-[var(--rl-surface-muted)] px-2.5 py-2 space-y-1.5 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-[var(--rl-text-strong)] truncate">
-              {followedActivity.page_label}
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide shrink-0 ${
+                  followedActivity.portal === "non_motor"
+                    ? "bg-[var(--rl-red)] text-white"
+                    : followedActivity.portal === "platform"
+                      ? "bg-black/10 text-[var(--rl-text-strong)]"
+                      : "bg-[var(--rl-black)] text-white"
+                }`}
+              >
+                {followedActivity.portal === "non_motor"
+                  ? "Non-Motor"
+                  : followedActivity.portal === "platform"
+                    ? "Platform"
+                    : "Motor"}
+              </span>
+              <span className="font-semibold text-[var(--rl-text-strong)] truncate">
+                {followedActivity.page_label}
+              </span>
+            </div>
             {followedActivity.vehicle_no && (
               <span className="rounded bg-white border border-[var(--rl-border)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--rl-text-strong)] shrink-0">
                 {followedActivity.vehicle_no}

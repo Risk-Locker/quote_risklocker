@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, settings_dep
+from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.api.schemas import (
     BenefitAliasSaveRequest,
     BenefitCatalogSaveRequest,
@@ -376,7 +376,7 @@ from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(route_class=DecimalNumberAPIRoute)
+router = APIRouter(route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 _ASSET_CACHE_DIR = Path(__file__).resolve().parents[4] / ".qc-tmp" / "asset-cache"
 _asset_memory_cache: dict[str, bytes] = {}

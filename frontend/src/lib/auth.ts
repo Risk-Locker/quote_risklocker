@@ -4,12 +4,19 @@ import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
 import { clearWorkspaceReferenceCache } from "./workspace-reference-cache";
 
+export type PortalKey = "motor" | "non_motor";
+export type PortalRole = "none" | "staff" | "admin";
+export type PortalRolesMap = Record<PortalKey, PortalRole>;
+
 export type User = {
   id: string;
   email: string;
   role: string;
   name?: string;
   status?: string;
+  stage_label?: string;
+  portal_roles?: PortalRolesMap;
+  accessible_portals?: PortalKey[];
   google_email?: string | null;
   otp_email?: string | null;
   alert_email?: string | null;
@@ -17,6 +24,46 @@ export type User = {
   google_linked_at?: string | null;
   auth_notified_at?: string | null;
 };
+
+export function getPortalRole(user: User | null | undefined, portal: PortalKey): PortalRole {
+  if (!user) return "none";
+  const explicit = user.portal_roles?.[portal];
+  if (explicit === "none" || explicit === "staff" || explicit === "admin") {
+    return explicit;
+  }
+  const roleLower = (user.role || "").toLowerCase();
+  if (roleLower === "dev" || roleLower === "admin") return "admin";
+  if (roleLower === "staff") return "staff";
+  return "none";
+}
+
+export function hasPortalAccess(user: User | null | undefined, portal: PortalKey): boolean {
+  const role = getPortalRole(user, portal);
+  return role === "staff" || role === "admin";
+}
+
+export function hasPortalAdmin(user: User | null | undefined, portal: PortalKey): boolean {
+  if (!user) return false;
+  if ((user.role || "").toLowerCase() === "dev") {
+    return hasPortalAccess(user, portal);
+  }
+  return getPortalRole(user, portal) === "admin";
+}
+
+export function getAccessiblePortals(user: User | null | undefined): PortalKey[] {
+  const out: PortalKey[] = [];
+  if (hasPortalAccess(user, "motor")) out.push("motor");
+  if (hasPortalAccess(user, "non_motor")) out.push("non_motor");
+  return out;
+}
+
+export function getDefaultLandingRoute(user: User | null | undefined): string {
+  const portals = getAccessiblePortals(user);
+  if (portals.length === 1) {
+    return portals[0] === "non_motor" ? "/non-motor" : "/upload/marketing-comparison";
+  }
+  return "/hub";
+}
 
 let cachedUser: User | null | undefined;
 let cacheTime = 0;
