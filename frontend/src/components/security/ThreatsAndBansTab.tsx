@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import type { SecurityBanItem, SecurityThreatItem } from "./types";
 
 export function ThreatsAndBansTab() {
@@ -189,7 +190,7 @@ export function ThreatsAndBansTab() {
                     </td>
                     <td className="py-2.5 px-2 font-mono">{b.hit_count}</td>
                     <td className="py-2.5 px-2 text-[12px] text-[var(--rl-text-muted)]">
-                      {b.banned_at ? new Date(b.banned_at).toLocaleString() : "—"}
+                      {b.banned_at ? formatMalaysiaDateTime(b.banned_at) : "—"}
                     </td>
                     <td className="py-2.5 px-2">
                       <Button size="sm" variant="secondary" icon={<ShieldCheck size={14} />} onClick={() => setBanToRevoke(b)}>
@@ -277,7 +278,7 @@ export function ThreatsAndBansTab() {
                     </td>
                     <td className="py-2.5 px-2 font-mono">{t.hit_count}</td>
                     <td className="py-2.5 px-2 text-[12px] text-[var(--rl-text-muted)]">
-                      {t.last_seen_at ? new Date(t.last_seen_at).toLocaleString() : "—"}
+                      {t.last_seen_at ? formatMalaysiaDateTime(t.last_seen_at) : "—"}
                     </td>
                     <td className="py-2.5 px-2">
                       <Button size="sm" variant="danger" onClick={() => void quickBanIp(t.ip_address, t.rule_id)}>

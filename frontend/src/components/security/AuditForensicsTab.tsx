@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import type { SecurityAuditEventItem } from "./types";
 
 type AuditCategory = "all" | "auth" | "mutations" | "admin";
@@ -31,12 +32,7 @@ function actionBadgeVariant(action: string): "success" | "warning" | "danger" | 
 }
 
 function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
+  return formatMalaysiaDateTime(iso);
 }
 
 export function AuditForensicsTab({

@@ -23,6 +23,7 @@ import {
   Sparkle,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
+import { formatMalaysiaDateTime, formatMalaysiaTime } from "@/lib/date-format";
 import { useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
 import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import type { WorkspaceSnapshot, MutationState } from "../types";
@@ -198,7 +199,7 @@ export function ReviewHeaderCard({
       ? `Last edited: ${workspace.last_edited_by_email || workspace.last_edited_by}`
       : null,
     mutation.lastSavedAt && !mutation.dirty && !mutation.saving
-      ? `Saved ${new Date(mutation.lastSavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+      ? `Saved ${formatMalaysiaTime(mutation.lastSavedAt)}`
       : null,
   ]
     .filter(Boolean)
@@ -433,14 +434,7 @@ export function ReviewHeaderCard({
                   }`}
                   title={
                     tenureCheckedAt
-                      ? `Checked${tenureCheckedBy ? ` by ${tenureCheckedBy}` : ""} at ${new Date(tenureCheckedAt).toLocaleString("en-MY", {
-                          day: "2-digit",
-                          month: "short",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: true,
-                        })}`
+                      ? `Checked${tenureCheckedBy ? ` by ${tenureCheckedBy}` : ""} at ${formatMalaysiaDateTime(tenureCheckedAt)}`
                       : `Timeline Stage: ${tenureStage}`
                   }
                 >

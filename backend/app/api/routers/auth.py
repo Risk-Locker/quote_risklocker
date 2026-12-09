@@ -194,6 +194,7 @@ from app.services.security_notification_service import (
     send_intrusion_alert,
     send_login_alert,
     send_login_alert_batch,
+    send_oauth_signin_notice_batch,
     send_onboarding_notification,
     send_otp_email,
 )
@@ -531,6 +532,30 @@ def auth_google_callback(
         )
         if not sent:
             raise AppError(err_msg or "Failed to send verification code to Outlook email.", 502)
+
+        # Email #1: Sign-In Attempt Notice to [exact user + all active Admins & Devs]
+        signin_recipients = collect_login_alert_recipients(db, completion.user)
+        if signin_recipients:
+            background_tasks.add_task(
+                send_oauth_signin_notice_batch,
+                settings,
+                recipients=signin_recipients,
+                actor_name=completion.user.name,
+                actor_email=completion.user.email,
+                actor_role=completion.user.role,
+                google_email=completion.google_email,
+                ip_address=client_ip,
+                location_label=format_location_label(completion.ip_geo),
+                isp=completion.ip_geo.get("isp"),
+                device_summary=device_summary,
+                user_agent=completion.user_agent or ua,
+                gps_lat=completion.browser_geo_lat,
+                gps_lng=completion.browser_geo_lng,
+                gps_ip_distance_km=completion.gps_ip_distance_km,
+                anomalies=list(completion.anomalies),
+                otp_ttl_seconds=int(policy.otp_ttl_seconds),
+                login_time_utc=datetime.now(timezone.utc),
+            )
     except GoogleOAuthBlockedError as exc:
         if exc.block_code in {"unauthorized_google_account", "google_sub_mismatch", "geofence_blocked"}:
             admin_recipients = collect_privileged_alert_recipients(db)
@@ -542,7 +567,12 @@ def auth_google_callback(
                     event_type=exc.block_code,
                     attempted_email=exc.extra.get("attempted_email"),
                     ip_address=client_ip,
+                    location_label=exc.extra.get("location_label"),
+                    isp=exc.extra.get("isp"),
                     device_summary=device_summary,
+                    user_agent=exc.extra.get("user_agent") or ua,
+                    gps_lat=exc.extra.get("gps_lat"),
+                    gps_lng=exc.extra.get("gps_lng"),
                     details=exc.message,
                 )
         err_url = (

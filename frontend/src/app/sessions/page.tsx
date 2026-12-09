@@ -30,6 +30,7 @@ import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
+import { MALAYSIA_TIME_ZONE, formatMalaysiaDateTime } from "@/lib/date-format";
 import { getVehicleDisplayName } from "@/lib/vehicle-utils";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
@@ -123,22 +124,21 @@ function formatRelativeOrExactDate(dateStr?: string | null): { relative: string;
     else if (diffSec < 86400) relative = `${Math.floor(diffSec / 3600)}h ago`;
     else if (diffSec < 86400 * 7) relative = `${Math.floor(diffSec / 86400)}d ago`;
 
-    const exact = dt.toLocaleDateString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    const exact = formatMalaysiaDateTime(dt, dateStr);
 
-    const todayStr = now.toDateString();
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    const yestStr = yest.toDateString();
+    const dayKeyFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: MALAYSIA_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const todayStr = dayKeyFmt.format(now);
+    const yestStr = dayKeyFmt.format(new Date(now.getTime() - 86400_000));
+    const dtDayKey = dayKeyFmt.format(dt);
 
     let bucket = "Earlier";
-    if (dt.toDateString() === todayStr) bucket = "Today";
-    else if (dt.toDateString() === yestStr) bucket = "Yesterday";
+    if (dtDayKey === todayStr) bucket = "Today";
+    else if (dtDayKey === yestStr) bucket = "Yesterday";
     else if (diffSec < 86400 * 7) bucket = "Earlier This Week";
 
     return { relative: relative || exact, exact, bucket };

@@ -5,6 +5,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { fileUrl } from "@/lib/api";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import {
   Check,
   Copy,
@@ -189,12 +190,7 @@ export function AssetDetailsModal({
             <div className="flex items-center justify-between px-3.5 py-2">
               <span className="text-[var(--rl-text-muted)] font-medium">Uploaded Date & Time</span>
               <span className="text-gray-800">
-                {asset.created_at
-                  ? new Date(asset.created_at).toLocaleString("en-MY", {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                    })
-                  : "N/A"}
+                {asset.created_at ? formatMalaysiaDateTime(asset.created_at, "N/A") : "N/A"}
               </span>
             </div>
 

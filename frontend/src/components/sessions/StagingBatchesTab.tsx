@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 
 interface UploadRunSummary {
   id: string;
@@ -145,7 +146,7 @@ export function StagingBatchesTab({ searchQuery = "" }: { searchQuery?: string }
                 {run.counts.paused_quota > 0 ? <span className="text-amber-700">Paused Quota: {run.counts.paused_quota}</span> : null}
                 {run.counts.failed > 0 ? <span className="text-[var(--rl-red)]">Failed: {run.counts.failed}</span> : null}
                 {run.created_at ? (
-                  <span>· {new Date(run.created_at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+                  <span>· {formatMalaysiaDateTime(run.created_at)}</span>
                 ) : null}
               </div>
 

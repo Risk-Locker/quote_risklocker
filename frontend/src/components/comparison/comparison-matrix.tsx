@@ -7,6 +7,7 @@ import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
 import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { useAuth } from "@/lib/auth";
+import { formatMalaysiaDate, formatMalaysiaTime } from "@/lib/date-format";
 import Link from "next/link";
 import type { Route } from "next";
 import {
@@ -1934,9 +1935,9 @@ export function ComparisonMatrix({
       return data.covernote_policy.coverage_period_formatted;
     }
     if (data?.covernote_policy?.coverage_start_date) {
-      const s = new Date(data.covernote_policy.coverage_start_date).toLocaleDateString("en-GB");
+      const s = formatMalaysiaDate(data.covernote_policy.coverage_start_date);
       const e = data.covernote_policy.coverage_end_date
-        ? new Date(data.covernote_policy.coverage_end_date).toLocaleDateString("en-GB")
+        ? formatMalaysiaDate(data.covernote_policy.coverage_end_date)
         : "";
       return e ? `${s} - ${e}` : s;
     }
@@ -1944,9 +1945,9 @@ export function ComparisonMatrix({
       return currentPolicyWinner.coverage_period_formatted;
     }
     if (currentPolicyWinner?.coverage_start_date) {
-      const s = new Date(currentPolicyWinner.coverage_start_date).toLocaleDateString("en-GB");
+      const s = formatMalaysiaDate(currentPolicyWinner.coverage_start_date);
       const e = currentPolicyWinner.coverage_end_date
-        ? new Date(currentPolicyWinner.coverage_end_date).toLocaleDateString("en-GB")
+        ? formatMalaysiaDate(currentPolicyWinner.coverage_end_date)
         : "";
       return e ? `${s} - ${e}` : s;
     }
@@ -2473,7 +2474,7 @@ export function ComparisonMatrix({
                         }`}
                       title={
                         batch.uploaded_at
-                          ? `Uploaded at ${new Date(batch.uploaded_at).toLocaleTimeString()}`
+                          ? `Uploaded at ${formatMalaysiaTime(batch.uploaded_at)}`
                           : `Batch #${batch.batch_index || idx + 1}`
                       }
                     >
@@ -2676,7 +2677,7 @@ export function ComparisonMatrix({
               {tenure.birth_date && (
                 <>
                   <span>•</span>
-                  <span>DOB: <strong className="text-[#1b1717] font-mono">{new Date(tenure.birth_date).toLocaleDateString("en-MY", { day: "2-digit", month: "2-digit", year: "numeric" })}</strong></span>
+                  <span>DOB: <strong className="text-[#1b1717] font-mono">{formatMalaysiaDate(tenure.birth_date)}</strong></span>
                 </>
               )}
               {tenure.customer_age != null && (
@@ -3677,7 +3678,7 @@ export function ComparisonMatrix({
                       </span>
                       {gq.created_at && (
                         <span className="text-[10px] text-[#6e6e73]">
-                          {new Date(gq.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          {formatMalaysiaTime(gq.created_at, { includeSeconds: false })}
                         </span>
                       )}
                     </div>

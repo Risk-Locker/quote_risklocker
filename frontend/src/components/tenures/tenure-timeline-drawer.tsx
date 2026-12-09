@@ -15,6 +15,7 @@ import {
   Columns,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
+import { formatMalaysiaDate, formatMalaysiaDateTime, formatMalaysiaTime } from "@/lib/date-format";
 
 interface SourcedQuote {
   session_id: string;
@@ -119,8 +120,8 @@ export function TenureTimelineDrawer({
               Confirmed Period:{" "}
               {data?.coverage_start_date ? (
                 <strong className="font-mono text-neutral-800">
-                  {new Date(data.coverage_start_date).toLocaleDateString("en-GB")} to{" "}
-                  {data.coverage_end_date ? new Date(data.coverage_end_date).toLocaleDateString("en-GB") : "—"}
+                  {formatMalaysiaDate(data.coverage_start_date)} to{" "}
+                  {data.coverage_end_date ? formatMalaysiaDate(data.coverage_end_date) : "—"}
                 </strong>
               ) : (
                 <span className="text-neutral-400 font-mono">— (Pending Quotation Upload)</span>
@@ -171,14 +172,7 @@ export function TenureTimelineDrawer({
                   {data.checked_at && (
                     <span className="px-2 py-0.5 rounded-md font-semibold text-[11px] bg-teal-50 text-teal-800 border border-teal-200">
                       Checked{data.checked_by_name ? ` by ${data.checked_by_name}` : ""} ·{" "}
-                      {new Date(data.checked_at).toLocaleString("en-MY", {
-                        day: "2-digit",
-                        month: "short",
-                        year: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        hour12: true,
-                      })}
+                      {formatMalaysiaDateTime(data.checked_at)}
                     </span>
                   )}
                   {data.won_premium && (
@@ -194,7 +188,7 @@ export function TenureTimelineDrawer({
                 </div>
                 {data.last_activity_at && (
                   <span className="text-[11px] text-neutral-400 font-mono">
-                    Last active: {new Date(data.last_activity_at).toLocaleDateString("en-MY")}
+                    Last active: {formatMalaysiaDate(data.last_activity_at)}
                   </span>
                 )}
               </div>
@@ -288,7 +282,7 @@ export function TenureTimelineDrawer({
                                 </div>
                                 <div className="flex items-center gap-2">
                                   <span className="text-[10px] text-neutral-400 font-mono">
-                                    {q.created_at ? new Date(q.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+                                    {q.created_at ? formatMalaysiaTime(q.created_at, { includeSeconds: false }) : ""}
                                   </span>
                                   <a
                                     href={`/api/sessions/${q.session_id}/source-pdf`}
@@ -373,21 +367,7 @@ export function TenureTimelineDrawer({
                     </div>
                   ) : (
                     data.activities.map((act: ActivityLogItem) => {
-                      let timeStr = "";
-                      if (act.created_at) {
-                        try {
-                          timeStr = new Date(act.created_at).toLocaleString("en-MY", {
-                            year: "numeric",
-                            month: "numeric",
-                            day: "numeric",
-                            hour: "numeric",
-                            minute: "2-digit",
-                            second: "2-digit",
-                          });
-                        } catch {
-                          timeStr = act.created_at;
-                        }
-                      }
+                      const timeStr = act.created_at ? formatMalaysiaDateTime(act.created_at, act.created_at) : "";
                       return (
                         <div
                           key={act.id}

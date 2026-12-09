@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import { useToast } from "@/components/ui/toast";
 
 type NotificationItem = {
@@ -156,7 +157,7 @@ export default function InboxPage() {
                     </div>
                     <p className="mt-1 text-[14px] text-[var(--rl-text)]">{item.body}</p>
                     <p className="mt-1 text-[14px] text-[var(--rl-text-muted)]">
-                      {new Date(item.created_at).toLocaleString()}
+                      {formatMalaysiaDateTime(item.created_at)}
                     </p>
                   </div>
                   {!read ? (

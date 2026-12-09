@@ -13,6 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatMalaysiaTime } from "@/lib/date-format";
 import type {
   LockRequestItem,
   RealtimeEditor,
@@ -42,14 +43,7 @@ interface RealtimePresenceBannerProps {
 }
 
 function formatEnteredTime(iso?: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  } catch {
-    return "";
-  }
+  return formatMalaysiaTime(iso, { hour12: false, includeSeconds: false }, "");
 }
 
 function formatFocusLabel(field?: string | null): string | null {

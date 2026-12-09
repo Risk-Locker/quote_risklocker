@@ -24,6 +24,7 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { GuidedTour } from "@/components/guided-tour";
 import { GeminiQuotaInfoButton } from "@/components/gemini-quota-meter";
 import { api } from "@/lib/api";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import { isAdminOrDev } from "@/lib/roles";
 
 type AIContextData = {
@@ -506,15 +507,7 @@ export default function AIContextPage() {
                             </span>
                           </td>
                           <td className="p-3 text-[var(--rl-text-muted)] font-mono text-[11px]">
-                            {item.created_at
-                              ? new Date(item.created_at).toLocaleDateString("en-MY", {
-                                  year: "numeric",
-                                  month: "short",
-                                  day: "numeric",
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })
-                              : "—"}
+                            {item.created_at ? formatMalaysiaDateTime(item.created_at) : "—"}
                           </td>
                         </tr>
                       ))

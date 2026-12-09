@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
+import { formatMalaysiaTime } from "@/lib/date-format";
 
 export interface QuotaRadarData {
   timestamp: string;
@@ -73,12 +74,7 @@ export function GeminiQuotaRadarCard({ onRefreshData }: { onRefreshData?: () => 
   }, []);
 
   function formatTime(isoStr: string): string {
-    try {
-      const d = new Date(isoStr);
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    } catch {
-      return isoStr;
-    }
+    return formatMalaysiaTime(isoStr, { hour12: true, includeSeconds: true }, isoStr);
   }
 
   const hasAlerts = (radar?.alerts?.length ?? 0) > 0;

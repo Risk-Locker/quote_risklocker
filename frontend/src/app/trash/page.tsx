@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/page-loading";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { api } from "@/lib/api";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import { useToast } from "@/components/ui/toast";
 
 type SessionItem = { id: string; filename: string; created_at?: string; deleted_at?: string | null };
@@ -258,7 +259,7 @@ export default function TrashPage() {
                       />
                     </td>
                     <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.filename}</td>
-                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.deleted_at ? new Date(item.deleted_at).toLocaleString() : item.created_at ? new Date(item.created_at).toLocaleString() : "-"}</td>
+                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{formatMalaysiaDateTime(item.deleted_at || item.created_at, "-")}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <Button variant="secondary" size="sm" icon={<ArrowCounterClockwise size={16} weight="bold" />} loading={restoring.has(item.id)} onClick={() => restore("", item.id)}>
@@ -296,7 +297,7 @@ export default function TrashPage() {
                       {item.coverage_start_date ? item.coverage_start_date.slice(0, 10) : "—"} → {item.coverage_end_date ? item.coverage_end_date.slice(0, 10) : "—"}
                     </td>
                     <td className="px-4 py-3 text-[13px] text-[var(--rl-text-muted)]">{item.stage || "Quotations"}</td>
-                    <td className="px-4 py-3 text-[13px] text-[var(--rl-text-muted)]">{item.deleted_at ? new Date(item.deleted_at).toLocaleString() : "-"}</td>
+                    <td className="px-4 py-3 text-[13px] text-[var(--rl-text-muted)]">{formatMalaysiaDateTime(item.deleted_at, "-")}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <Button variant="secondary" size="sm" icon={<ArrowCounterClockwise size={16} weight="bold" />} loading={restoring.has(item.id)} onClick={() => restore("tenures", item.id)}>
@@ -326,7 +327,7 @@ export default function TrashPage() {
                 ) : data?.templates.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--rl-border)] last:border-0">
                     <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.name}</td>
-                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.deleted_at ? new Date(item.deleted_at).toLocaleString() : "-"}</td>
+                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{formatMalaysiaDateTime(item.deleted_at, "-")}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <Button variant="secondary" size="sm" icon={<ArrowCounterClockwise size={16} weight="bold" />} loading={restoring.has(item.id)} onClick={() => restore("templates", item.id)}>
@@ -407,7 +408,7 @@ export default function TrashPage() {
                   <tr key={item.id} className="border-b border-[var(--rl-border)] last:border-0">
                     <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.label}</td>
                     <td className="px-4 py-3 text-[13px] text-[var(--rl-text-muted)]">{item.folder || "Uncategorized"}</td>
-                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{item.deleted_at ? new Date(item.deleted_at).toLocaleString() : "-"}</td>
+                    <td className="px-4 py-3 text-[14px] font-medium text-[var(--rl-text-strong)]">{formatMalaysiaDateTime(item.deleted_at, "-")}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <Button variant="secondary" size="sm" icon={<ArrowCounterClockwise size={16} weight="bold" />} loading={restoring.has(item.id)} onClick={() => restore("template-assets", item.id)}>

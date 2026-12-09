@@ -31,6 +31,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
+import { MALAYSIA_TIME_ZONE } from "@/lib/date-format";
 
 type CalendarViewMode = "year" | "month" | "week" | "day";
 
@@ -258,7 +259,7 @@ export function TeamsCalendarView({
       return currentDate.getFullYear().toString();
     }
     if (viewMode === "month") {
-      return currentDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+      return currentDate.toLocaleDateString("en-GB", { timeZone: MALAYSIA_TIME_ZONE, month: "long", year: "numeric" });
     }
     if (viewMode === "week") {
       const startOfWeek = new Date(currentDate);
@@ -269,14 +270,15 @@ export function TeamsCalendarView({
       const endOfWeek = new Date(startOfWeek);
       endOfWeek.setDate(startOfWeek.getDate() + 6);
 
-      const sStr = startOfWeek.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      const eStr = endOfWeek.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+      const sStr = startOfWeek.toLocaleDateString("en-GB", { timeZone: MALAYSIA_TIME_ZONE, day: "2-digit", month: "short" });
+      const eStr = endOfWeek.toLocaleDateString("en-GB", { timeZone: MALAYSIA_TIME_ZONE, day: "2-digit", month: "short", year: "numeric" });
       return `${sStr} – ${eStr}`;
     }
-    return currentDate.toLocaleDateString("en-US", {
+    return currentDate.toLocaleDateString("en-GB", {
+      timeZone: MALAYSIA_TIME_ZONE,
       weekday: "long",
+      day: "2-digit",
       month: "long",
-      day: "numeric",
       year: "numeric",
     });
   }, [currentDate, viewMode]);
@@ -387,7 +389,7 @@ export function TeamsCalendarView({
       result.push({
         date: dayDate,
         key,
-        label: dayDate.toLocaleDateString("en-US", { weekday: "short", day: "numeric" }),
+        label: dayDate.toLocaleDateString("en-GB", { timeZone: MALAYSIA_TIME_ZONE, weekday: "short", day: "2-digit" }),
         isToday: key === todayKey,
       });
     }
@@ -960,7 +962,7 @@ export function TeamsCalendarView({
             <div>
               <div className="text-xs text-neutral-500 font-medium">Timeline Schedule for</div>
               <h3 className="text-base font-bold text-neutral-900 flex items-center gap-2">
-                <span>{currentDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</span>
+                <span>{currentDate.toLocaleDateString("en-GB", { timeZone: MALAYSIA_TIME_ZONE, weekday: "long", day: "2-digit", month: "long", year: "numeric" })}</span>
                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-neutral-200/80 text-neutral-800">
                   {dayActivities.length} plotted
                 </span>

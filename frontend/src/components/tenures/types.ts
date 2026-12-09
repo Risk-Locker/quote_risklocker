@@ -1,4 +1,5 @@
 import type { SubagentAssignmentState, SubagentMode, SubagentScope } from "@/components/subagents/types";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 
 export type LedgerSortColumn =
   | "customer_name"
@@ -358,21 +359,7 @@ export function formatDateSafe(dateStr?: string | null): string {
 }
 
 export function formatDateTimeSafe(dateStr?: string | null): string {
-  if (!dateStr) return "—";
-  try {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleString("en-MY", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: true,
-    });
-  } catch {
-    return dateStr;
-  }
+  return formatMalaysiaDateTime(dateStr, "—");
 }
 
 export function formatRelativeTime(dateStr?: string | null): string {

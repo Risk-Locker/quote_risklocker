@@ -14,6 +14,7 @@ import {
 } from "@/components/subagents/useSubagentWorkspaceGate";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 
 export default function SettingsWorkflowPage() {
   const { toast } = useToast();
@@ -169,7 +170,7 @@ export default function SettingsWorkflowPage() {
                 </span>
                 {policy?.updated_at ? (
                   <span>
-                    Updated {new Date(policy.updated_at).toLocaleString("en-MY")}
+                    Updated {formatMalaysiaDateTime(policy.updated_at)}
                   </span>
                 ) : null}
               </div>

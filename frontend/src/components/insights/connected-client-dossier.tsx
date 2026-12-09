@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { api, apiRaw } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 import { decodeMalaysianIC } from "@/lib/mykad";
+import { formatMalaysiaDate } from "@/lib/date-format";
 
 interface ConnectedVehicle {
   vehicle_no: string;
@@ -186,7 +187,7 @@ export function ConnectedClientDossier({
       q.gross_premium || "—",
       q.quotation_number || "—",
       q.status.toUpperCase(),
-      q.created_at ? new Date(q.created_at).toLocaleDateString() : "—",
+      formatMalaysiaDate(q.created_at),
       `${origin}/api/sessions/${q.session_id}/pdf`,
     ]);
     const tsv = [headers.join("\t"), ...rows.map((r) => r.join("\t"))].join("\n");
@@ -834,7 +835,7 @@ export function ConnectedClientDossier({
                                 <tr key={q.session_id} className="hover:bg-neutral-50/70 transition-colors">
                                   <td className="p-2.5 font-bold text-neutral-900">{q.quotation_number}</td>
                                   <td className="p-2.5 text-neutral-500">
-                                    {q.created_at ? new Date(q.created_at).toLocaleDateString() : "—"}
+                                    {formatMalaysiaDate(q.created_at)}
                                   </td>
                                   <td className="p-2.5 font-mono text-neutral-800 font-semibold">{q.vehicle_no}</td>
                                   <td className="p-2.5 text-neutral-700">{q.company}</td>

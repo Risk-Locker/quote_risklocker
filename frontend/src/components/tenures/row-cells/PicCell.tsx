@@ -4,6 +4,7 @@ import React from "react";
 import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton";
 import type { TenureRow } from "../types";
 import { formatDateSafe, formatDateTimeSafe, formatRelativeTime } from "../types";
+import { formatMalaysiaDate } from "@/lib/date-format";
 
 export function SubagentCell({
   tenure,
@@ -47,7 +48,7 @@ export function CreatedAtCell({ createdAt }: { createdAt?: string }) {
   const parsed = new Date(createdAt);
   const label = Number.isNaN(parsed.getTime())
     ? formatDateSafe(createdAt)
-    : parsed.toLocaleDateString("en-MY", { day: "2-digit", month: "short", year: "numeric" });
+    : formatMalaysiaDate(parsed);
   return (
     <div>
       <div className="text-xs font-mono font-medium text-neutral-800" title={`Full Timestamp: ${formatDateTimeSafe(createdAt)}`}>

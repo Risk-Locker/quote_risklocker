@@ -736,10 +736,12 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
     from app.core.config import get_settings
     from app.models.tables import Base, User, new_id
     from app.services.security_notification_service import (
+        _BRAND_LOGO_URL,
         collect_login_alert_recipients,
         reset_notification_state_for_tests,
         send_intrusion_alert,
         send_login_alert_batch,
+        send_oauth_signin_notice_batch,
         send_otp_email,
     )
 
@@ -787,8 +789,34 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert otp_payload["from"] == "RiskLocker Security <no-reply@quote.risklocker.com>"
         assert otp_payload["to"] == ["staff.otp@outlook.com"]
         assert "48291034" in otp_payload["html"]
+        assert _BRAND_LOGO_URL in otp_payload["html"]
 
-        # 2. Batch login alert formats MYT + UTC and clickable Google Maps link
+        # 1b. Email #1 Sign-In Notice (after Google OAuth, before OTP) goes to [actor + Dev + Admin] with DD/MM/YYYY MYT
+        sent_notice = send_oauth_signin_notice_batch(
+            settings,
+            recipients=recipients,
+            actor_name="Staff",
+            actor_email="staff@risklocker.com",
+            actor_role="staff",
+            google_email="staff.login@gmail.com",
+            ip_address="203.0.113.15",
+            location_label="Johor Bahru, Malaysia",
+            isp="TM Net",
+            device_summary="Chrome 121 · Windows",
+            gps_lat=1.5469,
+            gps_lng=103.7128,
+            gps_ip_distance_km=4.5,
+            otp_ttl_seconds=60,
+            login_time_utc=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        assert sent_notice is True
+        notice_body = mock_post.call_args.kwargs["json"]
+        assert len(notice_body) == 3
+        assert _BRAND_LOGO_URL in notice_body[0]["html"]
+        assert "08/12/2026, 20:00:00 MYT" in notice_body[0]["html"]
+        assert "Google Verified (Awaiting OTP)" in notice_body[0]["subject"]
+
+        # 2. Email #3 Batch login confirmed alert formats DD/MM/YYYY MYT + UTC, RiskLocker logo, and clickable Google Maps link
         sent_batch = send_login_alert_batch(
             settings,
             recipients=recipients,
@@ -809,8 +837,9 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert sent_batch is True
         batch_body = mock_post.call_args.kwargs["json"]
         assert len(batch_body) == 3
-        assert "20:00:00 MYT" in batch_body[0]["html"]
-        assert "12:00:00 UTC" in batch_body[0]["html"]
+        assert _BRAND_LOGO_URL in batch_body[0]["html"]
+        assert "08/12/2026, 20:00:00 MYT" in batch_body[0]["html"]
+        assert "08/12/2026, 12:00:00 UTC" in batch_body[0]["html"]
         assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body[0]["html"]
 
         # 3. Intrusion throttle allows first alert even when VM uptime (monotonic clock) < 600s,
@@ -978,9 +1007,9 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
     monkeypatch.setattr(google_oauth_service, "_exchange_code_for_tokens", lambda **kw: {"id_token": id_tok})
     monkeypatch.setattr(otp_service, "generate_numeric_otp", lambda length=8: "87654321")
 
-    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")), patch(
+    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")) as mock_single, patch(
         "app.services.security_notification_service._post_resend_batch", return_value=True
-    ):
+    ) as mock_batch:
         cb_res = client.get(
             f"/api/auth/google/callback?code=c1&state={state}",
             headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
@@ -989,8 +1018,10 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         assert "/login/verify-otp" in cb_res.headers["location"]
         otp_csrf = client.cookies.get(settings.effective_otp_csrf_cookie_name)
         assert otp_csrf
+        assert mock_single.call_count == 1  # Email #2: OTP
+        assert mock_batch.call_count == 1  # Email #1: Sign-In Attempt Notice
 
-        # 4. Complete OTP verification -> sets canonical session cookies + triggers batch login email
+        # 4. Complete OTP verification -> sets canonical session cookies + triggers Email #3 login confirmed batch
         ver_res = client.post(
             "/api/auth/otp/verify",
             json={"code": "87654321"},
