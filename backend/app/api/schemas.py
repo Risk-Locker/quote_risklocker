@@ -82,6 +82,8 @@ class SecurityPolicyUpdateRequest(StrictRequest):
     threat_retention_days: int | None = Field(default=None, ge=7, le=365)
     gps_retention_days: int | None = Field(default=None, ge=7, le=365)
     trusted_ips_json: list[str] | None = None
+    notify_user_on_login: bool | None = None
+    alert_recipient_user_ids_json: list[str] | None = None
 
 
 class CreateSecurityBanRequest(StrictRequest):

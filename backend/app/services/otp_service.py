@@ -26,9 +26,44 @@ logger = logging.getLogger(__name__)
 class OtpChallengeTerminatedError(AppError):
     """Raised when an OTP challenge is expired, invalidated, or exhausted (must restart login)."""
 
-    def __init__(self, message: str, *, code: str = "otp_restart_required"):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "otp_restart_required",
+        attempt_info: dict[str, Any] | None = None,
+    ):
         super().__init__(message, 401, extra={"code": code, "restart_required": True})
         self.term_code = code
+        self.attempt_info = attempt_info
+
+
+def _build_attempt_info(
+    db: Session,
+    challenge: AuthOtpChallenge,
+    *,
+    client_ip: str,
+    user_agent: str | None,
+    failure_reason: str,
+) -> dict[str, Any]:
+    """Build a detach-safe summary dict when an active OTP challenge terminates incomplete."""
+    tel = dict(challenge.telemetry_json or {})
+    actor = db.get(User, challenge.user_id)
+    return {
+        "user_id": challenge.user_id,
+        "user_name": actor.name if actor is not None else None,
+        "user_email": (actor.email if actor is not None else None) or challenge.otp_sent_to,
+        "user_role": actor.role if actor is not None else "staff",
+        "google_email": challenge.google_email,
+        "failure_reason": failure_reason,
+        "ip_address": client_ip,
+        "ip_geo": dict(tel.get("ip_geo") or {}),
+        "user_agent": user_agent or tel.get("user_agent"),
+        "browser_geo_lat": tel.get("browser_geo_lat"),
+        "browser_geo_lng": tel.get("browser_geo_lng"),
+        "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
+        "anomalies": list(tel.get("anomalies") or []),
+    }
 
 
 def generate_numeric_otp(length: int = 8) -> str:
@@ -127,18 +162,28 @@ def verify_otp_challenge(
     exp = challenge.expires_at if challenge.expires_at.tzinfo else challenge.expires_at.replace(tzinfo=timezone.utc)
     if challenge.consumed_at is not None or challenge.invalidated_at is not None:
         raise OtpChallengeTerminatedError("OTP session has already been used or invalidated. Restart login.")
+    lowered_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    user_agent = lowered_headers.get("user-agent") or (challenge.telemetry_json or {}).get("user_agent")
+
     if exp <= now:
+        attempt_info = _build_attempt_info(
+            db,
+            challenge,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            failure_reason="Verification code expired before completion",
+        )
         challenge.invalidated_at = now
         db.commit()
-        raise OtpChallengeTerminatedError("Your verification code expired after 60 seconds. Restart login.")
+        raise OtpChallengeTerminatedError(
+            "Your verification code has expired. Please sign in again.",
+            attempt_info=attempt_info,
+        )
 
     if challenge.attempts >= challenge.max_attempts:
         challenge.invalidated_at = now
         db.commit()
         raise OtpChallengeTerminatedError("Maximum OTP attempts reached. Restart login from Google sign-in.")
-
-    lowered_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
-    user_agent = lowered_headers.get("user-agent") or (challenge.telemetry_json or {}).get("user_agent")
 
     expected_hash = keyed_hash(f"otp:{pending_token}:{clean_code}", settings.auth_hash_secret)
     if not clean_code or not hmac.compare_digest(expected_hash, challenge.otp_hash):
@@ -164,6 +209,13 @@ def verify_otp_challenge(
             new_attempts = int(challenge.attempts)
 
         if new_attempts >= int(challenge.max_attempts):
+            attempt_info = _build_attempt_info(
+                db,
+                challenge,
+                client_ip=client_ip,
+                user_agent=user_agent,
+                failure_reason="Maximum verification attempts exceeded",
+            )
             challenge.invalidated_at = now
             threat_aggregator.record(
                 category="otp_bruteforce",
@@ -182,7 +234,8 @@ def verify_otp_challenge(
             )
             db.commit()
             raise OtpChallengeTerminatedError(
-                "3 incorrect verification attempts. Please start login again from the beginning."
+                "3 incorrect verification attempts. Please start login again from the beginning.",
+                attempt_info=attempt_info,
             )
 
         db.commit()

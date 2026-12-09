@@ -32,7 +32,7 @@ class SecurityPolicySnapshot:
     require_live_geolocation: bool = True
     geolocation_max_age_seconds: int = 180
     otp_length: int = 8
-    otp_ttl_seconds: int = 60
+    otp_ttl_seconds: int = 120
     otp_max_attempts: int = 3
     session_idle_hours: int = 72
     session_max_hours: int = 72
@@ -56,6 +56,8 @@ class SecurityPolicySnapshot:
     threat_retention_days: int = 90
     gps_retention_days: int = 90
     trusted_ips: tuple[str, ...] = ()
+    notify_user_on_login: bool = True
+    alert_recipient_user_ids: tuple[str, ...] = ()
     updated_by: str | None = None
     updated_at: str | None = None
 
@@ -70,12 +72,18 @@ def invalidate_policy_cache() -> None:
 def _to_snapshot(row: SecurityPolicy) -> SecurityPolicySnapshot:
     raw_ips = row.trusted_ips_json if isinstance(row.trusted_ips_json, list) else []
     trusted = tuple(str(item).strip() for item in raw_ips if str(item).strip())
+    raw_recipient_ids = (
+        row.alert_recipient_user_ids_json
+        if isinstance(getattr(row, "alert_recipient_user_ids_json", None), list)
+        else []
+    )
+    recipient_ids = tuple(str(item).strip() for item in raw_recipient_ids if str(item).strip())
     return SecurityPolicySnapshot(
         auth_mode=str(row.auth_mode or "transition"),
         require_live_geolocation=bool(row.require_live_geolocation),
         geolocation_max_age_seconds=int(row.geolocation_max_age_seconds or 180),
         otp_length=int(row.otp_length or 8),
-        otp_ttl_seconds=int(row.otp_ttl_seconds or 60),
+        otp_ttl_seconds=int(row.otp_ttl_seconds or 120),
         otp_max_attempts=int(row.otp_max_attempts or 3),
         session_idle_hours=int(row.session_idle_hours or 72),
         session_max_hours=int(row.session_max_hours or 72),
@@ -99,6 +107,8 @@ def _to_snapshot(row: SecurityPolicy) -> SecurityPolicySnapshot:
         threat_retention_days=int(row.threat_retention_days or 90),
         gps_retention_days=int(row.gps_retention_days or 90),
         trusted_ips=trusted,
+        notify_user_on_login=bool(getattr(row, "notify_user_on_login", True)),
+        alert_recipient_user_ids=recipient_ids,
         updated_by=row.updated_by,
         updated_at=row.updated_at.isoformat() if row.updated_at else None,
     )
@@ -170,6 +180,8 @@ def serialize_security_policy(snap: SecurityPolicySnapshot) -> dict[str, Any]:
         "threat_retention_days": snap.threat_retention_days,
         "gps_retention_days": snap.gps_retention_days,
         "trusted_ips_json": list(snap.trusted_ips),
+        "notify_user_on_login": snap.notify_user_on_login,
+        "alert_recipient_user_ids_json": list(snap.alert_recipient_user_ids),
         "updated_by": snap.updated_by,
         "updated_at": snap.updated_at,
     }
@@ -194,6 +206,27 @@ def _validate_trusted_ips(entries: Any) -> list[str]:
         if norm not in seen:
             seen.add(norm)
             cleaned.append(norm)
+    return cleaned
+
+
+def _validate_alert_recipient_user_ids(db: Session, entries: Any) -> list[str]:
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise AppError("alert_recipient_user_ids_json must be a list of user IDs.", 422)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in entries:
+        uid = str(raw or "").strip()
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        cleaned.append(uid)
+    if cleaned:
+        found = set(db.scalars(select(User.id).where(User.id.in_(cleaned))).all())
+        missing = [uid for uid in cleaned if uid not in found]
+        if missing:
+            raise AppError(f"Unknown alert recipient user ID(s): {', '.join(missing)}", 422)
     return cleaned
 
 
@@ -340,6 +373,11 @@ def update_security_policy(
     trusted_ips = _validate_trusted_ips(
         payload.get("trusted_ips_json", row.trusted_ips_json if isinstance(row.trusted_ips_json, list) else [])
     )
+    if "alert_recipient_user_ids_json" in payload:
+        alert_recipient_ids = _validate_alert_recipient_user_ids(db, payload.get("alert_recipient_user_ids_json"))
+    else:
+        existing_ids = getattr(row, "alert_recipient_user_ids_json", None)
+        alert_recipient_ids = [str(item).strip() for item in (existing_ids if isinstance(existing_ids, list) else []) if str(item).strip()]
 
     row.auth_mode = next_auth_mode
     row.require_live_geolocation = bool(payload.get("require_live_geolocation", row.require_live_geolocation))
@@ -374,6 +412,11 @@ def update_security_policy(
     row.gps_retention_days = gps_ret
     row.trusted_ips_json = trusted_ips
     flag_modified(row, "trusted_ips_json")
+    row.notify_user_on_login = bool(
+        payload.get("notify_user_on_login", getattr(row, "notify_user_on_login", True))
+    )
+    row.alert_recipient_user_ids_json = alert_recipient_ids
+    flag_modified(row, "alert_recipient_user_ids_json")
     row.updated_by = actor.id
     row.updated_at = datetime.now(timezone.utc)
 

@@ -25,7 +25,9 @@ def test_migration_120_discovered_and_orm_tables_create_cleanly():
     migrations = discover_migrations(ROOT / "migrations")
     versions = [m.version for m in migrations]
     assert 120 in versions
+    assert 121 in versions
     assert any(m.name == "120_enterprise_auth_soc_and_policies.sql" for m in migrations)
+    assert any(m.name == "121_security_alert_recipients_policy.sql" for m in migrations)
 
     assert Role.DEV.value == "dev"
     assert Role.ADMIN.value == "admin"
@@ -60,6 +62,9 @@ def test_migration_120_discovered_and_orm_tables_create_cleanly():
         "otp_verified_at",
         "revocation_reason",
     } <= sess_cols
+
+    pol_cols = {c["name"] for c in inspector.get_columns("security_policies")}
+    assert {"notify_user_on_login", "alert_recipient_user_ids_json"} <= pol_cols
 
 
 def test_three_role_hierarchy_dev_highest_and_zero_super_admin_refs():
@@ -147,7 +152,7 @@ def test_security_policy_cache_guardrails_and_pg_sync_dispatch(monkeypatch):
     snap = get_security_policy(db)
     assert snap.auth_mode == "transition"
     assert snap.otp_length == 8
-    assert snap.otp_ttl_seconds == 60
+    assert snap.otp_ttl_seconds == 120
     assert snap.session_idle_hours == 72
     assert snap.session_max_hours == 72
     assert snap.ip_drift_match_mode == "subnet_24"
@@ -736,18 +741,21 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
     from sqlalchemy.pool import StaticPool
 
     from app.core.config import get_settings
-    from app.models.tables import Base, User, new_id
+    from app.models.tables import Base, SecurityPolicy, User, new_id
     from app.services.security_notification_service import (
         _BRAND_LOGO_CID,
         collect_login_alert_recipients,
+        collect_privileged_alert_recipients,
         reset_notification_state_for_tests,
         send_intrusion_alert,
         send_login_alert_batch,
-        send_oauth_signin_notice_batch,
         send_otp_email,
+        send_signin_attempt_alert_batch,
     )
+    from app.services.security_policy_service import invalidate_policy_cache
 
     reset_notification_state_for_tests()
+    invalidate_policy_cache()
     monkeypatch.setenv("RESEND_API_KEY", "re_test_12345")
     monkeypatch.setenv("RESEND_FROM_EMAIL", "RiskLocker Security <no-reply@quote.risklocker.com>")
 
@@ -759,12 +767,38 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
     adm = User(id=new_id(), email="admin@risklocker.com", name="Admin", password_hash="x", role="admin", status="active", alert_email="admin.ops@outlook.com")
     stf = User(id=new_id(), email="staff@risklocker.com", name="Staff", password_hash="x", role="staff", status="active", otp_email="staff.otp@outlook.com", alert_email="staff.alert@outlook.com")
     other_stf = User(id=new_id(), email="other@risklocker.com", name="Other", password_hash="x", role="staff", status="active", alert_email="other@outlook.com")
-    db.add_all([dev, adm, stf, other_stf])
+    pol = SecurityPolicy(id=1, notify_user_on_login=True, alert_recipient_user_ids_json=[])
+    db.add_all([dev, adm, stf, other_stf, pol])
     db.commit()
 
-    # Recipients for staff login = [staff actor] + [all active dev & admin], never other staff!
+    # 0a. With empty alert_recipient_user_ids_json, ONLY the logging-in user receives sign-in confirmation (zero hardcoded all-admins)
+    assert collect_privileged_alert_recipients(db) == []
+    assert collect_login_alert_recipients(db, stf) == ["staff.alert@outlook.com"]
+
+    # 0b. Selecting 1 admin + 1 staff notifier sends to [actor + adm + other_stf] and omits unselected dev
+    pol.alert_recipient_user_ids_json = [adm.id, other_stf.id]
+    db.commit()
+    invalidate_policy_cache()
     recipients = collect_login_alert_recipients(db, stf)
-    assert set(recipients) == {"staff.alert@outlook.com", "sadik.ops@outlook.com", "admin.ops@outlook.com"}
+    assert set(recipients) == {"staff.alert@outlook.com", "admin.ops@outlook.com", "other@outlook.com"}
+    assert "sadik.ops@outlook.com" not in recipients
+
+    # 0c. Self-login deduplication: if selected notifier (adm) signs in themselves, adm gets ONLY 1 email, never 2!
+    adm_self = collect_login_alert_recipients(db, adm)
+    assert adm_self.count("admin.ops@outlook.com") == 1
+    assert set(adm_self) == {"admin.ops@outlook.com", "other@outlook.com"}
+
+    # 0d. notify_user_on_login=False omits logging-in staff unless they are an alert recipient
+    pol.notify_user_on_login = False
+    db.commit()
+    invalidate_policy_cache()
+    assert set(collect_login_alert_recipients(db, stf)) == {"admin.ops@outlook.com", "other@outlook.com"}
+
+    pol.notify_user_on_login = True
+    pol.alert_recipient_user_ids_json = [dev.id, adm.id]
+    db.commit()
+    invalidate_policy_cache()
+    recipients = collect_login_alert_recipients(db, stf)
 
     settings = replace(
         get_settings(),
@@ -781,7 +815,7 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
             recipient_email="staff.otp@outlook.com",
             user_name="Staff",
             otp_code="48291034",
-            ttl_seconds=60,
+            ttl_seconds=120,
             ip_address="203.0.113.15",
             location_label="Johor Bahru, Malaysia",
             device_summary="Chrome 121 · Windows",
@@ -791,12 +825,16 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert otp_payload["from"] == "RiskLocker Security <no-reply@quote.risklocker.com>"
         assert otp_payload["to"] == ["staff.otp@outlook.com"]
         assert "48291034" in otp_payload["html"]
+        assert "2 minutes" in otp_payload["html"]
         assert f"cid:{_BRAND_LOGO_CID}" in otp_payload["html"]
         assert otp_payload["attachments"][0]["content_id"] == _BRAND_LOGO_CID
-        assert "border-radius: 999px" not in otp_payload["html"]
+        for forbidden_style in ("border-radius: 999px", "Courier New", "#065f46", "#475569", "#f1f5f9", "#0f172a"):
+            assert forbidden_style not in otp_payload["html"]
+        for expected_tok in ("#f5f5f7", "#1b1717", "#e5e5ea", "JetBrains Mono"):
+            assert expected_tok in otp_payload["html"]
 
-        # 1b. Email #1 Sign-In Notice (after Google OAuth, before OTP) goes to [actor + Dev + Admin] with DD/MM/YYYY MYT & inline CID logo
-        sent_notice = send_oauth_signin_notice_batch(
+        # 1b. Incomplete Sign-In Attempt alert goes to [actor + configured recipients] with DD/MM/YYYY MYT & DESIGN-SYSTEM styling
+        sent_notice = send_signin_attempt_alert_batch(
             settings,
             recipients=recipients,
             actor_name="Staff",
@@ -810,19 +848,18 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
             gps_lat=1.5469,
             gps_lng=103.7128,
             gps_ip_distance_km=4.5,
-            otp_ttl_seconds=60,
-            login_time_utc=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+            failure_reason="Verification code expired before completion",
+            attempt_time_utc=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
         )
         assert sent_notice is True
         notice_body = mock_post.call_args.kwargs["json"]
         assert set(notice_body["to"]) == set(recipients)
         assert f"cid:{_BRAND_LOGO_CID}" in notice_body["html"]
         assert notice_body["attachments"][0]["content_id"] == _BRAND_LOGO_CID
-        assert "border-radius: 999px" not in notice_body["html"]
         assert "08/12/2026, 20:00:00 MYT" in notice_body["html"]
-        assert "Google Verified (Awaiting OTP)" in notice_body["subject"]
+        assert "Sign-in attempt not completed" in notice_body["subject"]
 
-        # 2. Email #3 Login confirmed alert formats DD/MM/YYYY MYT + UTC, inline RiskLocker logo, and clickable Google Maps link
+        # 2. Login confirmed alert formats DD/MM/YYYY MYT, DESIGN-SYSTEM styling, inline CID logo, and clickable Maps link
         sent_batch = send_login_alert_batch(
             settings,
             recipients=recipients,
@@ -845,10 +882,11 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert set(batch_body["to"]) == set(recipients)
         assert f"cid:{_BRAND_LOGO_CID}" in batch_body["html"]
         assert batch_body["attachments"][0]["content_id"] == _BRAND_LOGO_CID
-        assert "border-radius: 999px" not in batch_body["html"]
+        assert "Sign-in recorded: Staff" == batch_body["subject"]
         assert "08/12/2026, 20:00:00 MYT" in batch_body["html"]
-        assert "08/12/2026, 12:00:00 UTC" in batch_body["html"]
         assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body["html"]
+        for forbidden_style in ("border-radius: 999px", "Courier New", "#065f46", "#475569", "#f1f5f9", "#0f172a"):
+            assert forbidden_style not in batch_body["html"]
 
         # 3. Intrusion throttle allows first alert even when VM uptime (monotonic clock) < 600s,
         #    and suppresses duplicate alert within cooldown window
@@ -863,6 +901,7 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert ok2 is False and "throttled" in (err2 or "").lower()
 
     reset_notification_state_for_tests()
+    invalidate_policy_cache()
     db.close()
 
 
@@ -929,7 +968,16 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         alert_email="nina@risklocker.com",
     )
     db.add_all([sadik, staff])
-    db.add(SecurityPolicy(id=1, auth_mode="transition", require_live_geolocation=True, auto_ban_unauthorized_google=True))
+    db.add(
+        SecurityPolicy(
+            id=1,
+            auth_mode="transition",
+            require_live_geolocation=True,
+            auto_ban_unauthorized_google=True,
+            notify_user_on_login=True,
+            alert_recipient_user_ids_json=[sadik.id],
+        )
+    )
     db.add(
         IpGeoCache(
             ip_address="203.0.113.55",
@@ -973,11 +1021,13 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
 
     client = TestClient(app, base_url="http://localhost:3000", follow_redirects=False)
 
-    # 1. Public /api/auth/mode
+    # 1. Public /api/auth/mode (OPSEC-safe: omits geofence_enabled, geofence_label, otp_max_attempts, etc.)
     mode_res = client.get("/api/auth/mode")
     assert mode_res.status_code == 200
-    assert mode_res.json()["auth_mode"] == "transition"
-    assert mode_res.json()["google_oauth_configured"] is True
+    mode_json = mode_res.json()
+    assert mode_json["auth_mode"] == "transition"
+    assert mode_json["google_oauth_configured"] is True
+    assert set(mode_json.keys()) == {"auth_mode", "require_live_geolocation", "google_oauth_configured"}
 
     # 2. Google OAuth Init -> sets tx & device cookies
     init_res = client.post(
@@ -1024,12 +1074,13 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         )
         assert cb_res.status_code == 302
         assert "/login/verify-otp" in cb_res.headers["location"]
+        assert "masked_email" not in cb_res.headers["location"]
         otp_csrf = client.cookies.get(settings.effective_otp_csrf_cookie_name)
         assert otp_csrf
-        assert mock_single.call_count == 1  # Email #2: OTP
-        assert mock_group.call_count == 1  # Email #1: Sign-In Attempt Notice
+        assert mock_single.call_count == 1  # OTP email strictly to staff otp_email
+        assert mock_group.call_count == 0   # No pre-OTP group notice
 
-        # 4. Complete OTP verification -> sets canonical session cookies + triggers Email #3 login confirmed alert
+        # 4. Complete OTP verification -> sets canonical session cookies + triggers single Login Confirmed alert
         ver_res = client.post(
             "/api/auth/otp/verify",
             json={"code": "87654321"},
@@ -1043,19 +1094,86 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         assert ver_res.json()["user"]["email"] == "system@risklocker.com"
         assert ver_res.json()["user"]["name"] == "Sadik"
         assert ver_res.json()["redirect_to"] == "/sessions"
-        assert mock_group.call_count == 2  # Email #1 + Email #3 Login Confirmed
+        assert mock_group.call_count == 1  # Single Login Confirmed batch
+
+    # 4b. Failed/expired OTP verification triggers 1 Sign-In Attempt Not Logged In alert to [actor + Dev/Admin]
+    unauth_client = TestClient(app, base_url="http://localhost:3000", follow_redirects=False)
+    init2_res = unauth_client.post(
+        "/api/auth/google/init",
+        json={"redirect_to": "/sessions", "gps_lat": 1.5469, "gps_lng": 103.7128, "gps_accuracy_m": 8.0},
+        headers={"Origin": "http://localhost:3000", "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert init2_res.status_code == 200
+    qs2 = parse_qs(urlparse(init2_res.json()["authorize_url"]).query)
+    state2, nonce2 = qs2["state"][0], qs2["nonce"][0]
+    id_tok2 = jwt.encode(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": settings.google_client_id,
+            "sub": "sub-sadik-e2e",
+            "email": "sadik.dev@gmail.com",
+            "email_verified": True,
+            "nonce": nonce2,
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=5)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "e2e-kid"},
+    )
+    monkeypatch.setattr(google_oauth_service, "_exchange_code_for_tokens", lambda **kw: {"id_token": id_tok2})
+    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")), patch(
+        "app.services.security_notification_service._post_resend_group", return_value=True
+    ) as mock_attempt_group:
+        cb2_res = unauth_client.get(
+            f"/api/auth/google/callback?code=c2&state={state2}",
+            headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+        )
+        assert cb2_res.status_code == 302
+        otp2_csrf = unauth_client.cookies.get(settings.effective_otp_csrf_cookie_name)
+        assert otp2_csrf
+        assert mock_attempt_group.call_count == 0
+        for _ in range(3):
+            bad_res = unauth_client.post(
+                "/api/auth/otp/verify",
+                json={"code": "00000000"},
+                headers={
+                    "Origin": "http://localhost:3000",
+                    "X-CSRF-Token": otp2_csrf,
+                    "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36",
+                },
+            )
+            assert bad_res.status_code == 401
+        assert mock_attempt_group.call_count == 1
+        sent_attempt_payload = mock_attempt_group.call_args.args[1]
+        assert "Sign-in attempt not completed" in sent_attempt_payload["subject"]
+        assert "sadik@risklocker.com" in sent_attempt_payload["to"]
 
     csrf_tok = client.cookies.get(settings.effective_csrf_cookie_name)
     assert csrf_tok
 
-    # 5. SOC policy switch -> google_otp_only succeeds since sadik has both emails + env configured
+    # 5. SOC policy switch & available_recipients picker check (any role including staff selectable)
+    get_pol = client.get(
+        "/api/security/policies",
+        headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert get_pol.status_code == 200
+    avail_ids = {r["id"] for r in get_pol.json()["available_recipients"]}
+    assert {sadik.id, staff.id} <= avail_ids
+
     pol_res = client.patch(
         "/api/security/policies",
-        json={"auth_mode": "google_otp_only"},
+        json={
+            "auth_mode": "google_otp_only",
+            "alert_recipient_user_ids_json": [sadik.id, staff.id],
+            "notify_user_on_login": False,
+        },
         headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
     )
     assert pol_res.status_code == 200
     assert pol_res.json()["policy"]["auth_mode"] == "google_otp_only"
+    assert pol_res.json()["policy"]["notify_user_on_login"] is False
+    assert pol_res.json()["policy"]["alert_recipient_user_ids_json"] == [sadik.id, staff.id]
 
     # Password login now returns 410 Gone
     gone_res = client.post(

@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowCounterClockwise, Clock, EnvelopeSimple, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Clock, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { clearAuthCache } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
@@ -13,8 +13,7 @@ import { Input } from "@/components/ui/input";
 function VerifyOtpInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const maskedEmail = searchParams?.get("masked_email") || "your assigned Outlook inbox";
-  const initialTtl = Math.max(30, Math.min(300, Number(searchParams?.get("ttl") || "60") || 60));
+  const initialTtl = Math.max(30, Math.min(300, Number(searchParams?.get("ttl") || "120") || 120));
   const codeLength = Number(searchParams?.get("len") || "8") === 6 ? 6 : 8;
 
   const [code, setCode] = useState("");
@@ -30,7 +29,7 @@ function VerifyOtpInner() {
         if (prev <= 1) {
           clearInterval(timer);
           setRestartRequired(true);
-          setError("Verification code expired after 60 seconds. Please restart Google sign-in from the beginning.");
+          setError("Verification code expired. Please sign in again.");
           return 0;
         }
         return prev - 1;
@@ -69,36 +68,33 @@ function VerifyOtpInner() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-[var(--rl-bg)] px-5 py-8">
-      <div className="w-full max-w-[430px]">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-[var(--rl-bg)] px-5 py-10">
+      <div className="w-full max-w-[400px]">
         <div className="mb-6 text-center">
-          <img src="/assets/brand/logo-black.png" alt="RiskLocker" className="mx-auto h-10 w-auto" />
-          <h1 className="mt-4 text-[23px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
-            Outlook Verification Code
+          <img src="/assets/brand/logo-black.png" alt="RiskLocker" className="mx-auto h-9 w-auto" />
+          <h1 className="mt-5 text-[22px] font-bold tracking-tight text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
+            Verification
           </h1>
-          <p className="mt-1.5 flex items-center justify-center gap-1.5 text-[13px] text-[var(--rl-text-muted)]">
-            <EnvelopeSimple size={16} weight="duotone" />
-            <span>
-              Sent to <strong>{maskedEmail}</strong>
-            </span>
+          <p className="mt-1 text-[13px] text-[var(--rl-text-muted)]">
+            Enter the {codeLength}-digit verification code sent to your registered inbox.
           </p>
         </div>
 
         <Card className="p-6">
-          <div className="mb-4 flex items-center justify-between rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3.5 py-2.5 text-[13px]">
-            <span className="flex items-center gap-1.5 font-semibold text-[var(--rl-text-strong)]">
-              <Clock size={16} weight="bold" className={secondsLeft <= 15 ? "text-[var(--rl-red)]" : "text-[var(--rl-text-muted)]"} />
-              Time Remaining
+          <div className="mb-4 flex items-center justify-between rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3.5 py-2 text-[12.5px]">
+            <span className="flex items-center gap-1.5 font-medium text-[var(--rl-text-muted)]">
+              <Clock size={15} weight="bold" className={secondsLeft <= 15 ? "text-[var(--rl-red)]" : "text-[var(--rl-text-muted)]"} />
+              Time remaining
             </span>
-            <span className={`font-mono text-[15px] font-bold ${secondsLeft <= 15 ? "text-[var(--rl-red)]" : "text-[var(--rl-text-strong)]"}`}>
-              {secondsLeft}s
+            <span className={`font-mono text-[14px] font-bold ${secondsLeft <= 15 ? "text-[var(--rl-red)]" : "text-[var(--rl-text-strong)]"}`}>
+              {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}
             </span>
           </div>
 
           <form onSubmit={handleSubmit} className="grid gap-4">
             <label className="grid gap-1.5">
-              <span className="text-[13px] font-semibold text-[var(--rl-text-strong)]">
-                Enter {codeLength}-Digit Code (Max 3 Attempts · No Resend)
+              <span className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">
+                Verification Code
               </span>
               <Input
                 type="text"
@@ -109,15 +105,15 @@ function VerifyOtpInner() {
                 value={cleanDigits}
                 disabled={restartRequired || submitting}
                 onChange={(e) => setCode(e.target.value)}
-                className="text-center font-mono text-[22px] tracking-[0.28em] font-bold h-12"
+                className="h-12 text-center font-mono text-[22px] font-bold tracking-[0.28em]"
                 autoFocus
                 required
               />
             </label>
 
             {error ? (
-              <div className="flex items-start gap-2 rounded-[var(--rl-radius-sm)] bg-[var(--rl-red-light)] px-3 py-2.5 text-[12.5px] font-semibold text-[var(--rl-red)]">
-                <WarningCircle size={16} weight="fill" className="shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2 rounded-[var(--rl-radius-sm)] bg-[var(--rl-red-light)] px-3 py-2.5 text-[12.5px] font-medium text-[var(--rl-red)]">
+                <WarningCircle size={16} weight="fill" className="mt-0.5 shrink-0" />
                 <span>{error}</span>
               </div>
             ) : null}
@@ -125,10 +121,10 @@ function VerifyOtpInner() {
             {restartRequired ? (
               <Link
                 href="/login"
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[var(--rl-radius-sm)] bg-[var(--rl-red)] px-4 text-[13.5px] font-semibold text-white transition-colors hover:opacity-95"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[var(--rl-radius-sm)] bg-[var(--rl-primary)] px-4 text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--rl-primary-hover)]"
               >
-                <ArrowCounterClockwise size={16} weight="bold" />
-                <span>Restart Login from Beginning</span>
+                <ArrowCounterClockwise size={15} weight="bold" />
+                <span>Sign in again</span>
               </Link>
             ) : (
               <Button
@@ -136,17 +132,15 @@ function VerifyOtpInner() {
                 loading={submitting}
                 disabled={cleanDigits.length < codeLength}
                 className="w-full"
-                icon={<ShieldCheck size={16} weight="bold" />}
               >
-                Verify &amp; Enter System
+                Verify
               </Button>
             )}
           </form>
 
           <p className="mt-4 text-center text-[12px] text-[var(--rl-text-muted)]">
-            For security, expired or failed codes cannot be resent.{" "}
-            <Link href="/login" className="font-semibold text-[var(--rl-text-strong)] underline underline-offset-2">
-              Start over
+            <Link href="/login" className="font-medium text-[var(--rl-text-strong)] underline underline-offset-2">
+              Back to sign in
             </Link>
           </p>
         </Card>
@@ -160,7 +154,7 @@ export default function VerifyOtpPage() {
     <Suspense
       fallback={
         <main className="grid min-h-screen place-items-center bg-[var(--rl-bg)] px-5">
-          <p className="text-sm text-[var(--rl-text-muted)]">Loading verification…</p>
+          <p className="text-sm text-[var(--rl-text-muted)]">Loading…</p>
         </main>
       }
     >
