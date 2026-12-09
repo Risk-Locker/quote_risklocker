@@ -813,9 +813,11 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert "12:00:00 UTC" in batch_body[0]["html"]
         assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body[0]["html"]
 
-        # 3. Intrusion throttle suppresses duplicate alert within cooldown window
-        assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is True
-        assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is False
+        # 3. Intrusion throttle allows first alert even when VM uptime (monotonic clock) < 600s,
+        #    and suppresses duplicate alert within cooldown window
+        with patch("app.services.security_notification_service.time.monotonic", return_value=12.5):
+            assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is True
+            assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is False
 
         # 4. 429 quota shield trips circuit breaker cleanly
         mock_post.return_value = MagicMock(status_code=429, text="rate_limited")

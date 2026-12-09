@@ -297,8 +297,8 @@ def send_intrusion_alert(
     now_mono = time.monotonic()
     if not bypass_throttle:
         with _STATE_LOCK:
-            last_sent = _INTRUSION_THROTTLE.get(t_key, 0.0)
-            if now_mono - last_sent < _INTRUSION_COOLDOWN_SECONDS:
+            last_sent = _INTRUSION_THROTTLE.get(t_key)
+            if last_sent is not None and (now_mono - last_sent) < _INTRUSION_COOLDOWN_SECONDS:
                 return False
             if len(_INTRUSION_THROTTLE) >= _THROTTLE_MAX_KEYS:
                 _INTRUSION_THROTTLE.pop(next(iter(_INTRUSION_THROTTLE)), None)
