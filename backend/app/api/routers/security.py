@@ -24,7 +24,7 @@ from app.core.client_address import compute_network_prefix
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import get_db
-from app.models.enums import Role
+from app.models.enums import AccountStatus, Role
 from app.models.tables import AuditEvent, AuthSession, IpGeoCache, SecurityBan, SecurityThreatEvent, User
 from app.services.auth_service import revoke_all_other_sessions, revoke_session
 from app.services.realtime_hub import realtime_hub
@@ -550,13 +550,40 @@ def security_runtime_telemetry(
     return get_container_runtime_telemetry(db, settings=settings)
 
 
+def _list_available_alert_recipients(db: Session) -> list[dict[str, Any]]:
+    role_rank = {Role.DEV.value: 0, Role.ADMIN.value: 1, Role.STAFF.value: 2}
+    users = db.scalars(
+        select(User).where(User.status == AccountStatus.ACTIVE.value)
+    ).all()
+    ordered = sorted(
+        users,
+        key=lambda u: (
+            role_rank.get(u.role, 9),
+            (u.name or u.email or "").lower(),
+        ),
+    )
+    return [
+        {
+            "id": u.id,
+            "name": u.name or u.email,
+            "email": u.email,
+            "role": u.role,
+            "delivery_email": u.alert_email or u.otp_email or u.email,
+        }
+        for u in ordered
+    ]
+
+
 @router.get("/policies")
 def security_policies_get(
     auth: AuthContext = Depends(current_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     require_role(auth.user, Role.DEV, Role.ADMIN)
-    return {"policy": serialize_security_policy(get_security_policy(db))}
+    return {
+        "policy": serialize_security_policy(get_security_policy(db)),
+        "available_recipients": _list_available_alert_recipients(db),
+    }
 
 
 @router.patch("/policies")
@@ -573,7 +600,10 @@ def security_policies_update(
         payload.model_dump(exclude_none=True),
         settings=settings,
     )
-    return {"policy": serialize_security_policy(updated)}
+    return {
+        "policy": serialize_security_policy(updated),
+        "available_recipients": _list_available_alert_recipients(db),
+    }
 
 
 @router.get("/bans")

@@ -1,19 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowsClockwise, FloppyDisk, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, Bell, FloppyDisk, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
-import type { SecurityPolicyConfig } from "./types";
+import type { AlertRecipientOption, SecurityPolicyConfig } from "./types";
 
 export function SecurityPoliciesTab() {
   const { toast } = useToast();
   const [policy, setPolicy] = useState<SecurityPolicyConfig | null>(null);
+  const [availableRecipients, setAvailableRecipients] = useState<AlertRecipientOption[]>([]);
   const [trustedText, setTrustedText] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -23,8 +25,12 @@ export function SecurityPoliciesTab() {
     setLoading(true);
     setError("");
     try {
-      const res = await api<{ policy: SecurityPolicyConfig }>("/security/policies");
+      const res = await api<{
+        policy: SecurityPolicyConfig;
+        available_recipients?: AlertRecipientOption[];
+      }>("/security/policies");
       setPolicy(res.policy);
+      setAvailableRecipients(res.available_recipients || []);
       setTrustedText((res.policy.trusted_ips_json || []).join("\n"));
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -50,7 +56,10 @@ export function SecurityPoliciesTab() {
       const { updated_by: _ub, updated_at: _ua, ...mutablePolicy } = policy;
       void _ub;
       void _ua;
-      const res = await api<{ policy: SecurityPolicyConfig }>("/security/policies", {
+      const res = await api<{
+        policy: SecurityPolicyConfig;
+        available_recipients?: AlertRecipientOption[];
+      }>("/security/policies", {
         method: "PATCH",
         body: JSON.stringify({
           ...mutablePolicy,
@@ -58,6 +67,9 @@ export function SecurityPoliciesTab() {
         }),
       });
       setPolicy(res.policy);
+      if (res.available_recipients) {
+        setAvailableRecipients(res.available_recipients);
+      }
       setTrustedText((res.policy.trusted_ips_json || []).join("\n"));
       toast("Security policies saved and synced across all backend workers.", "success");
     } catch (err) {
@@ -77,6 +89,18 @@ export function SecurityPoliciesTab() {
 
   const update = <K extends keyof SecurityPolicyConfig>(key: K, val: SecurityPolicyConfig[K]) => {
     setPolicy((prev) => (prev ? { ...prev, [key]: val } : prev));
+  };
+
+  const selectedRecipientIds = policy.alert_recipient_user_ids_json || [];
+  const selectedSet = new Set(selectedRecipientIds);
+  const perLoginEmails = 1 + (policy.notify_user_on_login ? 1 : 0) + selectedRecipientIds.length;
+  const maxDailyLogins = Math.floor(100 / Math.max(1, perLoginEmails));
+
+  const toggleRecipient = (userId: string) => {
+    const next = selectedSet.has(userId)
+      ? selectedRecipientIds.filter((id) => id !== userId)
+      : [...selectedRecipientIds, userId];
+    update("alert_recipient_user_ids_json", next);
   };
 
   return (
@@ -228,8 +252,97 @@ export function SecurityPoliciesTab() {
             className="w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-2.5 font-mono text-[12.5px] text-[var(--rl-text-strong)]"
           />
         </label>
+      </Card>
 
-        <div className="flex justify-end">
+      <Card className="p-5 grid gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-bold text-[var(--rl-text-strong)] flex items-center gap-2">
+              <Bell size={18} weight="bold" />
+              Email Notification Recipients &amp; Daily Quota
+            </h3>
+            <p className="text-[12.5px] text-[var(--rl-text-muted)]">
+              Choose exactly which users (any role, including Staff) receive sign-in notifications and blocked intrusion alerts. Leave empty to send OTPs + user confirmations only.
+            </p>
+          </div>
+          {selectedRecipientIds.length > 0 ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => update("alert_recipient_user_ids_json", [])}
+            >
+              Clear all
+            </Button>
+          ) : null}
+        </div>
+
+        <label className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--rl-text-strong)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={policy.notify_user_on_login}
+            onChange={(e) => update("notify_user_on_login", e.target.checked)}
+            className="h-4 w-4"
+          />
+          <span>Also send sign-in confirmation email to the user who signed in</span>
+        </label>
+
+        <div className="grid gap-2 border-t border-[var(--rl-border)] pt-4">
+          <div className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">
+            Additional Alert Recipients ({selectedRecipientIds.length} selected)
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {availableRecipients.map((u) => {
+              const checked = selectedSet.has(u.id);
+              return (
+                <label
+                  key={u.id}
+                  className={`flex items-start gap-2.5 rounded-[var(--rl-radius-sm)] border p-3 cursor-pointer transition-colors ${
+                    checked
+                      ? "border-[var(--rl-text-strong)] bg-[var(--rl-bg)]"
+                      : "border-[var(--rl-border)] bg-[var(--rl-surface)] hover:border-[var(--rl-text-muted)]"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleRecipient(u.id)}
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 grid gap-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate text-[13px] font-semibold text-[var(--rl-text-strong)]">
+                        {u.name}
+                      </span>
+                      <Badge variant={u.role === "dev" ? "danger" : "default"}>
+                        {u.role}
+                      </Badge>
+                    </div>
+                    <span className="truncate font-mono text-[11.5px] text-[var(--rl-text-muted)]">
+                      {u.delivery_email}
+                    </span>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-3.5 text-[12.5px] text-[var(--rl-text)] grid gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[var(--rl-text-strong)]">
+            <span>
+              Estimated quota usage: {perLoginEmails} email{perLoginEmails === 1 ? "" : "s"} per staff sign-in
+            </span>
+            <span className="font-mono">
+              Up to ~{maxDailyLogins} logins / day (100/day Resend cap)
+            </span>
+          </div>
+          <p className="text-[12px] text-[var(--rl-text-muted)]">
+            Breakdown: 1 OTP{policy.notify_user_on_login ? " + 1 user confirmation" : ""} + {selectedRecipientIds.length} alert recipient{selectedRecipientIds.length === 1 ? "" : "s"}. If a selected recipient signs in themselves, their email is deduplicated and sent only once (never twice).
+          </p>
+        </div>
+
+        <div className="flex justify-end pt-1">
           <Button type="submit" loading={saving} icon={<FloppyDisk size={16} weight="bold" />}>
             Save Security Policies
           </Button>

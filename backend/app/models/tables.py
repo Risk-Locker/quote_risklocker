@@ -2043,7 +2043,7 @@ class SecurityPolicy(Base):
     require_live_geolocation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     geolocation_max_age_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=180, server_default=text("180"))
     otp_length: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=8, server_default=text("8"))
-    otp_ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60, server_default=text("60"))
+    otp_ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=120, server_default=text("120"))
     otp_max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=3, server_default=text("3"))
     session_idle_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=72, server_default=text("72"))
     session_max_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=72, server_default=text("72"))
@@ -2067,6 +2067,8 @@ class SecurityPolicy(Base):
     threat_retention_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90, server_default=text("90"))
     gps_retention_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90, server_default=text("90"))
     trusted_ips_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    notify_user_on_login: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    alert_recipient_user_ids_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
     updated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

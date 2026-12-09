@@ -192,11 +192,10 @@ from app.services.security_notification_service import (
     collect_login_alert_recipients,
     collect_privileged_alert_recipients,
     send_intrusion_alert,
-    send_login_alert,
     send_login_alert_batch,
-    send_oauth_signin_notice_batch,
     send_onboarding_notification,
     send_otp_email,
+    send_signin_attempt_alert_batch,
 )
 from app.services.notification_service import (
     get_notifications,
@@ -404,18 +403,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
-def _mask_email(addr: str | None) -> str:
-    clean = (addr or "").strip()
-    if "@" not in clean:
-        return "***"
-    local, domain = clean.split("@", 1)
-    if len(local) <= 2:
-        masked_local = local[0] + "*"
-    else:
-        masked_local = f"{local[0]}{'*' * min(6, len(local) - 2)}{local[-1]}"
-    return f"{masked_local}@{domain}"
-
-
 @router.get("/auth/mode")
 def auth_mode(
     db: Session = Depends(get_db),
@@ -428,12 +415,6 @@ def auth_mode(
     return {
         "auth_mode": policy.auth_mode,
         "require_live_geolocation": policy.require_live_geolocation,
-        "geolocation_max_age_seconds": policy.geolocation_max_age_seconds,
-        "otp_length": policy.otp_length,
-        "otp_ttl_seconds": policy.otp_ttl_seconds,
-        "otp_max_attempts": policy.otp_max_attempts,
-        "geofence_enabled": policy.geofence_enabled,
-        "geofence_label": policy.geofence_label,
         "google_oauth_configured": bool(
             settings.google_client_id and settings.google_client_secret and settings.google_redirect_uri
         ),
@@ -532,30 +513,6 @@ def auth_google_callback(
         )
         if not sent:
             raise AppError(err_msg or "Failed to send verification code to Outlook email.", 502)
-
-        # Email #1: Sign-In Attempt Notice to [exact user + all active Admins & Devs]
-        signin_recipients = collect_login_alert_recipients(db, completion.user)
-        if signin_recipients:
-            background_tasks.add_task(
-                send_oauth_signin_notice_batch,
-                settings,
-                recipients=signin_recipients,
-                actor_name=completion.user.name,
-                actor_email=completion.user.email,
-                actor_role=completion.user.role,
-                google_email=completion.google_email,
-                ip_address=client_ip,
-                location_label=format_location_label(completion.ip_geo),
-                isp=completion.ip_geo.get("isp"),
-                device_summary=device_summary,
-                user_agent=completion.user_agent or ua,
-                gps_lat=completion.browser_geo_lat,
-                gps_lng=completion.browser_geo_lng,
-                gps_ip_distance_km=completion.gps_ip_distance_km,
-                anomalies=list(completion.anomalies),
-                otp_ttl_seconds=int(policy.otp_ttl_seconds),
-                login_time_utc=datetime.now(timezone.utc),
-            )
     except GoogleOAuthBlockedError as exc:
         if exc.block_code in {"unauthorized_google_account", "google_sub_mismatch", "geofence_blocked"}:
             admin_recipients = collect_privileged_alert_recipients(db)
@@ -575,22 +532,19 @@ def auth_google_callback(
                     gps_lng=exc.extra.get("gps_lng"),
                     details=exc.message,
                 )
-        err_url = (
-            f"{settings.app_origin}/login?error={quote_plus(exc.block_code)}&reason={quote_plus(exc.message)}"
-        )
+        err_url = f"{settings.app_origin}/login?error={quote_plus(exc.block_code)}"
         resp = RedirectResponse(url=err_url, status_code=302)
         clear_oauth_tx_cookie(resp, settings)
         return resp
     except AppError as exc:
-        err_url = f"{settings.app_origin}/login?error=oauth_error&reason={quote_plus(exc.message)}"
+        err_url = f"{settings.app_origin}/login?error=oauth_error"
         resp = RedirectResponse(url=err_url, status_code=302)
         clear_oauth_tx_cookie(resp, settings)
         return resp
 
     otp_url = (
         f"{settings.app_origin}/login/verify-otp"
-        f"?masked_email={quote_plus(_mask_email(completion.user.otp_email))}"
-        f"&ttl={int(policy.otp_ttl_seconds)}"
+        f"?ttl={int(policy.otp_ttl_seconds)}"
         f"&len={int(policy.otp_length)}"
     )
     resp = RedirectResponse(url=otp_url, status_code=302)
@@ -610,7 +564,7 @@ def auth_otp_verify(
 ):
     from app.core.client_address import resolve_request_client_ip
     from app.services.otp_service import OtpChallengeTerminatedError, verify_otp_challenge
-    from app.services.security_telemetry_service import format_location_label
+    from app.services.security_telemetry_service import format_location_label, parse_user_agent
 
     ensure_trusted_origin(request, settings)
     client_ip = resolve_request_client_ip(
@@ -635,6 +589,38 @@ def auth_otp_verify(
             device_token_hash=device_hash,
         )
     except OtpChallengeTerminatedError as exc:
+        if exc.attempt_info:
+            info = exc.attempt_info
+            actor = db.get(User, info["user_id"]) if info.get("user_id") else None
+            attempt_recipients = (
+                collect_login_alert_recipients(db, actor)
+                if actor is not None
+                else collect_privileged_alert_recipients(db)
+            )
+            if attempt_recipients:
+                ip_geo = info.get("ip_geo") or {}
+                attempt_ua = info.get("user_agent") or request.headers.get("user-agent")
+                parsed_attempt_ua = parse_user_agent(attempt_ua)
+                background_tasks.add_task(
+                    send_signin_attempt_alert_batch,
+                    settings,
+                    recipients=attempt_recipients,
+                    actor_name=info.get("user_name"),
+                    actor_email=info.get("user_email") or "",
+                    actor_role=info.get("user_role") or "staff",
+                    google_email=info.get("google_email"),
+                    ip_address=info.get("ip_address") or client_ip,
+                    location_label=format_location_label(ip_geo),
+                    isp=ip_geo.get("isp"),
+                    device_summary=parsed_attempt_ua.get("summary"),
+                    user_agent=attempt_ua,
+                    gps_lat=info.get("browser_geo_lat"),
+                    gps_lng=info.get("browser_geo_lng"),
+                    gps_ip_distance_km=info.get("gps_ip_distance_km"),
+                    anomalies=list(info.get("anomalies") or []),
+                    failure_reason=info.get("failure_reason") or "Verification was not completed",
+                    attempt_time_utc=datetime.now(timezone.utc),
+                )
         err_resp = JSONResponse(
             status_code=401,
             content={"error": {"code": exc.term_code, "message": exc.message, "restart_required": True}},
@@ -717,17 +703,25 @@ def auth_login(
         exclude_session_id=session.id,
     )
 
-    # Asynchronously dispatch security alert email via Resend
-    background_tasks.add_task(
-        send_login_alert,
-        user_email=user.email,
-        ip_address=client_ip,
-        user_agent=user_agent,
-        location=location_label,
-        isp=geo_info.get("isp"),
-        device_summary=parsed_ua.get("summary"),
-        anomalies=anomalies,
-    )
+    # Asynchronously dispatch branded login confirmation email via Resend
+    login_recipients = collect_login_alert_recipients(db, user)
+    if login_recipients:
+        background_tasks.add_task(
+            send_login_alert_batch,
+            settings,
+            recipients=login_recipients,
+            actor_name=user.name,
+            actor_email=user.email,
+            actor_role=user.role,
+            google_email=None,
+            ip_address=client_ip,
+            location_label=location_label,
+            isp=geo_info.get("isp"),
+            device_summary=parsed_ua.get("summary"),
+            user_agent=user_agent,
+            anomalies=anomalies,
+            login_time_utc=datetime.now(timezone.utc),
+        )
     _ = record_audit_event
 
     return {"user": serialize_user(user)}

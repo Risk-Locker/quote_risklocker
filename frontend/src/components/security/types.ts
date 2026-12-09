@@ -169,6 +169,14 @@ export type SecurityRuntimeTelemetry = {
   };
 };
 
+export type AlertRecipientOption = {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  delivery_email: string;
+};
+
 export type SecurityPolicyConfig = {
   auth_mode: "transition" | "google_otp_only";
   require_live_geolocation: boolean;
@@ -198,6 +206,8 @@ export type SecurityPolicyConfig = {
   threat_retention_days: number;
   gps_retention_days: number;
   trusted_ips_json: string[];
+  notify_user_on_login: boolean;
+  alert_recipient_user_ids_json: string[];
   updated_by?: string | null;
   updated_at?: string | null;
 };

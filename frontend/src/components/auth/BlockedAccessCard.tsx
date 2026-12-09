@@ -1,53 +1,49 @@
 "use client";
 
-import Link from "next/link";
-import { ShieldWarning } from "@phosphor-icons/react";
+import { WarningCircle } from "@phosphor-icons/react";
 
-export function BlockedAccessCard({
-  errorCode,
-  reason,
-}: {
-  errorCode: string;
-  reason?: string;
-}) {
-  const isPermanentBlock =
+export function BlockedAccessCard({ errorCode }: { errorCode: string }) {
+  const isDenied =
     errorCode === "unauthorized_google_account" ||
     errorCode === "banned" ||
     errorCode === "google_sub_mismatch" ||
-    errorCode === "access_banned";
+    errorCode === "access_banned" ||
+    errorCode === "geofence_blocked";
 
-  const title = isPermanentBlock
-    ? "Unauthorized Access Blocked & Logged"
+  const title = isDenied
+    ? "Unable to sign in"
     : errorCode === "session_revoked"
-      ? "Session Ended by Security Policy"
-      : errorCode === "geofence_blocked"
-        ? "Location Outside Permitted Office Geofence"
-        : "Authentication Could Not Complete";
+      ? "Session ended"
+      : errorCode === "google_oauth_cancelled"
+        ? "Sign-in cancelled"
+        : "Unable to sign in";
+
+  const body = isDenied
+    ? "This account is not authorized to access this portal."
+    : errorCode === "session_revoked"
+      ? "Your session has ended. Please sign in again."
+      : errorCode === "google_oauth_cancelled"
+        ? "You can try signing in again below."
+        : "Sign-in could not be completed. Please try again.";
 
   return (
     <div
       role="alert"
-      className="mb-4 rounded-[var(--rl-radius-sm)] border border-red-300 bg-[var(--rl-red-light)] p-3.5 text-[var(--rl-red)] grid gap-2"
+      className="grid gap-1.5 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-red-light)] p-3.5 text-[var(--rl-red)]"
     >
-      <div className="flex items-center gap-2 text-[13px] font-bold">
-        <ShieldWarning size={17} weight="fill" className="shrink-0" />
+      <div className="flex items-center gap-2 text-[13px] font-semibold">
+        <WarningCircle size={16} weight="fill" className="shrink-0" />
         <span>{title}</span>
       </div>
-      <p className="text-[12.5px] leading-relaxed">
-        {reason ||
-          "Access to quote.risklocker.com is restricted strictly to registered RiskLocker staff. This incident has been recorded."}
-      </p>
-      {isPermanentBlock ? (
-        <div className="flex flex-wrap items-center gap-3 pt-1 text-[12px] font-semibold underline-offset-2">
-          <a href="https://risklocker.com" className="underline">
-            Visit risklocker.com
+      <p className="text-[12.5px] leading-relaxed text-[var(--rl-text)]">{body}</p>
+      {isDenied ? (
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-[12px] font-medium text-[var(--rl-text-strong)] underline underline-offset-2">
+          <a href="https://risklocker.com" rel="noopener noreferrer">
+            risklocker.com
           </a>
-          <a href="https://track.risklocker.com" className="underline">
-            Track Roadtax at track.risklocker.com
+          <a href="https://track.risklocker.com" rel="noopener noreferrer">
+            track.risklocker.com
           </a>
-          <Link href="/" className="underline">
-            Return to Gate
-          </Link>
         </div>
       ) : null}
     </div>
