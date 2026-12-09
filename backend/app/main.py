@@ -78,6 +78,11 @@ def create_app() -> FastAPI:
         logger.info("Risklocker backend starting (env=%s)", settings.app_env)
         verify_database_connection()
         verify_schema_version()
+        if settings.app_env != "test" and getattr(settings, "non_motor_database_url", ""):
+            from app.non_motor.db import verify_nonmotor_database_connection, verify_nonmotor_schema_version
+
+            verify_nonmotor_database_connection(settings)
+            verify_nonmotor_schema_version(settings)
         SupabaseStorage(settings).ensure_bucket()
         worker_task = None
         if settings.app_env != "test" and os.getenv("ENABLE_EMBEDDED_WORKER", "1") == "1":

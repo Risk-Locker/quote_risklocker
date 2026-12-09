@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import current_user, settings_dep
+from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import build_field_diff, record_audit_event
 from app.core.config import Settings
@@ -69,7 +69,7 @@ from app.services.trash_service import soft_delete_tenure
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/tenures", tags=["tenures"], route_class=DecimalNumberAPIRoute)
+router = APIRouter(prefix="/tenures", tags=["tenures"], route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 
 class CreateTenureRequest(BaseModel):

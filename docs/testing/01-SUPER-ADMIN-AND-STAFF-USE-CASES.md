@@ -221,3 +221,15 @@
 | `UC-133` | Bot / Scanner | Probe `/wp-admin`, `/.env`, `/.git/config`, SQLi, XSS, SSRF | `ThreatShieldMiddleware` returns `403` in RAM, aggregates in `ThreatAggregator` (4096 max), auto-bans after threshold within window | Malaysian names (`D'Souza`, `Muhammad Ali`, plates) never false-positive |
 | `UC-134` | Dev / Admin | Configure `google_email`, `otp_email`, `alert_email`, click **Notify**, manage `dev > admin > staff` in `/settings/users` | Dual emails save & `POST /api/users/{id}/notify-onboarding` sends onboarding guide; Admin cannot edit/view Dev (`Sadik`) | `system@risklocker.com` email preserved (`name='Sadik'`, `role='dev'`) |
 | `UC-135` | Dev / Admin | Inspect **Live SOC Map**, **Threats & Bans**, and **Security Policies** in `/settings/security` | Leaflet CartoDB map renders green sessions, blue logins, red threats & geofence; cutover guardrails enforce `Dev` readiness before `google_otp_only` | SSH break-glass CLI (`commands/auth_breakglass.py`) restores transition mode on demand |
+
+---
+
+## M. Multi-Portal Hub, Per-Portal RBAC, Backups & Non-Motor UI-First (`UC-136` – `UC-140`)
+
+| ID | Role | User Action (Plain English) | Expected Result | Domino Check (What Must Not Break) |
+| :--- | :--- | :--- | :--- | :--- |
+| `UC-136` | Dev / Admin | Configure per-portal access (`Motor: Staff/Admin/Hidden`, `Non-Motor: Staff/Admin/Hidden`) in `/settings/users` | Saves `user_portal_roles`, logs `AuditEvent`, and immediately blocks hidden portal APIs (`403`) | Single-portal staff skip `/hub`; `none/none` sees `"No Portal Access Assigned"` |
+| `UC-137` | Dual-Portal Staff | Switch between **Motor** and **Non-Motor** using `/hub` or the header Portal Switcher | Sidebar, branding strip, and routes switch cleanly with shared session + Live Follow portal badge | Motor Copilot & Motor routes stay strictly isolated from Non-Motor |
+| `UC-138` | Non-Motor Staff | Browse `/non-motor`, `/non-motor/ledger`, `/non-motor/compare`, `/non-motor/intake` | Displays live isolated `rl_nonmotor` DB status banner, 3-year account ledgers, `Differences Only` toggle, inline value edit & docked PDF citation pane | Zero writes to Motor `postgres` DB |
+| `UC-139` | Dev / Admin | Open `/settings/backups` and click **Run Backup Now** | Displays local dump ring buffer, weekly restore drill status, OneDrive sync status & on-demand staging status; triggers live backup cleanly | `DISABLE_OUTBOUND_EMAILS=true` suppresses Staging emails |
+| `UC-140` | CI / Security | Run AST portal isolation test (`test_portal_isolation_boundary.py`) | Verifies `backend/app/non_motor/` imports 0 Motor tables/services and Motor imports 0 `app.non_motor` modules | Both `migrations/` and `migrations_non_motor/` replay cleanly |

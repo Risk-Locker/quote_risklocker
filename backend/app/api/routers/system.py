@@ -468,6 +468,45 @@ def system_checks(db: Session = Depends(get_db), settings: Settings = Depends(se
     }
 
 
+@router.get("/system/backups/status")
+def system_backups_status(
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    require_role(user, Role.DEV, Role.ADMIN)
+    from app.services.backup_status_service import get_backup_and_staging_status
+
+    return get_backup_and_staging_status(settings)
+
+
+@router.post("/system/backups/run")
+def system_backups_run(
+    request: Request,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    ensure_trusted_origin(request, settings)
+    from app.services.backup_status_service import trigger_manual_backup
+
+    ok, message, status_payload = trigger_manual_backup(settings)
+    record_audit_event(
+        db,
+        auth.user.id,
+        "system.backup_run",
+        "system",
+        None,
+        {"ok": ok, "message": message, "health": status_payload.get("health")},
+        request=request,
+        session_id=auth.session.id,
+    )
+    db.commit()
+    if not ok:
+        raise AppError(message, 500)
+    return {"ok": True, "message": message, "status": status_payload}
+
+
 
 @router.get("/notifications")
 def notifications_list(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:

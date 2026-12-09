@@ -14,6 +14,12 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth.rbac import (
+    normalize_portal_roles_payload,
+    resolve_accessible_portals,
+    resolve_user_portal_roles,
+    sync_user_portal_roles,
+)
 from app.core.client_address import compute_network_prefix
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -184,6 +190,8 @@ def _ensure_tz(dt: datetime) -> datetime:
 
 def serialize_user(user: User, is_online: bool = False) -> dict:
     name = user.name or (user.email.split("@")[0].capitalize() if user.email else "Staff")
+    portal_roles = resolve_user_portal_roles(user)
+    accessible_portals = resolve_accessible_portals(user)
     return {
         "id": user.id,
         "name": name,
@@ -195,6 +203,8 @@ def serialize_user(user: User, is_online: bool = False) -> dict:
         "google_linked_at": user.google_linked_at.isoformat() if getattr(user, "google_linked_at", None) else None,
         "auth_notified_at": user.auth_notified_at.isoformat() if getattr(user, "auth_notified_at", None) else None,
         "role": user.role,
+        "portal_roles": portal_roles,
+        "accessible_portals": accessible_portals,
         "status": user.status,
         "is_online": is_online,
         "created_at": user.created_at.isoformat() if user.created_at else None,
@@ -756,6 +766,7 @@ def create_user(
     google_email: str | None = None,
     otp_email: str | None = None,
     alert_email: str | None = None,
+    portal_roles: dict[str, str] | None = None,
 ) -> User:
     _require_user_management_permission(actor)
     normalized = _normalize_email(email)
@@ -767,6 +778,7 @@ def create_user(
         raise AppError("Invalid role.", 400)
     if role == Role.DEV.value and actor.role != Role.DEV.value:
         raise AppError("Only a developer can assign the developer role.", 403)
+    desired_portals = normalize_portal_roles_payload(portal_roles, global_role=role)
     if db.scalar(select(User).where(User.email == normalized)):
         raise AppError("A user with this email already exists.", 409)
     if norm_google and db.scalar(select(User).where(func.lower(User.google_email) == norm_google)):
@@ -787,6 +799,8 @@ def create_user(
         status=status,
     )
     db.add(user)
+    db.flush()
+    sync_user_portal_roles(db, user, desired_portals, actor_id=actor.id)
     db.commit()
     db.refresh(user)
     _audit(
@@ -798,6 +812,7 @@ def create_user(
         {
             "email": normalized,
             "role": role,
+            "portal_roles": desired_portals,
             "name": user.name,
             "google_email": norm_google,
             "otp_email": norm_otp,
@@ -821,6 +836,7 @@ def update_user(
     otp_email: str | None = None,
     alert_email: str | None = None,
     reset_google_sub: bool = False,
+    portal_roles: dict[str, str] | None = None,
 ) -> User:
     is_dev_self_identity_update = (
         actor.role == Role.DEV.value
@@ -834,6 +850,7 @@ def update_user(
         _require_user_management_permission(actor, target)
     prev_role = target.role
     prev_status = target.status
+    prev_portal_roles = resolve_user_portal_roles(target)
     should_revoke = False
 
     if name is not None:
@@ -902,6 +919,17 @@ def update_user(
             raise AppError("Password must be at least 8 characters.", 400)
         target.password_hash = hash_password(password)
         should_revoke = True
+    desired_portals = prev_portal_roles
+    if portal_roles is not None:
+        desired_portals = normalize_portal_roles_payload(
+            portal_roles,
+            global_role=target.role,
+            existing=prev_portal_roles,
+        )
+        if desired_portals != prev_portal_roles:
+            sync_user_portal_roles(db, target, desired_portals, actor_id=actor.id)
+            if any(desired_portals[k] == "none" and prev_portal_roles[k] != "none" for k in desired_portals):
+                should_revoke = True
     if should_revoke and target.id != actor.id:
         revoke_user_sessions(db, target.id, actor.id)
     db.commit()
@@ -918,6 +946,8 @@ def update_user(
             "otp_email": target.otp_email,
             "alert_email": target.alert_email,
             "role": target.role,
+            "portal_roles": desired_portals,
+            "prev_portal_roles": prev_portal_roles,
             "status": target.status,
             "prev_role": prev_role,
             "prev_status": prev_status,

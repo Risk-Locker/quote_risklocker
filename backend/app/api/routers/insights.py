@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user, settings_dep
+from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
 from app.models.enums import Role
@@ -58,7 +58,7 @@ from app.services.vehicle_tracking_service import get_upcoming_renewals, get_veh
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(route_class=DecimalNumberAPIRoute)
+router = APIRouter(route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 
 @router.get("/client-records")

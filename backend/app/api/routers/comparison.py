@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from pathlib import Path
-from app.api.deps import current_user, settings_dep
+from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
 from app.core.config import Settings
@@ -68,7 +68,7 @@ from app.services.upload_intake_service import create_queued_upload
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/comparison", tags=["marketing-comparison"], route_class=DecimalNumberAPIRoute)
+router = APIRouter(prefix="/comparison", tags=["marketing-comparison"], route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 
 def _require_comparison_edit_lock(tenure_id: str, user: User) -> None:

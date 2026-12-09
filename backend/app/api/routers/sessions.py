@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, settings_dep
+from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.core.audit import build_field_diff, record_audit_event
 from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update
 from app.api.schemas import (
@@ -385,7 +385,7 @@ from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(route_class=DecimalNumberAPIRoute)
+router = APIRouter(route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 def load_pdf_bytes(record: Any, settings: Settings) -> bytes:
     import app.api.routes as routes

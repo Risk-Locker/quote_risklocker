@@ -390,6 +390,7 @@ from app.api.routers import realtime as realtime_router_mod
 from app.api.routers import security as security_router_mod
 from app.api.routers import verification as verification_router_mod
 from app.api.routers import verification_audit as verification_audit_router_mod
+from app.non_motor import router as non_motor_router_mod
 from app.api.routers.common import DecimalNumberAPIRoute, _pdf_response
 
 router = APIRouter(route_class=DecimalNumberAPIRoute)
@@ -409,6 +410,7 @@ router.include_router(realtime_router_mod.router)
 router.include_router(security_router_mod.router)
 router.include_router(verification_router_mod.router)
 router.include_router(verification_audit_router_mod.router)
+router.include_router(non_motor_router_mod.router)
 
 _all_subrouter_modules = [
     auth_router_mod,

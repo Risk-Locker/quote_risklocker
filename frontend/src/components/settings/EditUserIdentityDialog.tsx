@@ -10,6 +10,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
+import type { PortalRole, PortalRolesMap } from "@/lib/auth";
 
 export type ManagedUser = {
   id: string;
@@ -17,6 +18,8 @@ export type ManagedUser = {
   email: string;
   role: string;
   status: string;
+  portal_roles?: PortalRolesMap;
+  accessible_portals?: string[];
   is_online?: boolean;
   google_email?: string | null;
   otp_email?: string | null;
@@ -41,6 +44,8 @@ export function EditUserIdentityDialog({
 }) {
   const [name, setName] = useState("");
   const [role, setRole] = useState("staff");
+  const [motorAccess, setMotorAccess] = useState<PortalRole>("staff");
+  const [nonMotorAccess, setNonMotorAccess] = useState<PortalRole>("staff");
   const [status, setStatus] = useState("active");
   const [googleEmail, setGoogleEmail] = useState("");
   const [otpEmail, setOtpEmail] = useState("");
@@ -54,8 +59,12 @@ export function EditUserIdentityDialog({
 
   useEffect(() => {
     if (user && open) {
+      const fallbackRole: PortalRole =
+        user.role === "dev" || user.role === "admin" ? "admin" : "staff";
       setName(user.name || "");
       setRole(user.role);
+      setMotorAccess(user.portal_roles?.motor ?? fallbackRole);
+      setNonMotorAccess(user.portal_roles?.non_motor ?? fallbackRole);
       setStatus(user.status);
       setGoogleEmail(user.google_email || "");
       setOtpEmail(user.otp_email || "");
@@ -81,6 +90,10 @@ export function EditUserIdentityDialog({
       const payload: Record<string, unknown> = {
         role,
         status,
+        portal_roles: {
+          motor: motorAccess,
+          non_motor: nonMotorAccess,
+        },
         google_email: googleEmail.trim(),
         otp_email: otpEmail.trim(),
         alert_email: alertEmail.trim() || otpEmail.trim(),
@@ -148,12 +161,49 @@ export function EditUserIdentityDialog({
             <Input placeholder="e.g. Sadik or Nina" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="grid gap-1.5">
-            <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Role</label>
+            <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Platform Role</label>
             <Select value={role} onChange={(e) => setRole(e.target.value)} disabled={readOnlyRole}>
               <option value="staff">Staff</option>
               <option value="admin">Admin</option>
               {(isDev || role === "dev") && <option value="dev">Dev</option>}
             </Select>
+          </div>
+        </div>
+
+        <div className="grid gap-3 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
+              Portal Access Permissions
+            </span>
+            <span className="text-[11px] text-[var(--rl-text-muted)]">
+              Hidden portals cannot be opened or queried
+            </span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Motor Portal</label>
+              <Select
+                value={motorAccess}
+                onChange={(e) => setMotorAccess(e.target.value as PortalRole)}
+                disabled={readOnlyRole}
+              >
+                <option value="admin">Admin (Full Motor)</option>
+                <option value="staff">Staff (Motor Ops)</option>
+                <option value="none">Hidden (No Access)</option>
+              </Select>
+            </div>
+            <div className="grid gap-1">
+              <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Non-Motor Portal</label>
+              <Select
+                value={nonMotorAccess}
+                onChange={(e) => setNonMotorAccess(e.target.value as PortalRole)}
+                disabled={readOnlyRole}
+              >
+                <option value="admin">Admin (Full Non-Motor)</option>
+                <option value="staff">Staff (Non-Motor Ops)</option>
+                <option value="none">Hidden (No Access)</option>
+              </Select>
+            </div>
           </div>
         </div>
 

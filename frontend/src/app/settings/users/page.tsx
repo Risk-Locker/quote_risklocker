@@ -24,7 +24,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { EditUserIdentityDialog, type ManagedUser } from "@/components/settings/EditUserIdentityDialog";
-import { useAuth } from "@/lib/auth";
+import { useAuth, type PortalRole } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { formatMalaysiaDate } from "@/lib/date-format";
@@ -38,6 +38,8 @@ export default function SettingsUsersPage() {
   const [otpEmail, setOtpEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("staff");
+  const [motorAccess, setMotorAccess] = useState<PortalRole>("staff");
+  const [nonMotorAccess, setNonMotorAccess] = useState<PortalRole>("staff");
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [notifyingId, setNotifyingId] = useState<string | null>(null);
@@ -72,6 +74,10 @@ export default function SettingsUsersPage() {
           alert_email: otpEmail.trim() || undefined,
           password: password || undefined,
           role,
+          portal_roles: {
+            motor: motorAccess,
+            non_motor: nonMotorAccess,
+          },
         }),
       });
       setName("");
@@ -79,6 +85,9 @@ export default function SettingsUsersPage() {
       setGoogleEmail("");
       setOtpEmail("");
       setPassword("");
+      setRole("staff");
+      setMotorAccess("staff");
+      setNonMotorAccess("staff");
       toast("Staff identity created.", "success");
       await load();
     } catch (err) {
@@ -230,11 +239,38 @@ export default function SettingsUsersPage() {
                 />
               </div>
               <div className="grid gap-1.5">
-                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Role</label>
-                <Select value={role} onChange={(e) => setRole(e.target.value)}>
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Platform Role</label>
+                <Select
+                  value={role}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setRole(next);
+                    const def: PortalRole = next === "dev" || next === "admin" ? "admin" : "staff";
+                    setMotorAccess(def);
+                    setNonMotorAccess(def);
+                  }}
+                >
                   <option value="staff">Staff</option>
                   <option value="admin">Admin</option>
                   {isDev && <option value="dev">Dev</option>}
+                </Select>
+              </div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-1.5">
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Motor Portal</label>
+                <Select value={motorAccess} onChange={(e) => setMotorAccess(e.target.value as PortalRole)}>
+                  <option value="staff">Staff</option>
+                  <option value="admin">Admin</option>
+                  <option value="none">Hidden (No Access)</option>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Non-Motor Portal</label>
+                <Select value={nonMotorAccess} onChange={(e) => setNonMotorAccess(e.target.value as PortalRole)}>
+                  <option value="staff">Staff</option>
+                  <option value="admin">Admin</option>
+                  <option value="none">Hidden (No Access)</option>
                 </Select>
               </div>
             </div>
@@ -250,7 +286,7 @@ export default function SettingsUsersPage() {
                   <tr>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Staff</th>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Dual-Email Auth</th>
-                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Role</th>
+                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Role &amp; Portals</th>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Status &amp; Pin</th>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Actions</th>
                   </tr>
@@ -278,7 +314,39 @@ export default function SettingsUsersPage() {
                           </div>
                         </td>
                         <td className="px-4 py-3 text-[13.5px]">
-                          <Badge variant={roleVariant(u.role)}>{u.role}</Badge>
+                          <div className="flex flex-col items-start gap-1.5">
+                            <Badge variant={roleVariant(u.role)}>{u.role}</Badge>
+                            <div className="flex flex-wrap gap-1">
+                              {(() => {
+                                const fallback: PortalRole =
+                                  u.role === "dev" || u.role === "admin" ? "admin" : "staff";
+                                const mRole = u.portal_roles?.motor ?? fallback;
+                                const nmRole = u.portal_roles?.non_motor ?? fallback;
+                                return (
+                                  <>
+                                    <span
+                                      className={`rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                                        mRole === "none"
+                                          ? "border border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)] line-through"
+                                          : "bg-[var(--rl-black)] text-white"
+                                      }`}
+                                    >
+                                      Motor: {mRole === "none" ? "Hidden" : mRole}
+                                    </span>
+                                    <span
+                                      className={`rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                                        nmRole === "none"
+                                          ? "border border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)] line-through"
+                                          : "bg-[var(--rl-red)] text-white"
+                                      }`}
+                                    >
+                                      Non-Motor: {nmRole === "none" ? "Hidden" : nmRole}
+                                    </span>
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-[13px]">
                           <div className="flex flex-wrap items-center gap-1.5">

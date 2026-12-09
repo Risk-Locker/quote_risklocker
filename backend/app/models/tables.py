@@ -72,6 +72,29 @@ class User(Base, TimestampMixin):
     auth_sessions: Mapped[list["AuthSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", foreign_keys="AuthSession.user_id"
     )
+    portal_role_entries: Mapped[list["UserPortalRole"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        foreign_keys="UserPortalRole.user_id",
+        lazy="selectin",
+    )
+
+
+class UserPortalRole(Base, TimestampMixin):
+    __tablename__ = "user_portal_roles"
+    __table_args__ = (
+        UniqueConstraint("user_id", "portal_key", name="uq_user_portal_roles_user_portal"),
+        CheckConstraint("portal_key IN ('motor', 'non_motor')", name="chk_user_portal_roles_key"),
+        CheckConstraint("portal_role IN ('none', 'staff', 'admin')", name="chk_user_portal_roles_role"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    portal_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    portal_role: Mapped[str] = mapped_column(String(32), nullable=False, default="staff")
+    granted_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="portal_role_entries", foreign_keys=[user_id])
 
 
 class AuthSession(Base, TimestampMixin):

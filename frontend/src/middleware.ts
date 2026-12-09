@@ -55,5 +55,7 @@ export const config = {
     "/verification/:path*",
     "/ai-context/:path*",
     "/copilot/:path*",
+    "/hub/:path*",
+    "/non-motor/:path*",
   ],
 };

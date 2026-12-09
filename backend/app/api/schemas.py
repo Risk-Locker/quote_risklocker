@@ -18,7 +18,7 @@ class LoginRequest(StrictRequest):
 
 
 class GoogleOAuthInitRequest(StrictRequest):
-    redirect_to: str | None = Field(default="/upload/marketing-comparison", max_length=300)
+    redirect_to: str | None = Field(default="/hub", max_length=300)
     gps_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     gps_lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     gps_accuracy_m: float | None = Field(default=None, ge=0.0, le=100000.0)
@@ -39,6 +39,7 @@ class UserCreateRequest(StrictRequest):
     google_email: str | None = Field(default=None, max_length=255)
     otp_email: str | None = Field(default=None, max_length=255)
     alert_email: str | None = Field(default=None, max_length=255)
+    portal_roles: dict[str, Literal["none", "staff", "admin"]] | None = None
 
 
 class UserUpdateRequest(StrictRequest):
@@ -51,6 +52,7 @@ class UserUpdateRequest(StrictRequest):
     otp_email: str | None = Field(default=None, max_length=255)
     alert_email: str | None = Field(default=None, max_length=255)
     reset_google_sub: bool = False
+    portal_roles: dict[str, Literal["none", "staff", "admin"]] | None = None
 
 
 class SecurityPolicyUpdateRequest(StrictRequest):

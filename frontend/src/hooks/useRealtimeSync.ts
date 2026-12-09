@@ -57,6 +57,7 @@ export interface UserActivityItem {
   route: string;
   page_kind: string;
   page_label: string;
+  portal?: "motor" | "non_motor" | "platform";
   resource_scope?: string | null;
   resource_id?: string | null;
   vehicle_no?: string | null;

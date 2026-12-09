@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user, settings_dep
+from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.api.schemas import (
     BenefitDescriptionPolishRequest,
     BenefitDescriptionPolishResponse,
@@ -49,7 +49,7 @@ from app.models.tables import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(route_class=DecimalNumberAPIRoute)
+router = APIRouter(route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 
 def _is_admin_role(user: User) -> bool:

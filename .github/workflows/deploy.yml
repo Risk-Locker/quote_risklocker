@@ -44,6 +44,8 @@ jobs:
       AUTH_HASH_SECRET: ci_test_secret_at_least_32_characters_long
       DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
       RL_TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
+      NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
+      TEST_NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
       RISKLOCKER_SKIP_DOTENV: "1"
 
     steps:
@@ -68,16 +70,52 @@ jobs:
         env:
           APP_ENV: local
           DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
+          NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
         run: |
-          python -c "import psycopg; conn = psycopg.connect('${{ env.DATABASE_URL }}'); conn.execute('DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'anon\') THEN CREATE ROLE anon; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'authenticated\') THEN CREATE ROLE authenticated; END IF; END \$\$;'); conn.commit(); conn.close(); print('CI roles provisioned')"
+          python - <<'PY'
+          import os
+          import psycopg
+
+          conn = psycopg.connect(os.environ["DATABASE_URL"])
+          conn.autocommit = True
+          conn.execute(
+              """
+              DO $$
+              BEGIN
+                  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                      CREATE ROLE anon;
+                  END IF;
+                  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                      CREATE ROLE authenticated;
+                  END IF;
+                  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rl_nonmotor_app') THEN
+                      CREATE ROLE rl_nonmotor_app WITH LOGIN PASSWORD 'ci_nonmotor' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+                  END IF;
+              END
+              $$;
+              """
+          )
+          exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = 'risklocker_nonmotor_ci'").fetchone()
+          if not exists:
+              conn.execute("CREATE DATABASE risklocker_nonmotor_ci OWNER rl_nonmotor_app")
+          conn.execute("REVOKE ALL ON DATABASE risklocker_ci FROM PUBLIC, rl_nonmotor_app")
+          conn.execute("GRANT CONNECT, TEMP, CREATE ON DATABASE risklocker_ci TO postgres")
+          conn.execute("REVOKE ALL ON DATABASE risklocker_nonmotor_ci FROM PUBLIC")
+          conn.execute("GRANT CONNECT, TEMP, CREATE ON DATABASE risklocker_nonmotor_ci TO rl_nonmotor_app")
+          conn.close()
+          print("CI roles and dual DBs provisioned")
+          PY
           PYTHONPATH=backend python -m app.db.migrations --allow-local
-          PYTHONPATH=backend python -c "from app.db.session import verify_schema_version; verify_schema_version(); print('Postgres 16 schema OK')"
+          PYTHONPATH=backend python -m app.db.migrations --target non_motor --allow-local
+          PYTHONPATH=backend python -c "from app.db.session import verify_schema_version; from app.non_motor.db import verify_nonmotor_schema_version; verify_schema_version(); verify_nonmotor_schema_version(); print('Postgres 16 dual-DB schemas OK')"
 
       - name: Run backend tests
         env:
           APP_ENV: production
           DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
           RL_TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
+          NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
+          TEST_NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
         run: python -m pytest -q
 
       - name: Run Risklocker Security & Integrity Gate
@@ -106,7 +144,9 @@ jobs:
 
       - name: Type-check frontend
         working-directory: frontend
-        run: npx tsc --noEmit
+        run: |
+          npx next typegen
+          npx tsc --noEmit
 
       - name: Build frontend
         working-directory: frontend
@@ -331,6 +371,10 @@ jobs:
             # Guarded: refuses to run when APP_ENV != production.
             cd ..
             PYTHONPATH=backend .venv/bin/python -m app.db.migrations
+            if grep -q '^NON_MOTOR_DATABASE_URL=' .env; then
+              PYTHONPATH=backend .venv/bin/python -m app.db.migrations --target non_motor
+              PYTHONPATH=backend .venv/bin/python -c "from app.non_motor.db import verify_nonmotor_schema_version; verify_nonmotor_schema_version(); print('non_motor schema OK')"
+            fi
 
             # Pre-flight: confirm the schema matches this release before reload,
             # so a drift fails the deploy loudly instead of crash-looping.
@@ -339,6 +383,14 @@ jobs:
             # Prevent port collisions if Docker was temporarily started on the host
             if command -v docker >/dev/null 2>&1; then
               docker compose down 2>/dev/null || true
+            fi
+
+            # Reclaim VPS RAM if legacy ClamAV packages/services were ever left installed
+            if dpkg -s clamav-daemon >/dev/null 2>&1 || systemctl is-active --quiet clamav-daemon 2>/dev/null; then
+              echo "== Removing legacy ClamAV to reclaim VPS RAM..."
+              sudo systemctl disable --now clamav-daemon clamav-daemon.socket clamav-freshclam 2>/dev/null || true
+              sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y clamav clamav-daemon clamav-freshclam >/dev/null 2>&1 || true
+              sudo rm -rf /var/lib/clamav /var/log/clamav
             fi
 
             # Reload all three processes; delete rl-quote-frontend first so PM2

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user, ensure_trusted_origin, settings_dep
+from app.api.deps import current_user, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
 from app.core.config import Settings
@@ -39,7 +39,7 @@ from app.services.subagent_service import (
     update_subagent,
 )
 
-router = APIRouter(prefix="/subagents", tags=["subagents"], route_class=DecimalNumberAPIRoute)
+router = APIRouter(prefix="/subagents", tags=["subagents"], route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_motor_portal_user)])
 
 _ALLOWED_ROLES = (Role.DEV, Role.ADMIN, Role.STAFF)
 

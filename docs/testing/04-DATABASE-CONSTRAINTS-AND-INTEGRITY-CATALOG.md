@@ -107,3 +107,7 @@ Every audit run executes a dedicated isolated constraint suite against the **clo
 
 ## Migration 123 Copilot Persistent Brain & Universal Plan Mode (`migrations/123_copilot_brain_memory_skills_and_plans.sql`)
 - `public.copilot_memories`, `public.copilot_skills`, `public.copilot_action_plans`: persistent user/global memories, reusable workflow skills, and interactive side-by-side plan approval state (cascade/set-null FKs to `users` and `copilot_threads`, RLS enabled, `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`).
+
+## Migration 124 Multi-Portal RBAC & Isolated Non-Motor DB (`migrations/124_portal_rbac_and_platform_separation.sql` & `migrations_non_motor/001_non_motor_bootstrap.sql`)
+- `public.user_portal_roles` (Primary DB): `uq_user_portal_roles_user_portal (user_id, portal_key)`, `portal_key IN ('motor', 'non_motor')`, `portal_role IN ('none', 'staff', 'admin')`, `ON DELETE CASCADE` to `public.users(id)`, RLS enabled, `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`.
+- `rl_nonmotor.public.non_motor_portal_meta` (Isolated Non-Motor DB, role `rl_nonmotor_app` denied `CONNECT` on `postgres`): singleton (`id = 1`) bootstrap table with independent `schema_migrations` ledger (`MIGRATION_LOCK_KEY_NON_MOTOR = 7621326745`).

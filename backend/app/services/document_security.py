@@ -37,12 +37,6 @@ def _defender_command(path: Path) -> tuple[list[str], str] | None:
         executable = str(candidates[0]) if candidates else None
     if executable:
         return [executable, "-Scan", "-ScanType", "3", "-File", str(path), "-DisableRemediation"], "Microsoft Defender"
-    clamdscan = shutil.which("clamdscan")
-    if clamdscan:
-        return [clamdscan, "--no-summary", str(path)], "ClamAV"
-    clamscan = shutil.which("clamscan")
-    if clamscan:
-        return [clamscan, "--no-summary", str(path)], "ClamAV"
     return None
 
 
@@ -52,8 +46,8 @@ def scanner_status(settings: Settings | None = None) -> tuple[bool, str]:
     if command:
         return True, f"{command[1]} is available."
     if settings is not None and not getattr(settings, "require_malware_scanner", True):
-        return True, "Built-in structural inspection (pikepdf + PyMuPDF) active."
-    return False, "Install or enable Microsoft Defender/ClamAV for required PDF scanning."
+        return True, "Built-in structural PDF sanitizer (pikepdf + PyMuPDF) active."
+    return False, "Built-in structural PDF sanitizer active (external scanner required only when REQUIRE_MALWARE_SCANNER=true)."
 
 
 def _scan_malware(path: Path, required: bool) -> dict:
@@ -61,14 +55,10 @@ def _scan_malware(path: Path, required: bool) -> dict:
         return {"engine": "builtin_structural", "result": "clean", "signature_version": "pikepdf+PyMuPDF"}
     command = _defender_command(path)
     if not command:
-        raise ValueError("A malware scanner is required before PDFs can be uploaded.")
+        raise ValueError("An external malware scanner is required before PDFs can be uploaded.")
     args, engine = command
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=False)
-        if result.returncode == 2 and args[0].endswith("clamdscan"):
-            clamscan = shutil.which("clamscan")
-            if clamscan:
-                result = subprocess.run([clamscan, "--no-summary", str(path)], capture_output=True, text=True, timeout=90, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("The malware scan could not be completed.") from exc
     if result.returncode != 0:

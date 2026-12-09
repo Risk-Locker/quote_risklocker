@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.deps import AuthContext, current_auth, ensure_trusted_origin, settings_dep
+from app.api.deps import AuthContext, current_auth, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.auth.rbac import can_view_owner_record, require_role
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -42,7 +42,7 @@ from app.services.identity_normalization_service import (
 )
 from app.services.pdf_content import load_pdf_bytes
 
-router = APIRouter(prefix="/verification", tags=["verification"])
+router = APIRouter(prefix="/verification", tags=["verification"], dependencies=[Depends(require_motor_portal_user)])
 
 
 class ResolveFindingRequest(BaseModel):
