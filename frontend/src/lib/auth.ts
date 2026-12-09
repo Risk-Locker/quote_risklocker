@@ -10,6 +10,12 @@ export type User = {
   role: string;
   name?: string;
   status?: string;
+  google_email?: string | null;
+  otp_email?: string | null;
+  alert_email?: string | null;
+  google_sub_linked?: boolean;
+  google_linked_at?: string | null;
+  auth_notified_at?: string | null;
 };
 
 let cachedUser: User | null | undefined;
@@ -80,9 +86,31 @@ export function useAuth() {
       setUser(null);
     };
     window.addEventListener("rl_auth_expired", onAuthExpired);
+    let authBc: BroadcastChannel | null = null;
+    try {
+      authBc = new BroadcastChannel("risklocker_auth");
+      authBc.onmessage = (ev: MessageEvent) => {
+        if (ev?.data?.type === "logout") {
+          clearAuthCache();
+          setUser(null);
+          if (!window.location.pathname.startsWith("/login")) {
+            window.location.href = "/login?error=session_revoked";
+          }
+        }
+      };
+    } catch {
+      authBc = null;
+    }
     return () => {
       window.removeEventListener("pageshow", onPageshow);
       window.removeEventListener("rl_auth_expired", onAuthExpired);
+      if (authBc) {
+        try {
+          authBc.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
     };
   }, []);
 

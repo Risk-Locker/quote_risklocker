@@ -1,15 +1,373 @@
-"""Security notification service for dispatching asynchronous security alerts."""
+"""Resend transactional email engine: synchronous Outlook OTP, batch login alerts, and throttled intrusion alerts."""
 
 from __future__ import annotations
 
 import html
 import logging
 import os
-from datetime import datetime, timezone
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
 
 import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.models.enums import AccountStatus, Role
+from app.models.tables import User
 
 logger = logging.getLogger(__name__)
+
+_MYT_TZ = timezone(timedelta(hours=8))
+_DEFAULT_FROM = "RiskLocker Security <no-reply@quote.risklocker.com>"
+
+_STATE_LOCK = threading.Lock()
+_RESEND_COOLDOWN_UNTIL = 0.0
+_INTRUSION_THROTTLE: dict[tuple[str, str, str], float] = {}
+_INTRUSION_COOLDOWN_SECONDS = 600.0
+_THROTTLE_MAX_KEYS = 1024
+
+
+def reset_notification_state_for_tests() -> None:
+    global _RESEND_COOLDOWN_UNTIL
+    with _STATE_LOCK:
+        _RESEND_COOLDOWN_UNTIL = 0.0
+        _INTRUSION_THROTTLE.clear()
+
+
+def _resolve_resend_credentials(settings: Settings | None = None) -> tuple[str, str]:
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_email = os.getenv("RESEND_FROM_EMAIL", "").strip()
+    if settings is not None:
+        api_key = api_key or (getattr(settings, "resend_api_key", "") or "").strip()
+        from_email = from_email or (getattr(settings, "resend_from_email", "") or "").strip()
+    return api_key, (from_email or _DEFAULT_FROM)
+
+
+def _circuit_open() -> bool:
+    with _STATE_LOCK:
+        return time.monotonic() < _RESEND_COOLDOWN_UNTIL
+
+
+def _trip_circuit_breaker(seconds: float = 300.0) -> None:
+    global _RESEND_COOLDOWN_UNTIL
+    with _STATE_LOCK:
+        _RESEND_COOLDOWN_UNTIL = max(_RESEND_COOLDOWN_UNTIL, time.monotonic() + seconds)
+
+
+def _format_myt_and_utc(dt: datetime | None = None) -> tuple[str, str]:
+    now = dt or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    myt = now.astimezone(_MYT_TZ).strftime("%Y-%m-%d %H:%M:%S MYT (UTC+8)")
+    utc = now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return myt, utc
+
+
+def _dedupe_emails(emails: Iterable[str | None]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in emails:
+        clean = (raw or "").strip()
+        if not clean or "@" not in clean:
+            continue
+        low = clean.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(clean)
+    return out
+
+
+def collect_privileged_alert_recipients(db: Session) -> list[str]:
+    """Return active Dev and Admin Outlook alert emails as plain strings (detach-safe)."""
+    rows = db.scalars(
+        select(User).where(
+            User.status == AccountStatus.ACTIVE.value,
+            User.role.in_([Role.DEV.value, Role.ADMIN.value]),
+        )
+    ).all()
+    return _dedupe_emails(
+        (getattr(u, "alert_email", None) or getattr(u, "otp_email", None) or u.email)
+        for u in rows
+    )
+
+
+def collect_login_alert_recipients(db: Session, actor: User) -> list[str]:
+    """Return [actor alert/otp/email] + [all active Dev & Admin alert emails], deduplicated."""
+    actor_email = getattr(actor, "alert_email", None) or getattr(actor, "otp_email", None) or actor.email
+    return _dedupe_emails([actor_email, *collect_privileged_alert_recipients(db)])
+
+
+def _post_resend_single(api_key: str, payload: dict[str, Any]) -> tuple[bool, int, str]:
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+        )
+    if resp.status_code in {429, 402}:
+        _trip_circuit_breaker(300.0)
+    return resp.status_code in {200, 201}, resp.status_code, getattr(resp, "text", "")
+
+
+def _post_resend_batch(api_key: str, payloads: list[dict[str, Any]]) -> bool:
+    if not payloads:
+        return False
+    if _circuit_open():
+        logger.warning("Resend circuit breaker is open; skipping batch dispatch of %d alert(s).", len(payloads))
+        return False
+    success = True
+    try:
+        with httpx.Client(timeout=12.0) as client:
+            for i in range(0, len(payloads), 100):
+                chunk = payloads[i : i + 100]
+                resp = client.post(
+                    "https://api.resend.com/emails/batch",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json=chunk,
+                )
+                if resp.status_code in {429, 402}:
+                    _trip_circuit_breaker(300.0)
+                    logger.warning("Resend quota/rate limit (%s); tripped 300s circuit breaker.", resp.status_code)
+                    return False
+                if resp.status_code not in {200, 201}:
+                    logger.warning("Resend batch API returned %s: %s", resp.status_code, resp.text)
+                    success = False
+        return success
+    except Exception as exc:
+        logger.error("Failed to dispatch Resend batch email: %s", exc)
+        return False
+
+
+def send_otp_email(
+    settings: Settings | None,
+    *,
+    recipient_email: str,
+    user_name: str | None,
+    otp_code: str,
+    ttl_seconds: int = 60,
+    ip_address: str | None = None,
+    location_label: str | None = None,
+    device_summary: str | None = None,
+) -> tuple[bool, str | None]:
+    """Synchronously send the 8-digit OTP code strictly to the user's Outlook otp_email."""
+    api_key, from_email = _resolve_resend_credentials(settings)
+    if not api_key:
+        logger.warning("RESEND_API_KEY missing; cannot deliver Outlook OTP to %s.", recipient_email)
+        return False, "Email delivery service is not configured (RESEND_API_KEY missing)."
+    if _circuit_open():
+        return False, "Email delivery is temporarily throttled. Please retry shortly."
+
+    safe_name = html.escape(user_name or "Team Member", quote=True)
+    safe_code = html.escape(otp_code, quote=True)
+    safe_ip = html.escape(ip_address or "Unknown IP", quote=True)
+    safe_loc = html.escape(location_label or "Unknown Location", quote=True)
+    safe_dev = html.escape(device_summary or "Unknown Device", quote=True)
+    myt_str, utc_str = _format_myt_and_utc()
+
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
+      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c;">RiskLocker Staff Authentication</p>
+      <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f172a;">Your One-Time Verification Code</h2>
+      <p style="margin: 0 0 18px; font-size: 14px; color: #334155;">Hello {safe_name}, enter this single-use verification code within <strong>{int(ttl_seconds)} seconds</strong> to finish signing in. If you did not initiate this Google sign-in, stop and notify RiskLocker Security immediately.</p>
+      <div style="margin: 18px 0; padding: 18px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center;">
+        <span style="font-family: 'Courier New', monospace; font-size: 30px; font-weight: 700; letter-spacing: 6px; color: #0f172a;">{safe_code}</span>
+      </div>
+      <table style="width: 100%; border-collapse: collapse; font-size: 12px; color: #475569; margin-top: 12px;">
+        <tr><td style="padding: 6px 0; font-weight: 600;">Time (MYT):</td><td style="padding: 6px 0;">{html.escape(myt_str, quote=True)}</td></tr>
+        <tr><td style="padding: 6px 0; font-weight: 600;">Time (UTC):</td><td style="padding: 6px 0;">{html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 6px 0; font-weight: 600;">IP Address:</td><td style="padding: 6px 0; font-family: monospace;">{safe_ip}</td></tr>
+        <tr><td style="padding: 6px 0; font-weight: 600;">Location:</td><td style="padding: 6px 0;">{safe_loc}</td></tr>
+        <tr><td style="padding: 6px 0; font-weight: 600;">Device:</td><td style="padding: 6px 0;">{safe_dev}</td></tr>
+      </table>
+    </div>
+    """
+
+    payload = {
+        "from": from_email,
+        "to": [recipient_email],
+        "subject": f"RiskLocker Verification Code ({otp_code}) — Expires in {int(ttl_seconds)}s",
+        "html": html_body,
+    }
+    try:
+        ok, status_code, err_text = _post_resend_single(api_key, payload)
+        if ok:
+            logger.info("Outlook OTP delivered to %s", recipient_email)
+            return True, None
+        logger.warning("Resend OTP delivery returned status %s: %s", status_code, err_text)
+        return False, "Failed to deliver Outlook OTP code."
+    except Exception as exc:
+        logger.error("Exception delivering Outlook OTP to %s: %s", recipient_email, exc)
+        return False, "Email delivery error while sending verification code."
+
+
+def send_login_alert_batch(
+    settings: Settings | None,
+    *,
+    recipients: list[str],
+    actor_name: str | None,
+    actor_email: str,
+    actor_role: str,
+    google_email: str | None = None,
+    ip_address: str | None = None,
+    location_label: str | None = None,
+    isp: str | None = None,
+    device_summary: str | None = None,
+    user_agent: str | None = None,
+    gps_lat: float | None = None,
+    gps_lng: float | None = None,
+    gps_ip_distance_km: float | None = None,
+    anomalies: list[str] | None = None,
+    login_time_utc: datetime | None = None,
+) -> bool:
+    """Dispatch individualized login audit emails to actor + all active Dev & Admin alert emails."""
+    api_key, from_email = _resolve_resend_credentials(settings)
+    targets = _dedupe_emails(recipients)
+    if not api_key or not targets:
+        return False
+
+    myt_str, utc_str = _format_myt_and_utc(login_time_utc)
+    anomaly_list = [str(a) for a in (anomalies or []) if a]
+    subject_prefix = "[HIGH RISK Login Alert]" if anomaly_list else "[Security Notice]"
+    maps_row = ""
+    if gps_lat is not None and gps_lng is not None:
+        maps_url = f"https://maps.google.com/?q={gps_lat:.6f},{gps_lng:.6f}"
+        dist_note = f" (GPS/IP distance: {gps_ip_distance_km:.1f} km)" if gps_ip_distance_km is not None else ""
+        maps_row = (
+            f'<tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">GPS Pin:</td>'
+            f'<td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(maps_url, quote=True)}" style="color: #b91c1c; font-weight: 600;">{gps_lat:.5f}, {gps_lng:.5f}</a>{html.escape(dist_note, quote=True)}</td></tr>'
+        )
+    anomaly_banner = ""
+    if anomaly_list:
+        items_html = "".join(f"<li>{html.escape(a, quote=True)}</li>" for a in anomaly_list)
+        anomaly_banner = (
+            f'<div style="margin: 12px 0; padding: 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">'
+            f"<strong>Risk Signals Detected:</strong><ul style='margin: 6px 0 0 18px; padding: 0;'>{items_html}</ul></div>"
+        )
+
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
+      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #b91c1c;">RiskLocker Security Monitor</p>
+      <h2 style="margin: 0 0 12px; font-size: 19px; color: #0f172a;">Staff Sign-In Notification</h2>
+      {anomaly_banner}
+      <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Staff Member:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(actor_name or actor_email, quote=True)} ({html.escape(actor_role, quote=True)})</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Account / Google:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(actor_email, quote=True)}{(" · " + html.escape(google_email, quote=True)) if google_email else ""}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Client IP / ISP:</td><td style="padding: 8px; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{html.escape(ip_address or "Unknown", quote=True)} · {html.escape(isp or "Unknown ISP", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">City / Region:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(location_label or "Unknown", quote=True)}</td></tr>
+        {maps_row}
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Device:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(device_summary or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Login Time (MYT):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(myt_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Login Time (UTC):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">User-Agent:</td><td style="padding: 8px; font-size: 11px; font-family: monospace; word-break: break-all;">{html.escape(user_agent or "Unknown", quote=True)}</td></tr>
+      </table>
+      <p style="margin: 18px 0 0; font-size: 12px; color: #64748b;">If this login was not authorized, revoke the session immediately in RiskLocker Security &amp; Access Monitor (/settings/security).</p>
+    </div>
+    """
+
+    subject = f"{subject_prefix} Staff Login: {actor_name or actor_email} ({ip_address or 'Unknown IP'})"
+    batch_payloads = [
+        {"from": from_email, "to": [rcpt], "subject": subject, "html": html_body}
+        for rcpt in targets
+    ]
+    return _post_resend_batch(api_key, batch_payloads)
+
+
+def send_intrusion_alert(
+    settings: Settings | None,
+    *,
+    recipients: list[str],
+    event_type: str,
+    attempted_email: str | None,
+    ip_address: str | None,
+    location_label: str | None = None,
+    device_summary: str | None = None,
+    details: str | None = None,
+    bypass_throttle: bool = False,
+) -> bool:
+    """Dispatch throttled critical intrusion / hijack / unauthorized Google alert to Dev & Admin."""
+    api_key, from_email = _resolve_resend_credentials(settings)
+    targets = _dedupe_emails(recipients)
+    if not api_key or not targets:
+        return False
+
+    t_key = (str(event_type or "intrusion"), str(ip_address or "unknown"), str(attempted_email or "").lower())
+    now_mono = time.monotonic()
+    if not bypass_throttle:
+        with _STATE_LOCK:
+            last_sent = _INTRUSION_THROTTLE.get(t_key, 0.0)
+            if now_mono - last_sent < _INTRUSION_COOLDOWN_SECONDS:
+                return False
+            if len(_INTRUSION_THROTTLE) >= _THROTTLE_MAX_KEYS:
+                _INTRUSION_THROTTLE.pop(next(iter(_INTRUSION_THROTTLE)), None)
+            _INTRUSION_THROTTLE[t_key] = now_mono
+
+    myt_str, utc_str = _format_myt_and_utc()
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 2px solid #dc2626; border-radius: 8px; background: #ffffff;">
+      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #dc2626;">CRITICAL SECURITY ALERT</p>
+      <h2 style="margin: 0 0 12px; font-size: 19px; color: #991b1b;">{html.escape(event_type, quote=True)}</h2>
+      <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">{html.escape(details or 'An unauthorized or suspicious access attempt was automatically blocked.', quote=True)}</p>
+      <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Attempted Email:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(attempted_email or "N/A", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Source IP:</td><td style="padding: 8px; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{html.escape(ip_address or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Location:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(location_label or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Device:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(device_summary or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">Time (MYT / UTC):</td><td style="padding: 8px;">{html.escape(myt_str, quote=True)} / {html.escape(utc_str, quote=True)}</td></tr>
+      </table>
+    </div>
+    """
+    subject = f"[CRITICAL Security Alert] {event_type}: {attempted_email or ip_address or 'Unknown'}"
+    batch_payloads = [
+        {"from": from_email, "to": [rcpt], "subject": subject, "html": html_body}
+        for rcpt in targets
+    ]
+    return _post_resend_batch(api_key, batch_payloads)
+
+
+def send_onboarding_notification(
+    settings: Settings | None,
+    *,
+    recipient_email: str,
+    user_name: str | None,
+    google_email: str,
+    otp_email: str,
+    role: str,
+    login_url: str,
+) -> tuple[bool, str | None]:
+    """Notify an approved staff member of their assigned Google OAuth account and Outlook OTP email."""
+    api_key, from_email = _resolve_resend_credentials(settings)
+    if not api_key:
+        return False, "RESEND_API_KEY is not configured."
+    safe_name = html.escape(user_name or "Team Member", quote=True)
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
+      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #b91c1c;">RiskLocker Access Provisioned</p>
+      <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f172a;">Your Staff Login Credentials Are Ready</h2>
+      <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">Hello {safe_name}, your RiskLocker Quote System account ({html.escape(role, quote=True)}) has been configured for Google OAuth + 8-digit Outlook OTP login:</p>
+      <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0;">
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 170px; border-bottom: 1px solid #f1f5f9;">Portal URL:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(login_url, quote=True)}">{html.escape(login_url, quote=True)}</a></td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">1. Sign in with Google:</td><td style="padding: 8px; font-weight: 600; border-bottom: 1px solid #f1f5f9;">{html.escape(google_email, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">2. OTP Delivery Outlook:</td><td style="padding: 8px; font-weight: 600;">{html.escape(otp_email, quote=True)}</td></tr>
+      </table>
+      <p style="margin: 14px 0 0; font-size: 12px; color: #64748b;">Important: Always allow browser live location sharing when signing in, and only sign in with your assigned Google account above.</p>
+    </div>
+    """
+    payload = {
+        "from": from_email,
+        "to": [recipient_email],
+        "subject": "RiskLocker Staff Access Provisioned — Google Sign-In & Outlook OTP Guide",
+        "html": html_body,
+    }
+    try:
+        ok, status_code, err_text = _post_resend_single(api_key, payload)
+        if ok:
+            return True, None
+        return False, f"Resend returned HTTP {status_code}: {err_text}"
+    except Exception as exc:
+        return False, str(exc)
 
 
 def send_login_alert(
@@ -23,10 +381,10 @@ def send_login_alert(
     device_summary: str | None = None,
     anomalies: list[str] | None = None,
 ) -> bool:
-    """Dispatches a login security alert via the Resend API to the Master Admin."""
+    """Backwards-compatible single-recipient login security alert wrapper."""
     api_key = os.getenv("RESEND_API_KEY", "").strip()
     recipient = os.getenv("SECURITY_ALERT_EMAIL", "system@risklocker.com").strip()
-    from_email = os.getenv("RESEND_FROM_EMAIL", "RiskLocker Security <security@risklocker.com>").strip()
+    from_email = os.getenv("RESEND_FROM_EMAIL", _DEFAULT_FROM).strip()
 
     if not api_key:
         logger.info(
@@ -46,85 +404,34 @@ def send_login_alert(
     safe_device = html.escape(str(device_summary or "Unknown Device"), quote=True)
 
     anomaly_list = [str(a) for a in (anomalies or []) if a]
+    subject_prefix = "[HIGH RISK Login Alert]" if anomaly_list else "[Security Alert]"
     anomaly_banner = ""
-    subject_prefix = "[Security Alert]"
     if anomaly_list:
-        subject_prefix = "[HIGH RISK Login Alert]"
         items_html = "".join(f"<li>{html.escape(a, quote=True)}</li>" for a in anomaly_list)
-        anomaly_banner = f"""
-        <div style="margin-top: 14px; padding: 12px; border-radius: 6px; background-color: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">
-            <strong>Risk Signals Detected:</strong>
-            <ul style="margin: 6px 0 0 18px; padding: 0;">{items_html}</ul>
-        </div>
-        """
+        anomaly_banner = (
+            f'<div style="margin-top: 14px; padding: 12px; border-radius: 6px; background-color: #fef2e2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">'
+            f'<strong>Risk Signals Detected:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">{items_html}</ul></div>'
+        )
 
     html_body = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background-color: #ffffff;">
-        <div style="margin-bottom: 20px;">
-            <span style="background-color: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.05em;">Security Notice</span>
-            <h2 style="color: #0f172a; margin: 12px 0 4px 0; font-size: 20px;">Successful Login Detected</h2>
-            <p style="color: #64748b; font-size: 14px; margin: 0;">An authenticated login to RiskLocker was completed successfully.</p>
-        </div>
-        {anomaly_banner}
-        <table style="width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px;">
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; width: 130px; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">User Account:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9; font-weight: 600;">{safe_email}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">Client IP:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9; font-family: monospace;">{safe_ip}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">City / Area:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9;">{safe_location}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">Network / ISP:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9;">{safe_isp}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">Device Profile:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9;">{safe_device}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">Timestamp:</td>
-                <td style="padding: 10px; color: #0f172a; border-bottom: 1px solid #f1f5f9;">{safe_ts}</td>
-            </tr>
-            <tr>
-                <td style="padding: 10px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9; background-color: #f8fafc;">User-Agent:</td>
-                <td style="padding: 10px; color: #334155; font-size: 12px; font-family: monospace; border-bottom: 1px solid #f1f5f9; word-break: break-all;">{safe_ua}</td>
-            </tr>
-        </table>
-        <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8;">
-            <p style="margin: 0;">If you did not authorize this login, immediately open RiskLocker Security Monitor (/settings/security) to revoke all active sessions and update credentials.</p>
-        </div>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background-color: #ffffff;">
+      <h2 style="color: #0f172a; margin: 0 0 8px 0;">Successful Login Detected</h2>
+      {anomaly_banner}
+      <p>Account: {safe_email} · IP: {safe_ip} · Location: {safe_location} · ISP: {safe_isp} · Device: {safe_device} · Time: {safe_ts} · UA: {safe_ua}</p>
     </div>
     """
-
     payload = {
         "from": from_email,
         "to": [recipient],
         "subject": f"{subject_prefix} Successful Login Detected - {user_email}",
         "html": html_body,
     }
-
     try:
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.post(
-                "https://api.resend.com/emails",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-            if resp.status_code in {200, 201}:
-                logger.info("Resend login alert dispatched to %s for %s", recipient, user_email)
-                return True
-            else:
-                logger.warning("Resend API returned status %s: %s", resp.status_code, resp.text)
-                return False
+        ok, status_code, err_text = _post_resend_single(api_key, payload)
+        if ok:
+            return True
+        logger.warning("Resend API returned status %s: %s", status_code, err_text)
+        return False
     except Exception as exc:
         logger.error("Failed to dispatch Resend login alert: %s", exc)
         return False

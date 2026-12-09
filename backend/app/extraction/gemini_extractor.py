@@ -451,7 +451,9 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
    - Extract the customer/policyholder name (e.g. under 'The Insured / Pihak Diinsuranskan', 'Insured Name', 'Participant').
    - NEVER extract the Agent's Name, Broker Name, Agency Name, or Account Number (e.g. IGNORE 'Account No. / Agent\'s Name', 'Nama Ejen', '02103586', 'AGENCY NAME SDN. BHD.').
    - **CLIENT TYPE**: Cross-confirm whether the customer name represents an Individual person (Private) or a Business / Legal entity (Company). If the name contains words like 'SDN BHD', 'BHD', 'ENTERPRISE', 'TRADING', 'PLT', 'LTD', 'CORP', 'CO.', 'PERUSAHAAN', or has a Business Registration Number (BRN/ROC/ROB/SSM), classify `client_type` strictly as 'Company'. Only classify as 'Private' if the insured is a natural human person with a personal IC number.
-   - **DUAL SSM BRN EXTRACTION**: When a document prints combined SSM numbers like `201401009536(New);1085614-T(Old)` or `201401009536 (1085614-T)`, put `201401009536` in `new_brn`, `1085614-T` in `old_brn`, and the primary ID (`201401009536`) in `ic_or_brn`. NEVER glue both together into one string, and NEVER extract the insurer's own SSM number (from letterhead/footer) as the customer's BRN.
+   - **DUAL SSM BRN EXTRACTION**: When a document prints combined SSM numbers like `201401009536(New);1085614-T(Old)` or `201401009536 (1085614-T)`, put `201401009536` in `new_brn`, `1085614-T` in `old_brn`, and the primary ID (`201401009536`) in `ic_or_brn`. NEVER glue both together into one string, and NEVER extract the insurer's own SSM number (from letterhead/footer, including `197801007153`, `44191-P`, `727804-H` MMIP) as the customer's BRN.
+   - **VISUAL / BROKEN / HANDWRITTEN LAYOUT READING**: Read customer IDs, BRNs, NRICs, and dates directly from the attached page image visually — reconstruct fragmented, spaced-out, shifted-column, rotated, stamped, or handwritten values cleanly (for example, if `BUS R 1030532 34 / IN : E : No / ESS G` appears visually misaligned or handwritten, read `103053234` cleanly without stray internal spaces).
+   - **ISSUE DATE vs DATE OF BIRTH**: NEVER put the policyholder's Date of Birth (`Tarikh Lahir` / `DOB`, e.g., `1954-10-23`) into `issue_date`. Only extract an explicit quotation/covernote issue or print date (`>= 2000`); otherwise leave `issue_date` as `""`.
 2. **COVERAGE TYPE**:
    - MUST be normalized to 'Comprehensive', 'Third Party Fire & Theft', or 'Third Party'.
    - NEVER output 'Jenis Perlindungan' (which is simply the Malay translation of 'Cover Type').
@@ -615,8 +617,8 @@ def extract_with_gemini_sync(
         if has_visual_media:
             lead_instruction = (
                 f"{fn_prefix}{guidance_prefix}Inspect the attached operative PDF and high-DPI zoomed schedule/pricing image crops "
-                "together with the page-labeled digital text below. Prefer visual layout/column alignment and handwritten ink corrections "
-                "if raw text wraps table columns. Extract every vehicle detail, valuation type, pricing line item, optional rider, and final payable amount accurately according to the JSON schema.\n\n"
+                "together with the page-labeled digital text below. Prefer visual layout/column alignment, handwritten ink, spaced/broken digits, "
+                "and multi-line tables if raw text wraps columns. Extract every vehicle detail, customer ID/BRN, date, valuation type, pricing line item, optional rider, and final payable amount accurately according to the JSON schema.\n\n"
             )
         else:
             lead_instruction = (

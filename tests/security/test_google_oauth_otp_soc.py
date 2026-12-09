@@ -1,0 +1,1193 @@
+"""Consolidated hermetic and Postgres-optional tests for Enterprise Auth (Google OAuth + OTP),
+3-role RBAC, DB-driven Security Policies, O(1) BanCache, ThreatShield WAF/Honeypot, and SOC Map.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, inspect
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.db.migrations import discover_migrations
+from app.models.enums import Role
+from app.models.tables import Base
+
+
+def test_migration_120_discovered_and_orm_tables_create_cleanly():
+    migrations = discover_migrations(ROOT / "migrations")
+    versions = [m.version for m in migrations]
+    assert 120 in versions
+    assert any(m.name == "120_enterprise_auth_soc_and_policies.sql" for m in migrations)
+
+    assert Role.DEV.value == "dev"
+    assert Role.ADMIN.value == "admin"
+    assert Role.STAFF.value == "staff"
+    assert not hasattr(Role, "SUPER_ADMIN")
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    for expected in (
+        "security_policies",
+        "auth_oauth_challenges",
+        "auth_otp_challenges",
+        "security_bans",
+        "security_threat_events",
+    ):
+        assert expected in tables
+
+    user_cols = {c["name"] for c in inspector.get_columns("users")}
+    assert {"google_email", "google_sub", "otp_email", "alert_email", "google_linked_at", "auth_notified_at"} <= user_cols
+
+    sess_cols = {c["name"] for c in inspector.get_columns("auth_sessions")}
+    assert {
+        "auth_method",
+        "transport_fingerprint",
+        "browser_geo_lat",
+        "browser_geo_lng",
+        "browser_geo_accuracy_m",
+        "gps_ip_distance_km",
+        "login_telemetry_json",
+        "otp_verified_at",
+        "revocation_reason",
+    } <= sess_cols
+
+
+def test_three_role_hierarchy_dev_highest_and_zero_super_admin_refs():
+    """Verify dev > admin > staff hierarchy, dev allowed in production, and zero legacy super_admin tokens."""
+    from unittest.mock import MagicMock
+    from app.auth.rbac import ADMIN_ROLES, BUSINESS_ROLES, DEV_ROLES, can_manage_target
+    from app.core.errors import AppError
+    from app.models.tables import User
+    from app.services.auth_service import _require_user_management_permission
+
+    dev_user = User(id="d1", email="system@risklocker.com", name="Sadik", role="dev", status="active")
+    admin_user = User(id="a1", email="admin@risklocker.com", name="Admin", role="admin", status="active")
+    staff_user = User(id="s1", email="staff@risklocker.com", name="Staff", role="staff", status="active")
+
+    assert DEV_ROLES == {"dev"}
+    assert ADMIN_ROLES == {"dev", "admin"}
+    assert BUSINESS_ROLES == {"dev", "admin", "staff"}
+    assert can_manage_target(dev_user, "admin") is True
+    assert can_manage_target(dev_user, "staff") is True
+    assert can_manage_target(admin_user, "staff") is True
+    assert can_manage_target(admin_user, "dev") is False
+    assert can_manage_target(staff_user, "staff") is False
+
+    # Dev can manage admin and staff, cannot delete self
+    _require_user_management_permission(dev_user, admin_user)
+    _require_user_management_permission(dev_user, staff_user)
+    with pytest.raises(AppError):
+        _require_user_management_permission(dev_user, dev_user)
+
+    # Admin cannot manage dev
+    with pytest.raises(AppError) as exc:
+        _require_user_management_permission(admin_user, dev_user)
+    assert exc.value.status_code == 403
+
+    # Verify zero leftover super_admin / Master Admin strings in backend/app or frontend/src
+    forbidden = ("Role.SUPER_ADMIN", "super_admin", "Master Admin", "Primary Admin", "Super Admin")
+    offenders: list[str] = []
+    for base in (ROOT / "backend" / "app", ROOT / "frontend" / "src"):
+        for path in base.rglob("*"):
+            if path.suffix not in {".py", ".ts", ".tsx"}:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for tok in forbidden:
+                if tok in text:
+                    offenders.append(f"{path.relative_to(ROOT)}:{tok}")
+    assert not offenders, f"Leftover legacy role references found: {offenders[:20]}"
+
+
+
+def test_security_policy_cache_guardrails_and_pg_sync_dispatch(monkeypatch):
+    from dataclasses import replace
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.core.errors import AppError
+    from app.models.tables import Base, User, new_id
+    from app.services import realtime_pg_bridge
+    from app.services.security_policy_service import (
+        get_security_policy,
+        invalidate_policy_cache,
+        update_security_policy,
+    )
+
+    invalidate_policy_cache()
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = TestingSession()
+
+    dev = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="x",
+        role="dev",
+        status="active",
+        google_email="sadik@gmail.com",
+        otp_email=None,  # Missing otp_email initially!
+    )
+    db.add(dev)
+    db.commit()
+
+    snap = get_security_policy(db)
+    assert snap.auth_mode == "transition"
+    assert snap.otp_length == 8
+    assert snap.otp_ttl_seconds == 60
+    assert snap.session_idle_hours == 12
+    assert snap.max_active_sessions_per_user == 1
+
+    fake_settings = replace(
+        get_settings(),
+        google_client_id="cid",
+        google_client_secret="csec",
+        google_redirect_uri="https://quote.risklocker.com/api/auth/google/callback",
+        resend_api_key="rk",
+        resend_from_email="no-reply@quote.risklocker.com",
+    )
+
+    # Guardrail 1: Cannot switch to google_otp_only while actor lacks otp_email
+    with pytest.raises(AppError, match="google_email and otp_email"):
+        update_security_policy(db, dev, {"auth_mode": "google_otp_only"}, settings=fake_settings)
+
+    # Guardrail 2: Cannot switch if geofence enabled without valid center/radius
+    with pytest.raises(AppError, match="geofence"):
+        update_security_policy(db, dev, {"geofence_enabled": True}, settings=fake_settings)
+
+    # Guardrail 3: Rejects invalid CIDR/IP
+    with pytest.raises(AppError, match="Invalid IP or CIDR"):
+        update_security_policy(db, dev, {"trusted_ips_json": ["not-an-ip"]}, settings=fake_settings)
+
+    # Complete dev otp_email + valid update -> succeeds and notifies PG channel
+    dev.otp_email = "sadik@risklocker.com"
+    db.commit()
+    sync_calls = []
+    monkeypatch.setattr(realtime_pg_bridge, "notify_security_sync", lambda ev: sync_calls.append(ev))
+
+    updated = update_security_policy(
+        db,
+        dev,
+        {
+            "auth_mode": "google_otp_only",
+            "geofence_enabled": True,
+            "geofence_label": "Setia Tropika",
+            "geofence_center_lat": "1.546900",
+            "geofence_center_lng": "103.712800",
+            "geofence_radius_km": "10.00",
+            "trusted_ips_json": ["203.0.113.0/24"],
+        },
+        settings=fake_settings,
+    )
+    assert updated.auth_mode == "google_otp_only"
+    assert updated.geofence_enabled is True
+    assert updated.trusted_ips == ("203.0.113.0/24",)
+    assert sync_calls == [{"type": "policy_updated"}]
+
+    # Cross-worker bridge invalidates local cache and disconnects revoked sessions
+    disconnected = []
+
+    class FakeHub:
+        def disconnect_session(self, session_id=None, user_id=None, reason="session_revoked"):
+            disconnected.append((session_id, user_id, reason))
+
+    realtime_pg_bridge._handle_security_sync_event(FakeHub(), {"type": "policy_updated"})
+    realtime_pg_bridge._handle_security_sync_event(
+        FakeHub(),
+        {"type": "session_revoked", "session_id": "s-123", "reason": "ip_drift"},
+    )
+    assert disconnected == [("s-123", None, "ip_drift")]
+    invalidate_policy_cache()
+    db.close()
+
+
+def test_threat_shield_honeypot_waf_malaysian_safety_and_bancache():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
+    from app.core.security import csrf_token_for_session
+    from app.core.threat_shield import ThreatShieldMiddleware, canonicalize_probe_path
+    from app.models.tables import Base, SecurityPolicy
+    from app.services.security_ban_service import ban_cache, create_ban
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.threat_aggregator_service import ThreatAggregator, threat_aggregator
+
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+    settings = get_settings()
+    app = FastAPI()
+
+    @app.get("/api/health")
+    def _health():
+        return {"ok": True}
+
+    @app.get("/api/sessions")
+    def _sessions(q: str = ""):
+        return {"q": q}
+
+    @app.post("/api/auth/otp/verify")
+    def _otp_verify():
+        return {"verified": True}
+
+    app.add_middleware(RequestSecurityMiddleware, settings=settings, csrf_exempt_paths={"/api/auth/login", "/api/auth/google/init"})
+    app.add_middleware(ThreatShieldMiddleware, settings=settings)
+    app.add_middleware(SecurityHeadersMiddleware, production=False)
+
+    client = TestClient(app)
+
+    # 1. Malaysian names, apostrophes, and single SQL words are NOT false positives
+    for safe_q in ("D'Souza", "Muhammad Ali bin Ahmad", "WYY 1234", "Union Assurance Motor"):
+        ok_res = client.get("/api/sessions", params={"q": safe_q})
+        assert ok_res.status_code == 200, f"Unexpected false positive for {safe_q}"
+        assert "geolocation=(self)" in (ok_res.headers.get("permissions-policy") or "")
+
+    # 2. Auth route Cache-Control: no-store + OTP pending CSRF check
+    otp_pending = "otp-tok-abc"
+    bad_otp = client.post(
+        "/api/auth/otp/verify",
+        cookies={settings.effective_otp_pending_cookie_name: otp_pending},
+        headers={"Origin": settings.app_origin},
+    )
+    assert bad_otp.status_code == 403
+    valid_csrf = csrf_token_for_session(otp_pending, settings.auth_hash_secret)
+    good_otp = client.post(
+        "/api/auth/otp/verify",
+        cookies={
+            settings.effective_otp_pending_cookie_name: otp_pending,
+            settings.effective_otp_csrf_cookie_name: valid_csrf,
+        },
+        headers={"Origin": settings.app_origin, "X-CSRF-Token": valid_csrf},
+    )
+    assert good_otp.status_code == 200
+    assert "no-store" in (good_otp.headers.get("cache-control") or "")
+
+    # 3. Cross-site Sec-Fetch-Site rejected
+    cross_res = client.post(
+        "/api/auth/otp/verify",
+        headers={"Origin": settings.app_origin, "Sec-Fetch-Site": "cross-site"},
+    )
+    assert cross_res.status_code == 403
+
+    # 4. Honeypot probes blocked 403 immediately (direct + obfuscated paths)
+    assert canonicalize_probe_path("//wp-admin/") == "/wp-admin"
+    assert canonicalize_probe_path("/foo/../.env") == "/.env"
+    for probe in ("/wp-admin", "http://testserver//wp-admin/", "/./wp-admin", "/foo/../wp-admin", "/%2eenv", "/.git/config", "/WP-LOGIN.PHP"):
+        res = client.get(probe)
+        assert res.status_code == 403, f"Expected 403 for honeypot {probe}"
+        assert "no-store" in (res.headers.get("cache-control") or "")
+
+    # After >=3 bot-trap hits, auto-ban locks out subsequent requests on even clean paths
+    assert client.get("/api/sessions?q=clean").status_code == 403
+    ban_cache.reset()
+    threat_aggregator._bot_windows.clear()
+
+    # 5. Scanner User-Agent blocked 403
+    assert client.get("/api/sessions", headers={"User-Agent": "sqlmap/1.7"}).status_code == 403
+
+    # 6. OWASP SQLi/XSS/SSRF blocked 403
+    assert client.get("/api/sessions?q=1' OR 1=1--").status_code == 403
+    assert client.get("/api/sessions?q=<script>alert(1)</script>").status_code == 403
+    assert client.get("/api/sessions?q=http://169.254.169.254/latest/meta-data/").status_code == 403
+
+    # 7. ThreatAggregator bounded memory overflow check
+    small_agg = ThreatAggregator(max_keys=3)
+    for i in range(6):
+        small_agg.record(category="honeypot", severity="high", rule_id="probe", ip_address=f"198.51.100.{i}", path=f"/p{i}")
+    assert small_agg.buffer_size() <= 4  # 3 normal + 1 overflow bucket
+    assert small_agg.total_dropped_overflow == 3
+
+    # 8. Trusted IP immunity + auto-ban flush
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    db.add(SecurityPolicy(id=1, trusted_ips_json=["198.51.100.10/32"]))
+    db.commit()
+    invalidate_policy_cache()
+
+    assert create_ban(db, ban_type="ip", ban_value="198.51.100.10", reason="test", source="auto_intrusion") is None
+    ban_row = create_ban(db, ban_type="ip", ban_value="198.51.100.99", reason="intruder", source="auto_intrusion")
+    assert ban_row is not None
+    assert ban_cache.match_request(ip_address="198.51.100.99") is not None
+
+    flushed = threat_aggregator.flush_to_db(db, settings)
+    assert flushed >= 1
+    db.close()
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+
+def test_google_oauth_pkce_jwks_haversine_sub_pinning_and_unauthorized_ban(monkeypatch):
+    import json
+    from dataclasses import replace
+    from datetime import timedelta
+    from urllib.parse import parse_qs, urlparse
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.core.errors import AppError
+    from app.models.tables import Base, SecurityBan, SecurityPolicy, SecurityThreatEvent, User, new_id
+    from app.services import google_oauth_service
+    from app.services.security_ban_service import ban_cache
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.threat_aggregator_service import threat_aggregator
+
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    sadik = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="x",
+        role="dev",
+        status="active",
+        google_email="sadik.dev@gmail.com",
+        otp_email="sadik@risklocker.com",
+        alert_email="sadik@risklocker.com",
+    )
+    db.add(sadik)
+    db.add(SecurityPolicy(id=1, require_live_geolocation=True, auto_ban_unauthorized_google=True))
+    db.commit()
+
+    settings = replace(
+        get_settings(),
+        google_client_id="692462833904-test.apps.googleusercontent.com",
+        google_client_secret="test-client-secret",
+        google_redirect_uri="http://localhost:3000/api/auth/google/callback",
+    )
+
+    # 1. Haversine Setia Tropika -> KL Sentral (~290 km)
+    dist = google_oauth_service.haversine_km(1.5469, 103.7128, 3.1344, 101.6861)
+    assert 275.0 < dist < 310.0
+
+    # 2. HKDF-Fernet PKCE roundtrip
+    enc = google_oauth_service.encrypt_pkce_verifier("secret-verifier-xyz", settings.auth_hash_secret)
+    assert enc != "secret-verifier-xyz"
+    assert google_oauth_service.decrypt_pkce_verifier(enc, settings.auth_hash_secret) == "secret-verifier-xyz"
+
+    # 3. Missing live GPS rejected when policy requires geolocation
+    with pytest.raises(AppError, match="Live location permission"):
+        google_oauth_service.init_google_oauth(
+            db,
+            settings,
+            redirect_to="/sessions",
+            client_ip="203.0.113.5",
+            headers={"User-Agent": "Mozilla/5.0"},
+            gps_lat=None,
+            gps_lng=None,
+            gps_accuracy_m=None,
+            gps_captured_at=None,
+            device_token_hash="devhash1",
+        )
+
+    # 4. Generate RS256 test keypair & mock JWKS + token exchange
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk_pub = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk_pub["kid"] = "test-kid-1"
+    monkeypatch.setattr(google_oauth_service, "_fetch_google_jwks", lambda force_refresh=False: [jwk_pub])
+
+    def _run_oauth_flow(email_claim: str, sub_claim: str, dev_hash: str = "devhash-ok"):
+        auth_url, binding = google_oauth_service.init_google_oauth(
+            db,
+            settings,
+            redirect_to="/sessions",
+            client_ip="203.0.113.5",
+            headers={"User-Agent": "Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"},
+            gps_lat=1.5469,
+            gps_lng=103.7128,
+            gps_accuracy_m=12.5,
+            gps_captured_at=None,
+            device_token_hash=dev_hash,
+        )
+        qs = parse_qs(urlparse(auth_url).query)
+        state = qs["state"][0]
+        nonce = qs["nonce"][0]
+
+        import datetime as dt
+
+        now = dt.datetime.now(dt.timezone.utc)
+        id_tok = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": settings.google_client_id,
+                "sub": sub_claim,
+                "email": email_claim,
+                "email_verified": True,
+                "nonce": nonce,
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=5)).timestamp()),
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "test-kid-1"},
+        )
+        monkeypatch.setattr(
+            google_oauth_service,
+            "_exchange_code_for_tokens",
+            lambda **kw: {"id_token": id_tok},
+        )
+        return google_oauth_service.complete_google_oauth(
+            db,
+            settings,
+            code="auth-code-123",
+            state=state,
+            binding_cookie=binding,
+            client_ip="203.0.113.5",
+            headers={"User-Agent": "Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"},
+            device_token_hash=dev_hash,
+        )
+
+    # First login pins google_sub
+    res = _run_oauth_flow("sadik.dev@gmail.com", "sub-sadik-001")
+    assert res.user.id == sadik.id
+    assert res.user.google_sub == "sub-sadik-001"
+
+    # Mismatched google_sub is blocked as hijack attempt
+    with pytest.raises(google_oauth_service.GoogleOAuthBlockedError, match="subject mismatch"):
+        _run_oauth_flow("sadik.dev@gmail.com", "sub-spoofed-999")
+
+    # Unauthorized Gmail triggers permanent email + device ban and threat event
+    with pytest.raises(google_oauth_service.GoogleOAuthBlockedError, match="Unauthorized Google"):
+        _run_oauth_flow("outsider@gmail.com", "sub-outsider-1", dev_hash="bad-dev-hash")
+
+    assert ban_cache.match_request(google_email="outsider@gmail.com") is not None
+    assert ban_cache.match_request(device_token_hash="bad-dev-hash") is not None
+    bans = db.scalars(select(SecurityBan).where(SecurityBan.ban_value == "outsider@gmail.com")).all()
+    assert len(bans) == 1
+    threats = db.scalars(select(SecurityThreatEvent).where(SecurityThreatEvent.attempted_email == "outsider@gmail.com")).all()
+    assert len(threats) == 1
+
+    db.close()
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+
+def test_otp_60s_expiry_3_attempts_12h_single_session_and_auto_revoke():
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.core.errors import AppError
+    from app.models.tables import AuthOtpChallenge, AuthSession, Base, SecurityPolicy, User, new_id
+    from app.services.auth_service import (
+        authenticate_session,
+        change_password,
+        create_user,
+        login_with_password,
+        update_user,
+    )
+    from app.services.google_oauth_service import GoogleOAuthCompletionResult
+    from app.services.otp_service import (
+        OtpChallengeTerminatedError,
+        create_otp_challenge,
+        verify_otp_challenge,
+    )
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.security_telemetry_service import compute_transport_fingerprint
+    from app.services.threat_aggregator_service import threat_aggregator
+
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    dev = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="hash-unused",
+        role="dev",
+        status="active",
+        google_email="sadik.dev@gmail.com",
+        google_sub="sub-sadik",
+        otp_email="sadik@risklocker.com",
+        alert_email="sadik@risklocker.com",
+    )
+    db.add(dev)
+    db.add(
+        SecurityPolicy(
+            id=1,
+            auth_mode="transition",
+            otp_length=8,
+            otp_ttl_seconds=60,
+            otp_max_attempts=3,
+            session_idle_hours=12,
+            session_max_hours=12,
+            max_active_sessions_per_user=1,
+            auto_revoke_on_ip_change=True,
+            ip_drift_match_mode="exact",
+            auto_revoke_on_device_change=True,
+        )
+    )
+    db.commit()
+    settings = replace(get_settings())
+    headers_ok = {
+        "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36",
+        "Accept-Language": "en-MY,en;q=0.9",
+        "Sec-Ch-Ua-Platform": '"Windows"',
+    }
+    tf_ok = compute_transport_fingerprint(
+        headers_ok["User-Agent"],
+        accept_language=headers_ok["Accept-Language"],
+        sec_ch_ua_platform=headers_ok["Sec-Ch-Ua-Platform"],
+        device_token_hash="devtok-1",
+    )
+
+    completion = GoogleOAuthCompletionResult(
+        user=dev,
+        google_email="sadik.dev@gmail.com",
+        google_sub="sub-sadik",
+        redirect_to="/sessions",
+        ip_address="203.0.113.10",
+        network_prefix="203.0.113.0/24",
+        transport_fingerprint=tf_ok,
+        device_fingerprint="dfp-1",
+        device_token_hash="devtok-1",
+        user_agent=headers_ok["User-Agent"],
+        browser_geo_lat=1.5469,
+        browser_geo_lng=103.7128,
+        browser_geo_accuracy_m=10.0,
+        gps_ip_distance_km=5.2,
+        ip_geo={"city": "Johor Bahru", "country": "Malaysia"},
+        anomalies=(),
+    )
+
+    # 1. Valid 8-digit OTP -> 12h session created
+    ch1, tok1, code1 = create_otp_challenge(db, settings, completion)
+    assert len(code1) == 8 and code1.isdigit()
+    u1, sess1, raw_sess1, _summary = verify_otp_challenge(
+        db,
+        settings,
+        pending_token=tok1,
+        code=code1,
+        client_ip="203.0.113.10",
+        headers=headers_ok,
+        device_token_hash="devtok-1",
+    )
+    assert u1.id == dev.id
+    assert sess1.auth_method == "google_oauth_otp"
+    assert sess1.otp_verified_at is not None
+    diff_hours = (sess1.absolute_expires_at - sess1.created_at).total_seconds() / 3600.0
+    assert 11.9 <= diff_hours <= 12.1
+
+    # 2. Second OTP verification revokes first session (max_active_sessions_per_user = 1)
+    _, tok2, code2 = create_otp_challenge(db, settings, completion)
+    _, sess2, raw_sess2, _ = verify_otp_challenge(
+        db,
+        settings,
+        pending_token=tok2,
+        code=code2,
+        client_ip="203.0.113.10",
+        headers=headers_ok,
+        device_token_hash="devtok-1",
+    )
+    db.refresh(sess1)
+    assert sess1.revoked_at is not None
+    assert sess1.revocation_reason == "new_login_single_session"
+
+    # 3. Valid request succeeds, IP drift auto-revokes immediately
+    authenticate_session(
+        db,
+        settings,
+        raw_sess2,
+        ip_address="203.0.113.10",
+        user_agent=headers_ok["User-Agent"],
+        headers=headers_ok,
+        device_token_hash="devtok-1",
+    )
+    with pytest.raises(AppError, match="IP address changed"):
+        authenticate_session(
+            db,
+            settings,
+            raw_sess2,
+            ip_address="203.0.113.99",
+            user_agent=headers_ok["User-Agent"],
+            headers=headers_ok,
+            device_token_hash="devtok-1",
+        )
+    db.refresh(sess2)
+    assert sess2.revoked_at is not None
+    assert sess2.revocation_reason == "ip_changed"
+
+    # 4. Device / transport fingerprint change auto-revokes immediately
+    _, tok3, code3 = create_otp_challenge(db, settings, completion)
+    _, sess3, raw_sess3, _ = verify_otp_challenge(
+        db,
+        settings,
+        pending_token=tok3,
+        code=code3,
+        client_ip="203.0.113.10",
+        headers=headers_ok,
+        device_token_hash="devtok-1",
+    )
+    with pytest.raises(AppError, match="device fingerprint changed"):
+        authenticate_session(
+            db,
+            settings,
+            raw_sess3,
+            ip_address="203.0.113.10",
+            user_agent="Mozilla/5.0 Firefox/120.0",
+            headers={"User-Agent": "Mozilla/5.0 Firefox/120.0", "Accept-Language": "fr-FR"},
+            device_token_hash="devtok-1",
+        )
+    db.refresh(sess3)
+    assert sess3.revocation_reason == "device_changed"
+
+    # 5. 60-second expiry terminates OTP challenge cleanly
+    ch_exp, tok_exp, code_exp = create_otp_challenge(db, settings, completion)
+    ch_exp.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    with pytest.raises(OtpChallengeTerminatedError, match="expired"):
+        verify_otp_challenge(db, settings, pending_token=tok_exp, code=code_exp, client_ip="203.0.113.10", headers=headers_ok)
+
+    # 6. Max 3 wrong attempts invalidates OTP challenge & requires restart
+    ch_fail, tok_fail, code_fail = create_otp_challenge(db, settings, completion)
+    wrong = "00000000" if code_fail != "00000000" else "99999999"
+    with pytest.raises(AppError, match="2 attempt"):
+        verify_otp_challenge(db, settings, pending_token=tok_fail, code=wrong, client_ip="203.0.113.10", headers=headers_ok)
+    with pytest.raises(AppError, match="1 attempt"):
+        verify_otp_challenge(db, settings, pending_token=tok_fail, code=wrong, client_ip="203.0.113.10", headers=headers_ok)
+    with pytest.raises(OtpChallengeTerminatedError, match="3 incorrect"):
+        verify_otp_challenge(db, settings, pending_token=tok_fail, code=wrong, client_ip="203.0.113.10", headers=headers_ok)
+    db.refresh(ch_fail)
+    assert ch_fail.invalidated_at is not None
+
+    # 7. Dual-email create_user + update_user reset_google_sub + 410 Gone in google_otp_only
+    staff = create_user(
+        db,
+        dev,
+        "ali@risklocker.com",
+        "staff",
+        name="Ali",
+        google_email="ali.work@gmail.com",
+        otp_email="ali@risklocker.com",
+        alert_email="ali@risklocker.com",
+    )
+    assert staff.google_email == "ali.work@gmail.com"
+    assert staff.otp_email == "ali@risklocker.com"
+    staff.google_sub = "sub-ali"
+    db.commit()
+    updated_staff = update_user(db, dev, staff, reset_google_sub=True)
+    assert updated_staff.google_sub is None
+
+    policy_row = db.get(SecurityPolicy, 1)
+    policy_row.auth_mode = "google_otp_only"
+    db.commit()
+    invalidate_policy_cache()
+    with pytest.raises(AppError) as exc_login:
+        login_with_password(db, settings, "system@risklocker.com", "pw", None, "203.0.113.10")
+    assert exc_login.value.status_code == 410
+    with pytest.raises(AppError) as exc_cp:
+        change_password(db, dev, "old", "newpassword123")
+    assert exc_cp.value.status_code == 410
+
+    db.close()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+
+def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(monkeypatch):
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock, patch
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.config import get_settings
+    from app.models.tables import Base, User, new_id
+    from app.services.security_notification_service import (
+        collect_login_alert_recipients,
+        reset_notification_state_for_tests,
+        send_intrusion_alert,
+        send_login_alert_batch,
+        send_otp_email,
+    )
+
+    reset_notification_state_for_tests()
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_12345")
+    monkeypatch.setenv("RESEND_FROM_EMAIL", "RiskLocker Security <no-reply@quote.risklocker.com>")
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    dev = User(id=new_id(), email="system@risklocker.com", name="Sadik", password_hash="x", role="dev", status="active", alert_email="sadik.ops@outlook.com")
+    adm = User(id=new_id(), email="admin@risklocker.com", name="Admin", password_hash="x", role="admin", status="active", alert_email="admin.ops@outlook.com")
+    stf = User(id=new_id(), email="staff@risklocker.com", name="Staff", password_hash="x", role="staff", status="active", otp_email="staff.otp@outlook.com", alert_email="staff.alert@outlook.com")
+    other_stf = User(id=new_id(), email="other@risklocker.com", name="Other", password_hash="x", role="staff", status="active", alert_email="other@outlook.com")
+    db.add_all([dev, adm, stf, other_stf])
+    db.commit()
+
+    # Recipients for staff login = [staff actor] + [all active dev & admin], never other staff!
+    recipients = collect_login_alert_recipients(db, stf)
+    assert set(recipients) == {"staff.alert@outlook.com", "sadik.ops@outlook.com", "admin.ops@outlook.com"}
+
+    settings = replace(
+        get_settings(),
+        resend_api_key="re_test_12345",
+        resend_from_email="RiskLocker Security <no-reply@quote.risklocker.com>",
+    )
+
+    with patch("httpx.Client.post") as mock_post:
+        mock_post.return_value = MagicMock(status_code=200, text="ok")
+
+        # 1. OTP email sent strictly to Outlook otp_email with 8-digit code & from RiskLocker Security
+        ok, err = send_otp_email(
+            settings,
+            recipient_email="staff.otp@outlook.com",
+            user_name="Staff",
+            otp_code="48291034",
+            ttl_seconds=60,
+            ip_address="203.0.113.15",
+            location_label="Johor Bahru, Malaysia",
+            device_summary="Chrome 121 · Windows",
+        )
+        assert ok is True and err is None
+        otp_payload = mock_post.call_args.kwargs["json"]
+        assert otp_payload["from"] == "RiskLocker Security <no-reply@quote.risklocker.com>"
+        assert otp_payload["to"] == ["staff.otp@outlook.com"]
+        assert "48291034" in otp_payload["html"]
+
+        # 2. Batch login alert formats MYT + UTC and clickable Google Maps link
+        sent_batch = send_login_alert_batch(
+            settings,
+            recipients=recipients,
+            actor_name="Staff",
+            actor_email="staff@risklocker.com",
+            actor_role="staff",
+            google_email="staff.login@gmail.com",
+            ip_address="203.0.113.15",
+            location_label="Johor Bahru, Malaysia",
+            isp="TM Net",
+            device_summary="Chrome 121 · Windows",
+            gps_lat=1.5469,
+            gps_lng=103.7128,
+            gps_ip_distance_km=4.5,
+            anomalies=[],
+            login_time_utc=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        assert sent_batch is True
+        batch_body = mock_post.call_args.kwargs["json"]
+        assert len(batch_body) == 3
+        assert "20:00:00 MYT" in batch_body[0]["html"]
+        assert "12:00:00 UTC" in batch_body[0]["html"]
+        assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body[0]["html"]
+
+        # 3. Intrusion throttle suppresses duplicate alert within cooldown window
+        assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is True
+        assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="unauthorized_google", attempted_email="bad@gmail.com", ip_address="198.51.100.77") is False
+
+        # 4. 429 quota shield trips circuit breaker cleanly
+        mock_post.return_value = MagicMock(status_code=429, text="rate_limited")
+        assert send_intrusion_alert(settings, recipients=["sadik.ops@outlook.com"], event_type="other_event", attempted_email="bad2@gmail.com", ip_address="198.51.100.88") is False
+        ok2, err2 = send_otp_email(settings, recipient_email="staff.otp@outlook.com", user_name="Staff", otp_code="11112222")
+        assert ok2 is False and "throttled" in (err2 or "").lower()
+
+    reset_notification_state_for_tests()
+    db.close()
+
+
+def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
+    import json
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import MagicMock, patch
+    from urllib.parse import parse_qs, urlparse
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from jwt.algorithms import RSAAlgorithm
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import routes
+    from app.api.deps import settings_dep
+    from app.core.config import get_settings
+    from app.core.errors import register_error_handlers
+    from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
+    from app.db.session import get_db
+    from app.models.tables import Base, IpGeoCache, SecurityBan, SecurityPolicy, User, new_id
+    from app.services import google_oauth_service, otp_service
+    from app.services.security_ban_service import ban_cache
+    from app.services.security_notification_service import reset_notification_state_for_tests
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.threat_aggregator_service import threat_aggregator
+
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+    reset_notification_state_for_tests()
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_e2e_key")
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = SessionLocal()
+
+    sadik = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="x",
+        role="dev",
+        status="active",
+        google_email="sadik.dev@gmail.com",
+        otp_email="sadik@risklocker.com",
+        alert_email="sadik@risklocker.com",
+    )
+    staff = User(
+        id=new_id(),
+        email="nina@risklocker.com",
+        name="Nina",
+        password_hash="x",
+        role="staff",
+        status="active",
+        google_email="nina.rl@gmail.com",
+        otp_email="nina@risklocker.com",
+        alert_email="nina@risklocker.com",
+    )
+    db.add_all([sadik, staff])
+    db.add(SecurityPolicy(id=1, auth_mode="transition", require_live_geolocation=True, auto_ban_unauthorized_google=True))
+    db.add(
+        IpGeoCache(
+            ip_address="203.0.113.55",
+            network_prefix="203.0.113.0/24",
+            city="Johor Bahru",
+            country="Malaysia",
+            country_code="MY",
+            latitude=1.5469,
+            longitude=103.7128,
+            source="test",
+        )
+    )
+    db.commit()
+
+    settings = replace(
+        get_settings(),
+        app_origin="http://localhost:3000",
+        cors_origins=("http://localhost:3000",),
+        google_client_id="692462833904-e2e.apps.googleusercontent.com",
+        google_client_secret="e2e-secret",
+        google_redirect_uri="http://localhost:3000/api/auth/google/callback",
+        resend_api_key="re_test_e2e_key",
+        resend_from_email="RiskLocker Security <no-reply@quote.risklocker.com>",
+    )
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.add_middleware(
+        RequestSecurityMiddleware,
+        settings=settings,
+        csrf_exempt_paths={"/api/auth/login", "/api/auth/google/init"},
+    )
+    app.add_middleware(SecurityHeadersMiddleware, production=False)
+    app.include_router(routes.router, prefix="/api")
+
+    def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[settings_dep] = lambda: settings
+
+    client = TestClient(app, base_url="http://localhost:3000", follow_redirects=False)
+
+    # 1. Public /api/auth/mode
+    mode_res = client.get("/api/auth/mode")
+    assert mode_res.status_code == 200
+    assert mode_res.json()["auth_mode"] == "transition"
+    assert mode_res.json()["google_oauth_configured"] is True
+
+    # 2. Google OAuth Init -> sets tx & device cookies
+    init_res = client.post(
+        "/api/auth/google/init",
+        json={"redirect_to": "/sessions", "gps_lat": 1.5469, "gps_lng": 103.7128, "gps_accuracy_m": 8.0},
+        headers={"Origin": "http://localhost:3000", "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert init_res.status_code == 200
+    auth_url = init_res.json()["authorize_url"]
+    qs = parse_qs(urlparse(auth_url).query)
+    state, nonce = qs["state"][0], qs["nonce"][0]
+
+    # 3. Mock Google JWKS + token endpoint + Resend, capture generated OTP plaintext
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk_pub = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk_pub["kid"] = "e2e-kid"
+    monkeypatch.setattr(google_oauth_service, "_fetch_google_jwks", lambda force_refresh=False: [jwk_pub])
+
+    now = datetime.now(timezone.utc)
+    id_tok = jwt.encode(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": settings.google_client_id,
+            "sub": "sub-sadik-e2e",
+            "email": "sadik.dev@gmail.com",
+            "email_verified": True,
+            "nonce": nonce,
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=5)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "e2e-kid"},
+    )
+    monkeypatch.setattr(google_oauth_service, "_exchange_code_for_tokens", lambda **kw: {"id_token": id_tok})
+    monkeypatch.setattr(otp_service, "generate_numeric_otp", lambda length=8: "87654321")
+
+    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")), patch(
+        "app.services.security_notification_service._post_resend_batch", return_value=True
+    ):
+        cb_res = client.get(
+            f"/api/auth/google/callback?code=c1&state={state}",
+            headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+        )
+        assert cb_res.status_code == 302
+        assert "/login/verify-otp" in cb_res.headers["location"]
+        otp_csrf = client.cookies.get(settings.effective_otp_csrf_cookie_name)
+        assert otp_csrf
+
+        # 4. Complete OTP verification -> sets canonical session cookies + triggers batch login email
+        ver_res = client.post(
+            "/api/auth/otp/verify",
+            json={"code": "87654321"},
+            headers={
+                "Origin": "http://localhost:3000",
+                "X-CSRF-Token": otp_csrf,
+                "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36",
+            },
+        )
+        assert ver_res.status_code == 200
+        assert ver_res.json()["user"]["email"] == "system@risklocker.com"
+        assert ver_res.json()["user"]["name"] == "Sadik"
+        assert ver_res.json()["redirect_to"] == "/sessions"
+
+    csrf_tok = client.cookies.get(settings.effective_csrf_cookie_name)
+    assert csrf_tok
+
+    # 5. SOC policy switch -> google_otp_only succeeds since sadik has both emails + env configured
+    pol_res = client.patch(
+        "/api/security/policies",
+        json={"auth_mode": "google_otp_only"},
+        headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert pol_res.status_code == 200
+    assert pol_res.json()["policy"]["auth_mode"] == "google_otp_only"
+
+    # Password login now returns 410 Gone
+    gone_res = client.post(
+        "/api/auth/login",
+        json={"email": "system@risklocker.com", "password": "ignored"},
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert gone_res.status_code == 410
+
+    # 6. Manual Ban + Revoke Ban + SOC Map + Notify Onboarding
+    ban_res = client.post(
+        "/api/security/bans",
+        json={"ban_type": "ip", "ban_value": "198.51.100.77", "reason": "Manual test ban"},
+        headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert ban_res.status_code == 200
+    ban_id = ban_res.json()["ban"]["id"]
+
+    assert len(client.get("/api/security/bans", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"}).json()["bans"]) >= 1
+    rev_res = client.post(
+        f"/api/security/bans/{ban_id}/revoke",
+        json={"lift_reason": "Verified test"},
+        headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert rev_res.status_code == 200 and rev_res.json()["revoked"] is True
+
+    map_res = client.get("/api/security/map", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
+    assert map_res.status_code == 200
+    assert map_res.json()["counts"]["active_sessions"] >= 1
+
+    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")):
+        notif_res = client.post(
+            f"/api/users/{staff.id}/notify-onboarding",
+            headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+        )
+        assert notif_res.status_code == 200
+        assert notif_res.json()["notified"] is True
+
+    rt_res = client.get("/api/security/runtime", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
+    assert rt_res.status_code == 200
+    assert rt_res.json()["security_engine"]["auth_mode"] == "google_otp_only"
+
+    db.close()
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+    reset_notification_state_for_tests()
+
+
+def test_pilot_identity_seeding_preserves_uuids_and_breakglass_cli(monkeypatch):
+    import importlib.util
+    from unittest.mock import patch
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.models.tables import Base, SecurityBan, SecurityPolicy, User, new_id
+    from app.services.security_ban_service import ban_cache
+    from app.services.security_policy_service import invalidate_policy_cache
+
+    def _load_cmd(name: str):
+        spec = importlib.util.spec_from_file_location(name, ROOT / "commands" / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        return mod
+
+    seed_mod = _load_cmd("seed_auth_identities")
+    bg_mod = _load_cmd("auth_breakglass")
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    ids = [new_id(), new_id(), new_id(), new_id()]
+    db.add_all(
+        [
+            User(id=ids[0], email="system@risklocker.com", name="Sadik", role="dev", status="active", password_hash="x"),
+            User(id=ids[1], email="admin@risklocker.com", name="Admin", role="admin", status="active", password_hash="x"),
+            User(id=ids[2], email="staff1@risklocker.com", name="Staff1", role="staff", status="active", password_hash="x"),
+            User(id=ids[3], email="staff2@risklocker.com", name="Staff2", role="staff", status="active", password_hash="x"),
+        ]
+    )
+    db.add(SecurityPolicy(id=1, auth_mode="google_otp_only"))
+    db.add(SecurityBan(id=new_id(), ban_type="ip", ban_value="198.51.100.44", is_active=True, reason="test", source="manual"))
+    db.commit()
+
+    entries = [
+        {"email": "system@risklocker.com", "role": "dev", "name": "Sadik", "google_email": "sadik.dev@gmail.com", "otp_email": "sadik@risklocker.com"},
+        {"email": "admin@risklocker.com", "role": "admin", "name": "Admin", "google_email": "admin.rl@gmail.com", "otp_email": "admin@risklocker.com"},
+        {"email": "staff1@risklocker.com", "role": "staff", "name": "Staff1", "google_email": "s1.rl@gmail.com", "otp_email": "staff1@risklocker.com"},
+        {"email": "staff2@risklocker.com", "role": "staff", "name": "Staff2", "google_email": "s2.rl@gmail.com", "otp_email": "staff2@risklocker.com"},
+    ]
+
+    dry = seed_mod.apply_identity_seeding(db, entries, apply=False)
+    assert len(dry) == 4 and all(r["status"] == "DRY-RUN" for r in dry)
+
+    monkeypatch.setenv("RESEND_API_KEY", "re_cli_test")
+    with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")):
+        applied = seed_mod.apply_identity_seeding(db, entries, apply=True, notify=True)
+    assert len(applied) == 4 and all(r["status"] == "APPLIED" and r["notified"] is True for r in applied)
+
+    # Original UUIDs preserved 100%
+    assert [r["user_id"] for r in applied] == ids
+    db_sadik = db.get(User, ids[0])
+    assert db_sadik.google_email == "sadik.dev@gmail.com"
+    db_sadik.google_sub = "sub-123"
+    db.commit()
+
+    # Break-glass: rollback, unban, clear google_sub
+    assert "transition" in bg_mod.rollback_to_transition(db)
+    assert bg_mod.unban_value(db, "198.51.100.44") == 1
+    assert bg_mod.clear_google_sub(db, "system@risklocker.com") is True
+    db.refresh(db_sadik)
+    assert db_sadik.google_sub is None
+    assert db.get(SecurityPolicy, 1).auth_mode == "transition"
+
+    db.close()
+    ban_cache.reset()
+    invalidate_policy_cache()
+
+
+def test_pre_deploy_cidr_floor_dev_self_identity_and_intrusion_email_details():
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.errors import AppError
+    from app.models.tables import Base, User, new_id
+    from app.services.auth_service import delete_user, update_user
+    from app.services.google_oauth_service import GoogleOAuthBlockedError
+    from app.services.security_ban_service import normalize_ban_value
+
+    # 1. CIDR safety floor prevents banning entire internet / oversized ranges
+    assert normalize_ban_value("network_prefix", "203.0.113.55/24") == "203.0.113.0/24"
+    with pytest.raises(AppError, match="/16 or narrower"):
+        normalize_ban_value("network_prefix", "0.0.0.0/0")
+    with pytest.raises(AppError, match="/32 or narrower"):
+        normalize_ban_value("network_prefix", "2001:db8::/16")
+
+    # 2. Dev can update own dual-email identity without self-demotion
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    dev = User(
+        id=new_id(),
+        email="system@risklocker.com",
+        name="Sadik",
+        password_hash="x",
+        role="dev",
+        status="active",
+    )
+    db.add(dev)
+    db.commit()
+
+    updated = update_user(
+        db,
+        dev,
+        dev,
+        google_email="sadik.personal@gmail.com",
+        otp_email="sadik@risklocker.com",
+        alert_email="sadik@risklocker.com",
+    )
+    assert updated.google_email == "sadik.personal@gmail.com"
+    assert updated.otp_email == "sadik@risklocker.com"
+
+    with pytest.raises(AppError, match="cannot delete or modify your own active developer account"):
+        update_user(db, dev, dev, role="staff")
+    with pytest.raises(AppError, match="cannot delete or modify your own active developer account"):
+        delete_user(db, dev, dev)
+
+    # 3. GoogleOAuthBlockedError retains attempted_email in extra payload for intrusion alerts
+    err = GoogleOAuthBlockedError("unauthorized_google_account", "Blocked", extra={"attempted_email": "intruder@gmail.com"})
+    assert err.extra["attempted_email"] == "intruder@gmail.com"
+    db.close()

@@ -56,7 +56,7 @@ export function GlobalAiCopilot() {
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, drawerMode, setDrawerMode]);
 
-  const isStaffOrAdmin = !!user && ["super_admin", "admin", "dev", "staff"].includes(user.role);
+  const isStaffOrAdmin = !!user && ["dev", "admin", "staff"].includes(user.role);
   if (!isStaffOrAdmin || pathname === "/copilot") {
     return null;
   }

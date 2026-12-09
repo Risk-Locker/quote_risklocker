@@ -21,7 +21,7 @@ from app.models.tables import (
     VehicleModel,
 )
 from app.services.template_config import default_template_config
-from app.services.auth_service import ensure_super_admin
+from app.services.auth_service import ensure_dev_account
 
 
 DEFAULT_COMPANIES = [
@@ -151,4 +151,4 @@ def seed_defaults(db: Session, settings: Settings) -> None:
     seed_vehicle_catalog_to_db(db)
 
     # RL-DISABLED startup credential synchronization — disabled 2026-08-13;
-    # Primary Admin bootstrap is an explicit one-time operational command.
+    # Primary Dev account bootstrap is an explicit one-time operational command.

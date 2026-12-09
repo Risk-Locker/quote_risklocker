@@ -1,4 +1,4 @@
-"""Hermetic tests for RBAC permissions and staff isolation invariants."""
+"""Hermetic tests for RBAC permissions (dev > admin > staff) and isolation invariants."""
 
 from unittest.mock import MagicMock
 import pytest
@@ -29,36 +29,31 @@ def test_staff_cannot_manage_users():
     assert "permission to manage users" in exc.value.message
 
 
-def test_dev_can_manage_staff():
-    dev = _make_user("dev-1", "dev@risklocker.com", Role.DEV)
+def test_dev_can_manage_all_other_roles():
+    dev = _make_user("dev-1", "system@risklocker.com", Role.DEV)
+    other_dev = _make_user("dev-2", "dev2@risklocker.com", Role.DEV)
+    admin = _make_user("admin-1", "admin@risklocker.com", Role.ADMIN)
     staff = _make_user("staff-1", "staff@risklocker.com", Role.STAFF)
 
-    # Should not raise
-    _require_user_management_permission(dev, staff)
     _require_user_management_permission(dev, None)
+    for target in (staff, admin, other_dev):
+        _require_user_management_permission(dev, target)
 
 
-def test_dev_cannot_modify_or_delete_admin():
-    dev = _make_user("dev-1", "dev@risklocker.com", Role.DEV)
+def test_admin_can_manage_admin_and_staff_but_not_dev():
     admin = _make_user("admin-1", "admin@risklocker.com", Role.ADMIN)
-    super_admin = _make_user("sa-1", "system@risklocker.com", Role.SUPER_ADMIN)
-    other_dev = _make_user("dev-2", "dev2@risklocker.com", Role.DEV)
+    other_admin = _make_user("admin-2", "admin2@risklocker.com", Role.ADMIN)
+    staff = _make_user("staff-1", "staff@risklocker.com", Role.STAFF)
+    dev = _make_user("dev-1", "system@risklocker.com", Role.DEV)
 
-    for target in [admin, super_admin, other_dev]:
-        with pytest.raises(AppError) as exc:
-            _require_user_management_permission(dev, target)
-        assert exc.value.status_code == 403
-        assert "Developers cannot delete or modify administrators or developers" in exc.value.message
-
-
-def test_admin_cannot_delete_super_admin():
-    admin = _make_user("admin-1", "admin@risklocker.com", Role.ADMIN)
-    super_admin = _make_user("sa-1", "system@risklocker.com", Role.SUPER_ADMIN)
+    _require_user_management_permission(admin, None)
+    _require_user_management_permission(admin, staff)
+    _require_user_management_permission(admin, other_admin)
 
     with pytest.raises(AppError) as exc:
-        _require_user_management_permission(admin, super_admin)
+        _require_user_management_permission(admin, dev)
     assert exc.value.status_code == 403
-    assert "You do not have permission to manage the super administrator" in exc.value.message
+    assert "developer account" in exc.value.message
 
 
 def test_cannot_delete_self():
@@ -70,27 +65,27 @@ def test_cannot_delete_self():
 
 def test_delete_user_service_flow():
     db = MagicMock()
-    dev = _make_user("dev-1", "dev@risklocker.com", Role.DEV)
+    dev = _make_user("dev-1", "system@risklocker.com", Role.DEV)
     staff = _make_user("staff-1", "staff@risklocker.com", Role.STAFF)
     admin = _make_user("admin-1", "admin@risklocker.com", Role.ADMIN)
 
-    # Mock audit and revoke sessions
     db.query.return_value.filter.return_value.delete.return_value = 0
 
-    # Dev deleting staff succeeds
+    # Dev deleting staff & admin succeeds
     delete_user(db, dev, staff)
     assert db.delete.called
     assert db.commit.called
 
-    # Dev deleting admin fails hermetically
+    delete_user(db, dev, admin)
+
+    # Admin deleting dev fails hermetically
     with pytest.raises(AppError) as exc:
-        delete_user(db, dev, admin)
+        delete_user(db, admin, dev)
     assert exc.value.status_code == 403
 
 
-def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
+def test_security_endpoints_reject_staff_and_isolate_dev():
     from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy import create_engine
@@ -113,20 +108,19 @@ def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
     db = SessionLocal()
 
     now = datetime.now(timezone.utc)
-    sa = User(id="11111111-1111-1111-1111-111111111111", email="sa@risklocker.com", password_hash="x", role="super_admin", status="active")
+    dev = User(id="11111111-1111-1111-1111-111111111111", email="system@risklocker.com", name="Sadik", password_hash="x", role="dev", status="active")
     adm = User(id="22222222-2222-2222-2222-222222222222", email="admin@risklocker.com", password_hash="x", role="admin", status="active")
     stf = User(id="33333333-3333-3333-3333-333333333333", email="staff@risklocker.com", password_hash="x", role="staff", status="active")
-    dev = User(id="44444444-4444-4444-4444-444444444444", email="dev@risklocker.com", password_hash="x", role="dev", status="active")
-    db.add_all([sa, adm, stf, dev])
+    db.add_all([dev, adm, stf])
     db.flush()
 
-    sa_sess = AuthSession(
+    dev_sess = AuthSession(
         id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        user_id=sa.id,
-        token_hash="h_sa",
+        user_id=dev.id,
+        token_hash="h_dev",
         last_activity_at=now,
-        idle_expires_at=now + timedelta(hours=8),
-        absolute_expires_at=now + timedelta(days=30),
+        idle_expires_at=now + timedelta(hours=12),
+        absolute_expires_at=now + timedelta(hours=12),
         ip_address="203.0.113.1",
     )
     adm_sess = AuthSession(
@@ -134,8 +128,8 @@ def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
         user_id=adm.id,
         token_hash="h_adm",
         last_activity_at=now,
-        idle_expires_at=now + timedelta(hours=8),
-        absolute_expires_at=now + timedelta(days=30),
+        idle_expires_at=now + timedelta(hours=12),
+        absolute_expires_at=now + timedelta(hours=12),
         ip_address="203.0.113.2",
     )
     stf_sess = AuthSession(
@@ -143,11 +137,11 @@ def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
         user_id=stf.id,
         token_hash="h_stf",
         last_activity_at=now,
-        idle_expires_at=now + timedelta(hours=8),
-        absolute_expires_at=now + timedelta(days=30),
+        idle_expires_at=now + timedelta(hours=12),
+        absolute_expires_at=now + timedelta(hours=12),
         ip_address="203.0.113.3",
     )
-    db.add_all([sa_sess, adm_sess, stf_sess])
+    db.add_all([dev_sess, adm_sess, stf_sess])
     db.commit()
 
     active_ctx = {"ctx": AuthContext(user=stf, session=stf_sess, raw_token="tok")}
@@ -158,28 +152,26 @@ def test_security_endpoints_reject_staff_and_dev_and_isolate_super_admin():
     app.dependency_overrides[current_auth] = lambda: active_ctx["ctx"]
     client = TestClient(app)
 
-    # Staff & Dev blocked on all /api/security/* endpoints
-    for denied_user in (stf, dev):
-        active_ctx["ctx"] = AuthContext(user=denied_user, session=stf_sess, raw_token="tok")
-        assert client.get("/api/security/overview").status_code == 403
-        assert client.get("/api/security/sessions").status_code == 403
-        assert client.get("/api/security/audit-events").status_code == 403
-        assert client.get("/api/security/runtime").status_code == 403
+    # Staff blocked on all /api/security/* endpoints
+    active_ctx["ctx"] = AuthContext(user=stf, session=stf_sess, raw_token="tok")
+    assert client.get("/api/security/overview").status_code == 403
+    assert client.get("/api/security/sessions").status_code == 403
+    assert client.get("/api/security/audit-events").status_code == 403
+    assert client.get("/api/security/runtime").status_code == 403
 
-    # Admin allowed, cannot see or revoke super_admin session
+    # Admin allowed, cannot see or revoke dev session
     active_ctx["ctx"] = AuthContext(user=adm, session=adm_sess, raw_token="tok")
     ov = client.get("/api/security/overview")
     assert ov.status_code == 200
     assert ov.json()["kpis"]["active_sessions"] == 2  # admin + staff only
     sess_list = client.get("/api/security/sessions").json()["sessions"]
-    assert all(s["user_role"] != "super_admin" for s in sess_list)
-    assert client.post(f"/api/security/sessions/{sa_sess.id}/revoke").status_code == 403
+    assert all(s["user_role"] != "dev" for s in sess_list)
+    assert client.post(f"/api/security/sessions/{dev_sess.id}/revoke").status_code == 403
 
-    # Super Admin sees all sessions and can revoke staff session
-    active_ctx["ctx"] = AuthContext(user=sa, session=sa_sess, raw_token="tok")
+    # Dev sees all sessions and can revoke staff session
+    active_ctx["ctx"] = AuthContext(user=dev, session=dev_sess, raw_token="tok")
     assert client.get("/api/security/overview").json()["kpis"]["active_sessions"] == 3
     rev = client.post(f"/api/security/sessions/{stf_sess.id}/revoke")
     assert rev.status_code == 200
     assert rev.json()["revoked"] is True
     db.close()
-

@@ -205,7 +205,7 @@ export function ReviewHeaderCard({
     .join(" · ");
 
   return (
-    <header className="sticky top-[44px] lg:static z-20 shrink-0 w-full border-b border-[var(--rl-border)] bg-[var(--rl-surface)] px-2.5 py-1 shadow-xs">
+    <header className="sticky top-0 lg:static z-20 shrink-0 w-full border-b border-[var(--rl-border)] bg-[var(--rl-surface)] px-2.5 py-1 shadow-xs">
       <div className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1">
         {/* Left Section: Compact Single-Row Workspace Identity */}
         <div className="flex flex-wrap items-center gap-1 min-w-0">

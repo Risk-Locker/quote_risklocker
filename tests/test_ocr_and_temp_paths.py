@@ -70,7 +70,7 @@ def test_ocr_failure_is_actionable_and_does_not_claim_success(monkeypatch, tmp_p
     assert warnings == ["Enhanced reading failed. Review this document manually or retry."]
 
 
-def test_ocr_text_reaches_structured_benefit_line_extraction(monkeypatch, tmp_path):
+def test_sparse_pdf_skips_local_ocr_and_uses_pure_vision(monkeypatch, tmp_path):
     from unittest.mock import MagicMock
 
     source = tmp_path / "scanned-quotation.pdf"
@@ -78,24 +78,26 @@ def test_ocr_text_reaches_structured_benefit_line_extraction(monkeypatch, tmp_pa
     monkeypatch.setattr(orchestrator, "extract_native", lambda _path: ExtractionBundle(
         raw_text="", page_text=[{"page": 1, "text": ""}], method_summary=["PyMuPDF native text"],
     ))
-    monkeypatch.setattr(
-        orchestrator,
-        "run_enhanced_reading",
-        lambda _path: ("SELECTED BENEFITS\nTowing 999 km", ["Tesseract OCR (1 pages)"], []),
-    )
     mock_pool = MagicMock()
     mock_pool.get_all_keys.return_value = ("AIzaSyMockKey",)
     monkeypatch.setattr("app.extraction.gemini_extractor.get_key_pool", lambda: mock_pool)
-    monkeypatch.setattr(
-        "app.extraction.gemini_extractor.extract_with_gemini_sync",
-        lambda *_a, **_kw: {
+    captured: dict[str, Any] = {}
+
+    def _fake_extract(*_a, **kw):
+        captured.update(kw)
+        return {
             "insurance_company": "AmAssurance",
             "vehicle_no": "JAA1234",
+            "ic_or_brn": "103053234",
             "detected_benefits": [{"label": "Towing 999 km", "concept_key": "towing", "coverage_limit": "999 km", "is_optional_cover": True}],
-        },
-    )
+        }
+
+    monkeypatch.setattr("app.extraction.gemini_extractor.extract_with_gemini_sync", _fake_extract)
 
     result = orchestrator.ExtractionOrchestrator().extract_file(source, enhanced_reading=True)
 
-    assert result["full_record"]["ocr_page_text"] == [{"page": 1, "text": "SELECTED BENEFITS\nTowing 999 km", "source_method": "ocr"}]
+    assert result["full_record"]["ocr_text"] == ""
+    assert result["full_record"]["ocr_page_text"] == []
+    assert captured.get("inject_document_text") is False
+    assert result["draft"]["fields"]["ic_or_brn"]["value"] == "103053234"
     assert any(line["raw_label"] == "Towing 999 km" and line["inclusion_state"] == "selected" for line in result["full_record"]["benefit_lines"])

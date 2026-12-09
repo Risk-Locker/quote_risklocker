@@ -616,7 +616,6 @@ def start_comparison_redetect_job(
 
 def _require_job_access(job: dict[str, Any], user: User) -> None:
     is_admin = (getattr(user, "role", "") or "").lower() in {
-        Role.SUPER_ADMIN.value,
         Role.ADMIN.value,
         Role.DEV.value,
     }

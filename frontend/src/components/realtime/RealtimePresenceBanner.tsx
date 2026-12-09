@@ -29,7 +29,7 @@ interface RealtimePresenceBannerProps {
   lockOwnerName?: string | null;
   pendingLockRequests?: LockRequestItem[];
   currentUserId?: string | null;
-  isSuperAdmin?: boolean;
+  isDevAdmin?: boolean;
   pendingUpdate: RealtimeUpdateEvent | null;
   onRefreshNow?: () => void;
   onDismissPending?: () => void;
@@ -75,7 +75,7 @@ export function RealtimePresenceBanner({
   lockOwnerName,
   pendingLockRequests = [],
   currentUserId,
-  isSuperAdmin = false,
+  isDevAdmin = false,
   pendingUpdate,
   onRefreshNow,
   onDismissPending,
@@ -164,7 +164,7 @@ export function RealtimePresenceBanner({
                 <span>{alreadyRequested ? "Control Requested" : "Request Control"}</span>
               </Button>
             )}
-            {isSuperAdmin && onForceTakeover && (
+            {isDevAdmin && onForceTakeover && (
               <Button
                 type="button"
                 size="sm"

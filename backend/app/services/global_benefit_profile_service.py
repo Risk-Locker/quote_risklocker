@@ -23,11 +23,11 @@ from app.models.tables import (
 
 
 def _require_business(user: Any) -> None:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
 
 
 def _require_business_read(user: Any) -> None:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
 
 
 def _slugify(value: str) -> str:

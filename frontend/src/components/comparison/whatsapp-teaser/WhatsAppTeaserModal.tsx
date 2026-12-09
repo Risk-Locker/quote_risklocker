@@ -57,8 +57,8 @@ export function WhatsAppTeaserModal({
     <>
       <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
         <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 animate-fade-in" />
-          <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-[55] w-[calc(100vw-2rem)] max-w-6xl h-[90vh] max-h-[860px] -translate-x-1/2 -translate-y-1/2 rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] shadow-lift flex flex-col overflow-hidden">
+          <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/45 animate-fade-in" />
+          <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-[65] w-[calc(100vw-2rem)] max-w-6xl h-[90vh] max-h-[860px] -translate-x-1/2 -translate-y-1/2 rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] shadow-lift flex flex-col overflow-hidden">
             {/* Top Bar */}
             <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--rl-border)] bg-[var(--rl-bg)] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">

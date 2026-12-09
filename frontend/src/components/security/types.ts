@@ -74,6 +74,13 @@ export type SecuritySessionItem = {
   is_current: boolean;
   can_revoke: boolean;
   risk_flags: string[];
+  auth_method?: string;
+  browser_geo_lat?: number | null;
+  browser_geo_lng?: number | null;
+  browser_geo_accuracy_m?: number | null;
+  gps_ip_distance_km?: number | null;
+  revocation_reason?: string | null;
+  otp_verified_at?: string | null;
 };
 
 export type SecurityAuditEventItem = {
@@ -144,4 +151,136 @@ export type SecurityRuntimeTelemetry = {
     ok: boolean;
     detail: string;
   }>;
+  security_engine?: {
+    auth_mode: string;
+    require_live_geolocation: boolean;
+    bot_trap_enabled: boolean;
+    google_oauth_configured: boolean;
+    resend_configured: boolean;
+    mmdb_loaded: boolean;
+    ban_cache?: {
+      hydrated: boolean;
+      last_hydrated_at: string | null;
+      total_active: number;
+      active_counts: Record<string, number>;
+    };
+    threat_buffer_keys: number;
+    threat_dropped_overflow: number;
+  };
+};
+
+export type SecurityPolicyConfig = {
+  auth_mode: "transition" | "google_otp_only";
+  require_live_geolocation: boolean;
+  geolocation_max_age_seconds: number;
+  otp_length: 6 | 8;
+  otp_ttl_seconds: number;
+  otp_max_attempts: number;
+  session_idle_hours: number;
+  session_max_hours: number;
+  max_active_sessions_per_user: number;
+  auto_revoke_on_ip_change: boolean;
+  ip_drift_match_mode: "exact" | "subnet_24";
+  auto_revoke_on_device_change: boolean;
+  auto_ban_unauthorized_google: boolean;
+  auto_ban_unauthorized_ip: boolean;
+  gps_ip_mismatch_alert_km: number;
+  geofence_enabled: boolean;
+  geofence_label: string | null;
+  geofence_center_lat: number | null;
+  geofence_center_lng: number | null;
+  geofence_radius_km: number | null;
+  geofence_action: "alert_only" | "block";
+  bot_trap_enabled: boolean;
+  bot_trap_auto_ban_enabled: boolean;
+  bot_trap_ban_threshold: number;
+  bot_trap_window_seconds: number;
+  threat_retention_days: number;
+  gps_retention_days: number;
+  trusted_ips_json: string[];
+  updated_by?: string | null;
+  updated_at?: string | null;
+};
+
+export type SecurityBanItem = {
+  id: string;
+  ban_type: "ip" | "network_prefix" | "google_email" | "device_token_hash";
+  ban_value: string;
+  is_active: boolean;
+  source: string;
+  reason: string;
+  hit_count: number;
+  last_hit_at: string | null;
+  banned_at: string | null;
+  lifted_at?: string | null;
+  lift_reason?: string | null;
+};
+
+export type SecurityThreatItem = {
+  id: string;
+  category: string;
+  severity: string;
+  owasp_code: string | null;
+  rule_id: string;
+  ip_address: string;
+  method: string | null;
+  path: string | null;
+  attempted_email: string | null;
+  geo_city: string | null;
+  geo_country: string | null;
+  geo_country_code: string | null;
+  geo_isp: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  browser_geo_lat: number | null;
+  browser_geo_lng: number | null;
+  gps_ip_distance_km: number | null;
+  device_type: string | null;
+  device_os: string | null;
+  device_browser: string | null;
+  action_taken: string;
+  hit_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+};
+
+export type SecurityMapMarker = {
+  id: string;
+  kind: "active_session" | "recent_login" | "blocked_threat";
+  lat: number;
+  lng: number;
+  coord_source: "browser_gps" | "ip_geo";
+  title: string;
+  subtitle: string | null;
+  role?: string;
+  category?: string;
+  severity?: string;
+  owasp_code?: string | null;
+  ip_address: string | null;
+  city: string | null;
+  country: string | null;
+  isp: string | null;
+  auth_method?: string;
+  gps_ip_distance_km?: number | null;
+  hit_count?: number;
+  action_taken?: string;
+  revoked?: boolean;
+  revocation_reason?: string | null;
+  timestamp: string | null;
+};
+
+export type SecurityMapFeed = {
+  markers: SecurityMapMarker[];
+  geofence: {
+    label: string;
+    lat: number;
+    lng: number;
+    radius_km: number;
+    action: string;
+  } | null;
+  counts: {
+    active_sessions: number;
+    recent_logins: number;
+    blocked_threats: number;
+  };
 };

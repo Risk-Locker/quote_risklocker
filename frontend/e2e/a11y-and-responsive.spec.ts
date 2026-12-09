@@ -24,7 +24,7 @@ test.describe("Accessibility, Console Traps & Responsive Zoom Audits", () => {
       if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
     });
 
-    // Unauthenticated /login mock for session check
+    // Unauthenticated /login mocks for session & auth-mode check
     await page.route("**/api/auth/me", (route) =>
       route.fulfill({
         status: 401,
@@ -32,9 +32,21 @@ test.describe("Accessibility, Console Traps & Responsive Zoom Audits", () => {
         body: JSON.stringify({ error: "Unauthorized" }),
       })
     );
+    await page.route("**/api/auth/mode", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          auth_mode: "google_otp_only",
+          require_live_geolocation: true,
+          geofence_enabled: false,
+          google_oauth_configured: true,
+        }),
+      })
+    );
 
     await page.goto("/login");
-    await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Continue with Google/i })).toBeVisible();
 
     // Verify zero console or server 5xx errors on load
     expect(consoleErrors).toEqual([]);

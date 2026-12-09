@@ -1,0 +1,269 @@
+"""CSPRNG 8-digit 60-second Outlook OTP service with single-use & 3-attempt concurrency lock."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.core.security import hash_session_token, keyed_hash
+from app.models.enums import AccountStatus
+from app.models.tables import AuditEvent, AuthOtpChallenge, AuthSession, User
+from app.services.google_oauth_service import GoogleOAuthCompletionResult
+from app.services.security_policy_service import get_security_policy
+from app.services.threat_aggregator_service import threat_aggregator
+
+logger = logging.getLogger(__name__)
+
+
+class OtpChallengeTerminatedError(AppError):
+    """Raised when an OTP challenge is expired, invalidated, or exhausted (must restart login)."""
+
+    def __init__(self, message: str, *, code: str = "otp_restart_required"):
+        super().__init__(message, 401, extra={"code": code, "restart_required": True})
+        self.term_code = code
+
+
+def generate_numeric_otp(length: int = 8) -> str:
+    digits = max(6, min(int(length), 8))
+    return "".join(str(secrets.randbelow(10)) for _ in range(digits))
+
+
+def create_otp_challenge(
+    db: Session,
+    settings: Settings,
+    completion: GoogleOAuthCompletionResult,
+) -> tuple[AuthOtpChallenge, str, str]:
+    """Invalidate prior challenges for this user, mint a 60s 8-digit OTP, and return (row, pending_token, plaintext_code)."""
+    policy = get_security_policy(db)
+    now = datetime.now(timezone.utc)
+    user = completion.user
+    if not user.otp_email:
+        raise AppError("User does not have an Outlook OTP delivery email configured.", 403)
+
+    db.execute(
+        update(AuthOtpChallenge)
+        .where(
+            AuthOtpChallenge.user_id == user.id,
+            AuthOtpChallenge.consumed_at.is_(None),
+            AuthOtpChallenge.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now)
+    )
+
+    pending_token = secrets.token_urlsafe(36)
+    plaintext_code = generate_numeric_otp(policy.otp_length)
+    pending_hash = hash_session_token(pending_token)
+    otp_hash = keyed_hash(f"otp:{pending_token}:{plaintext_code}", settings.auth_hash_secret)
+
+    challenge = AuthOtpChallenge(
+        user_id=user.id,
+        pending_token_hash=pending_hash,
+        otp_hash=otp_hash,
+        google_sub=completion.google_sub,
+        google_email=completion.google_email,
+        otp_sent_to=user.otp_email,
+        redirect_to=completion.redirect_to,
+        ip_address=completion.ip_address[:64],
+        transport_fingerprint=completion.transport_fingerprint,
+        device_fingerprint=completion.device_fingerprint,
+        telemetry_json={
+            "network_prefix": completion.network_prefix,
+            "device_token_hash": completion.device_token_hash,
+            "user_agent": completion.user_agent,
+            "browser_geo_lat": completion.browser_geo_lat,
+            "browser_geo_lng": completion.browser_geo_lng,
+            "browser_geo_accuracy_m": completion.browser_geo_accuracy_m,
+            "gps_ip_distance_km": completion.gps_ip_distance_km,
+            "ip_geo": {
+                k: (float(v) if hasattr(v, "as_tuple") else v)
+                for k, v in (completion.ip_geo or {}).items()
+            },
+            "anomalies": list(completion.anomalies),
+        },
+        attempts=0,
+        max_attempts=int(policy.otp_max_attempts),
+        expires_at=now + timedelta(seconds=int(policy.otp_ttl_seconds)),
+    )
+    db.add(challenge)
+    db.commit()
+    db.refresh(challenge)
+    return challenge, pending_token, plaintext_code
+
+
+def verify_otp_challenge(
+    db: Session,
+    settings: Settings,
+    *,
+    pending_token: str,
+    code: str,
+    client_ip: str,
+    headers: Mapping[str, str] | None,
+    device_token_hash: str | None = None,
+) -> tuple[User, AuthSession, str, dict[str, Any]]:
+    """Verify the 8-digit OTP within TTL & attempt limits; issue a 12h session on success."""
+    if not pending_token:
+        raise OtpChallengeTerminatedError("OTP session not found. Start login again from Google sign-in.")
+    clean_code = "".join(ch for ch in str(code or "") if ch.isdigit())
+
+    pending_hash = hash_session_token(pending_token)
+    stmt = select(AuthOtpChallenge).where(AuthOtpChallenge.pending_token_hash == pending_hash)
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name == "postgresql":
+        stmt = stmt.with_for_update()
+
+    challenge = db.scalar(stmt)
+    now = datetime.now(timezone.utc)
+    if challenge is None:
+        raise OtpChallengeTerminatedError("OTP session invalid or expired. Restart login from the beginning.")
+
+    exp = challenge.expires_at if challenge.expires_at.tzinfo else challenge.expires_at.replace(tzinfo=timezone.utc)
+    if challenge.consumed_at is not None or challenge.invalidated_at is not None:
+        raise OtpChallengeTerminatedError("OTP session has already been used or invalidated. Restart login.")
+    if exp <= now:
+        challenge.invalidated_at = now
+        db.commit()
+        raise OtpChallengeTerminatedError("Your verification code expired after 60 seconds. Restart login.")
+
+    if challenge.attempts >= challenge.max_attempts:
+        challenge.invalidated_at = now
+        db.commit()
+        raise OtpChallengeTerminatedError("Maximum OTP attempts reached. Restart login from Google sign-in.")
+
+    lowered_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    user_agent = lowered_headers.get("user-agent") or (challenge.telemetry_json or {}).get("user_agent")
+
+    expected_hash = keyed_hash(f"otp:{pending_token}:{clean_code}", settings.auth_hash_secret)
+    if not clean_code or not hmac.compare_digest(expected_hash, challenge.otp_hash):
+        prev_attempts = int(challenge.attempts)
+        if dialect_name == "postgresql":
+            challenge.attempts = prev_attempts + 1
+            new_attempts = challenge.attempts
+        else:
+            # Optimistic atomic guard for SQLite/other non-FOR-UPDATE engines
+            res = db.execute(
+                update(AuthOtpChallenge)
+                .where(
+                    AuthOtpChallenge.id == challenge.id,
+                    AuthOtpChallenge.attempts == prev_attempts,
+                    AuthOtpChallenge.consumed_at.is_(None),
+                    AuthOtpChallenge.invalidated_at.is_(None),
+                )
+                .values(attempts=prev_attempts + 1)
+            )
+            if (res.rowcount or 0) == 0:
+                raise OtpChallengeTerminatedError("Concurrent OTP verification detected. Restart login.")
+            db.refresh(challenge)
+            new_attempts = int(challenge.attempts)
+
+        if new_attempts >= int(challenge.max_attempts):
+            challenge.invalidated_at = now
+            threat_aggregator.record(
+                category="otp_bruteforce",
+                severity="high",
+                owasp_code="A07:2021",
+                rule_id="otp_max_attempts_exhausted",
+                ip_address=client_ip,
+                method="POST",
+                path="/api/auth/otp/verify",
+                attempted_email=challenge.google_email,
+                google_sub=challenge.google_sub,
+                user_id=challenge.user_id,
+                user_agent=user_agent,
+                action_taken="otp_invalidated_restart_required",
+                evidence={"attempts": new_attempts},
+            )
+            db.commit()
+            raise OtpChallengeTerminatedError(
+                "3 incorrect verification attempts. Please start login again from the beginning."
+            )
+
+        db.commit()
+        remaining = max(0, int(challenge.max_attempts) - new_attempts)
+        raise AppError(
+            f"Incorrect verification code. {remaining} attempt(s) remaining before restart.",
+            401,
+            extra={"attempts_remaining": remaining},
+        )
+
+    user = db.get(User, challenge.user_id)
+    if user is None or user.status != AccountStatus.ACTIVE.value:
+        challenge.invalidated_at = now
+        db.commit()
+        raise OtpChallengeTerminatedError("This staff account is inactive. Contact an Admin or Dev.")
+
+    challenge.consumed_at = now
+    tel = dict(challenge.telemetry_json or {})
+    ip_geo = tel.get("ip_geo") or {}
+    eff_device_hash = device_token_hash or tel.get("device_token_hash")
+
+    from app.services.auth_service import create_session
+    from app.services.security_telemetry_service import parse_user_agent
+
+    parsed_ua = parse_user_agent(user_agent)
+    session, raw_token = create_session(
+        db,
+        settings,
+        user.id,
+        user_agent,
+        client_ip,
+        telemetry={
+            "parsed_ua": parsed_ua,
+            "geo": ip_geo,
+            "device_fingerprint": challenge.device_fingerprint,
+            "auth_method": "google_oauth_otp",
+            "transport_fingerprint": challenge.transport_fingerprint,
+            "device_token_hash": eff_device_hash,
+            "browser_geo_lat": tel.get("browser_geo_lat"),
+            "browser_geo_lng": tel.get("browser_geo_lng"),
+            "browser_geo_accuracy_m": tel.get("browser_geo_accuracy_m"),
+            "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
+            "login_telemetry_json": {
+                "google_email": challenge.google_email,
+                "otp_sent_to": challenge.otp_sent_to,
+                "anomalies": tel.get("anomalies") or [],
+                "ip_geo": ip_geo,
+            },
+            "otp_verified_at": now,
+        },
+    )
+
+    db.add(
+        AuditEvent(
+            actor_id=user.id,
+            action="login_google_otp_verified",
+            entity_type="auth_session",
+            entity_id=session.id,
+            details={
+                "google_email": challenge.google_email,
+                "otp_sent_to": challenge.otp_sent_to,
+                "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
+                "anomalies": tel.get("anomalies") or [],
+            },
+            session_id=session.id,
+            ip_address=client_ip[:64],
+            geo_city=ip_geo.get("city"),
+            geo_country=ip_geo.get("country"),
+            user_agent=user_agent[:500] if user_agent else None,
+        )
+    )
+    db.commit()
+
+    return user, session, raw_token, {
+        "redirect_to": challenge.redirect_to,
+        "google_email": challenge.google_email,
+        "otp_sent_to": challenge.otp_sent_to,
+        "ip_geo": ip_geo,
+        "parsed_ua": parsed_ua,
+        "browser_geo_lat": tel.get("browser_geo_lat"),
+        "browser_geo_lng": tel.get("browser_geo_lng"),
+        "gps_ip_distance_km": tel.get("gps_ip_distance_km"),
+        "anomalies": tel.get("anomalies") or [],
+    }

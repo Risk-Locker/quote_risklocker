@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Camera, Copy, DownloadSimple, SlidersHorizontal, X } from "@phosphor-icons/react";
+import { Camera, ChatCircleDots, Check, Copy, DownloadSimple, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { ComparisonEntry, DynamicAddonDefinition, RoundingMode, TenureSpec } from "../types";
 import { SnapshotControlsPanel } from "../snapshot/SnapshotControlsPanel";
@@ -26,6 +26,10 @@ interface SnapshotPreviewModalProps {
   };
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
+  onOpenWhatsAppTeaser?: () => void;
+  onQuickCopyWhatsApp?: () => void;
+  copiedWhatsApp?: boolean;
+  whatsappConfirmed?: boolean;
 }
 
 export function SnapshotPreviewModal({
@@ -43,6 +47,10 @@ export function SnapshotPreviewModal({
   ncdData,
   roundingMode = "exact",
   activeDynamicAddons = [],
+  onOpenWhatsAppTeaser,
+  onQuickCopyWhatsApp,
+  copiedWhatsApp = false,
+  whatsappConfirmed = false,
 }: SnapshotPreviewModalProps) {
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
   const [showControls, setShowControls] = useState(true);
@@ -155,7 +163,7 @@ export function SnapshotPreviewModal({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-end gap-2 flex-wrap shrink-0">
             <Button
               variant={showControls ? "primary" : "secondary"}
               size="sm"
@@ -182,6 +190,45 @@ export function SnapshotPreviewModal({
                 </span>
               )}
             </Button>
+
+            {onOpenWhatsAppTeaser && (
+              <div className="inline-flex items-center rounded-lg overflow-hidden bg-white shadow-2xs border border-[#e5e5ea]">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={onOpenWhatsAppTeaser}
+                  icon={<ChatCircleDots weight="bold" size={15} className="text-emerald-700" />}
+                  className="border-0 rounded-none bg-white hover:bg-neutral-50 text-[#1b1717] text-xs font-semibold shadow-none"
+                  title="Open WhatsApp Teaser Studio (single/multi, styles, AI rewrite & templates)"
+                >
+                  <span>WhatsApp Teaser</span>
+                  {whatsappConfirmed && (
+                    <span
+                      className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-600"
+                      title="Confirmed teaser fixed for this comparison"
+                    />
+                  )}
+                </Button>
+                {onQuickCopyWhatsApp && (
+                  <button
+                    type="button"
+                    onClick={onQuickCopyWhatsApp}
+                    title="Quick-copy confirmed or default WhatsApp teaser"
+                    className={`inline-flex items-center justify-center px-2 min-h-[32px] border-l border-[#e5e5ea] text-xs font-semibold transition-colors cursor-pointer ${
+                      copiedWhatsApp
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-white hover:bg-neutral-50 text-neutral-600"
+                    }`}
+                  >
+                    {copiedWhatsApp ? (
+                      <Check weight="bold" size={14} className="text-emerald-600" />
+                    ) : (
+                      <Copy weight="bold" size={14} />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
 
             <Button
               variant="secondary"

@@ -104,6 +104,10 @@ async def stream_realtime_events(
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=20.0)
                     if item.get("event") == "__disconnect__":
+                        yield format_sse_message(
+                            "session_revoked",
+                            item.get("data") or {"reason": "session_revoked"},
+                        )
                         break
                     yield format_sse_message(item["event"], item["data"])
                 except asyncio.TimeoutError:
@@ -157,7 +161,7 @@ def update_realtime_presence(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Heartbeat active editor presence for a given scope/resource/field."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     rid = payload.resource_id.strip() or "all"
     realtime_hub.set_presence(
         scope=payload.scope,
@@ -189,7 +193,7 @@ def clear_realtime_presence(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Clear active editor presence when leaving a page or blurring an editor."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     target_scope = payload.scope if payload else scope
     target_resource = (payload.resource_id if payload else resource_id).strip() or "all"
     if not target_scope:
@@ -216,10 +220,10 @@ def transfer_realtime_lock(
     payload: LockTransferRequest,
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Hand over workspace edit control to another teammate (or force takeover for SUPER_ADMIN)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    """Hand over workspace edit control to another teammate (or force takeover for DEV)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     rid = payload.resource_id.strip() or "all"
-    can_force = bool(payload.force and getattr(user, "role", None) == Role.SUPER_ADMIN)
+    can_force = bool(payload.force and getattr(user, "role", None) == Role.DEV)
     try:
         lock_state = realtime_hub.transfer_lock(
             scope=payload.scope,
@@ -243,7 +247,7 @@ def request_realtime_lock(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Request edit control from the current workspace lock owner."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     rid = payload.resource_id.strip() or "all"
     lock_state = realtime_hub.request_lock(
         scope=payload.scope,
@@ -261,7 +265,7 @@ def dismiss_realtime_lock_request(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Dismiss a pending edit control request."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     rid = payload.resource_id.strip() or "all"
     req_id = (payload.requester_id or user.id).strip()
     lock_state = realtime_hub.dismiss_lock_request(
@@ -280,7 +284,7 @@ async def release_realtime_lock_beacon(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Release presence & edit lock via navigator.sendBeacon (supports JSON or text/plain) or normal POST."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     target_scope = scope
     target_rid = resource_id.strip() or "all"
     try:
@@ -305,7 +309,7 @@ def update_realtime_activity(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Broadcast current staff navigation/screen activity for admin live spectator follow."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     activity = realtime_hub.set_user_activity(
         user_id=user.id,
         user_email=user.email,
@@ -335,7 +339,7 @@ async def leave_realtime_activity(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Clear staff activity on tab close / page unload (supports JSON or sendBeacon text/plain)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     target_tab_id = tab_id
     try:
         raw_body = await request.body()
@@ -353,6 +357,6 @@ async def leave_realtime_activity(
 def get_realtime_live_staff(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Return active staff navigation snapshot exclusively for admin and super_admin observers."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    """Return active staff navigation snapshot exclusively for admin and dev observers."""
+    require_role(user, Role.DEV, Role.ADMIN)
     return {"staff": realtime_hub.get_live_staff_snapshot(exclude_user_id=user.id)}

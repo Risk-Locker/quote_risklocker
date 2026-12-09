@@ -403,7 +403,7 @@ async def upload_batch(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED new batch upload — disabled 2026-08-13; legacy batch records remain readable.
     raise AppError("Multi-file upload is no longer available. Upload one PDF from the Upload page.", 410)
 
@@ -425,7 +425,7 @@ async def upload_one(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     if replace_session_id:
         from app.models.tables import Session as QuotationSession
 
@@ -606,7 +606,7 @@ def upload_runs_create(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.upload_run_service import create_upload_run
 
     run = create_upload_run(
@@ -673,7 +673,7 @@ def upload_run_pause(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.upload_run_service import pause_upload_run
 
     return pause_upload_run(db, run_id=run_id, user=user)
@@ -685,7 +685,7 @@ def upload_run_resume(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.upload_run_service import resume_upload_run
 
     return resume_upload_run(db, run_id=run_id, user=user)
@@ -697,7 +697,7 @@ def upload_run_retry_failed(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.upload_run_service import retry_failed_upload_run
 
     return retry_failed_upload_run(db, run_id=run_id, user=user)
@@ -709,7 +709,7 @@ def upload_run_delete(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.upload_run_service import delete_upload_run
 
     return delete_upload_run(db, run_id=run_id, user=user)
@@ -718,7 +718,7 @@ def upload_run_delete(
 
 @router.post("/jobs/{job_id}/cancel")
 def job_cancel(job_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     job = db.get(Job, job_id)
     if not job:
         raise AppError("Job not found.", 404)
@@ -796,21 +796,21 @@ def draft_update(
 
 @router.post("/drafts/{draft_id}/generate")
 def draft_generate(draft_id: str, payload: DraftGenerateRequest | None = None, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED legacy direct generation — disabled 2026-08-13; use the exact-revision session endpoint.
     raise AppError("Generate PDFs only from the final session Preview step.", 410)
 
 
 @router.post("/drafts/{draft_id}/preview-png")
 def draft_preview_png(draft_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED request-local Chromium preview — disabled 2026-08-13; canonical queued preview is a later endpoint.
     raise AppError("This legacy preview endpoint is no longer available.", 410)
 
 
 @router.post("/drafts/generate-selected")
 def generate_selected(payload: GenerateSelectedRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED batch generation — disabled 2026-08-13; generation belongs only to the final session step.
     raise AppError("Batch generation is no longer available. Review and generate each quotation from its final step.", 410)
 
@@ -893,7 +893,7 @@ def sessions_purge_test_sandbox(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     purged_count = purge_test_sessions(db)
     return {"status": "success", "purged_count": purged_count}
 
@@ -908,7 +908,7 @@ def sessions_bulk_delete(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.models.tables import Session as SessionModel
     from app.services.trash_service import hard_delete_session_graph
 
@@ -961,7 +961,7 @@ def sessions_bulk_status(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.quotation_activity_service import bulk_update_quotation_status
 
     res = bulk_update_quotation_status(
@@ -987,7 +987,7 @@ def sessions_bulk_download_zip(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> Response:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     import io
     import re
     import zipfile
@@ -1172,7 +1172,7 @@ def session_mark_checked(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Mark a quotation workspace (and its linked tenure) as Checked before sending to client."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.insurance_tenure_service import mark_tenure_checked
     from app.services.quotation_activity_service import log_quotation_activity
 
@@ -1248,7 +1248,7 @@ def session_touch_activity(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.session_service import touch_session_activity
 
     session = get_session(db, session_id)
@@ -1273,7 +1273,7 @@ def session_delete(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     session = get_session(db, session_id)
     if not can_view_owner_record(db, user, session.owner_id):
         raise AppError("Session not found.", 404)
@@ -1616,7 +1616,7 @@ def session_redetect_start(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.redetect_job_service import start_session_redetect_job
 
     return start_session_redetect_job(db, session_id, user, settings)
@@ -1637,7 +1637,7 @@ def redetect_job_cancel(
     job_id: str,
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.redetect_job_service import cancel_redetect_job
 
     return cancel_redetect_job(job_id, user)
@@ -1667,7 +1667,7 @@ def assign_session_ledger(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Bind an unassigned/quarantined session to an existing ledger or create a new ledger for it."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.extraction.referred_case import hydrate_referred_case_draft_from_ledger, is_referred_case_session
     from app.models.tables import (
         CustomerAccount,
@@ -1751,14 +1751,39 @@ def assign_session_ledger(
         )
 
     assert target_tenure is not None
+    is_cn_session = (getattr(session, "document_type", None) or "").lower() == "covernote"
+    cn_start = session.coverage_start_date
+    cn_end = session.coverage_end_date
+    if is_cn_session and draft is not None and isinstance(draft.fields, dict):
+        from app.services.vehicle_tracking_service import parse_date_safe
+
+        def _df_val(k: str) -> str:
+            node = draft.fields.get(k)
+            return str(node.get("value") or "").strip() if isinstance(node, dict) else str(node or "").strip()
+
+        if cn_start is None:
+            cn_start = parse_date_safe(_df_val("cover_start_date"))
+        if cn_end is None:
+            cn_end = parse_date_safe(_df_val("cover_end_date"))
+
     session.tenure_id = target_tenure.id
     session.is_tenure_active = True
     if veh:
         session.tracked_vehicle_id = veh.id
     if cust_account:
         session.customer_id = cust_account.id
-    session.coverage_start_date = target_tenure.coverage_start_date
-    session.coverage_end_date = target_tenure.coverage_end_date
+    if is_cn_session:
+        if cn_start is not None:
+            session.coverage_start_date = cn_start
+        elif session.coverage_start_date is None:
+            session.coverage_start_date = target_tenure.coverage_start_date
+        if cn_end is not None:
+            session.coverage_end_date = cn_end
+        elif session.coverage_end_date is None:
+            session.coverage_end_date = target_tenure.coverage_end_date
+    else:
+        session.coverage_start_date = target_tenure.coverage_start_date
+        session.coverage_end_date = target_tenure.coverage_end_date
 
     if draft is not None:
         opts = dict(draft.display_options or {})
@@ -1780,9 +1805,20 @@ def assign_session_ledger(
 
     from app.services.trash_service import replace_superseded_slot_sessions
 
-    is_cn_session = (getattr(session, "document_type", None) or "").lower() == "covernote"
     replaced_session_ids: list[str] = []
-    if not is_cn_session:
+    if is_cn_session:
+        from app.services.insurance_tenure_service import seal_tenure_with_covernote
+
+        seal_tenure_with_covernote(
+            db=db,
+            tenure=target_tenure,
+            session=session,
+            user_id=user.id,
+            parsed_start=cn_start or session.coverage_start_date,
+            parsed_end=cn_end or session.coverage_end_date,
+            policy_number=getattr(session, "policy_number", None),
+        )
+    else:
         try:
             storage_inst = SupabaseStorage(settings)
         except Exception:
@@ -1838,7 +1874,7 @@ def session_rescan_endpoint(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.session_rescan_service import rescan_session
 
     mode = payload.mode if payload else "in_place"
@@ -1983,7 +2019,7 @@ def session_preview_render(
 
 @router.get("/extractions/{uploaded_file_id}")
 def extraction_detail(uploaded_file_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     uploaded = db.scalar(select(UploadedFile).where(UploadedFile.id == uploaded_file_id).options(selectinload(UploadedFile.extraction_record)))
     if not uploaded or not uploaded.extraction_record:
         raise AppError("Extraction details not found.", 404)
@@ -2078,7 +2114,7 @@ def post_resolve_session_ownership(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.vehicle_tracking_service import resolve_vehicle_ownership
     return resolve_vehicle_ownership(
         db=db,
@@ -2126,7 +2162,7 @@ def post_resolve_customer_discrepancy(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     session = get_session(db, session_id)
     if not session or not can_view_owner_record(db, user, session.owner_id):
         raise AppError("Session not found.", 404)

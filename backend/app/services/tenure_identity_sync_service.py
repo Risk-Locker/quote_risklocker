@@ -33,7 +33,11 @@ from app.models.tables import (
     TrackedVehicle,
 )
 from app.services.customer_account_service import is_same_ssm_brn_pair, merge_customer_accounts
-from app.services.identity_normalization_service import normalize_canonical_name, normalize_government_id
+from app.services.identity_normalization_service import (
+    normalize_canonical_name,
+    normalize_display_name,
+    normalize_government_id,
+)
 from app.services.vehicle_simplifier_service import CANONICAL_BRANDS
 from app.services.vehicle_tracking_service import (
     is_provisional_plate_value,
@@ -284,7 +288,13 @@ def _sync_tenure_customer(
 
     tenure.customer_id = cust.id
     if clean_cust_name:
-        cust.canonical_name = clean_cust_name
+        disp_cust_name = (
+            (normalize_display_name(clean_cust_name) or clean_cust_name)
+            if clean_cust_name == clean_cust_name.upper()
+            else clean_cust_name
+        )
+        cust.canonical_name = disp_cust_name
+        tenure.customer_name = disp_cust_name
     if clean_ic:
         from app.services.identity_normalization_service import extract_dual_government_ids
 
@@ -597,7 +607,7 @@ def _update_single_draft_fields(
     if canonical_name and not _is_manual("customer_name"):
         _set_draft_field(f, "customer_name", canonical_name)
         _update_existing_aliases(f, ("insured_name", "policyholder_name", "client_name"), canonical_name)
-    if cust and cust.id_number and not _is_manual("ic_or_brn"):
+    if cust and cust.id_number and not str(cust.id_number).strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-")) and not _is_manual("ic_or_brn"):
         _set_draft_field(f, "ic_or_brn", cust.id_number)
         _update_existing_aliases(f, ("customer_ic_no", "ic_no", "nric_no", "id_number"), cust.id_number)
     if tenure.vehicle_no and not _is_manual("vehicle_no"):

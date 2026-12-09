@@ -291,10 +291,23 @@ def resolve_referred_case_tenure_match(
     all_ids = [str(t.id) for t in candidates]
     open_tenures = [t for t in candidates if _is_open_tenure(t)]
 
+    # Referred Case ('Ref') strictly requires BOTH a valid plate and an explicit date (filename or schedule)
+    # so it never blindly attaches to an arbitrary open ledger when date is missing.
+    if filename_date is None:
+        if len(open_tenures) >= 2:
+            return {
+                "matched_tenure": None,
+                "candidate_tenure_ids": all_ids,
+                "reason": "ref_multiple_tenures",
+            }
+        return {
+            "matched_tenure": None,
+            "candidate_tenure_ids": all_ids,
+            "reason": "ref_missing_date",
+        }
+
     if len(open_tenures) == 1:
         only_open = open_tenures[0]
-        if filename_date is None:
-            return {"matched_tenure": only_open, "candidate_tenure_ids": all_ids, "reason": "matched"}
         s_dt = _to_utc_date(only_open.coverage_start_date) or filename_date
         e_dt = _to_utc_date(only_open.coverage_end_date) or s_dt
         if s_dt - timedelta(days=300) <= filename_date <= e_dt + timedelta(days=90):
@@ -302,7 +315,7 @@ def resolve_referred_case_tenure_match(
         if len(candidates) == 1:
             return {"matched_tenure": only_open, "candidate_tenure_ids": all_ids, "reason": "matched"}
 
-    if len(open_tenures) >= 2 and filename_date is not None:
+    if len(open_tenures) >= 2:
         windowed_open = [
             t for t in open_tenures
             if (

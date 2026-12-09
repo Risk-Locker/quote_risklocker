@@ -118,7 +118,7 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
   const { user } = useAuth();
 
   const roleLower = (user?.role || "").toLowerCase();
-  const isObserverRole = roleLower === "admin" || roleLower === "super_admin";
+  const isObserverRole = roleLower === "admin" || roleLower === "dev";
 
   const [liveStaff, setLiveStaff] = useState<UserActivityItem[]>([]);
   const [followedUserId, setFollowedUserId] = useState<string | null>(null);
@@ -183,7 +183,7 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
     }
   }, []);
 
-  // Admin / Super Admin observer feed
+  // Admin / Dev observer feed
   useEffect(() => {
     if (!isObserverRole || !user?.id) {
       setLiveStaff([]);

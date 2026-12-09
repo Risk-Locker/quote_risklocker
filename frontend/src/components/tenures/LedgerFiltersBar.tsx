@@ -158,7 +158,7 @@ export function LedgerFiltersBar({
   }, []);
 
   return (
-    <div className="space-y-3.5">
+    <>
       {/* 2. POLICIES & RENEWALS BY DATE (YEARS & MONTHS) */}
       <div className="bg-white border border-[#e5e5ea] rounded-[var(--rl-radius)] p-4 shadow-2xs space-y-3.5">
         {/* Top Header: Title & Actions */}
@@ -402,7 +402,7 @@ export function LedgerFiltersBar({
       </div>
 
       {/* 3. ACTIVE RENEWALS VS LOST CLIENTS PANEL & SEARCH CONTROLS (STICKY HEADER) */}
-      <div className="sticky top-[56px] z-30 bg-[#f5f5f7]/95 backdrop-blur-md py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2 transition-all">
+      <div className="sticky top-0 z-40 bg-[#f5f5f7]/95 backdrop-blur-md py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2 transition-all">
         <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2">
           {/* Category Switcher: Active Renewals vs Issued vs Pending vs Lost Clients */}
           <div className="flex items-center gap-2 flex-wrap">
@@ -622,10 +622,10 @@ export function LedgerFiltersBar({
               {colMenuOpen && (
                 <>
                   <div
-                    className="fixed inset-0 z-30"
+                    className="fixed inset-0 z-40"
                     onClick={() => setColMenuOpen(false)}
                   />
-                  <div className="absolute right-0 top-full mt-1 w-64 bg-white rounded-lg border border-neutral-200 shadow-lg p-2 z-40 space-y-1 text-xs">
+                  <div className="absolute right-0 top-full mt-1 w-64 bg-white rounded-lg border border-neutral-200 shadow-lg p-2 z-50 space-y-1 text-xs">
                     <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400 border-b border-neutral-100">
                       Visible Columns
                     </div>
@@ -713,6 +713,6 @@ export function LedgerFiltersBar({
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }

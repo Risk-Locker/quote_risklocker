@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.tables import (
     Base,
+    CustomerAccount,
     InsuranceCompany,
     InsuranceTenure,
     QuotationDraft,
@@ -22,6 +23,7 @@ from app.services.insurance_tenure_service import (
     get_tenure_timeline,
     normalize_tenure_dates,
     resolve_or_create_tenure,
+    seal_tenure_with_covernote,
     update_tenure_status,
 )
 
@@ -405,3 +407,177 @@ def test_evaluate_and_archive_exclude_covernotes_and_match_company_id(db_session
     assert q1.id in demoted
     assert cn_sess.id not in demoted
     assert cn_sess.is_tenure_active is True
+
+
+def test_chronological_calendar_timeline_routing_and_gaps(db_session: Session):
+    """Quotes route onto chronological ledger slots by calendar period without backward date shifts."""
+    cust = CustomerAccount(
+        id=new_id(),
+        entity_type="corporate",
+        id_type="brn_new",
+        id_number="200701029249",
+        new_brn="200701029249",
+        canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+        is_fleet=True,
+    )
+    veh = TrackedVehicle(id=new_id(), vehicle_no="VLT9911", customer_id=cust.id)
+    db_session.add_all([cust, veh])
+    db_session.flush()
+
+    l1 = InsuranceTenure(
+        id=new_id(),
+        vehicle_no="VLT9911",
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        customer_name=cust.canonical_name,
+        coverage_start_date=datetime(2024, 6, 12, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2025, 6, 12, tzinfo=timezone.utc),
+        expiry_month="2025-06",
+        status="draft",
+    )
+    l2 = InsuranceTenure(
+        id=new_id(),
+        vehicle_no="VLT9911",
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        customer_name=cust.canonical_name,
+        coverage_start_date=datetime(2025, 10, 29, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2026, 10, 29, tzinfo=timezone.utc),
+        expiry_month="2026-10",
+        status="draft",
+    )
+    db_session.add_all([l1, l2])
+    db_session.flush()
+
+    # Quote starting 20 Oct 2025 falls in <330d gap before L2 -> routes to L2
+    matched_gap = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VLT9911",
+        customer_name=cust.canonical_name,
+        start_date="2025-10-20",
+        end_date="2026-10-20",
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+    )
+    assert matched_gap.id == l2.id
+
+    # Earlier quote in same L1 cycle (4 Jun 2024 / 10 Apr 2024) routes to L1 without shifting start backwards
+    for back_dt, end_dt in [("2024-06-04", "2025-06-04"), ("2024-04-10", "2025-04-10")]:
+        matched_l1 = resolve_or_create_tenure(
+            db_session,
+            vehicle_no="VLT9911",
+            customer_name=cust.canonical_name,
+            start_date=back_dt,
+            end_date=end_dt,
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+        )
+        assert matched_l1.id == l1.id
+        assert l1.coverage_start_date.date() == datetime(2024, 6, 12, tzinfo=timezone.utc).date()
+
+    # Quote >= 330 days before L1 start creates a new earlier historical ledger
+    matched_hist = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VLT9911",
+        customer_name=cust.canonical_name,
+        start_date="2023-06-12",
+        end_date="2024-06-11",
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+    )
+    assert matched_hist.id not in {l1.id, l2.id}
+
+    # Historical 2001 quote also gets its own ledger
+    matched_2001 = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VLT9911",
+        customer_name=cust.canonical_name,
+        start_date="2001-01-15",
+        end_date="2002-01-14",
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+    )
+    assert matched_2001.id not in {l1.id, l2.id, matched_hist.id}
+
+
+def test_three_ledger_car_2027_and_covernote_unlinks_stray_duplicates(db_session: Session):
+    """3-ledger vehicle routes 01 Jan 2027 quote to 05 Jan 2027 ledger; CN seal unlinks stray CNs."""
+    user = User(id=new_id(), email="t3@example.com", password_hash="x", name="T3", role="staff")
+    veh = TrackedVehicle(id=new_id(), vehicle_no="WXY3003")
+    db_session.add_all([user, veh])
+    db_session.flush()
+
+    t1 = InsuranceTenure(
+        id=new_id(), vehicle_no="WXY3003", tracked_vehicle_id=veh.id, customer_name="C",
+        coverage_start_date=datetime(2024, 3, 5, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2025, 3, 5, tzinfo=timezone.utc),
+        expiry_month="2025-03", status="policy_issued",
+    )
+    t2 = InsuranceTenure(
+        id=new_id(), vehicle_no="WXY3003", tracked_vehicle_id=veh.id, customer_name="C",
+        coverage_start_date=datetime(2025, 11, 10, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2026, 11, 11, tzinfo=timezone.utc),
+        expiry_month="2026-11", status="policy_issued",
+    )
+    t3 = InsuranceTenure(
+        id=new_id(), vehicle_no="WXY3003", tracked_vehicle_id=veh.id, customer_name="C",
+        coverage_start_date=datetime(2027, 1, 5, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2028, 1, 6, tzinfo=timezone.utc),
+        expiry_month="2028-01", status="draft",
+    )
+    db_session.add_all([t1, t2, t3])
+    db_session.flush()
+
+    matched_t3 = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WXY3003",
+        customer_name="C",
+        start_date="2027-01-01",
+        end_date="2028-01-01",
+        tracked_vehicle_id=veh.id,
+    )
+    assert matched_t3.id == t3.id
+
+    # Stray covernote session on t3 gets unlinked when final covernote seals t3
+    uf1 = UploadedFile(
+        id=new_id(), owner_id=user.id, batch_id=new_id(), original_filename="old_cn.pdf",
+        content_type="application/pdf", storage_path="old.pdf", storage_sha256="a" * 64,
+    )
+    uf2 = UploadedFile(
+        id=new_id(), owner_id=user.id, batch_id=uf1.batch_id, original_filename="new_cn.pdf",
+        content_type="application/pdf", storage_path="new.pdf", storage_sha256="b" * 64,
+    )
+    # Create dummy Batch row for FK
+    from app.models.tables import Batch
+    db_session.add(Batch(id=uf1.batch_id, owner_id=user.id, name="B-CN", status="ready"))
+    db_session.flush()
+    d1 = QuotationDraft(id=new_id(), uploaded_file_id=uf1.id, owner_id=user.id, fields={})
+    d2 = QuotationDraft(id=new_id(), uploaded_file_id=uf2.id, owner_id=user.id, fields={})
+    db_session.add_all([uf1, uf2, d1, d2])
+    db_session.flush()
+
+    stray_cn = SessionModel(
+        id=new_id(), owner_id=user.id, uploaded_file_id=uf1.id, draft_id=d1.id,
+        document_type="covernote", tenure_id=t3.id, is_tenure_active=True,
+    )
+    final_cn = SessionModel(
+        id=new_id(), owner_id=user.id, uploaded_file_id=uf2.id, draft_id=d2.id,
+        document_type="covernote", tenure_id=t3.id, is_tenure_active=True,
+    )
+    db_session.add_all([stray_cn, final_cn])
+    db_session.flush()
+
+    seal_tenure_with_covernote(
+        db_session,
+        tenure=t3,
+        session=final_cn,
+        user_id=user.id,
+        parsed_start=datetime(2027, 1, 5, tzinfo=timezone.utc),
+        parsed_end=datetime(2028, 1, 6, tzinfo=timezone.utc),
+        policy_number="POL-2027",
+    )
+    db_session.flush()
+    assert t3.covernote_session_id == final_cn.id
+    assert stray_cn.document_type == "unlinked_covernote"
+    assert stray_cn.is_tenure_active is False
+    assert final_cn.is_tenure_active is True

@@ -34,7 +34,7 @@ export function getAllowedActions(item: VerificationFindingItem): string[] {
     return item.allowed_actions;
   }
   if (item.conflict_type === "company_name_mismatch" || item.conflict_type === "brn_owner_collision") {
-    return ["keep_separate", "use_pdf_identity", "keep_existing_ledger", "dismiss"];
+    return ["link_same_company_proceed", "use_pdf_identity", "keep_existing_ledger", "keep_separate", "dismiss"];
   }
   if (item.conflict_type === "duplicate_company_candidate") {
     return item.candidate_customer_id ? ["merge_into_primary", "dismiss"] : ["dismiss"];
@@ -261,16 +261,19 @@ export function WorkspaceVerificationBar({
                   const allowed = getAllowedActions(item);
                   return (
                     <>
-                      {allowed.includes("keep_separate") ? (
+                      {allowed.includes("link_same_company_proceed") ? (
                         <Button
                           type="button"
                           variant="primary"
                           size="sm"
                           disabled={loadingAction !== null}
-                          onClick={() => handleResolve(item.id, "keep_separate")}
-                          className="text-[11px] h-7 px-2"
+                          onClick={() => handleResolve(item.id, "link_same_company_proceed")}
+                          className="text-[11px] h-7 px-2.5"
+                          title="Same legal company: preserve both Old and New SSM BRNs on one account and proceed to ledger"
                         >
-                          {loadingAction === `${item.id}:keep_separate` ? "Saving..." : "Keep Separate"}
+                          {loadingAction === `${item.id}:link_same_company_proceed`
+                            ? "Linking..."
+                            : "Same Company — Link Both BRNs & Proceed"}
                         </Button>
                       ) : null}
                       {allowed.includes("keep_existing_ledger") ? (
@@ -288,13 +291,26 @@ export function WorkspaceVerificationBar({
                       {allowed.includes("apply_brn_split") ? (
                         <Button
                           type="button"
-                          variant="primary"
+                          variant="secondary"
                           size="sm"
                           disabled={loadingAction !== null}
                           onClick={() => handleResolve(item.id, "apply_brn_split")}
                           className="text-[11px] h-7 px-2"
                         >
                           {loadingAction === `${item.id}:apply_brn_split` ? "Splitting..." : "Apply BRN Split"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("keep_separate") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={loadingAction !== null}
+                          onClick={() => handleResolve(item.id, "keep_separate")}
+                          className="text-[11px] h-7 px-2 border-red-300 text-red-900 hover:bg-red-100"
+                          title="Creates a separate company account — only use if this is a genuinely different legal entity"
+                        >
+                          {loadingAction === `${item.id}:keep_separate` ? "Saving..." : "Keep Separate"}
                         </Button>
                       ) : null}
                       {allowed.includes("merge_into_primary") ? (

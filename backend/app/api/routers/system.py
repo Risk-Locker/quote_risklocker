@@ -454,7 +454,7 @@ def readiness(db: Session = Depends(get_db)) -> JSONResponse:
 
 @router.get("/system/checks")
 def system_checks(db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
         raise AppError("You do not have permission to view system checks.", 403)
     from app.services.system_checks import get_deep_system_diagnostics
 
@@ -510,7 +510,7 @@ def trash_restore(uploaded_file_id: str, db: Session = Depends(get_db), user: Us
 
 @router.post("/trash/templates/{template_id}/restore")
 def trash_template_restore(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_template
     restore_template(db, user, template_id)
     return {"status": "Ready"}
@@ -518,7 +518,7 @@ def trash_template_restore(template_id: str, db: Session = Depends(get_db), user
 
 @router.post("/trash/our-specials/{special_id}/restore")
 def trash_special_restore(special_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_special
     restore_special(db, user, special_id)
     return {"status": "Ready"}
@@ -526,7 +526,7 @@ def trash_special_restore(special_id: str, db: Session = Depends(get_db), user: 
 
 @router.post("/trash/our-special-variants/{variant_id}/restore")
 def trash_variant_restore(variant_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_special_variant
     restore_special_variant(db, user, variant_id)
     return {"status": "Ready"}
@@ -534,7 +534,7 @@ def trash_variant_restore(variant_id: str, db: Session = Depends(get_db), user: 
 
 @router.post("/trash/client-records/{record_id}/restore")
 def trash_record_restore(record_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_client_record
     restore_client_record(db, user, record_id)
     return {"status": "Ready"}
@@ -542,7 +542,7 @@ def trash_record_restore(record_id: str, db: Session = Depends(get_db), user: Us
 
 @router.post("/trash/template-assets/{asset_id}/restore")
 def trash_asset_restore(asset_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_template_asset
     restore_template_asset(db, user, asset_id)
     return {"status": "Ready"}
@@ -550,7 +550,7 @@ def trash_asset_restore(asset_id: str, db: Session = Depends(get_db), user: User
 
 @router.post("/trash/tenures/{tenure_id}/restore")
 def trash_tenure_restore(tenure_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_tenure
     restore_tenure(db, user, tenure_id)
     return {"status": "Ready"}
@@ -558,7 +558,7 @@ def trash_tenure_restore(tenure_id: str, db: Session = Depends(get_db), user: Us
 
 @router.post("/trash/purge-expired")
 def trash_purge(user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED timed trash purge — disabled 2026-08-14; compatibility route.
     raise AppError("Timed trash purge is disabled. Delete selected items or explicitly empty Trash.", 410)
 
@@ -607,7 +607,7 @@ def trash_bulk_delete_forever(payload: BulkDeleteRequest, db: Session = Depends(
 
 @router.get("/admin/companies")
 def admin_companies(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {
         "companies": [
             {
@@ -633,7 +633,7 @@ def admin_company_save(payload: CompanySaveRequest, db: Session = Depends(get_db
 
 @router.delete("/admin/companies/{company_id}")
 def admin_company_delete(company_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import delete_company
     delete_company(db, user, company_id)
     return {"deleted": True}
@@ -649,7 +649,7 @@ def admin_our_special_variant_save(payload: OurSpecialVariantSaveRequest, db: Se
 
 @router.delete("/admin/our-special-variants/{variant_id}")
 def admin_our_special_variant_delete(variant_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_special_variant(db, settings, user, variant_id)
     return {"deleted": True}
 
@@ -657,7 +657,7 @@ def admin_our_special_variant_delete(variant_id: str, db: Session = Depends(get_
 
 @router.post("/admin/our-special-variants/{variant_id}/move")
 def admin_our_special_variant_move(variant_id: str, payload: VariantMoveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     variant = move_variant(db, user, variant_id, payload.special_id)
     return {"variant": {"id": variant.id, "special_id": variant.special_id, "label": variant.label}}
 
@@ -665,7 +665,7 @@ def admin_our_special_variant_move(variant_id: str, payload: VariantMoveRequest,
 
 @router.get("/admin/dictionaries")
 def admin_dictionaries(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {
         "field_aliases": [{"id": item.id, "field_name": item.field_name, "aliases": item.aliases} for item in db.scalars(select(FieldAlias)).all()],
         "vehicle_brands": [{"id": item.id, "name": item.name, "aliases": item.aliases} for item in db.scalars(select(VehicleBrand)).all()],
@@ -683,7 +683,7 @@ def admin_field_alias_save(payload: FieldAliasSaveRequest, db: Session = Depends
 
 @router.delete("/admin/dictionaries/field-aliases/{field_name}")
 def admin_field_alias_delete(field_name: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_field_alias(db, user, field_name)
     return {"deleted": True}
 
@@ -692,7 +692,7 @@ def admin_field_alias_delete(field_name: str, db: Session = Depends(get_db), use
 @router.get("/admin/dictionaries/field-aliases/export")
 def admin_field_alias_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
     import csv, io
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     items = db.scalars(select(FieldAlias)).all()
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -712,7 +712,7 @@ async def admin_field_alias_import(
     user: User = Depends(current_user),
 ) -> dict:
     import csv, io
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
     content = data.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(content))
@@ -758,7 +758,7 @@ def admin_vehicle_model_save(payload: VehicleModelSaveRequest, db: Session = Dep
 
 @router.delete("/admin/dictionaries/vehicle-brands/{brand_id}")
 def admin_vehicle_brand_delete(brand_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_vehicle_brand(db, user, brand_id)
     return {"deleted": True}
 
@@ -766,7 +766,7 @@ def admin_vehicle_brand_delete(brand_id: str, db: Session = Depends(get_db), use
 
 @router.delete("/admin/dictionaries/vehicle-models/{model_id}")
 def admin_vehicle_model_delete(model_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_vehicle_model(db, user, model_id)
     return {"deleted": True}
 
@@ -775,7 +775,7 @@ def admin_vehicle_model_delete(model_id: str, db: Session = Depends(get_db), use
 @router.get("/admin/dictionaries/vehicles/export")
 def admin_vehicles_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
     import csv, io
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["type", "name", "brand", "aliases"])
@@ -798,14 +798,14 @@ def admin_extraction_settings_save(payload: ExtractionSettingsRequest, db: Sessi
 
 @router.get("/admin/road-tax-rules")
 def road_tax_rules_list(vehicle_type: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {"rules": [serialize_rule(r) for r in list_rules(db, vehicle_type=vehicle_type)]}
 
 
 
 @router.post("/admin/road-tax-rules")
 def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     rule = upsert_road_tax_rule(db, payload.model_dump(exclude_none=True))
     record_audit_event(db, user.id, "admin.road_tax_rule.save", "road_tax_rule", rule.id, payload.model_dump(exclude_none=True), request=request)
     db.commit()
@@ -815,7 +815,7 @@ def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(ge
 
 @router.delete("/admin/road-tax-rules/{rule_id}")
 def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_road_tax_rule(db, rule_id)
     record_audit_event(db, user.id, "admin.road_tax_rule.delete", "road_tax_rule", rule_id, {}, request=request)
     db.commit()
@@ -825,7 +825,7 @@ def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User
 
 @router.get("/admin/road-tax-rules/export")
 def road_tax_rules_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return Response(
         export_road_tax_csv(list_rules(db)),
         media_type="text/csv; charset=utf-8",
@@ -836,7 +836,7 @@ def road_tax_rules_export(db: Session = Depends(get_db), user: User = Depends(cu
 
 @router.post("/admin/road-tax-rules/import")
 async def road_tax_rules_import(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
     rows = parse_tabular(file.filename or "import.csv", data)
     return import_road_tax_rules(db, rows)
@@ -848,7 +848,7 @@ def road_tax_rules_seed_standard(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     result = seed_standard_road_tax_rules(db)
     return {"result": result}
 
@@ -860,7 +860,7 @@ def road_tax_calculate_preview(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     breakdown = calculate_breakdown(
         cc=payload.cc,
         vehicle_type=payload.vehicle_type,
@@ -874,7 +874,7 @@ def road_tax_calculate_preview(
 
 @router.post("/admin/dictionaries/vehicles/import")
 async def vehicles_import(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
     sheets = parse_vehicles_workbook(file.filename or "vehicles.xlsx", data)
     return import_vehicles_workbook(db, user, sheets)
@@ -883,14 +883,14 @@ async def vehicles_import(file: UploadFile = File(...), db: Session = Depends(ge
 
 @router.get("/admin/settings/runner-fee")
 def runner_fee_get(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {"amount": get_runner_fee_default(db)}
 
 
 
 @router.post("/admin/settings/runner-fee")
 def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     amount = set_runner_fee_default(db, user, payload.amount)
     record_audit_event(db, user.id, "admin.runner_fee.update", "app_settings", None, {"amount": str(amount)}, request=request)
     db.commit()
@@ -899,7 +899,7 @@ def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db
 
 @router.get("/admin/settings/upload-limits")
 def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import get_comparison_upload_limit
     return {
         "max_bulk_upload_files": get_bulk_upload_limit(db),
@@ -910,7 +910,7 @@ def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(curren
 
 @router.post("/admin/settings/upload-limits")
 def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import (
         get_comparison_upload_limit,
         set_comparison_upload_limit,
@@ -963,7 +963,7 @@ def operational_upload_limits(
     user: User = Depends(current_user),
 ) -> dict:
     """Staff-safe operational upload size and queue limits (excludes Gemini admin diagnostics)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.extraction.gemini_extractor import get_key_pool
     from app.services.admin_service import get_comparison_upload_limit
 
@@ -991,7 +991,7 @@ def settings_limits(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
     from app.services.admin_service import get_comparison_upload_limit
     pool = get_key_pool()
@@ -1016,7 +1016,7 @@ def settings_gemini_probe(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
     pool = get_key_pool()
     pool.sync_accounts(db=db)
@@ -1038,7 +1038,7 @@ def settings_gemini_switch_account(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
     pool = get_key_pool()
     pool.sync_accounts(db=db)
@@ -1063,7 +1063,7 @@ def settings_gemini_add_key(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     import uuid
     from app.extraction.gemini_extractor import get_key_pool
 
@@ -1179,7 +1179,7 @@ def settings_gemini_delete_key(
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from sqlalchemy.orm.attributes import flag_modified
     from app.extraction.gemini_extractor import get_key_pool
 
@@ -1247,7 +1247,7 @@ def settings_gemini_analytics(
     user: User = Depends(current_user),
 ) -> dict:
     """Historical rate limit and token consumption analytics matching Google AI Studio dashboard."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.gemini_account_service import get_historical_analytics
 
     return get_historical_analytics(db=db, time_range=time_range)
@@ -1259,7 +1259,7 @@ def settings_gemini_timeline(
     user: User = Depends(current_user),
 ) -> dict:
     """Return visual timeline, minute-level buckets, and Google PT cycle reset countdown."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.gemini_account_service import get_fleet_timeline_data
 
     return get_fleet_timeline_data(db=db)
@@ -1274,7 +1274,7 @@ def settings_gemini_fleet_telemetry(
     user: User = Depends(current_user),
 ) -> dict:
     """Strictly read-only live 2D fleet lane state, active PDF assignments, ETA, and event logs."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.ai_fleet_gateway import get_fleet_gateway
 
     return get_fleet_gateway().get_fleet_telemetry(
@@ -1294,7 +1294,7 @@ def settings_gemini_toggle_pause(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     """Safely toggle paused/resting state for an account without mutating or deleting credentials."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
 
     explicit_pause = payload.paused if payload else None
@@ -1374,7 +1374,7 @@ def settings_gemini_set_workload_scope(
     user: User = Depends(current_user),
 ) -> dict:
     """Assign an API key's workload scope: 'all', 'extraction_only', or 'copilot_only'."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
     from sqlalchemy.orm.attributes import flag_modified
 
@@ -1433,7 +1433,7 @@ def settings_copilot_policy_get(
     user: User = Depends(current_user),
 ) -> dict:
     """Return Copilot governance policy, dynamic N-key RPD split, and per-user today usage."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.ai_fleet_gateway import get_fleet_gateway
 
     return get_fleet_gateway().get_copilot_governance_summary(db)
@@ -1446,7 +1446,7 @@ def settings_copilot_policy_put(
     user: User = Depends(current_user),
 ) -> dict:
     """Update Copilot governance policy (enabled kill-switch, shared RPD %, per-role user caps)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.ai_fleet_gateway import get_copilot_quota_policy, get_fleet_gateway, normalize_copilot_quota_policy
     from sqlalchemy.orm.attributes import flag_modified
 
@@ -1492,12 +1492,12 @@ def operational_workflow_policy_get(
     user: User = Depends(current_user),
 ) -> dict:
     """Staff-safe read-only workflow policy gate check."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     policy, updated_at = _get_subagent_workflow_policy(db)
     return {
         **policy,
         "updated_at": updated_at,
-        "can_edit": user.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value},
+        "can_edit": user.role in {Role.DEV.value, Role.ADMIN.value},
     }
 
 
@@ -1507,12 +1507,12 @@ def settings_workflow_policy_get(
     user: User = Depends(current_user),
 ) -> dict:
     """Return workflow policy toggles (admin read-only)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     policy, updated_at = _get_subagent_workflow_policy(db)
     return {
         **policy,
         "updated_at": updated_at,
-        "can_edit": user.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value},
+        "can_edit": user.role in {Role.DEV.value, Role.ADMIN.value},
     }
 
 
@@ -1524,7 +1524,7 @@ def settings_workflow_policy_put(
     user: User = Depends(current_user),
 ) -> dict:
     """Update workflow policy toggles (admin-configurable)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from sqlalchemy.orm.attributes import flag_modified
     from app.services.realtime_hub import publish_realtime_update
 
@@ -1570,7 +1570,7 @@ def get_gemini_model_config(
     user: User = Depends(current_user),
 ) -> dict:
     """Return currently active primary and parallel Gemini models."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.gemini_account_service import PARALLEL_MODELS
 
     setting = db.get(AppSetting, "gemini_model_config")
@@ -1590,7 +1590,7 @@ def get_gemini_eligible_models(
     user: User = Depends(current_user),
 ) -> dict:
     """Return live qualified, eligible, and banned Gemini models for AI fleet management."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.model_discovery_service import get_verified_eligible_models
     from app.services.gemini_account_service import get_key_pool
 
@@ -1630,7 +1630,7 @@ def update_gemini_model_config(
     user: User = Depends(current_user),
 ) -> dict:
     """Update active primary and parallel Gemini model selection."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.model_discovery_service import get_verified_eligible_models
     from app.services.gemini_account_service import PARALLEL_MODELS, get_key_pool
 
@@ -1679,7 +1679,7 @@ def trigger_gemini_radar_sentinel(
     user: User = Depends(current_user),
 ) -> dict:
     """Trigger the idle-period model & quota radar background sentinel check."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.workers.model_radar_sentinel import run_model_radar_sentinel
 
     result = run_model_radar_sentinel(db=db, force=force)
@@ -1693,7 +1693,7 @@ def get_gemini_quota_radar(
     user: User = Depends(current_user),
 ) -> dict:
     """Return latest 20-minute autonomous quota radar status snapshot or run on-demand."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     import json
     from pathlib import Path
     from app.services.gemini_account_service import get_ai_quota_radar_snapshot
@@ -1719,7 +1719,7 @@ def trigger_gemini_quota_radar(
     user: User = Depends(current_user),
 ) -> dict:
     """Manually trigger immediate live Google catalog and quota radar check."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.gemini_account_service import get_ai_quota_radar_snapshot
 
     report = get_ai_quota_radar_snapshot(probe_live=True, db=db)
@@ -1734,7 +1734,7 @@ def admin_storage_status(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     storage_ready, storage_message = SupabaseStorage(settings).check()
     source_bytes = db.scalar(
         select(func.coalesce(func.sum(UploadedFile.size_bytes), 0)).where(
@@ -1776,7 +1776,7 @@ def admin_storage_purge(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     # RL-DISABLED automatic PDF expiry — disabled 2026-08-14; compatibility route.
     raise AppError("PDF expiry is disabled. Use reference-aware deletion from Trash.", 410)
 
@@ -1784,7 +1784,7 @@ def admin_storage_purge(
 
 @router.post("/admin/storage/microsoft/connect")
 def admin_storage_microsoft_connect(user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     raise AppError("Microsoft 365 archive requires Entra application credentials before it can be connected.", 503)
 
 
@@ -1793,7 +1793,7 @@ def admin_windscreen_catalog_status(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.windscreen_catalog_service import get_windscreen_catalog_status
 
     return get_windscreen_catalog_status(db)
@@ -1807,7 +1807,7 @@ def admin_windscreen_catalog_sync(
     user: User = Depends(current_user),
 ) -> dict:
     ensure_trusted_origin(request, settings)
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.windscreen_catalog_service import sync_windscreen_price_catalog
 
     try:

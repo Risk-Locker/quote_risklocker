@@ -203,7 +203,7 @@ def preview_road_tax(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Calculate JPJ road tax preview dynamically based on engine capacity (CC, kW, KG) and vehicle type."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.road_tax_engine import calculate_road_tax_unified
     try:
         return calculate_road_tax_unified(
@@ -226,7 +226,7 @@ def preview_windscreen_coverage(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """On-demand read-only Windscreen2U catalog calculator for manual staff inputs."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.windscreen_catalog_service import (
         extract_vehicle_identity_for_windscreen,
         lookup_windscreen_coverage_detailed,
@@ -349,7 +349,7 @@ def get_snapshot_preferences(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Retrieve the globally shared team default snapshot preferences (read-only)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return get_global_snapshot_preferences(db)
 
 
@@ -360,7 +360,7 @@ def update_snapshot_preferences(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Update the globally shared team default snapshot preferences."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return save_global_snapshot_preferences(db, user, payload.model_dump())
     except ValueError as exc:
@@ -374,7 +374,7 @@ def create_snapshot_profile_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Create a team-shared snapshot customization profile scoped to a template."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return create_snapshot_profile(db, user, payload.model_dump())
     except ValueError as exc:
@@ -389,7 +389,7 @@ def update_snapshot_profile_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Update a team-shared snapshot customization profile."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return update_snapshot_profile(
             db,
@@ -410,7 +410,7 @@ def delete_snapshot_profile_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Delete a team-shared snapshot customization profile."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return delete_snapshot_profile(db, user, profile_id)
     except KeyError as exc:
@@ -424,7 +424,7 @@ def create_snapshot_betterment_version_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Create a team-shared wording version for a betterment waiver case."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return create_betterment_note_version(db, user, payload.model_dump())
     except ValueError as exc:
@@ -440,7 +440,7 @@ def update_snapshot_betterment_version_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Update a team-shared betterment wording version."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return update_betterment_note_version(
             db,
@@ -463,7 +463,7 @@ def delete_snapshot_betterment_version_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Delete a team-shared betterment wording version."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return delete_betterment_note_version(db, user, case_key, version_id)
     except KeyError as exc:
@@ -534,7 +534,7 @@ def list_whatsapp_teaser_templates_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """List personal & team-shared cross-ledger WhatsApp teaser templates (read-only)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {"templates": list_whatsapp_teaser_templates(db, user)}
 
 
@@ -545,7 +545,7 @@ def compile_whatsapp_teaser_template_preview_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Compile a liked WhatsApp teaser into a parameterized cross-ledger template preview (read-only)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         from app.services.marketing_comparison.whatsapp_teaser_service import build_teaser_fact_pack
 
@@ -571,7 +571,7 @@ def create_whatsapp_teaser_template_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Create a reusable cross-ledger WhatsApp teaser template."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return create_whatsapp_teaser_template(db, user, payload.model_dump())
     except ValueError as exc:
@@ -586,7 +586,7 @@ def update_whatsapp_teaser_template_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Update a saved WhatsApp teaser template or default flags."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return update_whatsapp_teaser_template(
             db,
@@ -609,7 +609,7 @@ def delete_whatsapp_teaser_template_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Soft-delete a saved WhatsApp teaser template."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return delete_whatsapp_teaser_template(db, user, template_id)
     except KeyError as exc:
@@ -644,7 +644,7 @@ def materialize_comparison(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Idempotently materialize comparison entries for a tenure at write time."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.marketing_comparison.materialize import materialize_comparison_entries
 
     try:
@@ -666,7 +666,7 @@ def refresh_ledger(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Re-extract customer & vehicle ledger from uploaded quotations via recency waterfall, recalculating road tax dynamically."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         return refresh_tenure_ledger(db, tenure_id)
@@ -700,7 +700,7 @@ def preview_ledger_reextract_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Preview 3-mode ledger re-extraction (single quote, selected quotes/refs, or all equally)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from app.services.ledger_reextract_service import preview_ledger_reextract
 
@@ -727,7 +727,7 @@ def apply_ledger_reextract_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Confirm and apply 3-mode ledger re-extraction to Customer & Vehicle Ledger."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from app.services.ledger_reextract_service import apply_ledger_reextract
 
@@ -756,7 +756,7 @@ def touch_comparison_activity(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Stamp last_edited_at/by on active sessions in this comparison tenure when Snapshot or work occurs."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenure not found")
@@ -777,7 +777,7 @@ def update_fixed_costs(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Update tenure-level fixed costs and coverage dates."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = update_tenure_fixed_costs(
@@ -856,7 +856,7 @@ def toggle_tenure_fees(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Quickly toggle include_road_tax and/or include_runner_fee, or adjust fee amounts."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -931,7 +931,7 @@ def update_comparison_remarks(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Save quick comparison-workspace remarks uniquely for this vehicle tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -965,7 +965,7 @@ def upsert_entry(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Create or update an underwriter comparison column."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = save_comparison_entry(db, tenure_id, payload.model_dump())
@@ -1026,7 +1026,7 @@ def delete_entry(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Delete a comparison column."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = delete_comparison_entry(db, tenure_id, entry_id, delete_all_versions=all_versions)
@@ -1069,7 +1069,7 @@ def reset_entry(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Reset a manual override back to original AI detected values for a specific entry."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = reset_comparison_entry_to_detected(db, tenure_id, entry_id)
@@ -1106,7 +1106,7 @@ def choose_winner(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Select or toggle the winning underwriter from comparison and prepare Quotation Builder draft."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         res = select_winner_and_generate_draft(
@@ -1175,7 +1175,7 @@ def get_whatsapp_teaser_studio_state_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Bootstrap WhatsApp Teaser Studio state (confirmed teaser, quotes, templates, initial preview)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return get_whatsapp_teaser_studio_state(
             db,
@@ -1202,7 +1202,7 @@ def render_whatsapp_teaser_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Render, AI-rewrite, or regenerate a WhatsApp teaser preview without mutating DB state."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         data = read_marketing_comparison(db, tenure_id)
         return render_teaser_for_comparison(
@@ -1240,7 +1240,7 @@ def confirm_whatsapp_teaser_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Confirm and lock the generated WhatsApp teaser for this comparison until replaced."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         data = read_marketing_comparison(db, tenure_id)
         res = confirm_tenure_whatsapp_teaser(db, user, tenure_id, data, payload.model_dump())
@@ -1272,7 +1272,7 @@ def clear_confirmed_whatsapp_teaser_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Unlock/clear the confirmed WhatsApp teaser for this comparison."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         res = clear_confirmed_tenure_whatsapp_teaser(db, user, tenure_id)
         publish_realtime_update(
@@ -1305,7 +1305,7 @@ async def upload_comparison_quote(
     Always attaches the upload to the selected comparison ledger regardless of filename date.
     Same-filename re-uploads are allowed; same-slot quotations/Refs auto-replace cleanly upon completion.
     """
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -1362,7 +1362,7 @@ def generate_single_entry_quote(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Generate official Risk-Locker quotation for a specific comparison card."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return generate_quotation_for_entry(db, tenure_id, entry_id, user.id)
     except ValueError as e:
@@ -1382,7 +1382,7 @@ def generate_all_deal_quotes(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Generate official Risk-Locker quotations for all underwriter cards under this comparison deal."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         results = generate_all_quotations(db, tenure_id, user.id)
         return {
@@ -1415,7 +1415,7 @@ def convert_comparison_session_ref_mode(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Toggle a session between Referred Case (Ref) and Normal Quotation inside a comparison ledger."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from sqlalchemy.orm.attributes import flag_modified
     from app.extraction.referred_case import hydrate_referred_case_draft_from_ledger
@@ -1467,7 +1467,7 @@ def start_comparison_redetect(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Start a cancellable multi-pass Deep Re-detect job for all quotes (or a single quote) under this comparison."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from app.services.redetect_job_service import start_comparison_redetect_job
 
@@ -1489,7 +1489,7 @@ def rescan_comparison(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Force deep re-extract and rescan quotation session(s) under this comparison tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
         return rescan_comparison_tenure(
@@ -1783,7 +1783,7 @@ async def upload_timeline_policy(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Upload a Cover Note or Quotation PDF for any earlier (previous) or later (future) policy box."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     if target_tenure_id:
         _require_comparison_edit_lock(target_tenure_id, user)
@@ -1810,7 +1810,7 @@ async def upload_previous_policy(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Upload a Cover Note or Quotation PDF for the previous policy year, extract everything, and link it in the ledger."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     return await _ingest_timeline_policy_upload(
         tenure_id=tenure_id,
@@ -1860,7 +1860,7 @@ def patch_comparison_entry(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Inline-edit comparison card fields, visibility, manual rank, or revert a single manual override."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from sqlalchemy.orm.attributes import flag_modified
     from app.services.marketing_comparison.materialize import (
@@ -2527,7 +2527,7 @@ def rerank_deal_entries(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Re-rank visible comparison entries using Underwriter Value & Logical Risk Analysis."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     from app.domain.motor.winner_ranking_rules import (
         build_comparative_facts,
@@ -2622,7 +2622,7 @@ def resolve_duplicate_session(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Resolve duplicate quote ingestion banner: replace existing, keep as new version, or remove."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     session = db.get(SessionModel, session_id)
     if not session or session.tenure_id != tenure_id:
@@ -2679,7 +2679,7 @@ def convert_session_document_type(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Toggle a session between Cover Note (Issued Policy) and Quotation."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -2742,7 +2742,7 @@ def unlink_tenure_covernote(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Unlink the active Cover Note from the tenure without deleting the session/file."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -2782,7 +2782,7 @@ def link_tenure_covernote(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Link a previously unlinked or available Cover Note session to the tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure:
@@ -2855,7 +2855,7 @@ def patch_tenure_covernote(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Edit Cover Note policy number, insurer, dates, financials, perils, vehicle specs, and benefits inline or via modal."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     if payload.sum_insured is not None and payload.sum_insured < 0:
         raise HTTPException(status_code=422, detail="Sum insured cannot be negative.")

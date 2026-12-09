@@ -1,7 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, ArrowsClockwise, ArrowCounterClockwise, Trash, PencilSimple } from "@phosphor-icons/react";
+import {
+  Plus,
+  ArrowsClockwise,
+  ArrowCounterClockwise,
+  Trash,
+  PencilSimple,
+  PaperPlaneTilt,
+  GoogleLogo,
+  EnvelopeSimple,
+} from "@phosphor-icons/react";
 import { SettingsNav } from "@/components/settings-nav";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
@@ -10,30 +19,32 @@ import { Select } from "@/components/ui/select";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Dialog } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
+import { EditUserIdentityDialog, type ManagedUser } from "@/components/settings/EditUserIdentityDialog";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 
-type User = { id: string; name?: string | null; email: string; role: string; status: string; is_online?: boolean };
-
 export default function SettingsUsersPage() {
   const { user: currentUser } = useAuth();
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<ManagedUser[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [googleEmail, setGoogleEmail] = useState("");
+  const [otpEmail, setOtpEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("staff");
   const [error, setError] = useState("");
-  const [targetUserToDelete, setTargetUserToDelete] = useState<User | null>(null);
-  const [targetUserToEdit, setTargetUserToEdit] = useState<User | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [notifyingId, setNotifyingId] = useState<string | null>(null);
+  const [targetUserToDelete, setTargetUserToDelete] = useState<ManagedUser | null>(null);
+  const [targetUserToEdit, setTargetUserToEdit] = useState<ManagedUser | null>(null);
   const [deleting, setDeleting] = useState(false);
   const { toast } = useToast();
 
   async function load() {
-    const result = await api<{ users: User[] }>("/users");
+    const result = await api<{ users: ManagedUser[] }>("/users");
     setUsers(result.users);
   }
 
@@ -44,25 +55,55 @@ export default function SettingsUsersPage() {
   async function createUser(event: React.FormEvent) {
     event.preventDefault();
     setError("");
+    setCreating(true);
     try {
-      await api("/users", { method: "POST", body: JSON.stringify({ name: name.trim() || undefined, email, password, role }) });
+      await api("/users", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim() || undefined,
+          email: email.trim(),
+          google_email: googleEmail.trim() || undefined,
+          otp_email: otpEmail.trim() || undefined,
+          alert_email: otpEmail.trim() || undefined,
+          password: password || undefined,
+          role,
+        }),
+      });
       setName("");
       setEmail("");
+      setGoogleEmail("");
+      setOtpEmail("");
       setPassword("");
-      toast("User created.", "success");
+      toast("Staff identity created.", "success");
       await load();
     } catch (err) {
       setError(apiErrorMessage(err));
+    } finally {
+      setCreating(false);
     }
   }
 
   async function revokeSessions(userId: string) {
     try {
       await api(`/users/${userId}/sessions/revoke`, { method: "POST" });
-      toast("Sessions revoked.", "success");
+      toast("Sessions revoked immediately.", "success");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not revoke sessions.");
+      setError(apiErrorMessage(err));
+    }
+  }
+
+  async function sendOnboarding(u: ManagedUser) {
+    setNotifyingId(u.id);
+    setError("");
+    try {
+      const res = await api<{ recipient: string }>(`/users/${u.id}/notify-onboarding`, { method: "POST" });
+      toast(`Onboarding email sent to ${res.recipient}.`, "success");
+      await load();
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setNotifyingId(null);
     }
   }
 
@@ -82,36 +123,26 @@ export default function SettingsUsersPage() {
   }
 
   const roleVariant = (r: string): "success" | "warning" | "info" => {
-    if (r === "admin" || r === "super_admin") return "success";
     if (r === "dev") return "warning";
+    if (r === "admin") return "success";
     return "info";
   };
 
   const isDev = currentUser?.role === "dev";
 
-  const getEditRestriction = (targetUser: User): string | null => {
-    if (isDev) {
-      if (targetUser.role !== "staff" && targetUser.id !== currentUser?.id) {
-        return "Protected: Developers may only modify staff accounts";
-      }
-    }
-    if (currentUser?.role === "admin" && targetUser.role === "super_admin") {
-      return "Protected: Administrators cannot modify Super Admin accounts";
+  const getEditRestriction = (targetUser: ManagedUser): string | null => {
+    if (!isDev && targetUser.role === "dev") {
+      return "Protected: Administrators cannot modify Dev accounts";
     }
     return null;
   };
 
-  const getDeleteRestriction = (targetUser: User): string | null => {
+  const getDeleteRestriction = (targetUser: ManagedUser): string | null => {
     if (targetUser.id === currentUser?.id) {
       return "Cannot delete your own active account";
     }
-    if (isDev) {
-      if (targetUser.role !== "staff") {
-        return "Protected: Developers may only remove staff accounts";
-      }
-    }
-    if (currentUser?.role === "admin" && targetUser.role === "super_admin") {
-      return "Protected: Administrators cannot delete Super Admin accounts";
+    if (!isDev && targetUser.role === "dev") {
+      return "Protected: Administrators cannot delete Dev accounts";
     }
     return null;
   };
@@ -121,55 +152,78 @@ export default function SettingsUsersPage() {
       <section className="grid gap-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-[30px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">Users</h1>
-            <p className="text-[14px] text-[var(--rl-text-muted)]">Manage users, staff identities, and roles.</p>
+            <h1 className="text-[30px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
+              Users &amp; Auth Identities
+            </h1>
+            <p className="text-[14px] text-[var(--rl-text-muted)]">
+              Assign staff Google OAuth allowlist accounts and separate Outlook OTP delivery emails.
+            </p>
           </div>
-          <Button variant="secondary" icon={<ArrowsClockwise size={16} weight="bold" />} onClick={load}>
+          <Button variant="secondary" icon={<ArrowsClockwise size={16} weight="bold" />} onClick={() => void load()}>
             Refresh
           </Button>
         </div>
         <SettingsNav />
 
         {error ? (
-          <div className="rounded-[var(--rl-radius-sm)] bg-[var(--rl-red-light)] px-3 py-2.5 text-[13px] font-semibold text-[var(--rl-red)]">{error}</div>
+          <div className="rounded-[var(--rl-radius-sm)] bg-[var(--rl-red-light)] px-3 py-2.5 text-[13px] font-semibold text-[var(--rl-red)]">
+            {error}
+          </div>
         ) : null}
 
         <Card>
           <form className="grid gap-4 p-5" onSubmit={createUser}>
-            <h2 className="text-lg font-bold text-[var(--rl-text-strong)]">Add Staff or User</h2>
-            <div className="grid gap-4 sm:grid-cols-4">
+            <h2 className="text-lg font-bold text-[var(--rl-text-strong)]">Add Approved Staff Identity</h2>
+            <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-6">
               <div className="grid gap-1.5">
-                <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Staff Name</label>
-                <Input placeholder="e.g. Nina or Alex" value={name} onChange={(event) => setName(event.target.value)} />
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Staff Name</label>
+                <Input placeholder="e.g. Nina" value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="grid gap-1.5">
-                <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Email</label>
-                <Input type="email" placeholder="Email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Account Email (ID)</label>
+                <Input type="email" placeholder="nina@risklocker.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
               </div>
               <div className="grid gap-1.5">
-                <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Password</label>
-                <Input type="password" placeholder="Min 8 characters" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} />
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Google Login Email</label>
+                <Input type="email" placeholder="nina.rl@gmail.com" value={googleEmail} onChange={(e) => setGoogleEmail(e.target.value)} />
               </div>
               <div className="grid gap-1.5">
-                <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Role</label>
-                <Select value={role} onChange={(event) => setRole(event.target.value)}>
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Outlook OTP Email</label>
+                <Input type="email" placeholder="nina@risklocker.com" value={otpEmail} onChange={(e) => setOtpEmail(e.target.value)} />
+              </div>
+              <div className="grid gap-1.5">
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Password (Optional)</label>
+                <Input
+                  type="password"
+                  placeholder="Transition only"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={8}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <label className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Role</label>
+                <Select value={role} onChange={(e) => setRole(e.target.value)}>
                   <option value="staff">Staff</option>
-                  {!isDev && <option value="dev">Dev</option>}
-                  {!isDev && <option value="admin">Admin</option>}
+                  <option value="admin">Admin</option>
+                  {isDev && <option value="dev">Dev</option>}
                 </Select>
               </div>
             </div>
             <div>
-              <Button type="submit" icon={<Plus size={16} weight="bold" />}>Add user</Button>
+              <Button type="submit" loading={creating} icon={<Plus size={16} weight="bold" />}>
+                Add Staff Identity
+              </Button>
             </div>
+
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[620px]">
+              <table className="w-full min-w-[920px]">
                 <thead>
                   <tr>
-                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Staff Name</th>
-                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Email</th>
+                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Staff</th>
+                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Dual-Email Auth</th>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Role</th>
-                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Status</th>
+                    <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Status &amp; Pin</th>
                     <th className="px-4 py-2.5 text-left text-[12px] font-semibold text-[var(--rl-text-muted)] uppercase tracking-wider">Actions</th>
                   </tr>
                 </thead>
@@ -178,29 +232,52 @@ export default function SettingsUsersPage() {
                     const restriction = getDeleteRestriction(u);
                     const canDelete = !restriction;
                     return (
-                      <tr key={u.id} className="border-t border-[var(--rl-border)]">
-                        <td className="px-4 py-2.5 text-[14px] font-semibold text-[var(--rl-text-strong)]">
-                          {u.name || <span className="text-[var(--rl-text-muted)] font-normal italic">No name</span>}
+                      <tr key={u.id} className="border-t border-[var(--rl-border)] align-top">
+                        <td className="px-4 py-3 text-[13.5px]">
+                          <div className="font-semibold text-[var(--rl-text-strong)]">
+                            {u.name || <span className="text-[var(--rl-text-muted)] font-normal italic">No name</span>}
+                          </div>
+                          <div className="text-[12px] text-[var(--rl-text-muted)]">{u.email}</div>
                         </td>
-                        <td className="px-4 py-2.5 text-[14px] font-medium text-[var(--rl-text-strong)]">{u.email}</td>
-                        <td className="px-4 py-2.5 text-[14px]">
+                        <td className="px-4 py-3 text-[12.5px] space-y-1">
+                          <div className="flex items-center gap-1.5 text-[var(--rl-text-strong)]">
+                            <GoogleLogo size={13} weight="bold" className="text-[var(--rl-red)] shrink-0" />
+                            <span>{u.google_email || <span className="text-[var(--rl-text-muted)] italic">Not set</span>}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[var(--rl-text-muted)]">
+                            <EnvelopeSimple size={13} weight="bold" className="shrink-0" />
+                            <span>{u.otp_email || <span className="italic">Not set</span>}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-[13.5px]">
                           <Badge variant={roleVariant(u.role)}>{u.role}</Badge>
                         </td>
-                        <td className="px-4 py-2.5 text-[14px]">
-                          <div className="flex items-center gap-2">
+                        <td className="px-4 py-3 text-[13px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant={u.status === "active" ? "success" : "default"}>{u.status}</Badge>
+                            {u.google_sub_linked ? (
+                              <Badge variant="info">OIDC Pinned</Badge>
+                            ) : (
+                              <Badge variant="warning">Unlinked</Badge>
+                            )}
                             {u.is_online && (
-                              <span className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--rl-green)]">
+                              <span className="flex items-center gap-1 text-[12px] font-medium text-[var(--rl-green)]">
                                 <span className="w-2 h-2 rounded-full bg-[var(--rl-green)] animate-pulse" />
                                 Online
                               </span>
                             )}
                           </div>
+                          {u.auth_notified_at ? (
+                            <p className="mt-1 text-[11px] text-[var(--rl-text-muted)]">
+                              Notified {new Date(u.auth_notified_at).toLocaleDateString()}
+                            </p>
+                          ) : null}
                         </td>
-                        <td className="px-4 py-2.5 text-[14px]">
-                          <div className="flex items-center gap-2">
+                        <td className="px-4 py-3 text-[13px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {!getEditRestriction(u) ? (
                               <Button
+                                type="button"
                                 variant="secondary"
                                 size="sm"
                                 icon={<PencilSimple size={14} weight="bold" />}
@@ -211,28 +288,35 @@ export default function SettingsUsersPage() {
                             ) : (
                               <Tooltip content={getEditRestriction(u)!}>
                                 <span>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled
-                                    icon={<PencilSimple size={14} weight="bold" />}
-                                    className="opacity-40 cursor-not-allowed"
-                                  >
+                                  <Button type="button" variant="ghost" size="sm" disabled icon={<PencilSimple size={14} weight="bold" />} className="opacity-40 cursor-not-allowed">
                                     Edit
                                   </Button>
                                 </span>
                               </Tooltip>
                             )}
                             <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              loading={notifyingId === u.id}
+                              disabled={!u.google_email || !u.otp_email || Boolean(getEditRestriction(u))}
+                              icon={<PaperPlaneTilt size={14} weight="bold" />}
+                              onClick={() => void sendOnboarding(u)}
+                            >
+                              Notify
+                            </Button>
+                            <Button
+                              type="button"
                               variant="secondary"
                               size="sm"
                               icon={<ArrowCounterClockwise size={14} weight="bold" />}
-                              onClick={() => revokeSessions(u.id)}
+                              onClick={() => void revokeSessions(u.id)}
                             >
                               Revoke
                             </Button>
                             {canDelete ? (
                               <Button
+                                type="button"
                                 variant="danger"
                                 size="sm"
                                 icon={<Trash size={14} weight="bold" />}
@@ -243,13 +327,7 @@ export default function SettingsUsersPage() {
                             ) : (
                               <Tooltip content={restriction || "Protected"}>
                                 <span>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled
-                                    icon={<Trash size={14} weight="bold" />}
-                                    className="opacity-40 cursor-not-allowed"
-                                  >
+                                  <Button type="button" variant="ghost" size="sm" disabled icon={<Trash size={14} weight="bold" />} className="opacity-40 cursor-not-allowed">
                                     Remove
                                   </Button>
                                 </span>
@@ -277,119 +355,13 @@ export default function SettingsUsersPage() {
         onConfirm={handleDeleteUser}
       />
 
-      <EditUserDialog 
-        user={targetUserToEdit} 
-        open={Boolean(targetUserToEdit)} 
+      <EditUserIdentityDialog
+        user={targetUserToEdit}
+        open={Boolean(targetUserToEdit)}
         onOpenChange={(open) => !open && setTargetUserToEdit(null)}
         onSave={load}
         isDev={isDev}
       />
     </AppShell>
-  );
-}
-
-function EditUserDialog({ 
-  user, 
-  open, 
-  onOpenChange, 
-  onSave, 
-  isDev 
-}: { 
-  user: User | null; 
-  open: boolean; 
-  onOpenChange: (open: boolean) => void; 
-  onSave: () => void;
-  isDev: boolean;
-}) {
-  const [name, setName] = useState("");
-  const [role, setRole] = useState("staff");
-  const [status, setStatus] = useState("active");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const { toast } = useToast();
-
-  useEffect(() => {
-    if (user && open) {
-      setName(user.name || "");
-      setRole(user.role);
-      setStatus(user.status);
-      setPassword("");
-      setError("");
-    }
-  }, [user, open]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!user) return;
-    setSaving(true);
-    setError("");
-    try {
-      const payload: any = { role, status };
-      if (name.trim() !== (user.name || "")) payload.name = name.trim() || null;
-      if (password) payload.password = password;
-      
-      await api(`/users/${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      });
-      toast("User updated.", "success");
-      onSave();
-      onOpenChange(false);
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const readOnlyRole = isDev && (user?.role === "admin" || user?.role === "super_admin");
-
-  return (
-    <Dialog 
-      open={open}
-      onOpenChange={onOpenChange}
-      title={`Edit User: ${user?.email || ""}`}
-      description="Update roles, names, and passwords. Changing password revokes active sessions."
-    >
-      <form onSubmit={handleSubmit} className="grid gap-4 mt-2">
-        {error && <div className="text-[13px] text-[var(--rl-red)] font-medium bg-[var(--rl-red-light)] px-3 py-2 rounded-[var(--rl-radius-sm)]">{error}</div>}
-        
-        <div className="grid gap-1.5">
-          <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Staff Name</label>
-          <Input placeholder="e.g. Nina or Alex" value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-
-        <div className="grid gap-1.5">
-          <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Role</label>
-          <Select value={role} onChange={(e) => setRole(e.target.value)} disabled={readOnlyRole}>
-            <option value="staff">Staff</option>
-            {(!isDev || role === "dev") && <option value="dev">Dev</option>}
-            {(!isDev || role === "admin") && <option value="admin">Admin</option>}
-            {role === "super_admin" && <option value="super_admin">Super Admin</option>}
-          </Select>
-          {readOnlyRole && <p className="text-[12px] text-[var(--rl-text-muted)] italic">Developers cannot modify administrator roles.</p>}
-        </div>
-
-        <div className="grid gap-1.5">
-          <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">Status</label>
-          <Select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </Select>
-        </div>
-
-        <div className="grid gap-1.5">
-          <label className="text-[13px] font-semibold text-[var(--rl-text-strong)]">New Password (optional)</label>
-          <Input type="password" placeholder="Min 8 characters to change" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} />
-          {password && <span className="text-[12px] text-[var(--rl-text-muted)] italic">Changing password will instantly revoke all active sessions.</span>}
-        </div>
-
-        <div className="flex justify-end gap-2 mt-4">
-          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button type="submit" loading={saving}>Save Changes</Button>
-        </div>
-      </form>
-    </Dialog>
   );
 }

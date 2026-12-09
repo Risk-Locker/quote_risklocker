@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
 from app.core.rate_limit import RateLimitMiddleware
+from app.core.threat_shield import ThreatShieldMiddleware
 from app.db.session import SessionLocal, verify_database_connection, verify_schema_version
 from app.models.tables import Base
 from app.storage.supabase import SupabaseStorage, close_shared_storage_client
@@ -156,11 +157,81 @@ def create_app() -> FastAPI:
         except Exception:
             pg_listener_stop = None
 
+        security_flush_task = None
+        security_pruning_task = None
+        if settings.app_env != "test":
+            from app.services.security_ban_service import ban_cache
+            from app.services.security_policy_service import get_security_policy
+            from app.services.threat_aggregator_service import prune_retention_and_pdpa, threat_aggregator
+
+            try:
+                with SessionLocal() as db:
+                    get_security_policy(db, bypass_cache=True)
+                    ban_cache.hydrate_from_db(db)
+            except Exception:
+                logger.warning("Failed to hydrate security policy / ban cache on startup")
+
+            async def _security_flush_loop():
+                ticks = 0
+                while True:
+                    await asyncio.sleep(5.0)
+                    ticks += 1
+                    try:
+                        def _flush():
+                            with SessionLocal() as db:
+                                threat_aggregator.flush_to_db(db, settings)
+                                if ticks % 12 == 0:
+                                    ban_cache.maybe_reconcile(db, max_age_seconds=60.0)
+
+                        await asyncio.to_thread(_flush)
+                    except asyncio.CancelledError:
+                        break
+                    except Exception:
+                        logger.debug("Security threat flush tick skipped")
+
+            async def _security_pruning_loop():
+                await asyncio.sleep(600)
+                while True:
+                    try:
+                        def _prune():
+                            with SessionLocal() as db:
+                                return prune_retention_and_pdpa(db)
+
+                        await asyncio.to_thread(_prune)
+                    except asyncio.CancelledError:
+                        break
+                    except Exception:
+                        logger.warning("Security retention / PDPA pruning tick failed")
+                    await asyncio.sleep(6 * 3600)
+
+            security_flush_task = asyncio.create_task(_security_flush_loop())
+            security_pruning_task = asyncio.create_task(_security_pruning_loop())
+
         try:
             yield
         finally:
             if pg_listener_stop is not None:
                 pg_listener_stop.set()
+            if security_flush_task:
+                security_flush_task.cancel()
+                try:
+                    await security_flush_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if security_pruning_task:
+                security_pruning_task.cancel()
+                try:
+                    await security_pruning_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if settings.app_env != "test":
+                try:
+                    from app.services.threat_aggregator_service import threat_aggregator
+
+                    with SessionLocal() as db:
+                        threat_aggregator.flush_to_db(db, settings)
+                except Exception:
+                    pass
             if purity_audit_task:
                 purity_audit_task.cancel()
                 try:
@@ -194,9 +265,10 @@ def create_app() -> FastAPI:
     app.add_middleware(
         RequestSecurityMiddleware,
         settings=settings,
-        csrf_exempt_paths={"/api/auth/login", "/auth/login"},
+        csrf_exempt_paths={"/api/auth/login", "/auth/login", "/api/auth/google/init", "/auth/google/init"},
     )
     app.add_middleware(RateLimitMiddleware, settings=settings, session_factory=SessionLocal)
+    app.add_middleware(ThreatShieldMiddleware, settings=settings)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.trusted_hosts))
     app.add_middleware(SecurityHeadersMiddleware, production=production)
     register_error_handlers(app)

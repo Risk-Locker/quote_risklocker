@@ -61,7 +61,12 @@ def _iter_canonical_docs() -> list[Path]:
         return files
     for path in sorted(DOCS_DIR.rglob("*.md")):
         rel_path = path.relative_to(ROOT).as_posix()
-        if "docs/history/" in rel_path or "docs/generated/" in rel_path or "docs/superpowers/" in rel_path:
+        if (
+            "docs/history/" in rel_path
+            or "docs/generated/" in rel_path
+            or "docs/superpowers/" in rel_path
+            or "docs/testing/runs/" in rel_path
+        ):
             continue
         files.append(path)
     return files

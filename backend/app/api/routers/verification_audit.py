@@ -40,7 +40,7 @@ def list_audit_runs(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Read-only list of recent AI purity audit runs."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN, Role.STAFF)
     runs = db.scalars(
         select(AIPurityAuditRun).order_by(AIPurityAuditRun.created_at.desc()).limit(limit)
     ).all()
@@ -54,7 +54,7 @@ def get_audit_run(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Read-only status & breakdown for one AI purity audit run."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN, Role.STAFF)
     run = db.get(AIPurityAuditRun, run_id)
     if not run:
         raise AppError("Audit run not found.", 404)
@@ -71,7 +71,7 @@ def start_audit_run(
 ) -> dict[str, Any]:
     """Start a read-only deterministic or multimodal Gemini Vision purity audit."""
     ensure_trusted_origin(request, settings)
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
 
     if mark_stale_audit_runs_interrupted(db, max_age_minutes=60):
         db.commit()
@@ -125,7 +125,7 @@ def cancel_audit_run(
 ) -> dict[str, Any]:
     """Cancel an in-flight purity audit run."""
     ensure_trusted_origin(request, settings)
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
 
     run = db.get(AIPurityAuditRun, run_id)
     if not run:

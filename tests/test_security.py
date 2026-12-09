@@ -226,7 +226,7 @@ def test_inactive_account_cannot_use_existing_session():
     assert session.revoked_at is not None
 
 
-def test_dev_account_cannot_login_or_keep_a_session_in_production():
+def test_dev_account_can_login_and_keep_a_session_in_production():
     user = User(
         id=str(uuid4()),
         email="developer@example.com",
@@ -246,19 +246,21 @@ def test_dev_account_cannot_login_or_keep_a_session_in_production():
     )
     auth_db = FakeSession(scalar_values=[session], objects={user.id: user})
 
-    with pytest.raises(AppError, match="Invalid email or password"):
-        login_with_password(
-            FakeSession(scalar_values=[user]),
-            settings(app_env="production"),
-            user.email,
-            "secret-password",
-            None,
-            None,
-        )
-    with pytest.raises(AppError, match="not available"):
-        authenticate_session(auth_db, settings(app_env="production"), "token")
+    logged_user, new_sess, raw_tok = login_with_password(
+        FakeSession(scalar_values=[user]),
+        settings(app_env="production"),
+        user.email,
+        "secret-password",
+        None,
+        None,
+    )
+    assert logged_user.role == "dev"
+    assert new_sess.user_id == user.id
+    assert raw_tok
 
-    assert session.revoked_at is not None
+    authed_user, authed_sess = authenticate_session(auth_db, settings(app_env="production"), "token")
+    assert authed_user.id == user.id
+    assert authed_sess.revoked_at is None
 
 
 def test_primary_admin_bootstrap_is_one_time_and_transaction_locked():
@@ -266,7 +268,7 @@ def test_primary_admin_bootstrap_is_one_time_and_transaction_locked():
 
     created = bootstrap_primary_admin(db, "primary@example.com", "long-bootstrap-password")
 
-    assert created.role == "super_admin"
+    assert created.role == "dev"
     assert created.status == "active"
     assert db.commits == 1
     assert any("pg_advisory_xact_lock" in statement for statement in db.executed)
@@ -275,7 +277,7 @@ def test_primary_admin_bootstrap_is_one_time_and_transaction_locked():
         id=str(uuid4()),
         email="existing@example.com",
         password_hash=hash_password("existing-password"),
-        role="super_admin",
+        role="dev",
         status="active",
     )
     blocked_db = FakeSession(scalar_values=[existing])
@@ -287,18 +289,18 @@ def test_primary_admin_bootstrap_is_one_time_and_transaction_locked():
 
 def test_user_management_roles():
     now = datetime.now(timezone.utc)
-    super_admin = User(id=str(uuid4()), email="super@example.com", password_hash=hash_password("secret"), role="super_admin", status="active", created_at=now, updated_at=now)
+    dev_user = User(id=str(uuid4()), email="dev@example.com", password_hash=hash_password("secret"), role="dev", status="active", created_at=now, updated_at=now)
     admin = User(id=str(uuid4()), email="admin@example.com", password_hash=hash_password("secret"), role="admin", status="active", created_at=now, updated_at=now)
     staff = User(id=str(uuid4()), email="staff@example.com", password_hash=hash_password("secret"), role="staff", status="active", created_at=now, updated_at=now)
 
-    # Super admin can create admin
+    # Dev can create admin
     db = FakeSession(scalar_values=[None])
-    created = create_user(db, super_admin, "new.admin@example.com", "admin", password="secret-password")
+    created = create_user(db, dev_user, "new.admin@example.com", "admin", password="secret-password")
     assert created.role == "admin"
 
-    # Admin cannot create super_admin
-    with pytest.raises(AppError, match="Only the super administrator"):
-        create_user(FakeSession(), admin, "new.super@example.com", "super_admin", password="secret-password")
+    # Admin cannot create dev
+    with pytest.raises(AppError, match="Only a developer"):
+        create_user(FakeSession(), admin, "new.dev@example.com", "dev", password="secret-password")
 
     # Admin cannot update themselves
     with pytest.raises(AppError, match="cannot modify your own account"):
@@ -438,7 +440,7 @@ def test_admin_live_follow_rbac_and_admin_only_sse_broadcast():
     try:
         sub_staff, q_staff = realtime_hub.subscribe("staff-1", loop, user_email="staff@rl.test", user_role="staff")
         sub_admin, q_admin = realtime_hub.subscribe("admin-1", loop, user_email="admin@rl.test", user_role="admin")
-        sub_super, q_super = realtime_hub.subscribe("super-1", loop, user_email="super@rl.test", user_role="super_admin")
+        sub_dev, q_dev = realtime_hub.subscribe("dev-1", loop, user_email="dev@rl.test", user_role="dev")
 
         app = FastAPI()
         register_error_handlers(app)
@@ -461,12 +463,10 @@ def test_admin_live_follow_rbac_and_admin_only_sse_broadcast():
         assert post_res.status_code == 200
         assert post_res.json()["activity"]["vehicle_no"] == "QBG1431"
 
-        # Non-admins cannot read /realtime/live-staff
-        assert tc.get("/api/realtime/live-staff").status_code == 403
-        actor["user"] = SimpleNamespace(id="dev-1", email="dev@rl.test", name="Dev One", role="dev")
+        # Staff cannot read /realtime/live-staff
         assert tc.get("/api/realtime/live-staff").status_code == 403
 
-        # Admin & Super Admin can read /realtime/live-staff
+        # Admin & Dev can read /realtime/live-staff
         actor["user"] = SimpleNamespace(id="admin-1", email="admin@rl.test", name="Admin One", role="admin")
         live_res = tc.get("/api/realtime/live-staff")
         assert live_res.status_code == 200
@@ -475,14 +475,14 @@ def test_admin_live_follow_rbac_and_admin_only_sse_broadcast():
         assert staff_list[0]["user_id"] == "staff-1"
         assert staff_list[0]["route"] == "/comparison/t-1"
 
-        actor["user"] = SimpleNamespace(id="super-1", email="super@rl.test", name="Super One", role="super_admin")
+        actor["user"] = SimpleNamespace(id="dev-1", email="dev@rl.test", name="Dev One", role="dev")
         assert tc.get("/api/realtime/live-staff").status_code == 200
 
-        # SSE user_activity events are pushed ONLY to admin and super_admin queues
+        # SSE user_activity events are pushed ONLY to admin and dev queues
         loop.run_until_complete(asyncio.sleep(0))
         assert q_staff.empty()
         assert not q_admin.empty()
-        assert not q_super.empty()
+        assert not q_dev.empty()
 
         # Staff leaves / closes tab
         actor["user"] = SimpleNamespace(id="staff-1", email="staff@rl.test", name="Staff One", role="staff")
@@ -493,7 +493,7 @@ def test_admin_live_follow_rbac_and_admin_only_sse_broadcast():
 
         realtime_hub.unsubscribe(sub_staff)
         realtime_hub.unsubscribe(sub_admin)
-        realtime_hub.unsubscribe(sub_super)
+        realtime_hub.unsubscribe(sub_dev)
     finally:
         realtime_hub.reset_for_tests()
         loop.close()

@@ -75,7 +75,7 @@ def _build_client(db_session):
         id=new_id(),
         email="admin@risklocker.test",
         name="Admin User",
-        role="super_admin",
+        role="dev",
         password_hash="hashed",
     )
     db_session.add(admin)
@@ -89,7 +89,7 @@ def _build_client(db_session):
             id=admin.id,
             email=admin.email,
             name=admin.name,
-            role="super_admin",
+            role="dev",
             is_active=True,
         )
 

@@ -18,12 +18,12 @@ from app.services.template_revision_service import new_v7_template_config
 
 
 def require_admin(user) -> None:
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value}:
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
         raise AppError("Only Admin can change this setting.", 403)
 
 
 def require_business_setup(user) -> None:
-    if user.role not in {Role.ADMIN.value, Role.SUPER_ADMIN.value}:
+    if user.role not in {Role.ADMIN.value, Role.DEV.value}:
         raise AppError("You do not have permission to manage business templates.", 403)
 
 
@@ -593,7 +593,7 @@ def dictionary_contains(db: Session, field: str, value: str) -> bool:
 
 
 def learn_dictionary_value(db: Session, user, field: str, value: str) -> dict:
-    if user.role not in {Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value}:
+    if user.role not in {Role.STAFF.value, Role.ADMIN.value, Role.DEV.value}:
         raise AppError("You do not have permission to extend the extraction dictionary.", 403)
     if field not in LEARNABLE_FIELDS:
         raise AppError("Only vehicle make and model values can be learned.", 422)

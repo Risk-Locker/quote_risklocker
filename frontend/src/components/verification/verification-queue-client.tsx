@@ -42,7 +42,7 @@ interface AuditRunItem {
 
 export function VerificationQueueClient() {
   const { user } = useAuth();
-  const canStartAudit = ["super_admin", "admin", "dev"].includes((user?.role || "").toLowerCase());
+  const canStartAudit = ["dev", "admin"].includes((user?.role || "").toLowerCase());
 
   const [findings, setFindings] = useState<VerificationFindingItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -390,16 +390,19 @@ export function VerificationQueueClient() {
                     const allowed = getAllowedActions(f);
                     return (
                       <>
-                        {allowed.includes("keep_separate") ? (
+                        {allowed.includes("link_same_company_proceed") ? (
                           <Button
                             type="button"
                             variant="primary"
                             size="sm"
                             disabled={resolvingKey !== null}
-                            onClick={() => handleResolve(f.id, "keep_separate")}
+                            onClick={() => handleResolve(f.id, "link_same_company_proceed")}
                             className="text-xs h-7 px-2.5"
+                            title="Same legal company: link both Old and New SSM BRNs onto one account and proceed to ledger"
                           >
-                            {resolvingKey === `${f.id}:keep_separate` ? "Saving..." : "Keep Separate Customer"}
+                            {resolvingKey === `${f.id}:link_same_company_proceed`
+                              ? "Linking..."
+                              : "Same Company — Link Both BRNs & Proceed"}
                           </Button>
                         ) : null}
                         {allowed.includes("use_pdf_identity") ? (
@@ -424,6 +427,19 @@ export function VerificationQueueClient() {
                             className="text-xs h-7 px-2.5"
                           >
                             Keep Existing Ledger
+                          </Button>
+                        ) : null}
+                        {allowed.includes("keep_separate") ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={resolvingKey !== null}
+                            onClick={() => handleResolve(f.id, "keep_separate")}
+                            className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
+                            title="Creates a separate company account — only use if genuinely different legal entity"
+                          >
+                            {resolvingKey === `${f.id}:keep_separate` ? "Saving..." : "Keep Separate Customer"}
                           </Button>
                         ) : null}
                         {allowed.includes("apply_brn_split") ? (

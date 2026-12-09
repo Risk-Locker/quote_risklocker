@@ -1,0 +1,101 @@
+# RiskLocker Database Constraints, Triggers & Integrity Audit Catalog
+
+> [!IMPORTANT]
+> **Cloned DB Safety Rule:** Every database constraint test in this catalog MUST run strictly on a **dedicated, isolated local clone of the current production PostgreSQL database** (wrapped in test transactions/savepoints or isolated test records) — **never** on live production.
+>
+> **Living-Sync Rule:** Whenever any SQL migration is added under `migrations/` or any model is changed in `backend/app/models/tables.py`, update this catalog immediately.
+
+---
+
+## 1. Verified Schema Inventory (Baseline: 119 Migrations `001`–`119`)
+> Latest repair migration [119_customer_identity_dual_brn_repair.sql](file:///c:/Users/mahmud/Desktop/Code/risklocker/quote_risklocker/migrations/119_customer_identity_dual_brn_repair.sql) idempotently repairs verified dual-BRN accounts (`RAMACON`, `INNOVEX`, `MARKETMATE`, `TOP OCEAN MARITIME`), entity classifications (`CASACITI`, `SUN WAH`, `LITTLE FAIRY EVENT`), duplicate `PENDING` merge (`GINHUA`), restored individual NRICs (`CHEONG SEK MUN`, `CHUA TECK HOCK`, `YONG SAY YOON`), `PGR9641` DOB `issue_date` pollution, legacy placeholder cleanup (`NEW QUOTATION INTAKE`, `ISSUED DATE`, `SSSS`), `BNQ1379` / `MRT` session ownership links, and stray duplicate Cover Note demotion on `JNW8773`/`JVP80`/`JRN47` using `NOT EXISTS` uniqueness guards without deleting any real vehicles or files.
+
+- **ORM Tables:** `95` tables defined in `backend/app/models/tables.py`
+- **Foreign Keys:** `185` foreign key links (`150` with explicit `ondelete` `CASCADE`/`SET NULL`/`RESTRICT`, plus `35` default `NO ACTION`/`RESTRICT` links)
+- **Unique Rules:** `23` named `UniqueConstraint` rules + `23` column-level `unique=True` constraints + `5` SQL unique indexes (`migrations/`)
+- **Check Constraints:** `8` SQL `CHECK` constraints (`migrations/`)
+- **Immutability Triggers:** `8` SQL triggers (`migrations/024_v7_business_catalog.sql`, `migrations/026_v7_templates_jobs_render.sql`, `migrations/077_restore_immutability_and_ledger_schema.sql`)
+- **Monetary Precision Columns:** `Numeric(12,2)` / `Numeric(10,2)` / `Numeric(5,2)` / `Numeric(8,4)` across financial & rating tables (zero `Float` money columns — the only `Float` columns in `tables.py` are Unix epoch timestamps on `ai_fleet_lanes`)
+
+---
+
+## 2. Unique & Partial Unique Constraints (Duplicate Prevention)
+
+| Table | Constraint / Index Name | Columns / Scope | Plain-English Trigger | Expected Safe Behavior & Fix Pattern |
+| :--- | :--- | :--- | :--- | :--- |
+| `users` | `users_email_key` (`unique=True`) | `email` | Creating/inviting two staff accounts with the same email | Catch cleanly (`409` friendly message), never `500 IntegrityError` |
+| `auth_sessions` | `auth_sessions_token_hash_key` | `token_hash` | Session token hash collision on login | Regenerate CSPRNG token on rare collision |
+| `customer_accounts` | `uq_customer_id_number` (`059`) | `id_number` | Two customer accounts created with same NRIC or BRN (or Old vs New BRN split) | Lookup by BOTH `id_number`, `new_brn`, `old_brn` before insert; merge/link to existing account instead of blind insert |
+| `sessions` | `sessions_uploaded_file_id_key`, `sessions_draft_id_key` | `uploaded_file_id`, `draft_id` | Re-running upload worker creating a second session for same file/draft | Check existing session by `uploaded_file_id` first (idempotent resume) |
+| `extraction_records`, `quotation_drafts` | `unique=True` | `uploaded_file_id` | Parallel/retried extraction job inserting duplicate draft for same upload | Lock or upsert by `uploaded_file_id` cleanly |
+| `generated_pdf_versions` | `uq_generated_pdf_draft_version` | `(draft_id, version_number)` | Two concurrent PDF jobs generating the same version number | Acquire `with_for_update()` lock on `QuotationDraft` before `MAX(version_number) + 1` (implemented in `backend/app/workers/render_worker.py`) |
+| `generated_pdf_versions`, `jobs`, `catalog_imports`, `journal_entries` | `uq_generated_pdf_draft_idempotency`, `uq_job_type_idempotency`, `idempotency_key` | `(draft_id, idempotency_key)`, `(job_type, idempotency_key)`, `idempotency_key` | Double-clicking `Generate PDF` / `Upload` / `Post Invoice` | Use advisory transaction lock + return existing job/version instead of failing |
+| `render_snapshots` | `render_snapshots_context_hash_key` | `context_hash` | Two simultaneous preview/PDF requests for identical snapshot hash | Query existing snapshot by `context_hash` and handle race `IntegrityError` via savepoint |
+| `insurance_companies`, `company_aliases` | `slug` (`unique=True`), `uq_company_alias_normalized` | `slug`, `normalized_alias` | Adding an insurer alias already claimed by another company | Check `normalized_alias` before insert and return clear `409` validation error |
+| `insurance_products`, `insurance_product_tiers` | `uq_product_company_key`, `uq_product_tier_key` | `(company_id, product_key)`, `(product_id, tier_key)` | Creating duplicate product/tier keys under one insurer | Validate uniqueness in service layer with friendly UI message |
+| `benefit_concepts`, `segments`, `vehicle_categories`, `vehicle_subcategories`, `coverage_types`, `benefit_facets` | `concept_key`, `segment_key`, `category_key`, `uq_vehicle_subcategory_key`, `coverage_key`, `uq_benefit_facet_key` | Key columns | Adding a new benefit/category with an existing key | Auto-slugify uniquely or reject duplicate key with `409` before flush |
+| `benefit_catalogs`, `benefit_catalog_revisions`, `catalog_offerings`, `benefit_relations`, `benefit_packages`, `benefit_package_plans`, `benefit_package_plan_items` | `uq_catalog_context`, `uq_catalog_revision`, `uq_catalog_offering_key`, `uq_benefit_relation`, `uq_benefit_package_key`, `uq_benefit_package_plan_key`, `uq_benefit_package_plan_item` | Catalog hierarchy keys | Adding same benefit twice to a catalog/plan, creating duplicate draft revision numbers, or duplicating a relation | Guard in `catalog_lifecycle_service.py` / `benefit_setup_service.py` with `with_for_update()` on parent catalog |
+| `company_benefit_configs`, `company_benefit_bundle_tiers`, `global_benefit_profile_assets` | `uq_company_profile_concept_config`, `uq_company_benefit_bundle_tier_key`, `uq_global_benefit_profile_concept_asset` | Config/tier/asset composite keys | Concurrent saves or adding duplicate bundle tier key / concept icon | Use upsert (`ON CONFLICT` or select-then-update under lock) |
+| `benefit_profiles`, `company_benefit_profiles`, `global_benefit_profiles`, `benefit_card_presets` | `uq_single_active_benefit_profile` (`045`), `uq_company_active_profile` (`044`), `uq_single_active_global_benefit_profile` (`047`), `uq_single_default_benefit_card_preset` (`048`) | Partial unique index `WHERE is_active = true` / `is_default = true` | Activating a new Benefit Profile, Visual Profile, or Default Preset before deactivating the old one | Deactivate old active row + `db.flush()` **before** inserting/activating the new row in the same transaction |
+| `extraction_benefit_lines`, `draft_source_line_decisions`, `draft_benefit_selections` | `uq_extraction_benefit_line`, `uq_draft_source_line_decision`, `uq_draft_benefit_selection_key` | Line & selection keys | Re-Detect / Re-Extract creating duplicate selection keys or source line decisions | Upsert/replace by `selection_key` cleanly inside `SAVEPOINT` during Re-Detect |
+| `template_page_profiles`, `template_revisions`, `output_template_configs` | `profile_key`, `uq_template_revision` | `(template_id, revision_number)` | Concurrent template publish racing on `revision_number` | Lock parent template row before allocating `MAX(revision_number) + 1` |
+| `record_saved_views`, `vehicle_brands`, `field_aliases`, `business_assets`, `ledger_accounts`, `ledger_invoices`, `client_records` | `uq_record_saved_view_owner_name`, `name`, `field_name`, `asset_key`, `code`, `invoice_no`, `insurer_no` | Unique columns | Saving two views with the same name or duplicating brand/field alias | Show inline duplicate-name error (`409`) without crashing |
+| **GAP TO AUDIT:** `insurance_tenures` | *(Verify active overlap guard)* | `(tracked_vehicle_id, coverage_start_date, coverage_end_date)` when `stage = 'Close - Win'` and `deleted_at IS NULL` | Re-uploading the same Cover Note creates two active `Close - Win` tenures for the exact same dates (QA Defect #1) | Deduplicate / attach Cover Note to existing `Close - Win` tenure (or add partial unique guard after historical cleanup) |
+
+---
+
+## 3. Check Constraints & Valid State Rules (`migrations/`)
+
+| Table | Constraint Name | Allowed Values / Rule | Plain-English Failure Risk & Fix Pattern |
+| :--- | :--- | :--- | :--- |
+| `users` | `users_role_check` (`011`) | `role IN ('super_admin', 'admin', 'staff', 'dev')` | Reject invalid role string at Pydantic schema boundary (`422`) |
+| `catalog_offerings` | `catalog_offerings_offering_kind_check` (`032`) | `'base'`, `'upgrade'`, `'optional'`, `'package_component'` | Ensure Studio offering creation validates `offering_kind` cleanly |
+| `catalog_offerings` | `catalog_offerings_applies_check` (`033`) | Both `applies_to_type` & `applies_to_id` NULL, or both non-NULL | Never set only half of the `applies_to_*` pair |
+| `jobs` | `jobs_state_check` (`094`) | `'queued'`, `'processing'`, `'paused_quota'`, `'paused_user'`, `'completed'`, `'failed'`, `'cancelled'` | Worker quota pause/resume must only write allowed state literals |
+| `customer_accounts`, `tracked_vehicles`, `insurance_tenures` | `chk_*_subagent_mode` (`101`) | `subagent_mode IN ('unassigned', 'subagent', 'individual')` | Normalize blank/null subagent mode to `'unassigned'` before flush |
+| `tracked_vehicles` | `chk_tracked_vehicles_vehicle_no_alnum`, `chk_tracked_vehicles_chassis_no_alnum` (`103`) | Uppercase alphanumeric `^[A-Z0-9]+$` (or `NULL` for unplated `vehicle_no`) | Always strip spaces/hyphens/punctuation and uppercase (`normalize_plate`, `normalize_chassis_strict`) before writing to `tracked_vehicles` — raw `"ABC 1234"` with a space will trigger a Postgres `CheckViolation`! |
+
+---
+
+## 4. Immutability Triggers (Protected Historical Revisions & Ledger Entries)
+
+| Migration | Trigger / Function | Protected Tables | What Happens on Violation & Safe Alternative |
+| :--- | :--- | :--- | :--- |
+| `024_v7_business_catalog.sql` | `benefit_catalog_revision_immutable`, `catalog_offering_immutable`, `benefit_relation_immutable`, `benefit_package_immutable` | Published `benefit_catalog_revisions` and their offerings, relations & packages | Once a catalog revision is `published`, SQL triggers **block** any `UPDATE`/`DELETE`. Studio edits MUST clone into a new `draft` revision and publish it. |
+| `026` & `077` | `template_revision_immutable`, `trg_template_revisions_immutability` | Published `template_revisions` | Editing a published template MUST create a new draft revision; never mutate a published `TemplateRevision` row in place. |
+| `077` | `trg_prevent_posted_journal_mutation`, `trg_prevent_journal_line_mutation`, `verify_journal_entry_balanced` | `journal_entries`, `journal_lines` | Posted financial journal entries are strictly append-only (`DEBIT == CREDIT`); corrections MUST insert a new reversing journal entry (`reverses_entry_id`). |
+
+---
+
+## 5. Foreign Keys, Parent-Before-Child Flush Order & Orphan Integrity
+
+1. **Worker Flush Ordering (`extraction_worker.py`, `render_worker.py`):**
+   - Creating a new `TrackedVehicle`, `CustomerAccount`, `InsuranceTenure`, `UploadedFile`, `QuotationDraft`, or `Session` in one transaction requires calling `db.flush()` on parent rows before referencing their IDs in child rows (e.g., `Session.tenure_id`, `AiVerificationFinding`, `TenureComparisonEntry`). Missing `db.flush()` causes `ForeignKeyViolation`.
+2. **Restrictive (`RESTRICT`) Delete Protections:**
+   - `catalog_offerings.concept_id -> benefit_concepts.id` (`RESTRICT`), `benefit_package_plan_items.offering_id -> catalog_offerings.id` (`RESTRICT`), `global_benefit_profile_assets.asset_id -> business_assets.id` (`RESTRICT`), `render_snapshots` -> revisions (`RESTRICT`), `ledger_invoices` / `journal_entries` -> `insurance_tenures.id` (`RESTRICT`).
+   - **Rule:** Never hard-delete referenced concepts, offerings, assets, revisions, or tenures with posted invoices; use soft-delete (`deleted_at`) or retirement status (`retired`/`archived`).
+3. **Orphan Asset Reference Audit:**
+   - Periodically verify that every `logo_asset_id`, `default_asset_id`, and `template.assets` UUID resolves to an existing `business_assets` or `template_assets` row (zero `404 /api/business/assets/<uuid>/content` errors).
+
+---
+
+## 6. Money Precision & JSONB Mutation Rules
+
+- **All Monetary Columns Must Be `Numeric` (`Decimal` in Python):** Check `insurance_tenures`, `tenure_comparison_entries`, `ledger_invoices`, `journal_lines`, `subagents`, `person_in_charge`, `coverage_types`, `road_tax_rules`, `windscreen_price_catalog`. Never introduce `Float` money columns or Python `float(...)` math.
+- **JSONB Persistence Rule:** Whenever mutating JSON/JSONB columns (`quotation_drafts.fields`, `scalar_decisions`, `display_options`, `tenure_comparison_entries.extra_addons`, `manual_overrides`, `insurance_tenures.stage_history`, `benefit_concepts.*`), services MUST call `flag_modified(obj, "<col>")` AND `db.commit()` before returning; otherwise updates silently vanish after the request ends.
+
+---
+
+## 7. Automated DB Constraint Test Protocol (For Every Audit Run)
+
+Every audit run executes a dedicated isolated constraint suite against the **cloned local DB** (never production) inside savepoints/test fixtures:
+1. Run `.\.venv\Scripts\python.exe -m pytest -q tests/security/test_postgres_schema_contracts.py` against the local cloned Postgres URL (`RL_TEST_POSTGRES_URL`).
+2. Verify **0** orphaned foreign keys, **0** missing/broken asset UUIDs, **0** duplicate active profiles/presets, **0** non-alphanumeric plate/chassis rows in `tracked_vehicles`, **0** unbalanced journal entries, and **0** overlapping active `Close - Win` tenures for the same vehicle + coverage period.
+3. Deliberately test constraint edge cases (whitespace in plate/chassis, duplicate BRN / Old-vs-New BRN, concurrent PDF version generation, editing published catalog/template revision, posted journal mutation attempt) and confirm the app returns clean `409`/`422` user errors or safe new revisions — **never** unhandled `500 IntegrityError`.
+
+
+## Migration 120 Enterprise Auth & SOC Catalog (`migrations/120_enterprise_auth_soc_and_policies.sql`)
+- `public.users`: upgraded in-place with zero row deletions (`role IN ('dev', 'admin', 'staff')`, `system@risklocker.com` updated to `name = 'Sadik'`, `role = 'dev'`), plus partial unique indexes `uq_users_google_email_lower`, `uq_users_google_sub`, and `uq_users_active_otp_email_lower`.
+- `public.security_policies`: singleton (`id = 1`) DB-driven configuration for `auth_mode` (`transition` / `google_otp_only`), live GPS policy, OTP length/TTL/attempts, 12h session bounds & single-session cap, IP/device drift auto-revoke, unauthorized Google/IP auto-ban, geofence circle, bot-trap auto-ban, retention/PDPA windows, and `trusted_ips_json`.
+- `public.auth_oauth_challenges` & `public.auth_otp_challenges`: single-use hashed challenges with HKDF-Fernet encrypted PKCE `code_verifier`, binding cookie hash, attempt cap (`<= 3`), and 60s expiry.
+- `public.security_bans` & `public.security_threat_events`: O(1) RAM `BanCache` backing store + bounded `ThreatAggregator` telemetry (RLS enabled, `REVOKE ALL ON ... FROM anon, authenticated`).

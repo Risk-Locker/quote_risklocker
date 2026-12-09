@@ -21,7 +21,6 @@ from app.extraction.brand_logo_scanner import (
 )
 from app.extraction import gemini_extractor
 from app.extraction.native_pdf import extract_native
-from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import (
     format_page_labeled_operative_text,
     slice_pdf_bytes_excluding_pages,
@@ -107,13 +106,9 @@ def _run_pass1_native_and_logo_crop(
         pdf_path = (tmpdir / "source.pdf").resolve()
         pdf_path.write_bytes(pdf_bytes)
         native = extract_native(pdf_path)
-        ocr_text = ""
-        if len((native.raw_text or "").strip()) < 80:
-            ocr_text, _, _ = run_enhanced_reading(pdf_path)
 
-    combined_text = "\n".join(part for part in (native.raw_text, ocr_text) if part).strip()
-    ocr_pages = [{"page": 1, "text": ocr_text, "source_method": "ocr"}] if ocr_text.strip() else []
-    page_text = [*(native.page_text or []), *ocr_pages]
+    combined_text = (native.raw_text or "").strip()
+    page_text = list(native.page_text or [])
     operative_pages, pds_pages = split_operative_pages(page_text)
     operative_words = [w for w in (native.words or []) if int(w.get("page", 1)) not in pds_pages]
     operative_text = (

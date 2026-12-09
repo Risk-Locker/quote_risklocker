@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Numeric, SmallInteger, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -58,6 +58,12 @@ class User(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
     name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    google_email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    google_sub: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    otp_email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    alert_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    google_linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auth_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     role: Mapped[str] = mapped_column(String(50), nullable=False, default=Role.STAFF.value, index=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default=AccountStatus.ACTIVE.value, index=True)
@@ -93,7 +99,16 @@ class AuthSession(Base, TimestampMixin):
     device_os: Mapped[str | None] = mapped_column(String(80), nullable=True)
     device_browser: Mapped[str | None] = mapped_column(String(80), nullable=True)
     device_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transport_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ip_drift_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    auth_method: Mapped[str] = mapped_column(String(32), nullable=False, default="password", server_default=text("'password'"))
+    browser_geo_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_accuracy_m: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    gps_ip_distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    login_telemetry_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    otp_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revocation_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="auth_sessions", foreign_keys=[user_id])
 
@@ -1857,6 +1872,10 @@ class IpGeoCache(Base):
     country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
     isp: Mapped[str | None] = mapped_column(String(180), nullable=True)
     asn: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    is_proxy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    is_hosting: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="lookup", server_default=text("'lookup'"))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -2006,6 +2025,154 @@ class AIVerificationFinding(Base, TimestampMixin):
     tracked_vehicle: Mapped["TrackedVehicle | None"] = relationship(foreign_keys=[tracked_vehicle_id])
     audit_run: Mapped["AIPurityAuditRun | None"] = relationship(foreign_keys=[audit_run_id])
     resolved_by: Mapped["User | None"] = relationship(foreign_keys=[resolved_by_id])
+
+
+class SecurityPolicy(Base):
+    __tablename__ = "security_policies"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="chk_security_policies_singleton"),
+        CheckConstraint("session_idle_hours <= session_max_hours", name="chk_policy_idle_le_max"),
+        CheckConstraint(
+            "NOT geofence_enabled OR (geofence_center_lat IS NOT NULL AND geofence_center_lng IS NOT NULL AND geofence_radius_km IS NOT NULL AND geofence_radius_km > 0)",
+            name="chk_policy_geofence_complete",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    auth_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="transition", server_default=text("'transition'"))
+    require_live_geolocation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    geolocation_max_age_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=180, server_default=text("180"))
+    otp_length: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=8, server_default=text("8"))
+    otp_ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60, server_default=text("60"))
+    otp_max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=3, server_default=text("3"))
+    session_idle_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12, server_default=text("12"))
+    session_max_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12, server_default=text("12"))
+    max_active_sessions_per_user: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default=text("1"))
+    auto_revoke_on_ip_change: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    ip_drift_match_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="exact", server_default=text("'exact'"))
+    auto_revoke_on_device_change: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    auto_ban_unauthorized_google: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    auto_ban_unauthorized_ip: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    gps_ip_mismatch_alert_km: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("250.00"), server_default=text("250.00"))
+    geofence_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    geofence_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geofence_center_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    geofence_center_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    geofence_radius_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    geofence_action: Mapped[str] = mapped_column(String(16), nullable=False, default="alert_only", server_default=text("'alert_only'"))
+    bot_trap_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    bot_trap_auto_ban_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    bot_trap_ban_threshold: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=3, server_default=text("3"))
+    bot_trap_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=600, server_default=text("600"))
+    threat_retention_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90, server_default=text("90"))
+    gps_retention_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90, server_default=text("90"))
+    trusted_ips_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AuthOAuthChallenge(Base):
+    __tablename__ = "auth_oauth_challenges"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    state_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    nonce_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    binding_cookie_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    code_verifier_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    redirect_to: Mapped[str] = mapped_column(String(300), nullable=False, default="/upload/marketing-comparison")
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    network_prefix: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transport_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    browser_geo_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_accuracy_m: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    geo_telemetry_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AuthOtpChallenge(Base):
+    __tablename__ = "auth_otp_challenges"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    pending_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    otp_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    google_sub: Mapped[str] = mapped_column(String(255), nullable=False)
+    google_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    otp_sent_to: Mapped[str] = mapped_column(String(255), nullable=False)
+    redirect_to: Mapped[str] = mapped_column(String(300), nullable=False, default="/upload/marketing-comparison")
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    transport_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    telemetry_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=3, server_default=text("3"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SecurityBan(Base):
+    __tablename__ = "security_bans"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    ban_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    ban_value: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"), index=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="auto_intrusion", server_default=text("'auto_intrusion'"))
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    evidence_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    last_hit_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    banned_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    banned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    lifted_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lift_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class SecurityThreatEvent(Base):
+    __tablename__ = "security_threat_events"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    owasp_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    rule_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    network_prefix: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    attempted_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    google_sub: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    geo_city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geo_region: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geo_country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    geo_country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    geo_isp: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    geo_asn: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    browser_geo_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    gps_ip_distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    device_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    device_os: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_browser: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    action_taken: Mapped[str] = mapped_column(String(40), nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    evidence_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
 

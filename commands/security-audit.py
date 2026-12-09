@@ -110,7 +110,17 @@ SENSITIVE_ROUTE_PREFIXES = (
     "/batches",
     "/drafts",
 )
-AUTH_SKIP_PREFIXES = ("/login", "/logout", "/auth/login", "/auth/logout", "/health")
+AUTH_SKIP_PREFIXES = (
+    "/login",
+    "/logout",
+    "/auth/login",
+    "/auth/logout",
+    "/auth/mode",
+    "/auth/google/init",
+    "/auth/google/callback",
+    "/auth/otp/verify",
+    "/health",
+)
 
 
 @dataclass(frozen=True)
@@ -232,7 +242,7 @@ def _evaluate_allowed_role_tokens(tokens: set[str] | None) -> tuple[bool, bool]:
         return False, False
     if "STAFF" in tokens:
         return False, True
-    if tokens <= {"SUPER_ADMIN", "ADMIN", "DEV"} and bool(tokens & {"SUPER_ADMIN", "ADMIN"}):
+    if tokens <= {"SUPER_ADMIN", "ADMIN", "DEV"} and bool(tokens & {"SUPER_ADMIN", "ADMIN", "DEV"}):
         return True, True
     return False, True
 

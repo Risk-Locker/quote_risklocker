@@ -42,8 +42,8 @@ from app.rendering.render_context import canonical_context_hash
 from app.services.business_setup_service import _revision_content_payload
 
 
-BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.SUPER_ADMIN.value})
-BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.DEV.value})
+BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.DEV.value})
 STATUSES = frozenset({"active", "inactive", "retired"})
 ALIAS_SCOPES = frozenset({"global", "company", "product", "package"})
 PACKAGE_KINDS = frozenset({"comprehensive", "addon_bundle", "tpft", "tpo"})

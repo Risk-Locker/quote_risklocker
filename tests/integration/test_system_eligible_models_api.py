@@ -34,10 +34,10 @@ def api_test_env():
 
     admin_user = User(
         id=new_id(),
-        email="superadmin@risklocker.local",
-        name="Super Admin",
+        email="dev@risklocker.local",
+        name="Sadik",
         password_hash="mock",
-        role=Role.SUPER_ADMIN.value,
+        role=Role.DEV.value,
     )
     session.add(admin_user)
     session.commit()

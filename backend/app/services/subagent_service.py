@@ -845,28 +845,49 @@ def create_company_account(
     subagent_id: str | None = None,
 ) -> CustomerAccount:
     """Create a corporate CustomerAccount (and optionally assign its company subagent)."""
-    clean_name = normalize_canonical_name(name) or (name or "").strip().upper()
+    from app.services.customer_account_service import (
+        find_customer_by_government_ids,
+        find_customers_by_match_key,
+    )
+    from app.services.identity_normalization_service import (
+        extract_dual_government_ids,
+        normalize_display_name,
+    )
+
+    clean_name = normalize_display_name(name) or (name or "").strip().upper()
     if not clean_name:
         raise AppError("Company name is required.", 422)
 
     norm_mode = normalize_subagent_mode(subagent_mode)
     sa = _resolve_active_subagent(db, norm_mode, subagent_id)
 
-    norm_id, id_type = normalize_government_id(id_number)
-    if norm_id:
-        existing = db.scalar(select(CustomerAccount).where(CustomerAccount.id_number == norm_id))
+    parsed = extract_dual_government_ids(id_number, customer_name=clean_name)
+    norm_id = parsed["primary_id"]
+    id_type = parsed["id_type"] if norm_id else "brn_new"
+    eff_new_brn = parsed["new_brn"]
+    eff_old_brn = parsed["old_brn"]
+
+    if norm_id or eff_new_brn or eff_old_brn:
+        existing = find_customer_by_government_ids(
+            db,
+            primary_id=norm_id or None,
+            new_brn=eff_new_brn,
+            old_brn=eff_old_brn,
+        )
         if existing:
-            raise AppError(f"Company with registration '{norm_id}' already exists ({existing.canonical_name}).", 409)
-    else:
-        existing = db.scalar(select(CustomerAccount).where(CustomerAccount.canonical_name == clean_name))
-        if existing:
-            raise AppError(f"Company '{existing.canonical_name}' already exists.", 409)
+            raise AppError(f"Company with registration '{eff_new_brn or eff_old_brn or norm_id}' already exists ({existing.canonical_name}).", 409)
+    name_dups = find_customers_by_match_key(db, clean_name)
+    if name_dups:
+        existing_nm = name_dups[0]
+        raise AppError(f"Company '{existing_nm.canonical_name}' already exists.", 409)
 
     cust = CustomerAccount(
         id=new_id(),
         entity_type="corporate",
-        id_type=id_type if norm_id else "brn_new",
+        id_type=id_type,
         id_number=norm_id or f"PENDING-{new_id()[:8].upper()}",
+        new_brn=eff_new_brn,
+        old_brn=eff_old_brn,
         canonical_name=clean_name,
         name_aliases=[name.strip()] if name and name.strip() else [],
         phone=(phone or "").strip() or None,

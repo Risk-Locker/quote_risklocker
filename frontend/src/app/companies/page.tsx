@@ -47,6 +47,22 @@ interface CompanyFleetsResponse {
   };
 }
 
+interface MergeCompaniesPreview {
+  dry_run: boolean;
+  keeper_id: string;
+  duplicate_id: string;
+  keeper_name: string;
+  duplicate_name: string;
+  vehicles_to_move: number;
+  tenures_to_move: number;
+  sessions_to_move: number;
+  findings_to_move: number;
+  resulting_name: string;
+  resulting_new_brn: string | null;
+  resulting_old_brn: string | null;
+  warning_distinct_companies: boolean;
+}
+
 export default function CompaniesPage() {
   const { toast } = useToast();
   const { subagents, reloadSubagents } = useSubagentDirectory(true);
@@ -82,6 +98,15 @@ export default function CompaniesPage() {
   const [linkCompanyId, setLinkCompanyId] = useState("");
   const [inheritCompanySubagent, setInheritCompanySubagent] = useState(true);
   const [linkingVehicle, setLinkingVehicle] = useState(false);
+
+  // Merge duplicate companies modal
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeKeeperId, setMergeKeeperId] = useState("");
+  const [mergeDupId, setMergeDupId] = useState("");
+  const [mergePreview, setMergePreview] = useState<MergeCompaniesPreview | null>(null);
+  const [mergePreviewLoading, setMergePreviewLoading] = useState(false);
+  const [mergingCompanies, setMergingCompanies] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
@@ -212,6 +237,76 @@ export default function CompaniesPage() {
     }
   };
 
+  useEffect(() => {
+    if (!mergeOpen || !mergeKeeperId || !mergeDupId || mergeKeeperId === mergeDupId) {
+      setMergePreview(null);
+      setMergeError(
+        mergeOpen && mergeKeeperId && mergeDupId && mergeKeeperId === mergeDupId
+          ? "Primary company and duplicate company must be different."
+          : null
+      );
+      return;
+    }
+    let cancelled = false;
+    setMergePreviewLoading(true);
+    setMergeError(null);
+    void api<MergeCompaniesPreview>("/subagents/companies/merge", {
+      method: "POST",
+      body: JSON.stringify({
+        keeper_id: mergeKeeperId,
+        duplicate_id: mergeDupId,
+        dry_run: true,
+      }),
+    })
+      .then((res) => {
+        if (!cancelled) setMergePreview(res);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setMergePreview(null);
+          setMergeError(err instanceof Error ? err.message : "Failed to preview merge");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMergePreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mergeOpen, mergeKeeperId, mergeDupId]);
+
+  const handleConfirmMergeCompanies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mergeKeeperId || !mergeDupId || mergeKeeperId === mergeDupId) {
+      setMergeError("Select two different companies to merge.");
+      return;
+    }
+    setMergingCompanies(true);
+    setMergeError(null);
+    try {
+      const res = await api<MergeCompaniesPreview & { merged?: boolean }>("/subagents/companies/merge", {
+        method: "POST",
+        body: JSON.stringify({
+          keeper_id: mergeKeeperId,
+          duplicate_id: mergeDupId,
+          dry_run: false,
+        }),
+      });
+      toast(`Merged duplicate into ${res.resulting_name}`, "success");
+      setMergeOpen(false);
+      setMergeKeeperId("");
+      setMergeDupId("");
+      setMergePreview(null);
+      await loadCompanies();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to merge company accounts";
+      setMergeError(msg);
+      toast(msg, "error");
+    } finally {
+      setMergingCompanies(false);
+    }
+  };
+
   const companies = data?.companies || [];
   const unlinkedCommercial = data?.unlinked_commercial_vehicles || [];
   const summary = data?.summary;
@@ -236,6 +331,18 @@ export default function CompaniesPage() {
                 Subagents Directory
               </Button>
             </Link>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setMergeError(null);
+                setMergeOpen(true);
+              }}
+              disabled={companies.length < 2}
+            >
+              <LinkSimple size={14} weight="bold" />
+              Merge Duplicate
+            </Button>
             <Button size="sm" onClick={() => setAddCompanyOpen(true)}>
               <Plus size={14} weight="bold" />
               Add Company
@@ -820,6 +927,122 @@ export default function CompaniesPage() {
           await loadCompanies();
         }}
       />
+
+      {/* Merge Duplicate Company Accounts Dialog */}
+      <Dialog
+        open={mergeOpen}
+        onOpenChange={(open) => {
+          setMergeOpen(open);
+          if (!open) {
+            setMergeError(null);
+            setMergePreview(null);
+          }
+        }}
+        title="Merge Duplicate Company Accounts"
+        description="Safely combine duplicate records by moving all vehicles, ledgers, sessions, and verification history onto one primary company account while preserving both New & Old SSM BRNs."
+        maxWidth="md"
+      >
+        <form onSubmit={handleConfirmMergeCompanies} className="space-y-3 mt-3 text-xs">
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-600 mb-1">
+              Keep Primary Company *
+            </label>
+            <select
+              required
+              value={mergeKeeperId}
+              onChange={(e) => setMergeKeeperId(e.target.value)}
+              className="w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-3 py-2 text-xs"
+            >
+              <option value="">-- Select Primary Company to Keep --</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} {c.id_number ? `(${c.id_number})` : ""} · {c.vehicles_count} veh
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-600 mb-1">
+              Merge &amp; Remove Duplicate Company *
+            </label>
+            <select
+              required
+              value={mergeDupId}
+              onChange={(e) => setMergeDupId(e.target.value)}
+              className="w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-3 py-2 text-xs"
+            >
+              <option value="">-- Select Duplicate Company to Remove --</option>
+              {companies
+                .filter((c) => c.id !== mergeKeeperId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.id_number ? `(${c.id_number})` : ""} · {c.vehicles_count} veh
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {mergePreviewLoading && (
+            <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-neutral-50 px-3 py-2 text-neutral-600">
+              Checking vehicles, ledgers, and BRN compatibility...
+            </div>
+          )}
+
+          {mergeError && (
+            <div
+              role="alert"
+              className="rounded-[var(--rl-radius-sm)] border border-red-300 bg-red-50 px-3 py-2 text-red-900 font-medium"
+            >
+              {mergeError}
+            </div>
+          )}
+
+          {mergePreview && (
+            <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-3 space-y-2">
+              {mergePreview.warning_distinct_companies && (
+                <div className="flex items-start gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-950 font-semibold">
+                  <WarningCircle size={16} weight="bold" className="shrink-0 mt-0.5 text-amber-700" />
+                  <span>
+                    Warning: These company names look like distinct businesses (&ldquo;{mergePreview.keeper_name}&rdquo; vs &ldquo;{mergePreview.duplicate_name}&rdquo;). Only merge if they are genuinely the same legal entity.
+                  </span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <span className="text-[var(--rl-text-muted)] block">Resulting Name:</span>
+                  <span className="font-bold text-[var(--rl-black)]">{mergePreview.resulting_name}</span>
+                </div>
+                <div>
+                  <span className="text-[var(--rl-text-muted)] block">Resulting BRNs:</span>
+                  <span className="font-mono font-semibold text-[var(--rl-black)]">
+                    New: {mergePreview.resulting_new_brn || "—"} | Old: {mergePreview.resulting_old_brn || "—"}
+                  </span>
+                </div>
+              </div>
+              <div className="text-[11px] text-neutral-700 pt-1 border-t border-[var(--rl-border)]">
+                Will re-link <strong>{mergePreview.vehicles_to_move}</strong> vehicle(s),{" "}
+                <strong>{mergePreview.tenures_to_move}</strong> ledger(s),{" "}
+                <strong>{mergePreview.sessions_to_move}</strong> session(s), and{" "}
+                <strong>{mergePreview.findings_to_move}</strong> verification record(s).
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--rl-border)]">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setMergeOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={mergingCompanies || mergePreviewLoading || !mergePreview}
+            >
+              {mergingCompanies ? "Merging..." : "Confirm Merge"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </AppShell>
   );
 }

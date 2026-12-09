@@ -48,13 +48,13 @@ def test_is_extraction_idle_detection(db_session: Session):
 def test_run_model_radar_sentinel_creates_notifications_on_model_change(db_session: Session):
     from app.workers.model_radar_sentinel import run_model_radar_sentinel
 
-    # Seed Super Admin
+    # Seed Dev
     admin = User(
         id=new_id(),
         email="admin@risklocker.local",
-        name="Super Admin",
+        name="Sadik",
         password_hash="mock",
-        role="super_admin",
+        role="dev",
     )
     db_session.add(admin)
 
@@ -96,7 +96,7 @@ def test_run_model_radar_sentinel_creates_notifications_on_model_change(db_sessi
     assert report["changed"] is True
     assert any("gemini-3.5-flash-lite" in alert for alert in report["alerts"])
 
-    # Verify Notification created for Super Admin
+    # Verify Notification created for Dev
     notifications = db_session.query(Notification).filter_by(recipient_id=admin.id).all()
     assert len(notifications) >= 1
     alert_notif = next(n for n in notifications if n.event_type == "ai_model_alert")

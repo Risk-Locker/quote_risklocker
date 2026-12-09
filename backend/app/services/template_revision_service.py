@@ -32,7 +32,7 @@ LEGACY_MANUAL_BENEFITS = frozenset({"special", "benefit-section", "benefit-card"
 RENDERABLE_ELEMENT_TYPES = frozenset({"text", "variable", "image", "line", "rectangle", "ellipse", "triangle", "diamond", "benefit-grid", "premium-info-block"})
 NEW_ELEMENT_TYPES = RENDERABLE_ELEMENT_TYPES | {"layer-group"}
 EMPTY_STATES = frozenset({"hide", "message"})
-BUSINESS_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.DEV.value})
 INSURER_IDENTITY_KEYS = frozenset({"company_id", "insurance_company_id", "insurer_id", "brand_id"})
 
 
@@ -443,7 +443,7 @@ def _canonical_page(profile: TemplatePageProfile) -> dict:
 
 def publish_template_revision(db, user, template_id: str, *, base_revision: int | None = None) -> TemplateRevision:
     """Publish one validated immutable snapshot under an optimistic row lock."""
-    if user.role not in {Role.ADMIN.value, Role.SUPER_ADMIN.value}:
+    if user.role not in {Role.ADMIN.value, Role.DEV.value}:
         raise AppError("You do not have permission to publish templates.", 403)
     template = db.scalar(
         select(OutputTemplateConfig)

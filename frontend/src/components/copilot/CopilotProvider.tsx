@@ -118,8 +118,8 @@ function detectPageContext(pathname: string): CopilotPageContext {
 export function CopilotProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/";
   const { user } = useAuth();
-  const isStaffOrAdmin = !!user && ["super_admin", "admin", "dev", "staff"].includes(user.role);
-  const isAdminUser = !!user && ["super_admin", "admin", "dev"].includes(user.role);
+  const isStaffOrAdmin = !!user && ["dev", "admin", "staff"].includes(user.role);
+  const isAdminUser = !!user && ["dev", "admin"].includes(user.role);
 
   const [isOpen, setIsOpenState] = useState(false);
   const [drawerMode, setDrawerModeState] = useState<CopilotDrawerMode>("compact");

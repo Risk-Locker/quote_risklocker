@@ -2,9 +2,13 @@
 
 import pytest
 from app.services.identity_normalization_service import (
+    _INSURER_OWN_BRNS,
+    are_distinct_companies,
     is_corporate_entity,
     normalize_canonical_name,
+    normalize_display_name,
     normalize_government_id,
+    normalize_match_key,
 )
 
 
@@ -87,3 +91,43 @@ def test_is_corporate_entity():
     assert is_corporate_entity("TAN AH KOW", "nric") is False
     assert is_corporate_entity("JOHN DOE", "passport") is False
     assert is_corporate_entity("ABC LOGISTICS SERVICES", "unknown") is True
+
+
+def test_display_name_vs_loose_match_key_and_mmip_and_placeholders():
+    from app.extraction.candidate_finder import is_placeholder_customer_name
+
+    # Display name retains intentional &, -, / punctuation while stripping noise tokens
+    assert (
+        normalize_display_name("ramacon engineering & construction sdn. bhd.")
+        == "RAMACON ENGINEERING & CONSTRUCTION SDN BHD"
+    )
+    assert (
+        normalize_display_name("ginhua psn printing - m / sdn bhd")
+        == "GINHUA PSN PRINTING - M / SDN BHD"
+    )
+
+    # Loose match key groups punctuation/ampersand/truncated SDN BHD variants of the same legal entity
+    assert normalize_match_key("RAMACON ENGINEERING & CONSTRUCTION SDN BHD") == normalize_match_key(
+        "RAMACON ENGINEERING CONSTRUCTION SDN BHD"
+    )
+    assert normalize_match_key("GINHUA PSN PRINTING (M) SDN") == normalize_match_key(
+        "GINHUA PSN PRINTING M SDN BHD"
+    )
+    assert are_distinct_companies(
+        "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+        "RAMACON ENGINEERING CONSTRUCTION SDN BHD",
+    ) is False
+    # Sister companies with distinct core words never share the same match_key
+    assert normalize_match_key("CHIN YING MACHINERY SDN BHD") != normalize_match_key(
+        "CHIN YING RESOURCES SDN BHD"
+    )
+    assert are_distinct_companies("ALPHA LOGISTICS SDN BHD", "BETA HOLDINGS SDN BHD") is True
+
+    # MMIP own BRN must be ignored
+    assert "727804H" in _INSURER_OWN_BRNS
+
+    # Extraction placeholder / gibberish names must be rejected
+    assert is_placeholder_customer_name("NEW QUOTATION INTAKE") is True
+    assert is_placeholder_customer_name("ISSUED DATE") is True
+    assert is_placeholder_customer_name("SSSS") is True
+    assert is_placeholder_customer_name("RAMACON ENGINEERING & CONSTRUCTION SDN BHD") is False

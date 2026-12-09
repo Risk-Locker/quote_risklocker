@@ -114,6 +114,8 @@ def test_fastapi_mutating_routes_require_authentication_or_documented_exemptions
     DOCUMENTED_EXEMPTIONS = {
         "/api/auth/login",
         "/api/auth/logout",
+        "/api/auth/google/init",
+        "/api/auth/otp/verify",
         "/api/admin/settings/runner-fee",
     }
 
@@ -131,7 +133,7 @@ def test_fastapi_mutating_routes_require_authentication_or_documented_exemptions
         # Check dependencies for current_auth, current_user, or require_role
         dep_names = [d.call.__name__ for d in route.dependant.dependencies if hasattr(d, "call") and hasattr(d.call, "__name__")]
         has_auth_dep = any(
-            name in {"current_user", "current_auth", "require_role", "require_super_admin", "require_admin"}
+            name in {"current_user", "current_auth", "require_role", "require_dev", "require_admin"}
             for name in dep_names
         )
 
@@ -157,3 +159,93 @@ def test_hypothesis_math_fuzzing_plate_and_sanitization():
         assert len(cleaned) <= len(raw_text)
 
     check_plate_formatting()
+
+
+def test_cf_connecting_ip_ignored_when_cloudflare_trust_disabled():
+    """Spoofed CF-Connecting-IP must be ignored unless trust_cloudflare_headers=True."""
+    from app.core.client_address import resolve_client_ip_from_headers
+
+    headers = {
+        "CF-Connecting-IP": "9.9.9.9",
+        "X-Forwarded-For": "203.0.113.5",
+    }
+    resolved = resolve_client_ip_from_headers(
+        "127.0.0.1",
+        headers,
+        ("127.0.0.1",),
+        trust_cloudflare_headers=False,
+    )
+    assert resolved == "203.0.113.5"
+
+
+def test_geo_headers_ignored_when_cloudflare_trust_disabled():
+    """Spoofed CF/X-Geo headers must be ignored unless trust_cloudflare_headers=True."""
+    from app.services.security_telemetry_service import extract_geo_from_headers
+
+    assert (
+        extract_geo_from_headers(
+            {"cf-ipcity": "FakeCity", "x-geo-country": "Nowhere"},
+            trust_cloudflare_headers=False,
+        )
+        is None
+    )
+
+
+def test_transport_fingerprint_invariant_across_login_only_headers():
+    """Transport fingerprint must depend only on browser-native headers + device token hash."""
+    from app.services.security_telemetry_service import compute_transport_fingerprint
+
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"
+    fp_login = compute_transport_fingerprint(
+        ua,
+        accept_language="en-US,en;q=0.9",
+        sec_ch_ua_platform='"Windows"',
+        device_token_hash="devhash-123",
+    )
+    fp_sse = compute_transport_fingerprint(
+        ua,
+        accept_language="en-US,en;q=0.8",
+        sec_ch_ua_platform='"Windows"',
+        device_token_hash="devhash-123",
+    )
+    fp_other_os = compute_transport_fingerprint(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Firefox/132.0",
+        accept_language="en-US",
+        sec_ch_ua_platform='"macOS"',
+        device_token_hash="devhash-123",
+    )
+    assert fp_login == fp_sse
+    assert fp_login != fp_other_os
+
+
+def test_config_production_loads_without_oauth_secrets_and_exposes_host_cookies():
+    """Production settings load cleanly for CI without OAuth/Resend env vars and derive __Host- names."""
+    import os
+    from unittest.mock import patch
+    from app.core.config import get_settings
+
+    env = {
+        "APP_ENV": "production",
+        "DATABASE_PROVIDER": "supabase_postgres",
+        "DATABASE_URL": "postgresql://postgres:password@db.project-ref.supabase.co:5432/postgres?sslmode=require",
+        "AUTH_HASH_SECRET": "a-production-auth-hash-secret-that-is-long-enough",
+        "STORAGE_DRIVER": "supabase",
+        "SUPABASE_URL": "https://project-ref.supabase.co",
+        "SUPABASE_SERVICE_ROLE_KEY": "test-service-role-key",
+        "APP_ORIGIN": "https://quote.risklocker.com",
+        "TRUSTED_HOSTS": "quote.risklocker.com",
+        "TRUSTED_PROXY_IPS": "127.0.0.1",
+        "SESSION_IDLE_HOURS": "12",
+        "SESSION_MAX_DAYS": "1",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        s = get_settings()
+    assert s.trust_cloudflare_headers is False
+    assert s.session_idle_hours == 12
+    assert s.session_max_days == 1
+    assert s.effective_session_cookie_name == "__Host-risklocker_session"
+    assert s.effective_oauth_tx_cookie_name == "__Host-rl_oauth_tx"
+    assert s.effective_otp_pending_cookie_name == "__Host-rl_otp_pending"
+    assert s.effective_device_cookie_name == "__Host-rl_dev"
+    assert s.resend_from_email.endswith("<no-reply@quote.risklocker.com>")
+

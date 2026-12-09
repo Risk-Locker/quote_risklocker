@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-from app.auth.cookies import set_auth_cookies
+from app.auth.cookies import read_verified_device_token_hash, set_session_cookies
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -52,13 +52,29 @@ def current_auth(
     settings: Settings = Depends(settings_dep),
 ) -> AuthContext:
     ensure_trusted_origin(request, settings)
-    raw_token = request.cookies.get(settings.session_cookie_name, "")
+    raw_token = (
+        request.cookies.get(getattr(settings, "effective_session_cookie_name", settings.session_cookie_name), "")
+        or request.cookies.get(settings.session_cookie_name, "")
+    )
     if not raw_token:
         raise AppError("Please log in.", 401)
-    client_ip = resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ())
+    client_ip = resolve_request_client_ip(
+        request,
+        getattr(settings, "trusted_proxy_ips", ()) or (),
+        trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
+    )
     user_agent = request.headers.get("user-agent")
-    user, session = authenticate_session(db, settings, raw_token, ip_address=client_ip, user_agent=user_agent)
-    set_auth_cookies(response, settings, raw_token, _remaining_session_seconds(session))
+    device_hash = read_verified_device_token_hash(request, settings)
+    user, session = authenticate_session(
+        db,
+        settings,
+        raw_token,
+        ip_address=client_ip,
+        user_agent=user_agent,
+        headers=dict(request.headers),
+        device_token_hash=device_hash,
+    )
+    set_session_cookies(response, settings, raw_token, _remaining_session_seconds(session))
     return AuthContext(user=user, session=session, raw_token=raw_token)
 
 
@@ -74,15 +90,31 @@ def current_auth_optional(
 ) -> AuthContext | None:
     """Return the current session if one exists, otherwise None."""
     ensure_trusted_origin(request, settings)
-    raw_token = request.cookies.get(settings.session_cookie_name, "")
+    raw_token = (
+        request.cookies.get(getattr(settings, "effective_session_cookie_name", settings.session_cookie_name), "")
+        or request.cookies.get(settings.session_cookie_name, "")
+    )
     if not raw_token:
         return None
-    client_ip = resolve_request_client_ip(request, getattr(settings, "trusted_proxy_ips", ()) or ())
+    client_ip = resolve_request_client_ip(
+        request,
+        getattr(settings, "trusted_proxy_ips", ()) or (),
+        trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
+    )
     user_agent = request.headers.get("user-agent")
+    device_hash = read_verified_device_token_hash(request, settings)
     try:
-        user, session = authenticate_session(db, settings, raw_token, ip_address=client_ip, user_agent=user_agent)
+        user, session = authenticate_session(
+            db,
+            settings,
+            raw_token,
+            ip_address=client_ip,
+            user_agent=user_agent,
+            headers=dict(request.headers),
+            device_token_hash=device_hash,
+        )
     except AppError:
         return None
-    set_auth_cookies(response, settings, raw_token, _remaining_session_seconds(session))
+    set_session_cookies(response, settings, raw_token, _remaining_session_seconds(session))
     return AuthContext(user=user, session=session, raw_token=raw_token)
 

@@ -31,7 +31,11 @@ from app.services.ai_verification_gate_service import (
     resolve_verification_finding,
     run_multimodal_pre_ledger_verification,
 )
-from app.services.ai_verification_resolution_service import allowed_resolution_actions
+from app.services.ai_verification_resolution_service import (
+    allowed_resolution_actions,
+    resume_session_ledger_and_seal,
+)
+from app.services.customer_account_service import find_customers_by_match_key
 from app.services.identity_normalization_service import (
     extract_dual_government_ids,
     normalize_canonical_name,
@@ -43,6 +47,7 @@ router = APIRouter(prefix="/verification", tags=["verification"])
 
 class ResolveFindingRequest(BaseModel):
     action: Literal[
+        "link_same_company_proceed",
         "keep_separate",
         "use_pdf_identity",
         "keep_existing_ledger",
@@ -95,7 +100,7 @@ def list_verification_findings(
 ) -> dict[str, Any]:
     """Read-only listing of AI verification findings and conflict counts."""
     is_privileged = (auth.user.role or "").lower() in {
-        Role.SUPER_ADMIN.value,
+        Role.DEV.value,
         Role.ADMIN.value,
         Role.DEV.value,
     }
@@ -170,7 +175,7 @@ def resolve_finding_endpoint(
 ) -> dict[str, Any]:
     """Resolve an open AI verification conflict and clear session hold if resolved."""
     ensure_trusted_origin(request, settings)
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN, Role.STAFF)
 
     finding = db.get(AIVerificationFinding, finding_id)
     if not finding:
@@ -202,7 +207,7 @@ def verify_session_against_pdf_endpoint(
 ) -> dict[str, Any]:
     """Run fresh Multimodal AI verification for a session against its source PDF and live DB."""
     ensure_trusted_origin(request, settings)
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN, Role.STAFF)
 
     sess = db.get(QuotationSession, session_id)
     if not sess or not can_view_owner_record(db, auth.user, sess.owner_id):
@@ -264,9 +269,8 @@ def verify_session_against_pdf_endpoint(
             if row.id not in seen_cids:
                 cand_customers.append(row)
                 seen_cids.add(row.id)
-    canon = normalize_canonical_name(extracted_payload["customer_name"])
-    if canon:
-        for row in db.scalars(select(CustomerAccount).where(CustomerAccount.canonical_name == canon)).all():
+    if extracted_payload["customer_name"]:
+        for row in find_customers_by_match_key(db, extracted_payload["customer_name"]):
             if row.id not in seen_cids:
                 cand_customers.append(row)
                 seen_cids.add(row.id)
@@ -323,6 +327,19 @@ def verify_session_against_pdf_endpoint(
         opts.pop("ai_verification_finding_ids", None)
         if opts.get("unassigned_reason") == "ai_verification_hold":
             opts.pop("unassigned_reason", None)
+        if sess.tenure_id is None and opts.get("needs_ledger_assignment"):
+            target_cust = linked_cust or (cand_customers[0] if cand_customers else None)
+            draft.display_options = opts
+            flag_modified(draft, "display_options")
+            resume_session_ledger_and_seal(
+                db,
+                sess=sess,
+                draft=draft,
+                cust=target_cust,
+                tenure_hint=tenure,
+                actor_id=auth.user.id,
+            )
+            opts = dict(draft.display_options or {})
     draft.display_options = opts
     flag_modified(draft, "display_options")
     db.commit()
@@ -345,7 +362,7 @@ def verify_tenure_cross_workspace_endpoint(
 ) -> dict[str, Any]:
     """Run unified cross-workspace value & parity verification across Ledger, Comparison, and Quotation Drafts."""
     ensure_trusted_origin(request, settings)
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(auth.user, Role.DEV, Role.ADMIN, Role.STAFF)
 
     from app.models.tables import TenureComparisonEntry
     from app.services.workspace_value_verifier import (

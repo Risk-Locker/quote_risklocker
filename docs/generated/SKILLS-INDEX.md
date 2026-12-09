@@ -4,7 +4,7 @@
 
 ## Budget Snapshot
 
-- **Active Mounted Skills (`.agents/skills/`):** `6` / `50` soft budget (`~369` estimated boot prompt tokens)
+- **Active Mounted Skills (`.agents/skills/`):** `7` / `50` soft budget (`~438` estimated boot prompt tokens)
 - **Cold Vault Skills (`.agents/skills-vault/`):** `43` (`0` boot prompt tokens until mounted)
 - **Universal Scope Skills (`init-ai-factory.py`):** `46`
 
@@ -15,6 +15,7 @@
 | `design2-pdf-parity` | `domain` | `project` | `risklocker-custom` | ~70 |
 | `malaysian-motor-insurance` | `domain` | `project` | `risklocker-custom` | ~80 |
 | `postgres-ledger-migrations` | `backend-db` | `project` | `risklocker-custom` | ~66 |
+| `product-and-system-impact-gate` | `architecture` | `project` | `risklocker-custom` | ~69 |
 | `shadcn` | `frontend` | `universal` | `risklocker-custom+radix` | ~46 |
 | `software-architecture` | `architecture` | `universal` | `local-repo` | ~59 |
 | `supabase-postgres-best-practices` | `backend-db` | `universal` | `local-repo` | ~48 |

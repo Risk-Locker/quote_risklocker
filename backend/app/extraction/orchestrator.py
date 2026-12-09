@@ -20,7 +20,6 @@ from app.extraction.company_resolution import company_alias_matches
 from app.extraction.draft_mapper import build_draft
 from app.extraction.layout import detect_layout
 from app.extraction.native_pdf import extract_native
-from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import slice_pdf_bytes_excluding_pages, split_operative_pages
 from app.extraction.referred_case import (
     REFERRED_CASE_PROTECTED_FIELDS,
@@ -220,20 +219,14 @@ class ExtractionOrchestrator:
         ocr_text = ""
         method_summary = list(native.method_summary)
         warnings = list(native.warnings)
-
-        # Only run expensive OCR if native text is genuinely missing or sparse (< 80 chars)
-        if len(native.raw_text.strip()) < 80:
-            enhanced_text, enhanced_methods, enhanced_warnings = run_enhanced_reading(file_path)
-            ocr_text = enhanced_text
-            method_summary.extend(enhanced_methods)
-            warnings.extend(enhanced_warnings)
-
+        # Pure Gemini Image Vision: never run local OCR on scanned/sparse/image PDFs;
+        # send rendered high-DPI page images directly to Gemini Vision without OCR noise.
         layout_regions, layout_warnings = detect_layout(native.words)
         warnings.extend(layout_warnings)
 
-        combined_text = "\n".join(part for part in [native.raw_text, ocr_text] if part)
-        ocr_page_text = [{"page": 1, "text": ocr_text, "source_method": "ocr"}] if ocr_text.strip() else []
-        combined_page_text = [*native.page_text, *ocr_page_text]
+        combined_text = native.raw_text or ""
+        ocr_page_text: list[dict[str, Any]] = []
+        combined_page_text = list(native.page_text or [])
         operative_page_text, pds_page_nums = split_operative_pages(combined_page_text)
         operative_words = [w for w in native.words if int(w.get("page", 1)) not in pds_page_nums]
         operative_text = (
@@ -303,6 +296,11 @@ class ExtractionOrchestrator:
                     "engine_no",
                     "cover_start_date",
                     "cover_end_date",
+                    "ic_or_brn",
+                    "new_brn",
+                    "old_brn",
+                    "nric_or_passport",
+                    "issue_date",
                 }
                 brand_lookup = {
                     re.sub(r"\s+", " ", str(b)).strip().lower()
@@ -348,6 +346,8 @@ class ExtractionOrchestrator:
                         else:
                             candidates[auth_key] = []
 
+                from app.services.identity_normalization_service import _INSURER_OWN_BRNS, _PLACEHOLDER_IDS
+
                 for key, val in gemini_res.items():
                     if key in {"detected_benefits", "detected_package_name", "document_type", "policy_number", "valid_until", "document_and_pricing_audit", "_accounting_verdict"} or val is None or str(val).strip() == "":
                         continue
@@ -356,9 +356,13 @@ class ExtractionOrchestrator:
                         from app.domain.motor.quotation_validity import parse_source_date
 
                         parsed_issue = parse_source_date(clean_val)
-                        if parsed_issue is None:
+                        if parsed_issue is None or parsed_issue.year < 2000:
                             continue
                         clean_val = parsed_issue.isoformat()
+                    if key in {"ic_or_brn", "new_brn", "old_brn", "nric_or_passport"}:
+                        compact_id_tok = re.sub(r"[^A-Za-z0-9]", "", clean_val.upper())
+                        if not compact_id_tok or compact_id_tok in _INSURER_OWN_BRNS or compact_id_tok in _PLACEHOLDER_IDS:
+                            continue
                     if key in {"customer_name", "insured_name", "client_name"}:
                         if is_placeholder_customer_name(clean_val):
                             continue

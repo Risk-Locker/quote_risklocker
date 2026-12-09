@@ -16,7 +16,7 @@ function cookieValue(name: string): string | undefined {
   return item ? decodeURIComponent(item.slice(prefix.length)) : undefined;
 }
 
-function requestHeaders(options: RequestInit): Headers {
+function requestHeaders(path: string, options: RequestInit): Headers {
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData) && options.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -24,7 +24,9 @@ function requestHeaders(options: RequestInit): Headers {
   const method = (options.method || "GET").toUpperCase();
   if (!SAFE_METHODS.has(method)) {
     if (!headers.has("X-CSRF-Token")) {
-      const csrf = cookieValue("risklocker_csrf");
+      const csrf = path.startsWith("/auth/otp/verify")
+        ? cookieValue("rl_otp_csrf")
+        : cookieValue("risklocker_csrf");
       if (csrf) headers.set("X-CSRF-Token", csrf);
     }
     if (!headers.has("X-Client-Tab-Id")) {
@@ -35,7 +37,7 @@ function requestHeaders(options: RequestInit): Headers {
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers = requestHeaders(options);
+  const headers = requestHeaders(path, options);
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -57,12 +59,24 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") {
+    const errorCode =
+      typeof payload === "object" && payload !== null ? String(payload?.error?.code || "") : "";
+    if ((response.status === 401 || errorCode === "access_banned") && typeof window !== "undefined") {
+      try {
+        const bc = new BroadcastChannel("risklocker_auth");
+        bc.postMessage({ type: "logout", reason: errorCode || "session_revoked" });
+        bc.close();
+      } catch {
+        // BroadcastChannel optional
+      }
       window.dispatchEvent(new Event("rl_auth_expired"));
       if (!path.startsWith("/auth/")) {
         const currentPath = window.location.pathname;
         if (!currentPath.startsWith("/login")) {
-          const target = `/login?redirect=${encodeURIComponent(currentPath + window.location.search)}`;
+          const target =
+            errorCode === "access_banned"
+              ? "/login?error=banned"
+              : `/login?redirect=${encodeURIComponent(currentPath + window.location.search)}`;
           window.location.href = target;
         }
       }
@@ -90,7 +104,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 }
 
 export async function apiRaw(path: string, options: RequestInit = {}): Promise<Response> {
-  const headers = requestHeaders(options);
+  const headers = requestHeaders(path, options);
   return fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
