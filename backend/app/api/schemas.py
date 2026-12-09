@@ -94,6 +94,11 @@ class RevokeSecurityBanRequest(StrictRequest):
     lift_reason: str = Field(default="Unbanned by administrator", max_length=300)
 
 
+class UnblockEmailRequest(StrictRequest):
+    email: str = Field(min_length=3, max_length=255)
+    lift_reason: str = Field(default="Email and linked device/IP blocks lifted by administrator", max_length=300)
+
+
 class UserPasswordChangeRequest(StrictRequest):
     current_password: str = Field(min_length=1, max_length=255)
     new_password: str = Field(min_length=8, max_length=255)

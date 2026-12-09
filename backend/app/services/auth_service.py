@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.client_address import compute_network_prefix
@@ -25,7 +26,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.enums import AccountStatus, Role
-from app.models.tables import AuthSession, RateLimitBucket, User
+from app.models.tables import AuditEvent, AuthOtpChallenge, AuthSession, RateLimitBucket, User
 from app.services.realtime_hub import realtime_hub
 from app.services.realtime_pg_bridge import notify_security_sync
 from app.services.security_policy_service import get_security_policy
@@ -884,6 +885,15 @@ def update_user(
             raise AppError("Invalid status.", 400)
         if status == AccountStatus.INACTIVE.value and status != prev_status:
             should_revoke = True
+            db.execute(
+                update(AuthOtpChallenge)
+                .where(
+                    AuthOtpChallenge.user_id == target.id,
+                    AuthOtpChallenge.consumed_at.is_(None),
+                    AuthOtpChallenge.invalidated_at.is_(None),
+                )
+                .values(invalidated_at=_utcnow())
+            )
         target.status = status
     if password is not None:
         if len(password) < 8:
@@ -918,19 +928,29 @@ def update_user(
 
 
 def delete_user(db: Session, actor: User, target: User) -> None:
-    """Permanently delete a user account, revoking active sessions."""
+    """Permanently delete a user account cleanly, or fail safely if historical business records exist."""
     _require_user_management_permission(actor, target)
-    revoke_user_sessions(db, target.id, actor.id)
-    _audit(
-        db,
-        actor.id,
-        "delete_user",
-        "user",
-        target.id,
-        {"email": target.email, "role": target.role, "name": target.name},
-    )
-    db.delete(target)
-    db.commit()
+    revoke_user_sessions(db, target.id, actor.id, reason="account_deleted")
+    try:
+        db.execute(delete(AuthOtpChallenge).where(AuthOtpChallenge.user_id == target.id))
+        db.execute(update(AuthSession).where(AuthSession.revoked_by == target.id).values(revoked_by=None))
+        db.execute(update(AuditEvent).where(AuditEvent.actor_id == target.id).values(actor_id=None))
+        _audit(
+            db,
+            actor.id,
+            "delete_user",
+            "user",
+            target.id,
+            {"email": target.email, "role": target.role, "name": target.name},
+        )
+        db.delete(target)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            "This user owns historical quotations or batches and cannot be permanently deleted. Use Disable instead to immediately block all access.",
+            409,
+        ) from exc
 
 
 def bootstrap_dev_user(db: Session, email: str, password: str, name: str | None = "Sadik") -> User:

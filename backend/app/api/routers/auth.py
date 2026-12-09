@@ -757,7 +757,7 @@ def auth_logout(
             geo_city=auth.session.geo_city,
             geo_country=auth.session.geo_country,
         )
-        revoke_session(db, auth.session, auth.user.id)
+        revoke_session(db, auth.session, auth.user.id, reason="user_logout")
     clear_auth_cookies(response, settings)
     return {"signed_out": True}
 

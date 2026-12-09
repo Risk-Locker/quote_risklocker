@@ -16,6 +16,7 @@ from app.api.schemas import (
     CreateSecurityBanRequest,
     RevokeSecurityBanRequest,
     SecurityPolicyUpdateRequest,
+    UnblockEmailRequest,
 )
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
@@ -27,13 +28,13 @@ from app.models.enums import Role
 from app.models.tables import AuditEvent, AuthSession, IpGeoCache, SecurityBan, SecurityThreatEvent, User
 from app.services.auth_service import revoke_all_other_sessions, revoke_session
 from app.services.realtime_hub import realtime_hub
-from app.services.security_ban_service import create_ban, revoke_ban
+from app.services.security_ban_service import create_ban, revoke_ban, unblock_email_and_related
 from app.services.security_policy_service import (
     get_security_policy,
     serialize_security_policy,
     update_security_policy,
 )
-from app.services.security_telemetry_service import get_container_runtime_telemetry, parse_user_agent
+from app.services.security_telemetry_service import _lookup_mmdb_geo, get_container_runtime_telemetry, parse_user_agent
 
 router = APIRouter(prefix="/security", tags=["security"], route_class=DecimalNumberAPIRoute)
 
@@ -654,6 +655,28 @@ def security_ban_revoke(
     }
 
 
+@router.post("/bans/unblock-email")
+def security_ban_unblock_email(
+    payload: UnblockEmailRequest,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    lifted = unblock_email_and_related(
+        db,
+        payload.email,
+        actor=auth.user,
+        lift_reason=payload.lift_reason,
+    )
+    return {
+        "unblocked_count": len(lifted),
+        "lifted": [
+            {"id": item.id, "ban_type": item.ban_type, "ban_value": item.ban_value}
+            for item in lifted
+        ],
+    }
+
+
 @router.get("/threats")
 def security_threats_list(
     category: str | None = Query(default=None, max_length=32),
@@ -751,6 +774,7 @@ def security_map_feed(
 
     markers: list[dict[str, Any]] = []
     for s, u, geo_row in db.execute(sess_stmt).all():
+        eff_ip = (s.last_ip or s.ip_address or "").strip()
         lat = (
             float(s.browser_geo_lat)
             if getattr(s, "browser_geo_lat", None) is not None
@@ -761,6 +785,12 @@ def security_map_feed(
             if getattr(s, "browser_geo_lng", None) is not None
             else (float(geo_row.longitude) if geo_row and getattr(geo_row, "longitude", None) is not None else None)
         )
+        mmdb_fallback = None
+        if (lat is None or lng is None) and eff_ip:
+            mmdb_fallback = _lookup_mmdb_geo(eff_ip)
+            if mmdb_fallback and mmdb_fallback.get("latitude") is not None and mmdb_fallback.get("longitude") is not None:
+                lat = float(mmdb_fallback["latitude"])
+                lng = float(mmdb_fallback["longitude"])
         if lat is None or lng is None:
             continue
         active = _session_is_active(s, now)
@@ -771,13 +801,14 @@ def security_map_feed(
                 "kind": "active_session" if active else "recent_login",
                 "lat": lat,
                 "lng": lng,
+                "accuracy_m": float(s.browser_geo_accuracy_m) if getattr(s, "browser_geo_accuracy_m", None) is not None else None,
                 "coord_source": "browser_gps" if is_gps else "ip_geo",
                 "title": u.name or u.email,
                 "subtitle": u.email,
                 "role": u.role,
                 "ip_address": s.last_ip or s.ip_address,
-                "city": s.geo_city,
-                "country": s.geo_country,
+                "city": s.geo_city or (mmdb_fallback.get("city") if mmdb_fallback else None),
+                "country": s.geo_country or (mmdb_fallback.get("country") if mmdb_fallback else None),
                 "isp": s.geo_isp,
                 "auth_method": getattr(s, "auth_method", "password"),
                 "gps_ip_distance_km": float(s.gps_ip_distance_km) if getattr(s, "gps_ip_distance_km", None) is not None else None,
@@ -804,6 +835,12 @@ def security_map_feed(
             if t.browser_geo_lng is not None
             else (float(t.longitude) if t.longitude is not None else None)
         )
+        mmdb_t = None
+        if (lat is None or lng is None) and t.ip_address:
+            mmdb_t = _lookup_mmdb_geo(t.ip_address)
+            if mmdb_t and mmdb_t.get("latitude") is not None and mmdb_t.get("longitude") is not None:
+                lat = float(mmdb_t["latitude"])
+                lng = float(mmdb_t["longitude"])
         if lat is None or lng is None:
             continue
         markers.append(
@@ -815,12 +852,13 @@ def security_map_feed(
                 "owasp_code": t.owasp_code,
                 "lat": lat,
                 "lng": lng,
+                "accuracy_m": None,
                 "coord_source": "browser_gps" if t.browser_geo_lat is not None else "ip_geo",
                 "title": t.rule_id,
                 "subtitle": t.attempted_email or t.path or t.ip_address,
                 "ip_address": t.ip_address,
-                "city": t.geo_city,
-                "country": t.geo_country,
+                "city": t.geo_city or (mmdb_t.get("city") if mmdb_t else None),
+                "country": t.geo_country or (mmdb_t.get("country") if mmdb_t else None),
                 "isp": t.geo_isp,
                 "hit_count": int(t.hit_count or 1),
                 "action_taken": t.action_taken,

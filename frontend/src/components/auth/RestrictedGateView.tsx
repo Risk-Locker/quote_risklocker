@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Buildings, Globe, ShieldWarning, Truck } from "@phosphor-icons/react";
+import { ArrowRight, Buildings, Globe, Truck } from "@phosphor-icons/react";
 import { Card } from "@/components/ui/card";
 
 export function RestrictedGateView() {
@@ -16,10 +16,9 @@ export function RestrictedGateView() {
             alt="RiskLocker"
             className="mx-auto h-10 w-auto"
           />
-          <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-red-200 bg-[var(--rl-red-light)] px-3 py-1 text-[12px] font-bold uppercase tracking-wider text-[var(--rl-red)]">
-            <ShieldWarning size={14} weight="fill" />
-            <span>Authorized Staff Portal Only</span>
-          </div>
+          <p className="mt-4 text-[11.5px] font-bold uppercase tracking-[0.12em] text-[var(--rl-red)]">
+            Authorized Staff Portal Only
+          </p>
           <h1 className="mt-3 text-[28px] font-bold tracking-tight text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
             RiskLocker Internal Quotation System
           </h1>

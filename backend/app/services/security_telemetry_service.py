@@ -386,21 +386,44 @@ def resolve_ip_geo(
                 if fetched.tzinfo is None:
                     fetched = fetched.replace(tzinfo=timezone.utc)
                 if fetched >= cutoff:
+                    lat_val = getattr(cached, "latitude", None)
+                    lng_val = getattr(cached, "longitude", None)
+                    city_val = cached.city
+                    region_val = cached.region
+                    country_val = cached.country
+                    code_val = cached.country_code
+                    source_val = cached.source
+                    if (lat_val is None or lng_val is None) and not cached.is_private:
+                        mmdb_fill = _lookup_mmdb_geo(clean_ip)
+                        if mmdb_fill and mmdb_fill.get("latitude") is not None and mmdb_fill.get("longitude") is not None:
+                            lat_val = mmdb_fill["latitude"]
+                            lng_val = mmdb_fill["longitude"]
+                            city_val = city_val or mmdb_fill.get("city")
+                            region_val = region_val or mmdb_fill.get("region")
+                            country_val = country_val or mmdb_fill.get("country")
+                            code_val = code_val or mmdb_fill.get("country_code")
+                            cached.latitude = lat_val
+                            cached.longitude = lng_val
+                            cached.city = city_val
+                            cached.region = region_val
+                            cached.country = country_val
+                            cached.country_code = code_val
+                            db.flush()
                     return {
                         "ip_address": clean_ip,
                         "network_prefix": cached.network_prefix or network_prefix,
-                        "city": cached.city,
-                        "region": cached.region,
-                        "country": cached.country,
-                        "country_code": cached.country_code,
+                        "city": city_val,
+                        "region": region_val,
+                        "country": country_val,
+                        "country_code": code_val,
                         "isp": cached.isp,
                         "asn": cached.asn,
-                        "latitude": getattr(cached, "latitude", None),
-                        "longitude": getattr(cached, "longitude", None),
+                        "latitude": lat_val,
+                        "longitude": lng_val,
                         "is_proxy": bool(getattr(cached, "is_proxy", False)),
                         "is_hosting": bool(getattr(cached, "is_hosting", False)),
                         "is_private": cached.is_private,
-                        "source": cached.source,
+                        "source": source_val,
                     }
         except Exception as exc:
             logger.debug("GeoIP cache read skipped for %s: %s", clean_ip, exc)

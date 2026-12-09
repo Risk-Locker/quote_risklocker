@@ -9,7 +9,6 @@ import { useAuth, clearAuthCache } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BlockedAccessCard } from "@/components/auth/BlockedAccessCard";
-import { CapturedGeoLocation, LocationPermissionStep } from "@/components/auth/LocationPermissionStep";
 
 type AuthModeInfo = {
   auth_mode: "transition" | "google_otp_only";
@@ -37,8 +36,8 @@ function LoginForm() {
     geofence_enabled: false,
     google_oauth_configured: true,
   });
-  const [geoLocation, setGeoLocation] = useState<CapturedGeoLocation | null>(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
+  const [geoStage, setGeoStage] = useState<"idle" | "locating" | "redirecting">("idle");
+  const googleBusy = geoStage !== "idle";
 
   // Transition-mode legacy password state
   const [showLegacy, setShowLegacy] = useState(false);
@@ -59,14 +58,53 @@ function LoginForm() {
       });
   }, []);
 
+  function captureLiveLocation(): Promise<{
+    lat: number;
+    lng: number;
+    accuracy_m: number;
+    captured_at: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+        reject(new Error("Your browser does not support location services required for staff login."));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          resolve({
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lng: Number(pos.coords.longitude.toFixed(6)),
+            accuracy_m: Number((pos.coords.accuracy || 0).toFixed(1)),
+            captured_at: new Date().toISOString(),
+          });
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            reject(
+              new Error(
+                "Location access was denied. Click the lock/site-settings icon in your browser address bar, allow Location for this site, and click Continue with Google again.",
+              ),
+            );
+          } else if (err.code === err.TIMEOUT) {
+            reject(new Error("Location request timed out. Please retry with Wi-Fi or GPS enabled."));
+          } else {
+            reject(new Error(err.message || "Unable to read live location. Please retry."));
+          }
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+      );
+    });
+  }
+
   async function startGoogleOAuth() {
     setError("");
-    if (modeInfo.require_live_geolocation && !geoLocation) {
-      setError("Please share your live location first (Step 1) before continuing with Google.");
-      return;
-    }
-    setGoogleBusy(true);
     try {
+      let coords: { lat: number; lng: number; accuracy_m: number; captured_at: string } | null = null;
+      if (modeInfo.require_live_geolocation) {
+        setGeoStage("locating");
+        coords = await captureLiveLocation();
+      }
+      setGeoStage("redirecting");
       const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "";
       const screenSize =
         typeof window !== "undefined" && window.screen
@@ -76,10 +114,10 @@ function LoginForm() {
         method: "POST",
         body: JSON.stringify({
           redirect_to: redirectTarget,
-          gps_lat: geoLocation?.lat ?? null,
-          gps_lng: geoLocation?.lng ?? null,
-          gps_accuracy_m: geoLocation?.accuracy_m ?? null,
-          gps_captured_at: geoLocation?.captured_at ?? null,
+          gps_lat: coords?.lat ?? null,
+          gps_lng: coords?.lng ?? null,
+          gps_accuracy_m: coords?.accuracy_m ?? null,
+          gps_captured_at: coords?.captured_at ?? null,
           browser_timezone: tz || null,
           browser_screen: screenSize || null,
         }),
@@ -87,7 +125,7 @@ function LoginForm() {
       window.location.href = res.authorize_url;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not initialize Google sign-in.");
-      setGoogleBusy(false);
+      setGeoStage("idle");
     }
   }
 
@@ -147,25 +185,28 @@ function LoginForm() {
         <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-6 shadow-card grid gap-4">
           {urlError ? <BlockedAccessCard errorCode={urlError} reason={urlReason} /> : null}
 
-          <LocationPermissionStep
-            required={modeInfo.require_live_geolocation}
-            geofenceLabel={modeInfo.geofence_label}
-            value={geoLocation}
-            onChange={setGeoLocation}
-          />
-
           <div className="grid gap-2">
             <Button
               type="button"
               size="md"
               loading={googleBusy}
-              disabled={!modeInfo.google_oauth_configured || (modeInfo.require_live_geolocation && !geoLocation)}
+              disabled={!modeInfo.google_oauth_configured}
               onClick={startGoogleOAuth}
               className="w-full"
               icon={<GoogleLogo size={17} weight="bold" />}
             >
-              Continue with Google
+              {geoStage === "locating"
+                ? "Requesting Location Access…"
+                : geoStage === "redirecting"
+                  ? "Redirecting to Google…"
+                  : "Continue with Google"}
             </Button>
+            {modeInfo.require_live_geolocation ? (
+              <p className="text-[11.5px] leading-snug text-[var(--rl-text-muted)]">
+                Your browser will ask to share your current location
+                {modeInfo.geofence_label ? ` (${modeInfo.geofence_label})` : ""} before opening Google Sign-In.
+              </p>
+            ) : null}
             {!modeInfo.google_oauth_configured ? (
               <p className="text-[12px] text-[var(--rl-red)] font-medium">
                 Google OAuth credentials are not configured on this environment.
