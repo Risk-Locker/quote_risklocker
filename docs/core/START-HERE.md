@@ -38,6 +38,9 @@ External chat tools without workspace access should be given this file plus the 
 | Historical work & past decisions archive | `docs/history/MEMORY-2026-08.md`, `docs/history/CHANGELOG-V6-V26.md` | historical entries by date / version |
 | Skill selection, vault tiers, plugins & freshness gates | `docs/core/SKILLS.md`, `docs/generated/SKILLS-INDEX.md` | target `.agents/skills/`, `.agents/plugins/`, or `skills-vault/` |
 | SDLC, Core Use Cases & Architecture Analysis | `docs/SDLC/SYSTEM-ANALYSIS-AND-CORE-USECASES.md` | relevant domain routes & services |
+| Full-system audit, domino impact, testing & corpus | `docs/testing/00-SYSTEM-MAP-AND-DOMINO-CHAINS.md`, `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` | `01-SUPER-ADMIN-AND-STAFF-USE-CASES.md`, `02-INSURER-CORPUS-COMBINATION-MATRIX.md`, `03-GROUND-TRUTH-SCHEMA-AND-REEXTRACT-RULES.md`, `05-VISUAL-PROOF-AND-DEFECT-STANDARD.md` |
+| Database constraints & integrity checks | `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md` | `backend/app/models/tables.py`, `migrations/`, `tests/security/test_postgres_schema_contracts.py` |
+| Feature feasibility / "should we add X?" gate | `.agents/skills/product-and-system-impact-gate/SKILL.md`, `docs/testing/00-SYSTEM-MAP-AND-DOMINO-CHAINS.md` | `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md`, `docs/domain/SAAS-BLUEPRINT.md` |
 
 ## 3. Documentation Registry (3-Tier Structure)
 
@@ -106,6 +109,19 @@ External chat tools without workspace access should be given this file plus the 
 | :--- | :--- | :--- |
 | `docs/SDLC/SYSTEM-ANALYSIS-AND-CORE-USECASES.md` | Core use cases, architectural forensic analysis & SDLC review | Core features or SDLC roadmap change |
 
+### Tier 6: Permanent System Blueprint, Testing & Corpus Hub (`docs/testing/`)
+| Document | Purpose | Update when |
+| :--- | :--- | :--- |
+| `docs/testing/00-SYSTEM-MAP-AND-DOMINO-CHAINS.md` | Full screen/router/button map & cross-module domino chains | Any route, button, service, or sync rule changes |
+| `docs/testing/01-SUPER-ADMIN-AND-STAFF-USE-CASES.md` | Complete A-to-Z Staff & Super-Admin use-case catalog (`UC-001`..`UC-126`) | Any user flow, Studio setting, or feature changes |
+| `docs/testing/02-INSURER-CORPUS-COMBINATION-MATRIX.md` | 10-insurer real PDF combination matrix & coverage tracker | A new insurer, product tier, or scenario is added |
+| `docs/testing/03-GROUND-TRUTH-SCHEMA-AND-REEXTRACT-RULES.md` | Human-reader extraction rules, Answer Key schema & 3-pass Re-Detect contract | Extraction rules or scoring criteria change |
+| `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md` | Full DB unique/check/trigger/FK/Numeric/JSONB audit catalog | Any SQL migration or ORM table/constraint changes |
+| `docs/testing/05-VISUAL-PROOF-AND-DEFECT-STANDARD.md` | Plain-English defect reporting & mandatory side-by-side visual proof standard | Reporting standards change |
+| `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` | Model-agnostic Orchestrator <-> Test Runner protocol & isolated clone setup | Audit workflow or environment isolation rules change |
+
+*(Dated audit briefs & raw runner reports live in `docs/testing/runs/` and are excluded from strict doc registration; see `docs/testing/runs/README.md`.)*
+
 ### Active & Reference Implementation Plans (`docs/plans/`)
 | Document | Purpose | Update when |
 | :--- | :--- | :--- |
@@ -113,6 +129,7 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/plans/2026-11-17-principal-fintech-audit-and-master-roadmap.md` | Principal Fintech 7-pillar architectural audit & remaining M6 operational lifecycle roadmap | Operational recovery / slicing tasks change |
 | `docs/plans/2026-11-18-v30.6-premium-box1-covernote-typography-batch-plan.md` | v30.6 premium integrity, bidirectional workspace/comparison sync, Box 1 <-> Design 2 1:1 parity, cover note editing & 100-PDF batch scaling | v30.6 execution & verification |
 | `docs/plans/2026-12-01-core-issues-and-ledger-verification.md` | Root-cause forensics, P0 remediation roadmap (Ledger, Betterment, Realtime/502) & live ledger verification matrix | After each P0 fix or Audit Wave verification pass |
+| `docs/plans/2026-12-08-enterprise-auth-soc-master-plan.md` | Enterprise Auth v2.0 (Mandatory GPS + Google OAuth PKCE + 8-digit 60s Outlook OTP + 3-role RBAC + WAF + Leaflet Live Map SOC) | Enterprise auth or SOC design changes |
 | `docs/plans/agent-system-reset/00-master-plan.md` | Multi-tier agent harness reset master plan (`deep` / `balanced` / `flash` profiles & task-size routing) | Agent harness updates |
 | `docs/plans/agent-system-reset/01-audit-findings.md` | Empirical token and rule audit of `.agents/` and `AGENTS.md` | Reference audit |
 | `docs/plans/agent-system-reset/02-core-contract-and-model-profiles.md` | Model-tier operating contract and profile specifications (`Argon`, `Hydrogen`, `Claude`, `3.8 Flash`) | Agent harness updates |

@@ -227,6 +227,28 @@ class RealtimeClientSingleton {
         }
       });
 
+      es.addEventListener("session_revoked", (ev: MessageEvent) => {
+        let reason = "session_revoked";
+        try {
+          const data = JSON.parse(ev.data || "{}") as { reason?: string };
+          if (data?.reason) reason = data.reason;
+        } catch {
+          // Default reason
+        }
+        try {
+          const authBc = new BroadcastChannel("risklocker_auth");
+          authBc.postMessage({ type: "logout", reason });
+          authBc.close();
+        } catch {
+          // BroadcastChannel optional
+        }
+        window.dispatchEvent(new Event("rl_auth_expired"));
+        this.teardown();
+        if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+          window.location.href = `/login?error=session_revoked&reason=${encodeURIComponent(`Session ended (${reason})`)}`;
+        }
+      });
+
       es.onerror = () => {
         this.consecutiveErrors += 1;
         this.listeners.forEach((l) => l.onErrorCountChange?.(this.consecutiveErrors));

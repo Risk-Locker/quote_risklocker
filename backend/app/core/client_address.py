@@ -61,8 +61,10 @@ def resolve_client_ip_from_headers(
     peer_ip: str | None,
     headers: Mapping[str, str] | None,
     trusted_proxy_ips: tuple[str, ...],
+    *,
+    trust_cloudflare_headers: bool = False,
 ) -> str:
-    """Resolve real client IP from trusted proxy headers (CF-Connecting-IP, X-Forwarded-For, X-Real-IP)."""
+    """Resolve real client IP from trusted proxy headers (optional CF-Connecting-IP, X-Forwarded-For, X-Real-IP)."""
     peer = (peer_ip or "").strip()
     try:
         parsed_peer = ip_address(peer)
@@ -75,12 +77,13 @@ def resolve_client_ip_from_headers(
 
     lowered = {str(k).lower(): str(v) for k, v in headers.items() if v is not None}
 
-    cf_ip = (lowered.get("cf-connecting-ip") or "").strip()
-    if cf_ip:
-        try:
-            return str(ip_address(cf_ip))
-        except ValueError:
-            pass
+    if trust_cloudflare_headers:
+        cf_ip = (lowered.get("cf-connecting-ip") or "").strip()
+        if cf_ip:
+            try:
+                return str(ip_address(cf_ip))
+            except ValueError:
+                pass
 
     xff = (lowered.get("x-forwarded-for") or "").strip()
     if xff:
@@ -96,11 +99,21 @@ def resolve_client_ip_from_headers(
     return str(parsed_peer)
 
 
-def resolve_request_client_ip(request, trusted_proxy_ips: tuple[str, ...]) -> str:
+def resolve_request_client_ip(
+    request,
+    trusted_proxy_ips: tuple[str, ...],
+    *,
+    trust_cloudflare_headers: bool = False,
+) -> str:
     """Resolve client IP from a FastAPI/Starlette Request."""
     peer_ip = request.client.host if getattr(request, "client", None) else None
     headers = getattr(request, "headers", None)
-    return resolve_client_ip_from_headers(peer_ip, headers, trusted_proxy_ips)
+    return resolve_client_ip_from_headers(
+        peer_ip,
+        headers,
+        trusted_proxy_ips,
+        trust_cloudflare_headers=trust_cloudflare_headers,
+    )
 
 
 _LOCAL_NETWORKS = (

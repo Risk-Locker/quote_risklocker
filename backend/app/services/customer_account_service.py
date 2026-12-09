@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.tables import (
     CustomerAccount,
+    AIVerificationFinding,
     InsuranceTenure,
     Session as SessionModel,
     TrackedVehicle,
@@ -23,8 +24,77 @@ from app.services.identity_normalization_service import (
     extract_dual_government_ids,
     is_corporate_entity,
     normalize_canonical_name,
+    normalize_display_name,
     normalize_government_id,
+    normalize_match_key,
 )
+
+
+def is_complementary_ssm_pair(
+    cust: CustomerAccount,
+    *,
+    new_brn: str | None = None,
+    old_brn: str | None = None,
+    raw_id: str | None = None,
+    customer_name: str | None = None,
+) -> bool:
+    """Return True when an existing CustomerAccount and incoming IDs are compatible Old<->New SSM halves for one company."""
+    parsed_cust = extract_dual_government_ids(
+        cust.id_number,
+        new_brn=cust.new_brn,
+        old_brn=cust.old_brn,
+        customer_name=cust.canonical_name,
+    )
+    parsed_in = extract_dual_government_ids(
+        raw_id,
+        new_brn=new_brn,
+        old_brn=old_brn,
+        customer_name=customer_name or cust.canonical_name,
+    )
+    c_new = parsed_cust["new_brn"]
+    c_old = parsed_cust["old_brn"]
+    i_new = parsed_in["new_brn"]
+    i_old = parsed_in["old_brn"]
+
+    if str(cust.id_number or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+        return True
+    if not (i_new or i_old):
+        return False
+    # Sister-company guard: two different IDs of the same SSM format never merge
+    if c_new and i_new and c_new != i_new:
+        return False
+    if c_old and i_old and c_old != i_old:
+        return False
+    if i_new and c_old and not c_new:
+        return True
+    if i_old and c_new and not c_old:
+        return True
+    return False
+
+
+def find_customers_by_match_key(db: Session, raw_name: str | None) -> list[CustomerAccount]:
+    """Locate CustomerAccount rows whose name matches via resilient match key (&, (M), truncated SDN)."""
+    mkey = normalize_match_key(raw_name)
+    canon = normalize_canonical_name(raw_name)
+    disp = normalize_display_name(raw_name)
+    if not mkey and not canon:
+        return []
+
+    clauses = []
+    for tok in dict.fromkeys(x for x in (disp, canon, raw_name.strip().upper() if raw_name else "") if x):
+        clauses.append(CustomerAccount.canonical_name == tok)
+    sig_words = [
+        w
+        for w in mkey.split()
+        if len(w) >= 3 and w not in {"SDN", "BHD", "BERHAD", "ENTERPRISE", "TRADING", "HOLDINGS", "GROUP", "SERVICES", "PLT", "LTD"}
+    ]
+    if sig_words:
+        clauses.append(CustomerAccount.canonical_name.ilike(f"%{sig_words[0]}%"))
+    elif mkey:
+        clauses.append(CustomerAccount.canonical_name.ilike(f"%{mkey.split()[0]}%"))
+
+    rows = list(db.scalars(select(CustomerAccount).where(or_(*clauses))).all())
+    return [r for r in rows if normalize_match_key(r.canonical_name) == mkey]
 
 
 def is_same_ssm_brn_pair(id_a: str | None, id_b: str | None) -> bool:
@@ -61,13 +131,41 @@ def merge_customer_accounts(
             .where(model_cls.customer_id == duplicate.id)
             .values(customer_id=keeper.id)
         )
+    db.execute(
+        update(AIVerificationFinding)
+        .where(AIVerificationFinding.customer_id == duplicate.id)
+        .values(customer_id=keeper.id)
+    )
+    db.execute(
+        update(AIVerificationFinding)
+        .where(AIVerificationFinding.candidate_customer_id == duplicate.id)
+        .values(candidate_customer_id=keeper.id)
+    )
+    db.execute(
+        update(AIVerificationFinding)
+        .where(
+            AIVerificationFinding.customer_id == keeper.id,
+            AIVerificationFinding.candidate_customer_id == keeper.id,
+        )
+        .values(candidate_customer_id=None)
+    )
 
     aliases: list[str] = []
-    for cand in [*(keeper.name_aliases or []), duplicate.canonical_name, *(duplicate.name_aliases or [])]:
+    for cand in [keeper.canonical_name, *(keeper.name_aliases or []), duplicate.canonical_name, *(duplicate.name_aliases or [])]:
         clean = str(cand or "").strip()
         if clean and clean not in aliases:
             aliases.append(clean)
     keeper.name_aliases = aliases
+
+    k_disp = normalize_display_name(keeper.canonical_name)
+    d_disp = normalize_display_name(duplicate.canonical_name)
+    if d_disp and (
+        ("&" in d_disp and "&" not in (keeper.canonical_name or ""))
+        or (normalize_match_key(d_disp) == normalize_match_key(k_disp) and len(d_disp) > len(k_disp))
+    ):
+        keeper.canonical_name = d_disp
+    elif k_disp:
+        keeper.canonical_name = k_disp
 
     if not keeper.phone and duplicate.phone:
         keeper.phone = duplicate.phone
@@ -75,6 +173,9 @@ def merge_customer_accounts(
         keeper.email = duplicate.email
     if not keeper.address and duplicate.address:
         keeper.address = duplicate.address
+    if getattr(keeper, "subagent_mode", "unassigned") == "unassigned" and getattr(duplicate, "subagent_mode", "unassigned") != "unassigned":
+        keeper.subagent_mode = duplicate.subagent_mode
+        keeper.subagent_id = duplicate.subagent_id
 
     alt = list(keeper.alternate_contacts or [])
     seen_alt = {
@@ -90,17 +191,52 @@ def merge_customer_accounts(
                 alt.append(entry)
     keeper.alternate_contacts = alt
 
-    if not keeper.new_brn and duplicate.new_brn:
-        keeper.new_brn = duplicate.new_brn
-    if not keeper.old_brn and duplicate.old_brn:
-        keeper.old_brn = duplicate.old_brn
-    if keeper.id_type == "brn_old" and keeper.new_brn:
-        if not keeper.old_brn and keeper.id_number and not str(keeper.id_number).upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
-            keeper.old_brn = keeper.id_number
-        keeper.id_number = keeper.new_brn
-        keeper.id_type = "brn_new"
+    k_parsed = extract_dual_government_ids(
+        keeper.id_number,
+        new_brn=keeper.new_brn,
+        old_brn=keeper.old_brn,
+        customer_name=keeper.canonical_name,
+    )
+    d_parsed = extract_dual_government_ids(
+        duplicate.id_number,
+        new_brn=duplicate.new_brn,
+        old_brn=duplicate.old_brn,
+        customer_name=duplicate.canonical_name,
+    )
+    merged_new = k_parsed["new_brn"] or d_parsed["new_brn"]
+    merged_old = k_parsed["old_brn"] or d_parsed["old_brn"]
+    is_k_pending = str(keeper.id_number or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+    is_d_pending = str(duplicate.id_number or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+
+    # Release unique index columns on duplicate BEFORE mutating keeper or deleting duplicate
     duplicate.new_brn = None
     duplicate.old_brn = None
+    duplicate_id_backup = duplicate.id_number
+    if not is_k_pending and not is_d_pending:
+        duplicate.id_number = f"MERGED-{duplicate.id}"
+    db.flush()
+
+    if merged_new:
+        keeper.new_brn = merged_new
+        keeper.id_number = merged_new
+        keeper.id_type = "brn_new"
+        keeper.entity_type = "corporate"
+        keeper.is_fleet = True
+    if merged_old:
+        keeper.old_brn = merged_old
+        if not merged_new and (is_k_pending or keeper.id_type in ("unknown", "nric")):
+            keeper.id_number = merged_old
+            keeper.id_type = "brn_old"
+    if not merged_new and not merged_old and is_k_pending and not is_d_pending:
+        keeper.id_number = duplicate_id_backup
+        keeper.id_type = duplicate.id_type
+
+    if keeper.canonical_name:
+        db.execute(
+            update(InsuranceTenure)
+            .where(InsuranceTenure.customer_id == keeper.id)
+            .values(customer_name=keeper.canonical_name)
+        )
 
     db.flush()
     db.delete(duplicate)
@@ -176,6 +312,8 @@ def resolve_or_create_customer(
     eff_new_brn = parsed_ids["new_brn"]
     eff_old_brn = parsed_ids["old_brn"]
     canonical_name = normalize_canonical_name(raw_name)
+    display_name = normalize_display_name(raw_name) or canonical_name
+    match_key = normalize_match_key(raw_name)
     discrepancies: list[dict[str, Any]] = []
 
     customer: CustomerAccount | None = None
@@ -207,31 +345,38 @@ def resolve_or_create_customer(
         })
         return customer, discrepancies
 
-    # 3. Secondary lookup by canonical name when no government ID matched:
-    if not customer and canonical_name:
-        name_candidates = list(
-            db.scalars(
-                select(CustomerAccount).where(CustomerAccount.canonical_name == canonical_name)
-            ).all()
-        )
+    # 3. Secondary lookup by resilient company match key (handles '&', '.', truncated 'SDN' & Old<->New SSM pairs):
+    if not customer and match_key:
+        name_candidates = find_customers_by_match_key(db, raw_name)
         if not id_number:
             customer = name_candidates[0] if name_candidates else None
         else:
             for cand in name_candidates:
                 cand_id = str(cand.id_number or "").strip()
-                if cand_id.upper().startswith(("PENDING-", "AUTO-", "TEMP-")) or is_same_ssm_brn_pair(cand_id, id_number):
+                if (
+                    cand_id.upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+                    or is_same_ssm_brn_pair(cand_id, id_number)
+                    or is_complementary_ssm_pair(
+                        cand,
+                        new_brn=eff_new_brn,
+                        old_brn=eff_old_brn,
+                        raw_id=id_number,
+                        customer_name=raw_name,
+                    )
+                ):
                     customer = cand
                     break
 
     # 4. Existing Customer Found -> Non-destructive enrichment, dual-BRN upgrade, & discrepancy check
     if customer:
-        if id_number and canonical_name and not str(customer.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
-            pending_duplicate = db.scalar(
-                select(CustomerAccount).where(
-                    CustomerAccount.canonical_name == canonical_name,
-                    CustomerAccount.id != customer.id,
-                    CustomerAccount.id_number.like("PENDING-%"),
-                )
+        if id_number and match_key and not str(customer.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+            pending_duplicate = next(
+                (
+                    row
+                    for row in find_customers_by_match_key(db, raw_name)
+                    if row.id != customer.id and str(row.id_number or "").upper().startswith("PENDING-")
+                ),
+                None,
             )
             if pending_duplicate and not are_distinct_companies(customer.canonical_name, pending_duplicate.canonical_name):
                 try:
@@ -246,12 +391,22 @@ def resolve_or_create_customer(
                 aliases.append(raw_name_clean)
                 customer.name_aliases = aliases
 
-        if canonical_name and normalize_canonical_name(customer.canonical_name) != canonical_name:
+        if display_name and not is_placeholder_customer_name(display_name):
+            curr_disp = normalize_display_name(customer.canonical_name)
+            if normalize_match_key(customer.canonical_name) == match_key and (
+                ("&" in display_name and "&" not in (customer.canonical_name or ""))
+                or len(display_name) > len(curr_disp)
+            ):
+                if customer.canonical_name and customer.canonical_name not in (customer.name_aliases or []):
+                    customer.name_aliases = [*(customer.name_aliases or []), customer.canonical_name]
+                customer.canonical_name = display_name
+
+        if match_key and normalize_match_key(customer.canonical_name) != match_key:
             discrepancies.append({
                 "field": "name",
                 "current": customer.canonical_name,
-                "detected": canonical_name,
-                "message": f"Alternative name spelling detected: '{canonical_name}'",
+                "detected": display_name or canonical_name,
+                "message": f"Alternative name spelling detected: '{display_name or canonical_name}'",
             })
 
         if phone and phone.strip():
@@ -294,6 +449,22 @@ def resolve_or_create_customer(
                     "detected": clean_addr,
                     "message": "Updated address detected in quotation",
                 })
+
+        # Self-heal corrupted brn_old row holding a 12-digit SSM New BRN before linking complementary Old BRN
+        cur_cust_parsed = extract_dual_government_ids(
+            customer.id_number,
+            new_brn=customer.new_brn,
+            old_brn=customer.old_brn,
+            customer_name=customer.canonical_name,
+        )
+        if customer.id_type == "brn_old" and cur_cust_parsed["new_brn"] and not customer.new_brn:
+            existing_new_owner = find_customer_by_government_ids(db, new_brn=cur_cust_parsed["new_brn"])
+            if not existing_new_owner or existing_new_owner.id == customer.id:
+                customer.new_brn = cur_cust_parsed["new_brn"]
+                customer.id_number = cur_cust_parsed["new_brn"]
+                customer.id_type = "brn_new"
+                customer.entity_type = "corporate"
+                customer.is_fleet = True
 
         # Preserve & safely populate both new_brn and old_brn without colliding on another company
         if eff_old_brn and not customer.old_brn:
@@ -377,7 +548,7 @@ def resolve_or_create_customer(
 
     is_corp = is_corporate_entity(canonical_name, id_type)
     assigned_id_number = id_number if id_number else f"PENDING-{new_id()[:8].upper()}"
-    assigned_name = canonical_name if canonical_name else (raw_name.strip().upper() if raw_name else "VALUED CLIENT")
+    assigned_name = display_name if display_name else (canonical_name if canonical_name else (raw_name.strip().upper() if raw_name else "VALUED CLIENT"))
 
     initial_aliases = []
     if raw_name and raw_name.strip():

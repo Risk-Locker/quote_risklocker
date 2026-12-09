@@ -32,7 +32,6 @@ from app.extraction.brand_logo_scanner import (
     verify_brand_logo_with_vision,
 )
 from app.extraction.native_pdf import extract_native
-from app.extraction.ocr import run_enhanced_reading
 from app.extraction.page_filter import (
     format_page_labeled_operative_text,
     slice_pdf_bytes_excluding_pages,
@@ -166,13 +165,9 @@ def run_pass1_native_and_crops(
         pdf_path = (tmpdir / "source.pdf").resolve()
         pdf_path.write_bytes(pdf_bytes)
         native = extract_native(pdf_path)
-        ocr_text = ""
-        if len((native.raw_text or "").strip()) < 80:
-            ocr_text, _, _ = run_enhanced_reading(pdf_path)
 
-    combined_text = "\n".join(part for part in (native.raw_text, ocr_text) if part).strip()
-    ocr_pages = [{"page": 1, "text": ocr_text, "source_method": "ocr"}] if ocr_text.strip() else []
-    page_text = [*(native.page_text or []), *ocr_pages]
+    combined_text = (native.raw_text or "").strip()
+    page_text = list(native.page_text or [])
     operative_pages, pds_pages = split_operative_pages(page_text)
     operative_words = [w for w in (native.words or []) if int(w.get("page", 1)) not in pds_pages]
     operative_text = (
@@ -486,8 +481,9 @@ def run_multi_zoom_vision_pipeline(
     use_dual = bool(enable_dual_model_consensus and _has_multi_slot_consensus_fleet(pool))
 
     page_labeled_text = str(pass1.get("page_labeled_text") or "")
-    doc_text_for_ai = page_labeled_text or pass1["raw_text"] or None
-    should_inject_text = bool(page_labeled_text)
+    has_substantial_text = len(str(pass1.get("raw_text") or "").strip()) >= 80
+    doc_text_for_ai = (page_labeled_text or pass1["raw_text"]) if has_substantial_text else None
+    should_inject_text = bool(page_labeled_text) and has_substantial_text
 
     def _call_vision(
         model_pref: str | None,

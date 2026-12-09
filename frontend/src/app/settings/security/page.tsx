@@ -8,6 +8,9 @@ import {
   GlobeHemisphereWest,
   HardDrives,
   Lock,
+  MapTrifold,
+  Prohibit,
+  ShieldCheck,
   ShieldWarning,
   Users,
 } from "@phosphor-icons/react";
@@ -17,6 +20,9 @@ import { ActiveSessionsTab } from "@/components/security/ActiveSessionsTab";
 import { AuditForensicsTab } from "@/components/security/AuditForensicsTab";
 import { ContainerRuntimeTab } from "@/components/security/ContainerRuntimeTab";
 import { NetworksGeoTab } from "@/components/security/NetworksGeoTab";
+import { SecurityMapTab } from "@/components/security/SecurityMapTab";
+import { SecurityPoliciesTab } from "@/components/security/SecurityPoliciesTab";
+import { ThreatsAndBansTab } from "@/components/security/ThreatsAndBansTab";
 import type {
   SecurityAuditEventItem,
   SecurityOverview,
@@ -30,15 +36,16 @@ import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { apiErrorMessage } from "@/lib/errors";
+import { isAdminOrDev } from "@/lib/roles";
 
-type SecurityTab = "sessions" | "networks" | "audit" | "runtime";
+type SecurityTab = "map" | "sessions" | "threats" | "policies" | "networks" | "audit" | "runtime";
 
 export default function SettingsSecurityPage() {
   const { user } = useAuth();
   const { toast } = useToast();
-  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const isAdmin = isAdminOrDev(user?.role);
 
-  const [activeTab, setActiveTab] = useState<SecurityTab>("sessions");
+  const [activeTab, setActiveTab] = useState<SecurityTab>("map");
   const [overview, setOverview] = useState<SecurityOverview | null>(null);
   const [sessions, setSessions] = useState<SecuritySessionItem[]>([]);
   const [statusFilter, setStatusFilter] = useState<"active" | "revoked" | "all">("active");
@@ -129,7 +136,7 @@ export default function SettingsSecurityPage() {
           <Lock size={28} className="mx-auto text-[var(--rl-text-muted)] mb-2" />
           <h1 className="text-base font-bold text-[var(--rl-text-strong)]">Administrators Only</h1>
           <p className="mt-1 text-[13px] text-[var(--rl-text-muted)]">
-            Security & Access Monitor is restricted to Super Admin and Admin accounts.
+            Security & Access Monitor is restricted to Dev and Admin accounts.
           </p>
         </Card>
       </AppShell>
@@ -218,12 +225,36 @@ export default function SettingsSecurityPage() {
 
         <div className="flex flex-wrap gap-2 border-b border-[var(--rl-border)] pb-3">
           <Button
+            variant={activeTab === "map" ? "primary" : "secondary"}
+            size="sm"
+            icon={<MapTrifold size={15} weight="bold" />}
+            onClick={() => setActiveTab("map")}
+          >
+            Live SOC Map
+          </Button>
+          <Button
             variant={activeTab === "sessions" ? "primary" : "secondary"}
             size="sm"
             icon={<Users size={15} weight="bold" />}
             onClick={() => setActiveTab("sessions")}
           >
-            Active Sessions & Devices
+            Active Sessions &amp; Devices
+          </Button>
+          <Button
+            variant={activeTab === "threats" ? "primary" : "secondary"}
+            size="sm"
+            icon={<Prohibit size={15} weight="bold" />}
+            onClick={() => setActiveTab("threats")}
+          >
+            Threats &amp; Bans
+          </Button>
+          <Button
+            variant={activeTab === "policies" ? "primary" : "secondary"}
+            size="sm"
+            icon={<ShieldCheck size={15} weight="bold" />}
+            onClick={() => setActiveTab("policies")}
+          >
+            Security Policies
           </Button>
           <Button
             variant={activeTab === "networks" ? "primary" : "secondary"}
@@ -231,7 +262,7 @@ export default function SettingsSecurityPage() {
             icon={<GlobeHemisphereWest size={15} weight="bold" />}
             onClick={() => setActiveTab("networks")}
           >
-            Networks & GeoIP
+            Networks &amp; GeoIP
           </Button>
           <Button
             variant={activeTab === "audit" ? "primary" : "secondary"}
@@ -247,12 +278,18 @@ export default function SettingsSecurityPage() {
             icon={<HardDrives size={15} weight="bold" />}
             onClick={() => setActiveTab("runtime")}
           >
-            Docker & Container
+            Docker &amp; Container
           </Button>
           <span className="ml-auto hidden lg:inline-flex items-center gap-1.5 text-[12px] text-[var(--rl-text-muted)]">
-            <Broadcast size={14} /> Real-time SSE + IP drift monitoring active
+            <Broadcast size={14} /> Real-time SSE + WAF + GeoIP SOC active
           </span>
         </div>
+
+        {activeTab === "map" && <SecurityMapTab />}
+
+        {activeTab === "threats" && <ThreatsAndBansTab />}
+
+        {activeTab === "policies" && <SecurityPoliciesTab />}
 
         {activeTab === "sessions" && (
           <ActiveSessionsTab

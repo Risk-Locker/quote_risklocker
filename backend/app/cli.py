@@ -13,7 +13,7 @@ from app.db.init_db import seed_defaults
 from app.db.session import SessionLocal
 from app.models.enums import AccountStatus, Role
 from app.models.tables import User
-from app.services.auth_service import bootstrap_primary_admin
+from app.services.auth_service import bootstrap_dev_user
 
 
 def _normalize_email(email: str) -> str:
@@ -52,14 +52,14 @@ def create_admin(email: str, password: str) -> None:
         print(f"{action} Admin account: {normalized_email}")
 
 
-def bootstrap_primary(email: str) -> None:
-    password = getpass.getpass("Primary Admin temporary password: ")
+def bootstrap_dev(email: str) -> None:
+    password = getpass.getpass("Dev account temporary password: ")
     confirmation = getpass.getpass("Confirm temporary password: ")
     if password != confirmation:
         raise ValueError("Passwords do not match.")
     with SessionLocal() as db:
-        user = bootstrap_primary_admin(db, email, password)
-        print(f"Created Primary Admin account: {user.email}")
+        user = bootstrap_dev_user(db, email, password)
+        print(f"Created Dev account: {user.email}")
 
 
 def main() -> None:
@@ -69,15 +69,41 @@ def main() -> None:
     admin = sub.add_parser("create-admin")
     admin.add_argument("email")
     admin.add_argument("password")
-    primary = sub.add_parser("bootstrap-primary-admin")
+    primary = sub.add_parser("bootstrap-dev")
     primary.add_argument("email")
-    args = parser.parse_args()
+    sub.add_parser("seed-identities")
+    sub.add_parser("auth-breakglass")
+    args, remainder = parser.parse_known_args()
     if args.command == "init-db":
         init_db()
     elif args.command == "create-admin":
         create_admin(args.email, args.password)
-    elif args.command == "bootstrap-primary-admin":
-        bootstrap_primary(args.email)
+    elif args.command == "bootstrap-dev":
+        bootstrap_dev(args.email)
+    elif args.command == "seed-identities":
+        from pathlib import Path
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "seed_auth_identities",
+            Path(__file__).resolve().parents[2] / "commands" / "seed_auth_identities.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        raise SystemExit(mod.main(remainder))
+    elif args.command == "auth-breakglass":
+        from pathlib import Path
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "auth_breakglass",
+            Path(__file__).resolve().parents[2] / "commands" / "auth_breakglass.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        raise SystemExit(mod.main(remainder))
 
 
 if __name__ == "__main__":

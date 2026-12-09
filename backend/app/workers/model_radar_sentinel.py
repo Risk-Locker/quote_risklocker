@@ -4,7 +4,7 @@ Runs during quiet system hours (e.g. >= 1 hour without active quotation uploads
 and when extraction queue is completely idle).
 Executes a lightweight Google AI Studio metadata probe to detect new model releases,
 deprecations, or quota shifts without consuming quotation generation tokens.
-Alerts Super Admins via Notification cards and AuditEvent records when shifts occur.
+Alerts Dev and Admin users via Notification cards and AuditEvent records when shifts occur.
 """
 
 from __future__ import annotations
@@ -81,10 +81,10 @@ def run_model_radar_sentinel(
     # Synchronize baseline and check for shifts
     has_changed, alerts = sync_model_baseline(db, eligible)
 
-    # If shifts detected, alert Super Admins & record AuditEvent
+    # If shifts detected, alert Dev & Admin accounts & record AuditEvent
     notified_count = 0
     if has_changed and alerts:
-        admin_stmt = select(User).where(User.role.in_(["super_admin", "admin"]))
+        admin_stmt = select(User).where(User.role.in_(["dev", "admin"]))
         admins = list(db.scalars(admin_stmt).all())
 
         combined_body = "\n".join(alerts)

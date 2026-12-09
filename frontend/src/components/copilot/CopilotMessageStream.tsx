@@ -114,7 +114,7 @@ export function CopilotMessageStream({
   onNavigateDeepLink,
 }: CopilotMessageStreamProps) {
   const { user } = useAuth();
-  const isAdmin = !!user && ["super_admin", "admin", "dev"].includes(user.role);
+  const isAdmin = !!user && ["dev", "admin"].includes(user.role);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 

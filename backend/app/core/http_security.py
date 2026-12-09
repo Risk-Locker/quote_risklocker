@@ -45,12 +45,23 @@ class RequestSecurityMiddleware:
                 await resp(scope, receive, send)
                 return
 
+            sec_fetch_site = (headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                resp = self._reject("Cross-site mutation requests are blocked.")
+                await resp(scope, receive, send)
+                return
+
             cookies = cookie_parser(headers.get("cookie", ""))
-            session_token = cookies.get(self.settings.session_cookie_name, "")
+            sess_primary = getattr(self.settings, "effective_session_cookie_name", None) or self.settings.session_cookie_name
+            session_token = cookies.get(sess_primary, "") or cookies.get(self.settings.session_cookie_name, "")
             path = scope.get("path", "")
+
             if session_token and path not in self.csrf_exempt_paths:
-                cookie_name = getattr(self.settings, "csrf_cookie_name", "risklocker_csrf")
-                cookie_token = cookies.get(cookie_name, "")
+                csrf_primary = getattr(self.settings, "effective_csrf_cookie_name", None) or getattr(
+                    self.settings, "csrf_cookie_name", "risklocker_csrf"
+                )
+                csrf_fallback = getattr(self.settings, "csrf_cookie_name", "risklocker_csrf")
+                cookie_token = cookies.get(csrf_primary, "") or cookies.get(csrf_fallback, "")
                 header_token = headers.get("x-csrf-token", "")
                 expected = csrf_token_for_session(session_token, self.settings.auth_hash_secret)
                 if (
@@ -62,6 +73,30 @@ class RequestSecurityMiddleware:
                     resp = self._reject("The security token is missing or invalid. Refresh and try again.")
                     await resp(scope, receive, send)
                     return
+
+            if path in {"/api/auth/otp/verify", "/auth/otp/verify"}:
+                otp_pending_primary = getattr(self.settings, "effective_otp_pending_cookie_name", None) or getattr(
+                    self.settings, "otp_pending_cookie_name", "risklocker_otp_pending"
+                )
+                otp_pending_fallback = getattr(self.settings, "otp_pending_cookie_name", "risklocker_otp_pending")
+                otp_token = cookies.get(otp_pending_primary, "") or cookies.get(otp_pending_fallback, "")
+                if otp_token:
+                    otp_csrf_primary = getattr(self.settings, "effective_otp_csrf_cookie_name", None) or getattr(
+                        self.settings, "otp_csrf_cookie_name", "risklocker_otp_csrf"
+                    )
+                    otp_csrf_fallback = getattr(self.settings, "otp_csrf_cookie_name", "risklocker_otp_csrf")
+                    otp_cookie_csrf = cookies.get(otp_csrf_primary, "") or cookies.get(otp_csrf_fallback, "")
+                    header_token = headers.get("x-csrf-token", "")
+                    expected_otp = csrf_token_for_session(otp_token, self.settings.auth_hash_secret)
+                    if (
+                        not otp_cookie_csrf
+                        or not header_token
+                        or not hmac.compare_digest(otp_cookie_csrf, header_token)
+                        or not hmac.compare_digest(header_token, expected_otp)
+                    ):
+                        resp = self._reject("OTP security token is missing or invalid. Restart login and try again.")
+                        await resp(scope, receive, send)
+                        return
 
         await self.app(scope, receive, send)
 
@@ -78,12 +113,18 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        req_path = (scope.get("path", "") or "").lower()
+
         async def send_wrapper(message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["Referrer-Policy"] = "no-referrer"
-                headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+                headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(self), payment=()"
+                if req_path.startswith("/api/auth") or req_path.startswith("/auth"):
+                    headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+                    headers["Pragma"] = "no-cache"
+                    headers["X-Robots-Tag"] = "noindex, nofollow"
                 if headers.get("content-type") != "application/pdf":
                     headers["X-Frame-Options"] = "SAMEORIGIN"
                     headers["Content-Security-Policy"] = (

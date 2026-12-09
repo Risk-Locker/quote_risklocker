@@ -354,7 +354,7 @@ def _remove_trash_entries(db: Session, entity_type: str, entity_ids: list[str]) 
 
 
 def _require_admin_for_category(user) -> None:
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
         raise AppError("Only Admin can permanently delete these items.", 403)
 
 
@@ -763,7 +763,7 @@ def empty_all_trash(db: Session, user, storage) -> dict:
         permanent_delete_session(db, user, uploaded.id, storage)
         counts["sessions"] += 1
 
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
         return counts
 
     for template in list_trash_templates(db):

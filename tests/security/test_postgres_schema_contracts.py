@@ -126,3 +126,71 @@ def test_migration_advisory_locking():
         assert locked2_retry is True, "Session 2 should acquire lock after session 1 releases"
         conn2.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": MIGRATION_LOCK_KEY})
 
+
+@postgres_required
+@pytest.mark.postgres
+def test_migration_120_rls_and_check_constraints_contract():
+    """Verify migration 120 tables enforce RLS, revoke anon/authenticated, and accept all app CHECK values."""
+    from app.db.session import _sqlalchemy_url
+
+    engine = create_engine(_sqlalchemy_url(POSTGRES_URL), poolclass=NullPool)
+    new_tables = (
+        "security_policies",
+        "auth_oauth_challenges",
+        "auth_otp_challenges",
+        "security_bans",
+        "security_threat_events",
+    )
+    with engine.connect() as conn:
+        for tbl in new_tables:
+            rls_enabled = conn.execute(
+                text("SELECT relrowsecurity FROM pg_class WHERE relname = :tbl"),
+                {"tbl": tbl},
+            ).scalar()
+            assert rls_enabled is True, f"RLS must be enabled on {tbl}"
+            privs = conn.execute(
+                text(
+                    "SELECT grantee, privilege_type FROM information_schema.role_table_grants "
+                    "WHERE table_name = :tbl AND grantee IN ('anon', 'authenticated')"
+                ),
+                {"tbl": tbl},
+            ).all()
+            assert privs == [], f"Expected 0 anon/authenticated grants on {tbl}, found {privs}"
+
+        # Verify every ban_type and threat category used by backend services passes CHECK constraints cleanly
+        trans = conn.begin_nested()
+        try:
+            for idx, btype in enumerate(("ip", "network_prefix", "google_email", "device_token_hash")):
+                conn.execute(
+                    text(
+                        "INSERT INTO public.security_bans (id, ban_type, ban_value, is_active, source, reason) "
+                        "VALUES (:id, :bt, :bv, true, 'manual', 'contract check')"
+                    ),
+                    {"id": f"00000000-0000-4000-8000-00000000010{idx}", "bt": btype, "bv": f"val-{idx}@test.local"},
+                )
+            for idx, cat in enumerate(
+                (
+                    "honeypot",
+                    "owasp_waf",
+                    "scanner_ua",
+                    "banned_ip_probe",
+                    "unauthorized_oauth",
+                    "google_sub_mismatch",
+                    "geofence_violation",
+                    "otp_bruteforce",
+                    "session_hijack_ip",
+                    "session_hijack_device",
+                    "overflow",
+                )
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO public.security_threat_events "
+                        "(id, category, severity, rule_id, ip_address, action_taken) "
+                        "VALUES (:id, :cat, 'high', 'contract_test', '203.0.113.99', 'blocked_403')"
+                    ),
+                    {"id": f"00000000-0000-4000-8000-0000000002{idx:02d}", "cat": cat},
+                )
+        finally:
+            trans.rollback()
+

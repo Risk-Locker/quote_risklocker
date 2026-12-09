@@ -120,15 +120,26 @@ def test_backend_production_requires_secure_cookie():
             get_settings()
 
 
-def test_session_policy_is_fixed_at_eight_hours_and_thirty_days():
+def test_session_policy_bounds_are_validated():
     env = {
         **BASE_ENV,
         "DATABASE_URL": "postgresql://postgres:password@db.project-ref.supabase.co:5432/postgres?sslmode=require",
-        "SESSION_IDLE_HOURS": "7",
+        "SESSION_IDLE_HOURS": "0",
     }
     with patch.dict(os.environ, env, clear=True):
-        with pytest.raises(RuntimeError, match="SESSION_IDLE_HOURS=8"):
+        with pytest.raises(RuntimeError, match="SESSION_IDLE_HOURS"):
             get_settings()
+
+    valid_env = {
+        **BASE_ENV,
+        "DATABASE_URL": "postgresql://postgres:password@db.project-ref.supabase.co:5432/postgres?sslmode=require",
+        "SESSION_IDLE_HOURS": "12",
+        "SESSION_MAX_DAYS": "1",
+    }
+    with patch.dict(os.environ, valid_env, clear=True):
+        settings = get_settings()
+    assert settings.session_idle_hours == 12
+    assert settings.session_max_days == 1
 
 
 def test_backend_rejects_unknown_app_environment():

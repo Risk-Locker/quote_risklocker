@@ -51,8 +51,8 @@ from app.storage.supabase import SupabaseStorage
 
 
 
-BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.SUPER_ADMIN.value})
-BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.SUPER_ADMIN.value})
+BUSINESS_ROLES = frozenset({Role.ADMIN.value, Role.DEV.value})
+BUSINESS_READ_ROLES = frozenset({Role.STAFF.value, Role.ADMIN.value, Role.DEV.value})
 OFFERING_KINDS = frozenset({"base", "upgrade", "optional", "package_component"})
 STATUSES = frozenset({"active", "inactive", "retired"})
 ALIAS_KINDS = frozenset({"detection", "legal_name", "brand", "product", "compatibility"})

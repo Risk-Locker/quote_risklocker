@@ -385,20 +385,20 @@ _asset_cache_lock = Lock()
 
 @router.get("/admin/template-groups")
 def admin_template_groups(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {"groups": list_template_groups(db)}
 
 
 @router.post("/admin/template-groups")
 def admin_template_group_save(payload: TemplateGroupSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     group = upsert_template_group(db, user, payload.model_dump(exclude_none=True))
     return {"group": {"id": group.id, "name": group.name, "company_id": group.company_id}}
 
 
 @router.delete("/admin/template-groups/{group_id}")
 def admin_template_group_delete(group_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_template_group(db, user, group_id)
     return {"deleted": True}
 
@@ -498,7 +498,7 @@ def business_asset_content(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> Response:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     asset = db.get(BusinessAsset, asset_id)
     if asset is None or asset.status not in {"active", "unassigned"}:
         raise AppError("Asset not found.", 404)
@@ -738,7 +738,7 @@ def business_benefit_card_preset_update(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     preset = save_benefit_card_preset(db, preset_id, payload.model_dump(exclude_unset=True))
     return {"preset": _preset_to_dict(preset)}
 
@@ -749,7 +749,7 @@ def business_benefit_card_preset_create(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     preset = create_custom_benefit_card_preset(db, payload.model_dump(exclude_unset=True))
     return {"preset": _preset_to_dict(preset)}
 
@@ -760,7 +760,7 @@ def business_benefit_card_preset_set_default(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     preset = set_default_benefit_card_preset(db, preset_id)
     return {"preset": _preset_to_dict(preset)}
 
@@ -771,7 +771,7 @@ def business_benefit_card_preset_reset(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     preset = reset_benefit_card_preset(db, preset_id)
     return {"preset": _preset_to_dict(preset)}
 
@@ -782,7 +782,7 @@ def business_benefit_card_preset_delete(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> Response:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_custom_benefit_card_preset(db, preset_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -823,7 +823,7 @@ def business_unpublish_template(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = db.get(OutputTemplateConfig, template_id)
     if not template or template.deleted_at:
         raise AppError("Template not found.", 404)
@@ -845,7 +845,7 @@ def business_unpublish_template(
 
 @router.get("/admin/templates")
 def admin_templates(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     items = list(
         db.scalars(
             select(OutputTemplateConfig).where(
@@ -868,7 +868,7 @@ def admin_templates(db: Session = Depends(get_db), user: User = Depends(current_
 
 @router.delete("/admin/templates/{template_id}")
 def admin_template_delete(template_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.trash_service import delete_template
     delete_template(db, settings, user, template_id)
     return {"deleted": True}
@@ -876,7 +876,7 @@ def admin_template_delete(template_id: str, db: Session = Depends(get_db), setti
 
 @router.get("/admin/template-assets")
 def admin_template_assets(folder: str | None = None, search: str | None = None, limit: int = 50, offset: int = 0, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     local = [a for a in list_template_assets() if a["source"] == "local"]
     uploaded = uploaded_assets_paged(db, folder=folder, search=search, limit=min(max(limit, 1), 200), offset=max(offset, 0))
     total = count_uploaded_assets(db, folder=folder, search=search)
@@ -893,7 +893,7 @@ async def admin_template_asset_upload(
     settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
     filename = file.filename or "asset.png"
     content_type = file.content_type or "application/octet-stream"
@@ -917,7 +917,7 @@ async def admin_template_asset_upload(
 
 @router.delete("/admin/template-assets/{asset_id}")
 def admin_template_asset_delete(asset_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.trash_service import delete_template_asset
     delete_template_asset(db, settings, user, asset_id)
     return {"deleted": True}
@@ -925,7 +925,7 @@ def admin_template_asset_delete(asset_id: str, db: Session = Depends(get_db), se
 
 @router.get("/admin/templates/{template_id}")
 def admin_template_detail(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.workspace_common import _is_valid_uuid_for_db
     if not _is_valid_uuid_for_db(db, template_id):
         raise AppError("Template not found.", 404)
@@ -938,35 +938,35 @@ def admin_template_detail(template_id: str, db: Session = Depends(get_db), user:
 
 @router.post("/admin/templates/{template_id}/copy")
 def admin_template_copy(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = copy_template(db, user, template_id)
     return {"template": serialize_template(template, db)}
 
 
 @router.post("/admin/templates/{template_id}/make-master")
 def admin_template_make_master(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = make_template_master(db, user, template_id)
     return {"template": serialize_template(template, db)}
 
 
 @router.post("/admin/templates/{template_id}/set-default")
 def admin_template_set_default(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = make_template_master(db, user, template_id)
     return {"template": serialize_template(template, db)}
 
 
 @router.patch("/admin/templates/{template_id}")
 def admin_template_update(template_id: str, payload: TemplateUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = update_template(db, user, template_id, payload.model_dump(exclude_none=True))
     return {"template": serialize_template(template)}
 
 
 @router.post("/admin/templates")
 def admin_template_save(payload: TemplateSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     template = upsert_template(db, user, payload.model_dump(exclude_none=True))
     return {"template": serialize_template(template, db)}
 
@@ -978,7 +978,7 @@ def template_asset_file(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> Response:
-    if not user or user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.STAFF.value}:
+    if not user or user.role not in {Role.DEV.value, Role.ADMIN.value, Role.STAFF.value}:
         raise AppError("File not found.", 404)
     try:
         resolved = resolve_template_asset(db, asset_id)
@@ -993,7 +993,7 @@ def template_asset_file(
 
 @router.get("/admin/our-specials")
 def admin_our_specials(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {
         "our_specials": [
             serialize_special(item)
@@ -1016,7 +1016,7 @@ def admin_our_special_save(payload: OurSpecialSaveRequest, db: Session = Depends
 
 @router.delete("/admin/our-specials/{special_id}")
 def admin_our_special_delete(special_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     delete_special(db, settings, user, special_id)
     return {"deleted": True}
 
@@ -1307,7 +1307,7 @@ def admin_template_preview_render(
     user: User = Depends(current_user),
 ) -> dict:
     from app.rendering.template_renderer import render_quotation_html
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     draft_fields, render_context = _build_preview_profile_data(
         payload.load_profile,
         include_purchased_perils=payload.include_purchased_perils,

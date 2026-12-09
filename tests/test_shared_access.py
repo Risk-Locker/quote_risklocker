@@ -41,7 +41,7 @@ def user(role: str, user_id: str = "staff-a"):
 
 
 def test_authenticated_business_roles_share_record_access():
-    for role in ("staff", "admin", "super_admin"):
+    for role in ("staff", "admin", "dev"):
         assert can_view_owner_record(SimpleNamespace(), user(role), "another-owner") is True
     assert can_view_owner_record(SimpleNamespace(), user("unknown"), "another-owner") is False
 

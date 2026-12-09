@@ -456,12 +456,12 @@ def test_fastapi_rescan_extract_gemini_and_comparison_rescan_routes(tmp_path):
         role=Role.STAFF.value,
         status=AccountStatus.ACTIVE.value,
     )
-    unauthorized_dev = User(
+    unauthorized_guest = User(
         id=new_id(),
-        email="dev@risklocker.test",
-        name="Dev Role",
+        email="guest@risklocker.test",
+        name="Guest Role",
         password_hash="x",
-        role=Role.DEV.value,
+        role="guest",
         status=AccountStatus.ACTIVE.value,
     )
     company = InsuranceCompany(
@@ -539,7 +539,7 @@ def test_fastapi_rescan_extract_gemini_and_comparison_rescan_routes(tmp_path):
         tracked_vehicle_id=tv.id,
         tenure_id=tenure.id,
     )
-    db.add_all([owner, unauthorized_dev, company, tv, tenure, batch, uploaded, draft, session])
+    db.add_all([owner, unauthorized_guest, company, tv, tenure, batch, uploaded, draft, session])
     db.commit()
 
     active_user = {"user": owner}
@@ -567,10 +567,10 @@ def test_fastapi_rescan_extract_gemini_and_comparison_rescan_routes(tmp_path):
         "detected_benefits": [],
     }
 
-    # 1. Non-business role RBAC check: Role.DEV cannot view/mutate owner session (404 zero data leakage)
-    active_user["user"] = unauthorized_dev
+    # 1. Non-business role RBAC check: unrecognized guest role cannot mutate owner session
+    active_user["user"] = unauthorized_guest
     forbidden_res = client.post(f"/api/sessions/{session.id}/rescan", json={"mode": "in_place", "engine": "deep"})
-    assert forbidden_res.status_code == 404
+    assert forbidden_res.status_code == 403
 
     # 2. Comparison deep rescan via API fixes both draft AND tenure fees atomically
     active_user["user"] = owner

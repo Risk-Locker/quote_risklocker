@@ -189,18 +189,19 @@ export function ReviewBanners({
                   const allowed = getAllowedActions(finding);
                   return (
                     <>
-                      {allowed.includes("keep_separate") ? (
+                      {allowed.includes("link_same_company_proceed") ? (
                         <Button
                           type="button"
                           variant="primary"
                           size="sm"
                           disabled={resolvingFindingAction !== null}
-                          onClick={() => handleResolveFinding(finding.id, "keep_separate")}
-                          className="bg-red-700 hover:bg-red-800 text-white text-xs h-7 px-2.5"
+                          onClick={() => handleResolveFinding(finding.id, "link_same_company_proceed")}
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-7 px-2.5"
+                          title="Same legal company: link both Old and New SSM BRNs onto one account and create/attach ledger"
                         >
-                          {resolvingFindingAction === `${finding.id}:keep_separate`
-                            ? "Saving..."
-                            : "Keep Separate Customer"}
+                          {resolvingFindingAction === `${finding.id}:link_same_company_proceed`
+                            ? "Linking..."
+                            : "Same Company — Link Both BRNs & Proceed"}
                         </Button>
                       ) : null}
                       {allowed.includes("use_pdf_identity") ? (
@@ -229,6 +230,21 @@ export function ReviewBanners({
                           {resolvingFindingAction === `${finding.id}:keep_existing_ledger`
                             ? "Applying..."
                             : "Keep Existing Ledger"}
+                        </Button>
+                      ) : null}
+                      {allowed.includes("keep_separate") ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={resolvingFindingAction !== null}
+                          onClick={() => handleResolveFinding(finding.id, "keep_separate")}
+                          className="text-xs h-7 px-2.5 border-red-300 text-red-900 hover:bg-red-100"
+                          title="Creates a separate company account — only use if this is a genuinely different legal entity"
+                        >
+                          {resolvingFindingAction === `${finding.id}:keep_separate`
+                            ? "Saving..."
+                            : "Keep Separate Customer"}
                         </Button>
                       ) : null}
                       {allowed.includes("apply_brn_split") ? (

@@ -93,13 +93,13 @@ def client_record_saved_views(db: Session = Depends(get_db), user: User = Depend
 
 @router.post("/client-records/saved-views")
 def client_record_saved_view_save(payload: RecordSavedViewRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {"view": serialize_saved_view(save_record_view(db, user, payload.model_dump()))}
 
 
 @router.delete("/client-records/saved-views/{view_id}")
 def client_record_saved_view_delete(view_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     delete_record_view(db, user, view_id)
     return {"deleted": True}
 
@@ -122,7 +122,7 @@ def client_record_detail(record_id: str, db: Session = Depends(get_db), user: Us
 
 @router.patch("/client-records/{record_id}")
 def client_record_update(record_id: str, payload: ClientRecordUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     record = update_record(db, record_id, payload.model_dump(exclude_none=True))
     record_audit_event(db, user.id, "client_record.update", "client_record", record_id, payload.model_dump(exclude_none=True), request=request)
     db.commit()
@@ -132,7 +132,7 @@ def client_record_update(record_id: str, payload: ClientRecordUpdateRequest, db:
 
 @router.delete("/client-records/{record_id}")
 def client_record_delete(record_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import delete_client_record
     delete_client_record(db, settings, user, record_id)
     record_audit_event(db, user.id, "client_record.delete", "client_record", record_id, {}, request=request)
@@ -143,7 +143,7 @@ def client_record_delete(record_id: str, db: Session = Depends(get_db), settings
 
 @router.post("/client-records/bulk-delete")
 def client_records_bulk_delete(payload: BulkClientRecordDeleteRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import delete_client_record
     deleted: list[str] = []
     failed: list[dict] = []
@@ -162,7 +162,7 @@ def client_records_bulk_delete(payload: BulkClientRecordDeleteRequest, db: Sessi
 
 @router.post("/client-records/bulk-action")
 def client_records_bulk_action(payload: RecordBulkActionRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     record_ids = records_matching_ids(db, payload.filters) if payload.all_matching else list(dict.fromkeys(payload.record_ids))
     if not record_ids:
         raise AppError("Choose at least one matching record.", 422)
@@ -236,7 +236,7 @@ def create_session_activity(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     session = get_session(db, session_id)
     if getattr(session, "is_test", False):
         return {
@@ -330,7 +330,7 @@ def update_session_status(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     get_session(db, session_id)
     result = update_quotation_status(
         db=db,
@@ -381,7 +381,7 @@ def run_insights_backfill(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     res = backfill_existing_sessions(db)
     db.commit()
     return res
@@ -401,7 +401,7 @@ def confirm_insights_backfill(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN)
     res = backfill_existing_sessions(
         db=db,
         session_ids=payload.session_ids if payload.session_ids else None,
@@ -499,7 +499,7 @@ def update_customer_subagent_endpoint(
     from app.models.enums import Role
     from app.services.subagent_service import assign_company_subagent
 
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     res = assign_company_subagent(
         db,
         customer_id,
@@ -525,7 +525,7 @@ def update_customer_endpoint(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
     """Update master customer account and propagate name/IC to all tenures and quotation drafts."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.customer_account_service import get_customer_account
     from app.services.identity_normalization_service import normalize_government_id
     from app.core.errors import AppError

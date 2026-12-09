@@ -43,6 +43,7 @@ PROJECT_SPECIFIC_DEFAULTS = {
     "malaysian-motor-insurance",
     "postgres-ledger-migrations",
     "design2-pdf-parity",
+    "product-and-system-impact-gate",
 }
 
 DEFAULT_CATEGORIES = {
@@ -74,6 +75,7 @@ DEFAULT_CATEGORIES = {
     "deep-refactor-architect": "architecture",
     "clean-code": "architecture",
     "software-architecture": "architecture",
+    "product-and-system-impact-gate": "architecture",
     "impeccable": "design",
     "ui-ux-pro-max": "design",
     "supabase-postgres-best-practices": "backend-db",
@@ -99,6 +101,7 @@ DEFAULT_SOURCES = {
     "malaysian-motor-insurance": "risklocker-custom",
     "postgres-ledger-migrations": "risklocker-custom",
     "design2-pdf-parity": "risklocker-custom",
+    "product-and-system-impact-gate": "risklocker-custom",
     "system-design-and-architecture": "risklocker-custom",
     "clean-code-and-refactoring": "risklocker-custom",
     "domain-interrogation-and-reality-gate": "risklocker-custom",

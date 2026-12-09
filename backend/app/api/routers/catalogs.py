@@ -476,7 +476,7 @@ def business_company_policy_rules_update(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     return {"company": update_company_betterment_rule(db, user, company_id, payload.model_dump(exclude_unset=True))}
 
 
@@ -700,7 +700,7 @@ def business_company_bundles_list(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {"bundles": list_company_bundles(db, user, company_id, profile_id=profile_id)}
 
 
@@ -712,7 +712,7 @@ def business_company_bundle_save(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {"bundle": save_company_bundle(db, user, company_id, payload.model_dump(), profile_id=profile_id)}
 
 
@@ -723,7 +723,7 @@ def business_company_bundle_delete(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     delete_company_bundle(db, user, company_id, bundle_id)
     return {"ok": True}
 
@@ -775,7 +775,7 @@ def business_company_matrix_diff(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     existing = get_company_matrix_data(db, company_id)
     diff = diff_company_matrix(existing, payload.model_dump())
     return {"diff": diff}
@@ -789,7 +789,7 @@ def business_catalog_operations_preview(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     operations = parse_catalog_intent(db, payload.query, company_id, payload.profile_id)
     preview = preview_catalog_operations(db, company_id, operations, payload.profile_id)
     return {
@@ -1093,7 +1093,7 @@ def update_tpo_surcharge(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.models.tables import CoverageType, AppSetting
     tpo_cov = db.scalar(select(CoverageType).where(CoverageType.coverage_key == "third_party"))
     if tpo_cov:
@@ -1457,14 +1457,14 @@ def business_dictionary_contains(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {"known": dictionary_contains(db, field, value)}
 
 
 
 @router.post("/business/dictionaries/learn")
 def business_dictionary_learn(payload: DictionaryLearnRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(user, Role.DEV, Role.ADMIN)
     result = learn_dictionary_value(db, user, payload.field, payload.value)
     return {"result": result}
 

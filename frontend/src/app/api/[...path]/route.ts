@@ -39,6 +39,26 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
     const headers = new Headers(request.headers);
     headers.delete("host");
     for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
+    // Strip untrusted client-spoofable Cloudflare/Geo proxy headers inside the Next.js proxy boundary.
+    for (const spoofHeader of [
+      "cf-connecting-ip",
+      "cf-ipcountry",
+      "cf-ipcity",
+      "cf-region",
+      "cf-asn",
+      "cf-iplatitude",
+      "cf-iplongitude",
+      "x-geo-city",
+      "x-geo-region",
+      "x-geo-country",
+      "x-geo-country-code",
+      "x-geo-isp",
+      "x-geo-asn",
+      "x-geo-lat",
+      "x-geo-lng",
+    ]) {
+      headers.delete(spoofHeader);
+    }
 
     let body: BodyInit | undefined = undefined;
     if (request.method !== "GET" && request.method !== "HEAD") {

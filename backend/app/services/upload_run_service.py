@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 def _is_privileged(user: Any) -> bool:
     role = (getattr(user, "role", "") or "").lower()
-    return role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}
+    return role in {Role.DEV.value, Role.ADMIN.value}
 
 
 def _load_run_with_access(db: DbSession, run_id: str, user: Any) -> UploadRun:

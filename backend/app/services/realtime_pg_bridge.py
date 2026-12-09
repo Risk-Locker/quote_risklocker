@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 WORKER_INSTANCE_ID = str(uuid4())
 PG_REALTIME_CHANNEL = "risklocker_realtime"
+PG_SECURITY_SYNC_CHANNEL = "risklocker_security_sync"
 _MAX_NOTIFY_BYTES = 7500
 
 
@@ -65,6 +66,51 @@ def notify_pg_realtime(envelope: dict[str, Any]) -> None:
         logger.debug("pg_notify realtime publish skipped: %s", exc)
 
 
+def notify_security_sync(event: dict[str, Any]) -> None:
+    """Broadcast policy/ban/session-revocation sync events across Uvicorn workers."""
+    if not _is_postgres_enabled():
+        return
+    try:
+        payload = json.dumps(
+            {"instance_id": WORKER_INSTANCE_ID, "event": event},
+            ensure_ascii=False,
+        )
+        if len(payload.encode("utf-8")) > _MAX_NOTIFY_BYTES:
+            return
+        from app.db.session import engine
+
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(
+                text("SELECT pg_notify(:chan, :payload)"),
+                {"chan": PG_SECURITY_SYNC_CHANNEL, "payload": payload},
+            )
+    except Exception as exc:
+        logger.debug("pg_notify security sync skipped: %s", exc)
+
+
+def _handle_security_sync_event(hub: Any, event: dict[str, Any]) -> None:
+    etype = str(event.get("type") or "").strip()
+    if etype == "policy_updated":
+        from app.services.security_policy_service import invalidate_policy_cache
+
+        invalidate_policy_cache()
+    elif etype in {"ban_added", "ban_revoked", "bans_changed"}:
+        try:
+            from app.services.security_ban_service import ban_cache
+
+            ban_cache.schedule_refresh()
+        except Exception:
+            pass
+    elif etype == "session_revoked":
+        disconnect_fn = getattr(hub, "disconnect_session", None)
+        if callable(disconnect_fn):
+            disconnect_fn(
+                session_id=event.get("session_id"),
+                user_id=event.get("user_id"),
+                reason=str(event.get("reason") or "session_revoked"),
+            )
+
+
 def start_pg_realtime_listener(hub: Any) -> threading.Event | None:
     """Start a background daemon thread listening on PostgreSQL NOTIFY events."""
     if not _is_postgres_enabled():
@@ -87,6 +133,7 @@ def start_pg_realtime_listener(hub: Any) -> threading.Event | None:
 
                 with psycopg.connect(pg_dsn, autocommit=True) as conn:
                     conn.execute("LISTEN risklocker_realtime")
+                    conn.execute("LISTEN risklocker_security_sync")
                     while not stop_event.is_set():
                         for notify in conn.notifies(timeout=2.0):
                             if stop_event.is_set():
@@ -97,6 +144,14 @@ def start_pg_realtime_listener(hub: Any) -> threading.Event | None:
                             try:
                                 msg = json.loads(raw)
                             except ValueError:
+                                continue
+                            channel = str(getattr(notify, "channel", "") or PG_REALTIME_CHANNEL)
+                            if channel == PG_SECURITY_SYNC_CHANNEL:
+                                if msg.get("instance_id") == WORKER_INSTANCE_ID:
+                                    continue
+                                sec_event = msg.get("event")
+                                if isinstance(sec_event, dict):
+                                    _handle_security_sync_event(hub, sec_event)
                                 continue
                             if msg.get("instance_id") == WORKER_INSTANCE_ID:
                                 continue

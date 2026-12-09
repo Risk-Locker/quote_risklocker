@@ -577,7 +577,7 @@ def test_deterministic_integrity_error_fails_fast_and_notifies_uploader_and_admi
             email="admin@risklocker.test",
             name="Admin User",
             password_hash="x",
-            role=Role.SUPER_ADMIN.value,
+            role=Role.DEV.value,
             status=AccountStatus.ACTIVE.value,
         )
         run = UploadRun(
@@ -1000,6 +1000,138 @@ def test_upsert_auto_selection_handles_existing_removed_selection_key():
         assert upserted.state == "current"
         assert upserted.cost_status == "paid"
         assert db.query(DraftBenefitSelection).filter(DraftBenefitSelection.draft_id == dr.id).count() == 1
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_referred_case_requires_date_and_draft_sync_guards_pending_and_assign_seals_covernote():
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.api import routes
+    from app.api.deps import current_user, settings_dep
+    from app.core.errors import register_error_handlers
+    from app.db.session import get_db
+    from app.extraction.referred_case import resolve_referred_case_tenure_match
+    from app.models.tables import Base
+    from app.services.tenure_identity_sync_service import _update_single_draft_fields
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, expire_on_commit=False)()
+    try:
+        owner = User(id=new_id(), email="u5@example.com", password_hash="x", name="U5", role=Role.STAFF.value, status="active")
+        cust = CustomerAccount(
+            id=new_id(),
+            entity_type="individual",
+            id_type="nric",
+            id_number="PENDING-TEST0001",
+            canonical_name="CHEONG SEK MUN",
+        )
+        veh = TrackedVehicle(id=new_id(), vehicle_no="JTS3448", customer_id=cust.id)
+        t_open = InsuranceTenure(
+            id=new_id(),
+            vehicle_no="JTS3448",
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+            customer_name="CHEONG SEK MUN",
+            coverage_start_date=datetime(2025, 12, 23, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            expiry_month="2026-12",
+            status="draft",
+        )
+        batch = Batch(id=new_id(), owner_id=owner.id, name="B5", status=RecordStatus.READY.value)
+        db.add_all([owner, cust, veh, t_open, batch])
+        db.flush()
+
+        # 1. Ref PDF without filename/coverage date quarantines with ref_missing_date
+        ref_res = resolve_referred_case_tenure_match(
+            db, tracked_vehicle_id=veh.id, vehicle_no="JTS3448", filename_date=None
+        )
+        assert ref_res["matched_tenure"] is None
+        assert ref_res["reason"] == "ref_missing_date"
+
+        # 2. _update_single_draft_fields refuses to overwrite real IC with PENDING-* placeholder
+        fields = {
+            "vehicle_no": {"value": "JTS3448"},
+            "ic_or_brn": {"value": "541130015107"},
+        }
+        changed = _update_single_draft_fields(
+            fields,
+            tenure=t_open,
+            cust=cust,
+            tv=veh,
+            vehicle_type=None,
+            powertrain=None,
+            dt_start=t_open.coverage_start_date,
+            dt_end=t_open.coverage_end_date,
+            eff_rt=Decimal("90.00"),
+            eff_rf=Decimal("50.00"),
+        )
+        assert fields["ic_or_brn"]["value"] == "541130015107"
+        assert changed is not None
+
+        # 3. assign_session_ledger on unassigned Cover Note preserves cn_start/cn_end and seals tenure
+        uf_cn = UploadedFile(
+            id=new_id(), batch_id=batch.id, owner_id=owner.id,
+            original_filename="20270201_WAA8822_CoverNote_STMB.pdf",
+            content_type="application/pdf", storage_path="s/cn.pdf", storage_status="available",
+            storage_sha256=hashlib.sha256(b"cn").hexdigest(),
+            security_scan={"result": "clean"}, size_bytes=120, status=RecordStatus.READY.value,
+        )
+        from app.models.tables import Session as SessionModel
+        dr_cn = QuotationDraft(
+            id=new_id(), uploaded_file_id=uf_cn.id, owner_id=owner.id, revision=1,
+            fields={
+                "vehicle_no": {"value": "WAA8822"},
+                "customer_name": {"value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD"},
+                "period_of_insurance": {"value": "01/02/2027 - 31/01/2028"},
+                "cn_start": {"value": "2027-02-01"},
+                "cn_end": {"value": "2028-01-31"},
+                "policy_number": {"value": "POL-CN-999"},
+            },
+            scalar_decisions={}, warnings=[], display_options={"needs_ledger_assignment": True}, status=RecordStatus.READY.value,
+        )
+        sess_cn = SessionModel(
+            id=new_id(), owner_id=owner.id, uploaded_file_id=uf_cn.id, draft_id=dr_cn.id,
+            document_type="covernote", status=RecordStatus.READY.value,
+            coverage_start_date=datetime(2027, 2, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2028, 1, 31, tzinfo=timezone.utc),
+        )
+        db.add_all([uf_cn, dr_cn, sess_cn])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: owner
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(
+            app_env="test", cors_origins=("http://localhost:3000",),
+            session_cookie_name="risklocker_session", session_cookie_secure=False,
+        )
+        client = TestClient(app)
+        resp = client.post(
+            f"/api/sessions/{sess_cn.id}/assign-ledger",
+            headers={"Origin": "http://localhost:3000"},
+            json={
+                "mode": "create",
+                "vehicle_no": "WAA8822",
+                "customer_name": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        db.refresh(sess_cn)
+        created_tenure = db.get(InsuranceTenure, sess_cn.tenure_id)
+        assert created_tenure is not None
+        assert created_tenure.covernote_session_id == sess_cn.id
+        assert created_tenure.coverage_start_date.date().isoformat() == "2027-02-01"
+        assert created_tenure.coverage_end_date.date().isoformat() == "2028-01-31"
     finally:
         db.close()
         engine.dispose()

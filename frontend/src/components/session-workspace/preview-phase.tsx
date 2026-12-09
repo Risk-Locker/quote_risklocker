@@ -332,7 +332,7 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
       />
 
       {/* Top Header Card */}
-      <Card className="sticky top-[68px] z-20 p-4 shadow-sm border border-[var(--rl-border)] bg-white">
+      <Card className="sticky top-3 z-20 p-4 shadow-sm border border-[var(--rl-border)] bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">

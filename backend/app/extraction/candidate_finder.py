@@ -281,6 +281,11 @@ _PLACEHOLDER_CUSTOMER_NAMES: frozenset[str] = frozenset({
     "tbd",
     "pending",
     "unspecified",
+    "new quotation intake",
+    "quotation intake",
+    "issued date",
+    "issue date",
+    "date of issue",
     "-",
     "--",
     "---",
@@ -295,6 +300,9 @@ def is_placeholder_customer_name(value: str | None) -> bool:
     if not cleaned:
         return True
     low = cleaned.lower()
+    compact = re.sub(r"\s+", "", low)
+    if len(compact) >= 2 and len(set(compact)) == 1:
+        return True
     if low in _PLACEHOLDER_CUSTOMER_NAMES or low.startswith("unspecified"):
         return True
     return is_blocked_vehicle_field_value(cleaned)

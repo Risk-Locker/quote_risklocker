@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -18,22 +20,25 @@ from app.models.tables import (
     QuotationDraft,
     Session as QuotationSession,
     TrackedVehicle,
+    UploadedFile,
     User,
     new_id,
 )
 from app.services.customer_account_service import (
     find_customer_by_government_ids,
+    find_customers_by_match_key,
     merge_customer_accounts,
     resolve_or_create_customer,
 )
 from app.services.identity_normalization_service import (
     extract_dual_government_ids,
     normalize_canonical_name,
+    normalize_display_name,
 )
 
 ALLOWED_ACTIONS_BY_CONFLICT_TYPE: dict[str, tuple[str, ...]] = {
-    "company_name_mismatch": ("keep_separate", "use_pdf_identity", "keep_existing_ledger", "dismiss"),
-    "brn_owner_collision": ("keep_separate", "use_pdf_identity", "keep_existing_ledger", "dismiss"),
+    "company_name_mismatch": ("link_same_company_proceed", "use_pdf_identity", "keep_existing_ledger", "keep_separate", "dismiss"),
+    "brn_owner_collision": ("link_same_company_proceed", "use_pdf_identity", "keep_existing_ledger", "keep_separate", "dismiss"),
     "duplicate_company_candidate": ("merge_into_primary", "dismiss"),
     "old_to_new_brn_upgrade": ("apply_brn_split", "dismiss"),
 }
@@ -124,6 +129,116 @@ def _clear_session_hold_if_clean(db: DbSession, session_id: str | None) -> None:
     flag_modified(draft, "display_options")
 
 
+def resume_session_ledger_and_seal(
+    db: DbSession,
+    *,
+    sess: QuotationSession | None,
+    draft: QuotationDraft | None,
+    cust: CustomerAccount | None,
+    tenure_hint: InsuranceTenure | None = None,
+    actor_id: str | None = None,
+) -> InsuranceTenure | None:
+    """Attach/create a ledger after a verification hold clears, clear quarantine flags, and seal Cover Notes."""
+    if sess is None:
+        return None
+    if cust is not None:
+        sess.customer_id = cust.id
+
+    target_tenure = tenure_hint or (db.get(InsuranceTenure, sess.tenure_id) if sess.tenure_id else None)
+    fields = dict(draft.fields or {}) if (draft is not None and isinstance(draft.fields, dict)) else {}
+
+    def _fstr(key: str) -> str:
+        node = fields.get(key)
+        return str(node.get("value") or "").strip() if isinstance(node, dict) else str(node or "").strip()
+
+    from app.domain.motor.quotation_validity import extract_issue_date_from_filename
+    from app.services.insurance_tenure_service import resolve_or_create_tenure, seal_tenure_with_covernote
+    from app.services.vehicle_tracking_service import parse_date_safe
+
+    uploaded = db.get(UploadedFile, sess.uploaded_file_id) if sess.uploaded_file_id else None
+    fn_date = extract_issue_date_from_filename(uploaded.original_filename if uploaded else None)
+    raw_start = _fstr("cover_start_date") or (fn_date.isoformat() if fn_date else "") or _fstr("issue_date")
+    raw_end = _fstr("cover_end_date")
+    parsed_start = sess.coverage_start_date or (parse_date_safe(raw_start) if raw_start else None)
+    parsed_end = sess.coverage_end_date or (parse_date_safe(raw_end) if raw_end else None)
+
+    if target_tenure is None:
+        plate_val = _fstr("vehicle_no") or "N/A"
+        chassis_val = _fstr("chassis_no") or None
+        engine_val = _fstr("engine_no") or None
+        veh = db.get(TrackedVehicle, sess.tracked_vehicle_id) if sess.tracked_vehicle_id else None
+        if veh is not None and veh.vehicle_no and plate_val == "N/A":
+            plate_val = veh.vehicle_no
+        cust_name = (
+            (cust.canonical_name if cust else None)
+            or _fstr("customer_name")
+            or _fstr("insured_name")
+            or "Valued Client"
+        )
+        target_tenure = resolve_or_create_tenure(
+            db=db,
+            vehicle_no=plate_val,
+            customer_name=cust_name,
+            start_date=parsed_start or raw_start or None,
+            end_date=parsed_end or raw_end or None,
+            tracked_vehicle_id=sess.tracked_vehicle_id,
+            customer_id=cust.id if cust else sess.customer_id,
+            chassis_no=chassis_val,
+            engine_no=engine_val,
+            created_by_id=actor_id or getattr(sess, "owner_id", None),
+        )
+
+    if target_tenure is None:
+        return None
+
+    sess.tenure_id = target_tenure.id
+    sess.is_tenure_active = True
+    if target_tenure.tracked_vehicle_id and not sess.tracked_vehicle_id:
+        sess.tracked_vehicle_id = target_tenure.tracked_vehicle_id
+    if cust is not None and not target_tenure.customer_id:
+        target_tenure.customer_id = cust.id
+
+    is_cn = (getattr(sess, "document_type", None) or "").lower() == "covernote"
+    if draft is not None:
+        opts = dict(draft.display_options or {})
+        opts.pop("needs_ledger_assignment", None)
+        opts.pop("unassigned_reason", None)
+        opts.pop("ledger_plate_mismatch", None)
+        draft.display_options = opts
+        flag_modified(draft, "display_options")
+
+    if is_cn:
+        savepoint = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+        try:
+            with savepoint:
+                seal_tenure_with_covernote(
+                    db=db,
+                    tenure=target_tenure,
+                    session=sess,
+                    user_id=actor_id or getattr(sess, "owner_id", None),
+                    parsed_start=parsed_start,
+                    parsed_end=parsed_end,
+                    policy_number=getattr(sess, "policy_number", None),
+                )
+        except Exception:
+            pass
+    else:
+        if sess.coverage_start_date is None:
+            sess.coverage_start_date = parsed_start or target_tenure.coverage_start_date
+        if sess.coverage_end_date is None:
+            sess.coverage_end_date = parsed_end or target_tenure.coverage_end_date
+
+    try:
+        from app.services.marketing_comparison.materialize import materialize_comparison_entries
+
+        savepoint_mat = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+        with savepoint_mat:
+            materialize_comparison_entries(db, str(target_tenure.id))
+    except Exception:
+        pass
+    return target_tenure
+
+
 def resolve_verification_finding(
     db: DbSession,
     *,
@@ -153,6 +268,109 @@ def resolve_verification_finding(
     pdf_name = str(snap.get("verified_customer_name") or ev.get("pdf_value") or "").strip()
     pdf_new_brn = str(snap.get("verified_new_brn") or "").strip() or None
     pdf_old_brn = str(snap.get("verified_old_brn") or "").strip() or None
+
+    if action == "link_same_company_proceed":
+        cust = db.get(
+            CustomerAccount,
+            target_customer_id or finding.customer_id or finding.candidate_customer_id or (sess.customer_id if sess else ""),
+        )
+        if cust is None and pdf_name:
+            name_matches = find_customers_by_match_key(db, pdf_name)
+            cust = name_matches[0] if name_matches else None
+        if cust is None:
+            cust, _ = resolve_or_create_customer(
+                db,
+                raw_name=pdf_name or None,
+                raw_id=pdf_new_brn or pdf_old_brn,
+                new_brn=pdf_new_brn,
+                old_brn=pdf_old_brn,
+            )
+        if cust is None:
+            raise AppError("Customer account could not be resolved for linking.", 422)
+
+        draft_fields = dict(draft.fields or {}) if (draft is not None and isinstance(draft.fields, dict)) else {}
+        def _df(k: str) -> str:
+            node = draft_fields.get(k)
+            return str(node.get("value") or "").strip() if isinstance(node, dict) else str(node or "").strip()
+
+        parsed_all = extract_dual_government_ids(
+            raw_id=";".join(x for x in (cust.id_number, _df("ic_or_brn"), ev.get("pdf_value"), ev.get("db_value")) if x),
+            new_brn=pdf_new_brn or _df("new_brn") or cust.new_brn,
+            old_brn=pdf_old_brn or _df("old_brn") or cust.old_brn,
+            customer_name=pdf_name or cust.canonical_name,
+        )
+        final_new = parsed_all["new_brn"]
+        final_old = parsed_all["old_brn"]
+
+        if final_new:
+            owner_new = find_customer_by_government_ids(db, new_brn=final_new)
+            if owner_new and owner_new.id != cust.id:
+                raise AppError(f"New BRN '{final_new}' already belongs to '{owner_new.canonical_name}'.", 409)
+        if final_old:
+            owner_old = find_customer_by_government_ids(db, old_brn=final_old)
+            if owner_old and owner_old.id != cust.id:
+                raise AppError(f"Old BRN '{final_old}' already belongs to '{owner_old.canonical_name}'.", 409)
+
+        if final_new:
+            cust.new_brn = final_new
+            cust.id_number = final_new
+            cust.id_type = "brn_new"
+            cust.entity_type = "corporate"
+            cust.is_fleet = True
+        elif parsed_all["primary_id"] and str(cust.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+            cust.id_number = parsed_all["primary_id"]
+            if parsed_all["id_type"] != "unknown":
+                cust.id_type = parsed_all["id_type"]
+        if final_old:
+            cust.old_brn = final_old
+            if not cust.new_brn and str(cust.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+                cust.id_number = final_old
+                cust.id_type = "brn_old"
+
+        disp_pdf = normalize_display_name(pdf_name) if (pdf_name and not is_placeholder_customer_name(pdf_name)) else ""
+        aliases = list(cust.name_aliases or [])
+        if cust.canonical_name and cust.canonical_name not in aliases:
+            aliases.append(cust.canonical_name)
+        if pdf_name and pdf_name not in aliases:
+            aliases.append(pdf_name)
+        cust.name_aliases = aliases
+        flag_modified(cust, "name_aliases")
+        if disp_pdf and (("&" in disp_pdf and "&" not in (cust.canonical_name or "")) or len(disp_pdf) > len(normalize_display_name(cust.canonical_name))):
+            cust.canonical_name = disp_pdf
+        else:
+            cust.canonical_name = normalize_display_name(cust.canonical_name) or cust.canonical_name
+
+        if draft is not None and isinstance(draft.fields, dict):
+            from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+
+            draft.fields = apply_canonical_ledger_identity_to_fields(
+                dict(draft.fields),
+                tenure=db.get(InsuranceTenure, finding.tenure_id or (sess.tenure_id if sess else "")) if (finding.tenure_id or (sess and sess.tenure_id)) else None,
+                tv=db.get(TrackedVehicle, sess.tracked_vehicle_id) if (sess and sess.tracked_vehicle_id) else None,
+                cust=cust,
+                sync_plate=False,
+                overwrite_existing=True,
+            )
+            flag_modified(draft, "fields")
+
+        finding.status = "resolved"
+        finding.resolution_action = action
+        finding.resolution_note = (note or "").strip() or None
+        finding.resolved_by_id = getattr(actor, "id", None)
+        finding.resolved_at = now
+        db.flush()
+        _clear_session_hold_if_clean(db, finding.session_id)
+        tenure_hint = db.get(InsuranceTenure, finding.tenure_id or (sess.tenure_id if sess else "")) if (finding.tenure_id or (sess and sess.tenure_id)) else None
+        resume_session_ledger_and_seal(
+            db,
+            sess=sess,
+            draft=draft,
+            cust=cust,
+            tenure_hint=tenure_hint,
+            actor_id=getattr(actor, "id", None),
+        )
+        db.flush()
+        return finding
 
     if action == "keep_separate":
         if not pdf_name or is_placeholder_customer_name(pdf_name):
@@ -219,8 +437,8 @@ def resolve_verification_finding(
     elif action == "use_pdf_identity":
         cust = db.get(CustomerAccount, target_customer_id or finding.customer_id or (sess.customer_id if sess else ""))
         if cust is not None and pdf_name:
-            norm_p = normalize_canonical_name(pdf_name)
-            if norm_p:
+            disp_p = normalize_display_name(pdf_name) or normalize_canonical_name(pdf_name)
+            if disp_p:
                 aliases = list(cust.name_aliases or [])
                 if cust.canonical_name not in aliases:
                     aliases.append(cust.canonical_name)
@@ -228,7 +446,7 @@ def resolve_verification_finding(
                     aliases.append(pdf_name)
                 cust.name_aliases = aliases
                 flag_modified(cust, "name_aliases")
-                cust.canonical_name = norm_p
+                cust.canonical_name = disp_p
             if pdf_new_brn:
                 owner = find_customer_by_government_ids(db, new_brn=pdf_new_brn)
                 if not owner or owner.id == cust.id:
@@ -241,13 +459,24 @@ def resolve_verification_finding(
                     cust.old_brn = pdf_old_brn
         tenure = db.get(InsuranceTenure, finding.tenure_id or (sess.tenure_id if sess else ""))
         if tenure is not None and pdf_name:
-            tenure.customer_name = normalize_canonical_name(pdf_name) or pdf_name
-        if sess is not None:
-            if cust is not None and not sess.customer_id:
-                sess.customer_id = cust.id
-            if tenure is not None and not sess.tenure_id:
-                sess.tenure_id = tenure.id
+            tenure.customer_name = normalize_display_name(pdf_name) or normalize_canonical_name(pdf_name) or pdf_name
         finding.status = "resolved"
+        finding.resolution_action = action
+        finding.resolution_note = (note or "").strip() or None
+        finding.resolved_by_id = getattr(actor, "id", None)
+        finding.resolved_at = now
+        db.flush()
+        _clear_session_hold_if_clean(db, finding.session_id)
+        resume_session_ledger_and_seal(
+            db,
+            sess=sess,
+            draft=draft,
+            cust=cust,
+            tenure_hint=tenure,
+            actor_id=getattr(actor, "id", None),
+        )
+        db.flush()
+        return finding
 
     elif action == "keep_existing_ledger":
         cust = db.get(CustomerAccount, target_customer_id or finding.customer_id or (sess.customer_id if sess else ""))
@@ -273,6 +502,22 @@ def resolve_verification_finding(
             )
             flag_modified(draft, "fields")
         finding.status = "resolved"
+        finding.resolution_action = action
+        finding.resolution_note = (note or "").strip() or None
+        finding.resolved_by_id = getattr(actor, "id", None)
+        finding.resolved_at = now
+        db.flush()
+        _clear_session_hold_if_clean(db, finding.session_id)
+        resume_session_ledger_and_seal(
+            db,
+            sess=sess,
+            draft=draft,
+            cust=cust,
+            tenure_hint=tenure,
+            actor_id=getattr(actor, "id", None),
+        )
+        db.flush()
+        return finding
 
     elif action == "merge_into_primary":
         keeper_id = target_customer_id or finding.customer_id

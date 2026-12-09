@@ -1875,7 +1875,7 @@ class GeminiFleetGateway:
         for uid, st in user_stats_map.items():
             u = users_by_id.get(uid)
             role = u.role if u else "staff"
-            is_admin = role in ("super_admin", "admin", "dev")
+            is_admin = role in ("admin", "dev")
             per_user_today.append(
                 {
                     "user_id": uid,

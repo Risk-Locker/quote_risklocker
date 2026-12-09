@@ -2223,7 +2223,7 @@ export function ComparisonMatrix({
           lockOwnerName={realtime.lockOwnerName}
           pendingLockRequests={realtime.pendingLockRequests}
           currentUserId={user?.id ?? null}
-          isSuperAdmin={user?.role === "super_admin"}
+          isDevAdmin={user?.role === "dev"}
           pendingUpdate={realtime.pendingUpdate}
           onRefreshNow={() => void realtime.refreshNow()}
           onDismissPending={realtime.dismissPendingUpdate}
@@ -3771,6 +3771,10 @@ export function ComparisonMatrix({
         ncdData={data?.ncd}
         roundingMode={roundingMode}
         activeDynamicAddons={data?.active_dynamic_addons}
+        onOpenWhatsAppTeaser={() => setWhatsappModalOpen(true)}
+        onQuickCopyWhatsApp={handleCopyWhatsapp}
+        copiedWhatsApp={copiedWhatsapp}
+        whatsappConfirmed={whatsappConfirmed}
       />
 
       {/* 100% Precision Autonomous Detection Logs Modal */}

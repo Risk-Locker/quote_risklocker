@@ -112,12 +112,21 @@ def test_rightmost_untrusted_xff_defeats_spoofing_and_supports_cf_headers():
     assert resolve_client_ip("10.0.0.2", "8.8.8.8, 203.0.113.55", ("10.0.0.0/24",)) == "203.0.113.55"
     # Multi-proxy trusted chain -> skips 10.0.0.5 and 10.0.0.1, picks 198.51.100.7
     assert resolve_client_ip("10.0.0.2", "8.8.8.8, 198.51.100.7, 10.0.0.5", ("10.0.0.0/24",)) == "198.51.100.7"
-    # CF-Connecting-IP wins when peer is trusted
+    # CF-Connecting-IP is ignored unless trust_cloudflare_headers=True
     assert (
         resolve_client_ip_from_headers(
             "10.0.0.2",
             {"cf-connecting-ip": "198.51.100.99", "x-forwarded-for": "8.8.8.8, 203.0.113.55"},
             ("10.0.0.0/24",),
+        )
+        == "203.0.113.55"
+    )
+    assert (
+        resolve_client_ip_from_headers(
+            "10.0.0.2",
+            {"cf-connecting-ip": "198.51.100.99", "x-forwarded-for": "8.8.8.8, 203.0.113.55"},
+            ("10.0.0.0/24",),
+            trust_cloudflare_headers=True,
         )
         == "198.51.100.99"
     )

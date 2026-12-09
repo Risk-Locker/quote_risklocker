@@ -69,7 +69,7 @@ def add_pic(
     user: User = Depends(current_user),
 ):
     """Create a new Person In Charge or SubAgent."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     pic = create_pic(
         db,
         name=payload.name,
@@ -118,7 +118,7 @@ def update_single_pic(
     user: User = Depends(current_user),
 ):
     """Update Person In Charge fields."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     pic = update_pic(
         db,
         pic_id,
@@ -156,7 +156,7 @@ def remove_pic(
     user: User = Depends(current_user),
 ):
     """Delete a Person In Charge record."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     success = delete_pic(db, pic_id)
     if not success:
         raise HTTPException(status_code=404, detail="Person in charge not found")

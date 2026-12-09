@@ -79,8 +79,8 @@ __all__ = ['workspace_capabilities', '_catalog_overview', '_selection_summary', 
 
 def workspace_capabilities(user) -> dict[str, bool]:
     business = user.role in BUSINESS_ROLES
-    security_admin = user.role in {Role.ADMIN.value, Role.SUPER_ADMIN.value}
-    primary = user.role == Role.SUPER_ADMIN.value
+    security_admin = user.role in {Role.ADMIN.value, Role.DEV.value}
+    primary = user.role == Role.DEV.value
     return {
         "can_edit_fields": business,
         "can_edit_selections": business,

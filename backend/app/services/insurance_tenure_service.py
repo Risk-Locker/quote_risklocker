@@ -336,79 +336,87 @@ def resolve_or_create_tenure(
 
     vehicle_id = veh.id if veh else new_id()
 
-    # 2. Query matching tenure for this vehicle (never match across unplated 'N/A' rows by plate)
+    # 2. Chronological calendar timeline matching for this vehicle (never match across unplated 'N/A' rows by plate)
     vehicle_match_clauses = [InsuranceTenure.tracked_vehicle_id == vehicle_id]
     if veh and is_valid_malaysian_plate(veh.vehicle_no):
         vehicle_match_clauses.append(InsuranceTenure.vehicle_no == veh.vehicle_no)
     if has_valid_plate and primary_veh_no and not is_unplated_or_provisional(primary_veh_no):
         vehicle_match_clauses.append(InsuranceTenure.vehicle_no == primary_veh_no)
 
-    # Priority 1: Open Planning / Renewal Window Match (-90..+300 days around coverage_start_date)
-    # Catches Dec -> Jan year boundary crossings, early quotations before renewal start,
-    # and late post-expiry quotations/cover notes entering the auto-created open renewal branch.
-    window_low = start_dt - timedelta(days=300)
-    window_high = start_dt + timedelta(days=90)
-    open_candidates = list(
+    def _utc_dt(dt_val: datetime) -> datetime:
+        return dt_val if dt_val.tzinfo else dt_val.replace(tzinfo=timezone.utc)
+
+    def _is_sealed(cand: InsuranceTenure) -> bool:
+        return bool(
+            cand.covernote_session_id is not None
+            or cand.stage == "Close - Win"
+            or cand.status in ("hit", "bound")
+        )
+
+    def _is_open(cand: InsuranceTenure) -> bool:
+        return not _is_sealed(cand) and cand.status not in ("miss", "lapsed")
+
+    all_tenures = list(
         db.scalars(
             select(InsuranceTenure)
             .where(
                 or_(*vehicle_match_clauses),
                 InsuranceTenure.deleted_at.is_(None),
                 InsuranceTenure.is_discarded == False,
-                InsuranceTenure.covernote_session_id.is_(None),
-                InsuranceTenure.status.notin_(["hit", "bound", "miss", "lapsed"]),
-                InsuranceTenure.stage.notin_(["Close - Win"]),
-                InsuranceTenure.coverage_start_date >= window_low,
-                InsuranceTenure.coverage_start_date <= window_high,
+                InsuranceTenure.status.notin_(["miss", "lapsed"]),
             )
-            .order_by(InsuranceTenure.created_at.desc())
+            .order_by(InsuranceTenure.coverage_start_date.asc(), InsuranceTenure.created_at.desc())
         ).all()
     )
 
     existing_tenure: InsuranceTenure | None = None
-    if open_candidates:
-        def _open_sort_key(cand: InsuranceTenure) -> tuple[int, int, float]:
-            cand_start = cand.coverage_start_date if cand.coverage_start_date.tzinfo else cand.coverage_start_date.replace(tzinfo=timezone.utc)
-            delta_abs = abs((start_dt - cand_start).days)
-            has_parent = 0 if cand.previous_tenure_id else 1
-            return (has_parent, delta_abs, -(cand.created_at.timestamp() if cand.created_at else 0.0))
+    if all_tenures:
+        first_t = all_tenures[0]
+        first_start = _utc_dt(first_t.coverage_start_date)
 
-        open_candidates.sort(key=_open_sort_key)
-        existing_tenure = open_candidates[0]
+        # Case B: Before earliest existing ledger L_0 (e.g. 4 Jun / 10 Apr 2024 vs 12 Jun 2024 -> same L_0;
+        # >= 330 days earlier such as Jun 2023 or Jan 2001 -> new historical ledger behind L_0).
+        if start_dt < first_start:
+            if (first_start - start_dt).days < 330:
+                existing_tenure = first_t
+        else:
+            matched: InsuranceTenure | None = None
+            for idx, t in enumerate(all_tenures):
+                t_start = _utc_dt(t.coverage_start_date)
+                t_end = _utc_dt(t.coverage_end_date) if t.coverage_end_date else _calculate_policy_end_date(t_start)
+                next_t = all_tenures[idx + 1] if idx + 1 < len(all_tenures) else None
+                next_start = _utc_dt(next_t.coverage_start_date) if next_t else None
 
-    # Priority 2: Same Calendar Year Match (Guarded against sealed/expired policies)
-    if not existing_tenure:
-        start_of_year = datetime(start_dt.year, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
-        end_of_year = datetime(start_dt.year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+                # Case A1: Early renewal quote inside final 90 days before an already-created open renewal ledger next_t
+                if next_t is not None and next_start is not None:
+                    if _is_open(next_t) and (next_start - timedelta(days=90)) <= start_dt <= next_start:
+                        matched = next_t
+                        break
 
-        same_year_candidates = list(
-            db.scalars(
-                select(InsuranceTenure)
-                .where(
-                    or_(*vehicle_match_clauses),
-                    InsuranceTenure.coverage_start_date >= start_of_year,
-                    InsuranceTenure.coverage_start_date <= end_of_year,
-                    InsuranceTenure.deleted_at.is_(None),
-                    InsuranceTenure.is_discarded == False,
+                # Case A2: Active cycle inside ledger t (open: < +300d after t_start; sealed: within +30d & before expiry-30d)
+                is_sealed_t = _is_sealed(t)
+                active_end_cutoff = (
+                    (t_start + timedelta(days=30))
+                    if is_sealed_t
+                    else (t_start + timedelta(days=299))
                 )
-                .order_by(InsuranceTenure.covernote_session_id.is_(None).desc(), InsuranceTenure.created_at.desc())
-            ).all()
-        )
-        for cand in same_year_candidates:
-            cand_sealed = (
-                cand.covernote_session_id is not None
-                or cand.stage == "Close - Win"
-                or cand.status == "hit"
-            )
-            if cand_sealed:
-                cand_start = cand.coverage_start_date if cand.coverage_start_date.tzinfo else cand.coverage_start_date.replace(tzinfo=timezone.utc)
-                cand_end = cand.coverage_end_date if cand.coverage_end_date.tzinfo else cand.coverage_end_date.replace(tzinfo=timezone.utc)
-                # Only re-attach to an already-sealed tenure if the incoming doc is within ~30 days of its start;
-                # later same-year policies after expiry must create/chain a fresh renewal rather than overwrite historical data.
-                if start_dt > cand_start + timedelta(days=30) or start_dt > cand_end - timedelta(days=30):
-                    continue
-            existing_tenure = cand
-            break
+                if t_start <= start_dt <= active_end_cutoff:
+                    if next_start is None or start_dt < next_start:
+                        if not (is_sealed_t and (start_dt > t_start + timedelta(days=30) or start_dt > t_end - timedelta(days=30))):
+                            matched = t
+                            break
+
+                # Case C: Gap between L_i and L_{i+1} (e.g. 20 Oct 2025 after 12 Jun 2025 before 29 Oct 2025 -> L_{i+1};
+                # >= 330 days clearance before L_{i+1} with policy fitting inside gap -> new missing middle-year ledger)
+                if next_t is not None and next_start is not None and start_dt <= next_start:
+                    gap_to_next = (next_start - start_dt).days
+                    if gap_to_next >= 330 and end_dt <= next_start + timedelta(days=15):
+                        matched = None
+                        break
+                    matched = next_t
+                    break
+
+            existing_tenure = matched
 
     if existing_tenure:
         if veh and not existing_tenure.tracked_vehicle_id:
@@ -441,8 +449,23 @@ def resolve_or_create_tenure(
             existing_tenure.customer_name = clean_cname
         if ownership_id and not existing_tenure.ownership_id:
             existing_tenure.ownership_id = ownership_id
-        if customer_id and not existing_tenure.customer_id:
-            existing_tenure.customer_id = customer_id
+        if customer_id:
+            if not existing_tenure.customer_id:
+                existing_tenure.customer_id = customer_id
+            elif existing_tenure.customer_id != customer_id:
+                curr_t_cust = db.get(CustomerAccount, existing_tenure.customer_id)
+                new_t_cust = db.get(CustomerAccount, customer_id)
+                curr_t_id = str(getattr(curr_t_cust, "id_number", None) or "").strip().upper()
+                new_t_id = str(getattr(new_t_cust, "id_number", None) or "").strip().upper()
+                if (
+                    curr_t_cust is not None
+                    and new_t_cust is not None
+                    and curr_t_id.startswith(("PENDING-", "AUTO-", "TEMP-"))
+                    and new_t_id
+                    and not new_t_id.startswith(("PENDING-", "AUTO-", "TEMP-"))
+                ):
+                    existing_tenure.customer_id = new_t_cust.id
+                    existing_tenure.customer_name = new_t_cust.canonical_name
         if existing_tenure.is_projected:
             existing_tenure.is_projected = False
             if existing_tenure.status in ("upcoming", "untracked"):
@@ -1351,13 +1374,27 @@ def seal_tenure_with_covernote(
     for entry in entries:
         db.delete(entry)
 
-    # Replace any previously linked Cover Note session safely
+    # Replace any previously linked or stray Cover Note sessions safely on this tenure
     if tenure.covernote_session_id and tenure.covernote_session_id != session.id:
         old_cn_sess = db.get(SessionModel, tenure.covernote_session_id)
         if old_cn_sess:
             old_cn_sess.status = "trash"
             old_cn_sess.document_type = "unlinked_covernote"
             old_cn_sess.tenure_id = None
+
+    other_cn_sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.id != session.id,
+                SessionModel.document_type == "covernote",
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    for stray_cn in other_cn_sessions:
+        stray_cn.document_type = "unlinked_covernote"
+        stray_cn.is_tenure_active = False
 
     tenure.covernote_session_id = session.id
 

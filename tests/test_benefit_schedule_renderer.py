@@ -125,7 +125,7 @@ def test_admin_preview_render_modes_hermetic():
             pass
 
     db = StrictDummyDb()
-    user = SimpleNamespace(id="u1", role=Role.SUPER_ADMIN.value)
+    user = SimpleNamespace(id="u1", role=Role.DEV.value)
 
     # Standalone schedule preview
     sched_res = admin_template_preview_render(

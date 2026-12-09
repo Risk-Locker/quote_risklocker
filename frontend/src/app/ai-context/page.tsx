@@ -24,6 +24,7 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { GuidedTour } from "@/components/guided-tour";
 import { GeminiQuotaInfoButton } from "@/components/gemini-quota-meter";
 import { api } from "@/lib/api";
+import { isAdminOrDev } from "@/lib/roles";
 
 type AIContextData = {
   gemini: {
@@ -139,7 +140,7 @@ export default function AIContextPage() {
   async function loadCapabilities() {
     try {
       const res = await api<{ role: string }>("/auth/me");
-      setCanEditPrompt(res.role === "admin" || res.role === "super_admin");
+      setCanEditPrompt(isAdminOrDev(res.role));
     } catch {
       setCanEditPrompt(false);
     }

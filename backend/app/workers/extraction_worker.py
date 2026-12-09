@@ -814,8 +814,15 @@ def process_extraction_job(
         None,
     )
 
-    # Universal Tenure Dates Fallback: cover_start -> issue_date -> valid_until -> today
-    cover_start = _fval("cover_start_date") or _fval("issue_date") or _fval("valid_until")
+    # Universal Tenure Dates Priority:
+    # 1) PDF inside coverage period -> 2) filename date fallback -> 3) issue_date -> valid_until
+    fn_date = extract_issue_date_from_filename(uploaded.original_filename)
+    cover_start = (
+        _fval("cover_start_date")
+        or (fn_date.isoformat() if fn_date else "")
+        or _fval("issue_date")
+        or _fval("valid_until")
+    )
     cover_end = _fval("cover_end_date") or _fval("valid_until")
 
     # Plate resolution priority:
@@ -1040,18 +1047,23 @@ def process_extraction_job(
         ref_match_reason: str | None = None
         ref_candidate_tenure_ids: list[str] = []
         ref_detected_plate: str | None = None
-        fn_date = extract_issue_date_from_filename(uploaded.original_filename) if is_ref_case else None
+        # fn_date already resolved from uploaded filename above
 
         from app.extraction import gemini_extractor as _ge
         from app.services.ai_verification_gate_service import (
             persist_verification_findings,
             run_multimodal_pre_ledger_verification,
         )
-        from app.services.customer_account_service import find_customer_by_government_ids
+        from app.services.customer_account_service import (
+            find_customer_by_government_ids,
+            find_customers_by_match_key,
+            is_complementary_ssm_pair,
+        )
         from app.services.gemini_account_service import GeminiAccountManager as _GAM
         from app.services.identity_normalization_service import (
             extract_dual_government_ids,
             normalize_canonical_name,
+            normalize_match_key,
         )
 
         _allow_live_gate = bool(
@@ -1111,9 +1123,8 @@ def process_extraction_job(
                     if row.id not in seen_ids:
                         cands.append(row)
                         seen_ids.add(row.id)
-            canon = normalize_canonical_name(customer)
-            if canon:
-                for row in db.scalars(select(CustomerAccount).where(CustomerAccount.canonical_name == canon)).all():
+            if customer:
+                for row in find_customers_by_match_key(db, customer):
                     if row.id not in seen_ids:
                         cands.append(row)
                         seen_ids.add(row.id)
@@ -1149,7 +1160,24 @@ def process_extraction_job(
                 from app.services.customer_account_service import is_same_ssm_brn_pair
 
                 led_ic_raw = str(getattr(cust_account, "id_number", None) or "").strip() if cust_account else ""
-                if raw_id and led_ic_raw and not led_ic_raw.upper().startswith(("AUTO-", "TEMP-", "PENDING-")):
+                led_cust_name_for_id = (
+                    (cust_account.canonical_name if cust_account else None)
+                    or anchored_tenure.customer_name
+                    or ""
+                ).strip()
+                is_complementary_pair = bool(
+                    cust_account
+                    and customer
+                    and normalize_match_key(customer) == normalize_match_key(led_cust_name_for_id)
+                    and is_complementary_ssm_pair(
+                        cust_account,
+                        new_brn=raw_new_brn or None,
+                        old_brn=raw_old_brn or None,
+                        raw_id=raw_id or None,
+                        customer_name=customer or None,
+                    )
+                )
+                if raw_id and led_ic_raw and not led_ic_raw.upper().startswith(("AUTO-", "TEMP-", "PENDING-")) and not is_complementary_pair:
                     ext_id_norm, ext_id_t = normalize_government_id(raw_id, customer_name=customer or None)
                     led_id_norm, led_id_t = normalize_government_id(led_ic_raw, customer_name=getattr(cust_account, "canonical_name", None))
                     if (
@@ -1240,19 +1268,32 @@ def process_extraction_job(
                     curr_opts["ai_verified_at"] = datetime.now(timezone.utc).isoformat()
                     curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
                     curr_opts.pop("ai_verification_finding_ids", None)
-                    if cust_account is None and (customer or raw_id or raw_new_brn or raw_old_brn):
-                        cust_account, _ = resolve_or_create_customer(
+                    _needs_cust_upgrade = bool(
+                        cust_account is not None
+                        and (raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport)
+                        and (
+                            str(getattr(cust_account, "id_number", None) or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
+                            or not getattr(cust_account, "new_brn", None)
+                            or not getattr(cust_account, "old_brn", None)
+                            or (getattr(cust_account, "id_type", None) == "brn_old" and re.fullmatch(r"\d{12}", str(getattr(cust_account, "id_number", "") or "").strip()))
+                        )
+                    )
+                    if (cust_account is None and (customer or raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport)) or _needs_cust_upgrade:
+                        upgraded_cust, _ = resolve_or_create_customer(
                             db=db,
-                            raw_name=customer or None,
+                            raw_name=customer or (cust_account.canonical_name if cust_account else None),
                             raw_id=raw_id or None,
-                            new_brn=raw_new_brn or None,
-                            old_brn=raw_old_brn or None,
+                            new_brn=raw_new_brn or (gate_res.verified_snapshot.get("verified_new_brn") if gate_res else None) or None,
+                            old_brn=raw_old_brn or (gate_res.verified_snapshot.get("verified_old_brn") if gate_res else None) or None,
                             nric_or_passport=raw_nric_or_passport or None,
                             auto_upgrade_brn=True,
                         )
-                        if cust_account:
+                        if upgraded_cust:
+                            cust_account = upgraded_cust
                             anchored_tenure.customer_id = cust_account.id
-                            if not veh.customer_id:
+                            if not anchored_tenure.customer_name or str(anchored_tenure.customer_name).strip().upper() == str(cust_account.canonical_name).strip().upper():
+                                anchored_tenure.customer_name = cust_account.canonical_name
+                            if not veh.customer_id or veh.customer_id != cust_account.id:
                                 veh.customer_id = cust_account.id
                     if gate_res.findings:
                         ai_hold_findings_pending = gate_res.findings
@@ -1269,11 +1310,12 @@ def process_extraction_job(
                         func.upper(func.replace(TrackedVehicle.vehicle_no, " ", "")) == norm_ref_plate
                     )
                 )
+            ref_lookup_date = fn_date or (parsed_s_start.date() if parsed_s_start else None)
             ref_match = resolve_referred_case_tenure_match(
                 db,
                 tracked_vehicle_id=veh.id if veh else None,
                 vehicle_no=norm_ref_plate or None,
-                filename_date=fn_date,
+                filename_date=ref_lookup_date,
             )
             ref_matched_tenure = ref_match["matched_tenure"]
             ref_match_reason = ref_match["reason"]
@@ -1354,12 +1396,14 @@ def process_extraction_job(
                 session.tracked_vehicle_id = None
             else:
                 if customer or raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport:
+                    snap_new = (gate_res.verified_snapshot or {}).get("verified_new_brn") if gate_res else None
+                    snap_old = (gate_res.verified_snapshot or {}).get("verified_old_brn") if gate_res else None
                     cust_account, discrepancies = resolve_or_create_customer(
                         db=db,
                         raw_name=customer or None,
                         raw_id=raw_id or None,
-                        new_brn=raw_new_brn or None,
-                        old_brn=raw_old_brn or None,
+                        new_brn=raw_new_brn or snap_new or None,
+                        old_brn=raw_old_brn or snap_old or None,
                         nric_or_passport=raw_nric_or_passport or None,
                         auto_upgrade_brn=True,
                     )
@@ -1554,9 +1598,11 @@ def process_extraction_job(
             session.tracked_vehicle_id = None
         elif not tenure:
             if is_ref_case:
-                quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger"} else "ref_no_matching_ledger"
+                quarantine_reason = ref_match_reason if ref_match_reason in {"ref_multiple_tenures", "ref_no_matching_ledger", "ref_missing_date"} else "ref_no_matching_ledger"
             elif effective_veh_no == "N/A" and not clean_chassis and len(clean_engine) < 5 and not customer:
                 quarantine_reason = "missing_vehicle_and_customer"
+            elif parsed_s_start is None and not cover_start:
+                quarantine_reason = "missing_coverage_period"
 
         if quarantine_reason is not None:
             session.tenure_id = None
@@ -1628,21 +1674,10 @@ def process_extraction_job(
                 draft.display_options = curr_opts
                 flag_modified(draft, "display_options")
             elif parsed_s_start:
+                # Quotations store their own dates on the session without ever shifting an existing ledger backwards;
+                # only Cover Note sealing (seal_tenure_with_covernote below) locks final ledger coverage dates.
                 session.coverage_start_date = parsed_s_start
                 session.coverage_end_date = parsed_s_end
-                is_same_year = (parsed_s_start.year == tenure.coverage_start_date.year)
-                # Only align planning dates on an unsealed root tenure before binding;
-                # never let a quotation overwrite a chained auto-created renewal branch or sealed policy!
-                if (
-                    not is_cn
-                    and is_same_year
-                    and not tenure.covernote_session_id
-                    and tenure.previous_tenure_id is None
-                ):
-                    tenure.coverage_start_date = parsed_s_start
-                    if parsed_s_end:
-                        tenure.coverage_end_date = parsed_s_end
-                        tenure.expiry_month = parsed_s_end.strftime("%Y-%m")
             else:
                 session.coverage_start_date = tenure.coverage_start_date
                 session.coverage_end_date = tenure.coverage_end_date

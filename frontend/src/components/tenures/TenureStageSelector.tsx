@@ -110,122 +110,161 @@ export function TenureStageSelector({
     );
   }
 
-  return (
-    <div className="flex items-center gap-1.5 flex-wrap">
-      {/* Straight Arrow Progress Bar */}
-      <div className="inline-flex items-center bg-neutral-100/90 p-0.5 rounded border border-neutral-200 text-[10px] font-semibold">
-        {linearStages.map((st, idx) => {
-          const isActive = t.stage === st.id;
-          const isCompleted = currentIdx > idx;
-          const tooltipText = getStageTooltip(st.id, st.label);
+  const snakePassed = currentIdx > 1;
+  const snakeBorderColor = snakePassed ? "border-emerald-400" : "border-neutral-300";
+  const snakeArrowColor = snakePassed ? "text-emerald-500" : "text-neutral-400";
 
-          return (
-            <React.Fragment key={st.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  if (st.id === "Issue Policy") {
-                    const hasCn = Boolean(t.covernote_policy || t.is_covernote_issued);
-                    if (!hasCn) {
-                      onOpenCovernoteUpload(t);
-                      return;
-                    }
-                    onPatchField(t.id, { stage: "Issue Policy" });
-                  } else {
-                    const isPolicyIssued = Boolean(
-                      t.covernote_policy ||
-                        t.is_covernote_issued ||
-                        t.stage === "Issue Policy" ||
-                        t.stage === "Close - Win" ||
-                        t.status === "hit"
-                    );
-                    if (
-                      isPolicyIssued &&
-                      (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
-                    ) {
-                      toast(
-                        `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink the Cover Note in Comparison first.`,
-                        "warning"
-                      );
-                      return;
-                    }
-                    onPatchField(t.id, { stage: st.id });
-                  }
-                }}
-                className={`${compact ? "px-1.5 py-0.5" : "px-2 py-0.5"} rounded transition-all cursor-pointer flex items-center gap-1 ${
-                  isActive
-                    ? st.id === "Checked"
-                      ? "bg-teal-50 text-teal-900 shadow-2xs font-bold border border-teal-300"
-                      : "bg-white text-neutral-900 shadow-2xs font-bold border border-neutral-300/80"
-                    : isCompleted
-                    ? "text-emerald-700 hover:text-emerald-900 font-medium"
-                    : "text-neutral-400 hover:text-neutral-700"
-                }`}
-                title={
-                  st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued)
-                    ? "Official Cover Note PDF required to reach Issue Policy stage. Click to upload."
-                    : Boolean(t.covernote_policy || t.is_covernote_issued) &&
-                      (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
-                    ? "Cover Note is active. Unlink Cover Note in Marketing Comparison first to revert stage."
-                    : tooltipText
-                }
-              >
-                {(isCompleted || (isActive && st.id === "Checked")) && (
-                  <Check
-                    size={10}
-                    weight="bold"
-                    className={isActive && st.id === "Checked" ? "text-teal-700 shrink-0" : "text-emerald-600 shrink-0"}
-                  />
-                )}
-                <span>{compact ? st.shortLabel : st.label}</span>
-                {st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued) && (
-                  <UploadSimple size={10} className="text-amber-600 shrink-0" />
-                )}
-              </button>
-              {idx < linearStages.length - 1 && (
-                <span className="text-neutral-300 px-0.5 select-none font-bold">→</span>
-              )}
-            </React.Fragment>
-          );
-        })}
+  const renderStageButton = (st: (typeof linearStages)[number], idx: number) => {
+    const isActive = t.stage === st.id;
+    const isCompleted = currentIdx > idx;
+    const tooltipText = getStageTooltip(st.id, st.label);
+
+    return (
+      <button
+        key={st.id}
+        type="button"
+        onClick={() => {
+          if (st.id === "Issue Policy") {
+            const hasCn = Boolean(t.covernote_policy || t.is_covernote_issued);
+            if (!hasCn) {
+              onOpenCovernoteUpload(t);
+              return;
+            }
+            onPatchField(t.id, { stage: "Issue Policy" });
+          } else {
+            const isPolicyIssued = Boolean(
+              t.covernote_policy ||
+                t.is_covernote_issued ||
+                t.stage === "Issue Policy" ||
+                t.stage === "Close - Win" ||
+                t.status === "hit"
+            );
+            if (
+              isPolicyIssued &&
+              (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
+            ) {
+              toast(
+                `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink the Cover Note in Comparison first.`,
+                "warning"
+              );
+              return;
+            }
+            onPatchField(t.id, { stage: st.id });
+          }
+        }}
+        className={`${compact ? "px-1.5 py-0.5" : "px-2 py-0.5"} rounded transition-all cursor-pointer flex items-center gap-1 ${
+          isActive
+            ? st.id === "Checked"
+              ? "bg-teal-50 text-teal-900 shadow-2xs font-bold border border-teal-300"
+              : "bg-white text-neutral-900 shadow-2xs font-bold border border-neutral-300/80"
+            : isCompleted
+            ? "text-emerald-700 hover:text-emerald-900 font-medium"
+            : "text-neutral-400 hover:text-neutral-700"
+        }`}
+        title={
+          st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued)
+            ? "Official Cover Note PDF required to reach Issue Policy stage. Click to upload."
+            : Boolean(t.covernote_policy || t.is_covernote_issued) &&
+              (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
+            ? "Cover Note is active. Unlink Cover Note in Marketing Comparison first to revert stage."
+            : tooltipText
+        }
+      >
+        {(isCompleted || (isActive && st.id === "Checked")) && (
+          <Check
+            size={10}
+            weight="bold"
+            className={isActive && st.id === "Checked" ? "text-teal-700 shrink-0" : "text-emerald-600 shrink-0"}
+          />
+        )}
+        <span>{compact ? st.shortLabel : st.label}</span>
+        {st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued) && (
+          <UploadSimple size={10} className="text-amber-600 shrink-0" />
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div className="inline-flex flex-col items-start gap-1.5">
+      {/* 2-Row Snake Stage Progress Bar */}
+      <div className="inline-flex flex-col items-start bg-neutral-100/90 py-1 px-1.5 rounded border border-neutral-200 text-[10px] font-semibold">
+        {/* Row 1: Quotations -> Checked + snake drop line */}
+        <div className="relative inline-flex items-center pl-3 pr-2 pb-[7px]">
+          {renderStageButton(linearStages[0], 0)}
+          <span className="text-neutral-300 px-0.5 select-none font-bold">→</span>
+          {renderStageButton(linearStages[1], 1)}
+
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute right-0 top-[calc((100%-7px)/2)] bottom-0 w-2 border-t-[1.5px] border-r-[1.5px] border-b-[1.5px] rounded-tr-[4px] rounded-br-[4px] ${snakeBorderColor}`}
+          />
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-[5px] right-[4px] bottom-0 border-b-[1.5px] ${snakeBorderColor}`}
+          />
+        </div>
+
+        {/* Row 2: Snake return arrow -> Material to Client -> Issue Policy */}
+        <div className="relative inline-flex items-center pl-3 pt-[1px]">
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-[2px] -top-[1.5px] h-[calc(50%+1.5px)] w-[7px] border-t-[1.5px] border-l-[1.5px] border-b-[1.5px] rounded-tl-[4px] rounded-bl-[4px] ${snakeBorderColor}`}
+          />
+          <svg
+            aria-hidden="true"
+            width="5"
+            height="7"
+            viewBox="0 0 5 7"
+            className={`pointer-events-none absolute left-[7px] top-[calc(50%-0.5px)] -translate-y-1/2 ${snakeArrowColor}`}
+          >
+            <path d="M0 0.5L4.5 3.5L0 6.5Z" fill="currentColor" />
+          </svg>
+          {renderStageButton(linearStages[2], 2)}
+          <span className="text-neutral-300 px-0.5 select-none font-bold">→</span>
+          {renderStageButton(linearStages[3], 3)}
+        </div>
       </div>
 
-      {/* HIT Button: Only clickable if Policy is Issued */}
-      {canHit ? (
-        <button
-          type="button"
-          onClick={() => onOpenHitModal(t)}
-          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs cursor-pointer transition-colors flex items-center gap-1"
-          title="Policy is issued! Click to review policy details and mark as HIT (won)"
-        >
-          <CheckCircle size={11} weight="bold" />
-          <span>Hit</span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          disabled
-          className="px-2 py-1 rounded bg-neutral-100 text-neutral-400 border border-neutral-200 text-[10px] font-medium cursor-not-allowed opacity-60 flex items-center gap-1"
-          title="Policy must be in 'Issue Policy' stage before marking as Hit"
-        >
-          <svg className="w-2.5 h-2.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-          </svg>
-          <span>Hit</span>
-        </button>
-      )}
+      {/* Row 3: HIT & MISS Buttons */}
+      <div className="flex items-center gap-1.5">
+        {/* HIT Button: Only clickable if Policy is Issued */}
+        {canHit ? (
+          <button
+            type="button"
+            onClick={() => onOpenHitModal(t)}
+            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs cursor-pointer transition-colors flex items-center gap-1"
+            title="Policy is issued! Click to review policy details and mark as HIT (won)"
+          >
+            <CheckCircle size={11} weight="bold" />
+            <span>Hit</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            className="px-2 py-1 rounded bg-neutral-100 text-neutral-400 border border-neutral-200 text-[10px] font-medium cursor-not-allowed opacity-60 flex items-center gap-1"
+            title="Policy must be in 'Issue Policy' stage before marking as Hit"
+          >
+            <svg className="w-2.5 h-2.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <span>Hit</span>
+          </button>
+        )}
 
-      {/* MISS Button: Always accessible anytime */}
-      <button
-        type="button"
-        onClick={() => onOpenMissModal(t)}
-        className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-200 hover:border-rose-300 font-bold text-[10px] cursor-pointer transition-colors flex items-center gap-0.5"
-        title="Deal lost / Miss (choose to keep client or drop)"
-      >
-        <XCircle size={11} weight="bold" />
-        <span>Miss</span>
-      </button>
+        {/* MISS Button: Always accessible anytime */}
+        <button
+          type="button"
+          onClick={() => onOpenMissModal(t)}
+          className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-200 hover:border-rose-300 font-bold text-[10px] cursor-pointer transition-colors flex items-center gap-0.5"
+          title="Deal lost / Miss (choose to keep client or drop)"
+        >
+          <XCircle size={11} weight="bold" />
+          <span>Miss</span>
+        </button>
+      </div>
     </div>
   );
 }

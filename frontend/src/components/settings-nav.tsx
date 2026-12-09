@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { isAdminOrDev } from "@/lib/roles";
 
 const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
   { href: "/settings/security" as Route, label: "Security & Access", adminOnly: true },
@@ -17,7 +18,7 @@ const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
 export function SettingsNav() {
   const pathname = usePathname();
   const { user } = useAuth();
-  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const isAdmin = isAdminOrDev(user?.role);
   const visibleItems = items.filter((item) => !item.adminOnly || isAdmin);
 
   return (

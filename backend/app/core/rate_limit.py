@@ -37,6 +37,12 @@ def policy_for_request(method: str, path: str, settings) -> RateLimitPolicy | No
     method = method.upper()
     if method == "POST" and path == "/api/auth/login":
         return RateLimitPolicy("login", settings.rate_limit_login_attempts, settings.rate_limit_login_window_seconds, settings.rate_limit_login_block_seconds)
+    if method == "POST" and path == "/api/auth/google/init":
+        return RateLimitPolicy("google_oauth_init", 20, 600, 120)
+    if method == "GET" and path == "/api/auth/google/callback":
+        return RateLimitPolicy("google_oauth_callback", 30, 600, 120)
+    if method == "POST" and path == "/api/auth/otp/verify":
+        return RateLimitPolicy("otp_verify", 15, 300, 300)
     if method == "POST" and path in {"/api/uploads", "/api/batches/upload"}:
         return RateLimitPolicy("upload", settings.rate_limit_upload_attempts, settings.rate_limit_upload_window_seconds)
     if method == "POST" and (path.endswith("/preview-png") or path.endswith("/preview-render")):

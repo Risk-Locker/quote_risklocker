@@ -6,10 +6,9 @@ from enum import StrEnum
 
 
 class Role(StrEnum):
-    SUPER_ADMIN = "super_admin"
+    DEV = "dev"
     ADMIN = "admin"
     STAFF = "staff"
-    DEV = "dev"
 
 
 class AccountStatus(StrEnum):

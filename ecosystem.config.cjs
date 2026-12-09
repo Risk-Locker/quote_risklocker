@@ -73,6 +73,7 @@ module.exports = {
         // Used by the Next.js /api proxy route when nginx routes /api to the
         // frontend instead of directly to the backend.
         BACKEND_API_ORIGIN: "http://127.0.0.1:8100",
+        SESSION_COOKIE_NAME: process.env.SESSION_COOKIE_NAME || "risklocker_session",
       },
       max_memory_restart: "600M",
       kill_timeout: 15000,

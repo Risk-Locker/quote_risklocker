@@ -2,9 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 
 const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || "risklocker_session";
 
+function hasSessionCookie(request: NextRequest): boolean {
+  return Boolean(
+    request.cookies.get(`__Host-${SESSION_COOKIE}`)?.value ||
+    request.cookies.get(SESSION_COOKIE)?.value
+  );
+}
+
 export function middleware(request: NextRequest) {
   const { pathname, search, searchParams } = request.nextUrl;
-  if (!request.cookies.get(SESSION_COOKIE)) {
+  if (!hasSessionCookie(request)) {
     const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
     const proto = request.headers.get("x-forwarded-proto") || (request.url.startsWith("https") ? "https" : "http");
     const origin = host ? `${proto}://${host}` : request.nextUrl.origin;

@@ -68,6 +68,7 @@ _INSURER_OWN_BRNS = frozenset({
     "197301001061",  # MPI Generali
     "197401001891",  # Progressive Insurance
     "198701002415",  # QBE Insurance (Malaysia)
+    "727804H",       # MMIP Services Sdn Bhd (Malaysian Motor Insurance Pool)
 })
 
 # PB (Place of Birth) state codes for Malaysian NRIC
@@ -331,10 +332,32 @@ def normalize_government_id(raw_id: str | None, *, customer_name: str | None = N
     return parsed["primary_id"], parsed["id_type"]
 
 
+def normalize_display_name(name: str | None) -> str:
+    """Standardize a customer/company display name while keeping '&', '-', and '/' intact."""
+    if not name:
+        return ""
+    cleaned = re.sub(r"[\.,_\(\)\[\]\{\}\"\'`@#\$\%^*\~:;!?|]", " ", name.strip().upper())
+    cleaned = re.sub(r"\s*&\s*", " & ", cleaned)
+    for pattern, replacement in _CORP_SUFFIX_REPLACEMENTS:
+        cleaned = pattern.sub(f" {replacement} ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def normalize_match_key(name: str | None) -> str:
+    """Normalize company/customer name for resilient matching across '&'/'AND', '(M)', and truncated 'SDN' suffixes."""
+    if not name:
+        return ""
+    norm = normalize_canonical_name(name)
+    tokens = [t for t in norm.split() if t not in {"AND", "DAN", "M"}]
+    if len(tokens) >= 2 and tokens[-1] == "SDN":
+        tokens.append("BHD")
+    return " ".join(tokens)
+
+
 def are_distinct_companies(name_a: str | None, name_b: str | None) -> bool:
     """Return True when two non-empty entity names clearly represent distinct organizations/people."""
-    norm_a = normalize_canonical_name(name_a)
-    norm_b = normalize_canonical_name(name_b)
+    norm_a = normalize_match_key(name_a)
+    norm_b = normalize_match_key(name_b)
     if not norm_a or not norm_b:
         return False
     if norm_a == norm_b:

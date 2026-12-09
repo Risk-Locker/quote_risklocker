@@ -73,11 +73,13 @@ def _make_sqlite_session():
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def test_migration_118_discovered_and_orm_tables_exist(db_session):
-    """Migration 118 is monotonically numbered and ORM models map cleanly."""
+def test_migration_118_and_119_discovered_and_orm_tables_exist(db_session):
+    """Migrations 118+ are monotonically numbered and ORM models map cleanly."""
     migs = discover_migrations(Path("migrations"))
-    assert migs[-1].version == 118
-    assert migs[-1].name == "118_dual_brn_and_ai_verification_gate.sql"
+    versions = {m.version for m in migs}
+    assert 118 in versions and 119 in versions
+    assert migs[-1].version >= 119
+    assert any(m.name == "119_customer_identity_dual_brn_repair.sql" for m in migs)
     assert hasattr(CustomerAccount, "new_brn")
     assert hasattr(CustomerAccount, "old_brn")
 
@@ -1159,5 +1161,213 @@ def test_audit_run_concurrency_lock_and_interrupted_cleanup():
         ok_run = client.post("/api/verification/audit-runs", headers=hdrs, json={"mode": "deterministic_only"})
         assert ok_run.status_code == 202
         assert ok_run.json()["run"]["status"] == "completed"
+    finally:
+        db.close()
+
+
+def test_ramacon_dual_brn_auto_links_and_chin_ying_sisters_stay_separate(db_session):
+    """Complementary Old<->New BRN on same match-key links without hold; distinct sisters stay separate."""
+    from app.services.customer_account_service import resolve_or_create_customer
+    from app.services.ai_verification_gate_service import run_multimodal_pre_ledger_verification
+
+    ramacon = CustomerAccount(
+        id=new_id(),
+        entity_type="corporate",
+        id_type="brn_old",  # legacy corrupted classification with 12-digit new BRN
+        id_number="200701029249",
+        canonical_name="RAMACON ENGINEERING CONSTRUCTION SDN BHD",
+        is_fleet=True,
+    )
+    db_session.add(ramacon)
+    db_session.flush()
+
+    resolved, conflicts = resolve_or_create_customer(
+        db_session,
+        raw_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+        raw_id="787273-M",
+        old_brn="787273-M",
+        auto_upgrade_brn=True,
+    )
+    assert resolved is not None
+    assert resolved.id == ramacon.id
+    assert conflicts == []
+    assert resolved.id_type == "brn_new"
+    assert resolved.new_brn == "200701029249"
+    assert resolved.old_brn == "787273M"
+    assert resolved.canonical_name == "RAMACON ENGINEERING & CONSTRUCTION SDN BHD"
+
+    # Pre-ledger gate skips/resolves cleanly without blocking complementary Old<->New pair
+    gate = run_multimodal_pre_ledger_verification(
+        pdf_bytes=b"",
+        source_filename="20261201_VLT1234_CoverNote_STMB.pdf",
+        extracted={
+            "customer_name": {"value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD"},
+            "ic_or_brn": {"value": "787273-M"},
+            "old_brn": {"value": "787273-M"},
+        },
+        candidate_customers=[ramacon],
+        allow_live_ai=False,
+    )
+    assert gate.verdict != "HOLD_CONFLICT"
+    assert [f for f in gate.findings if f.severity == "blocking"] == []
+
+    # Sister companies (CHIN YING) must NEVER collapse into the same customer
+    c1, _ = resolve_or_create_customer(db_session, raw_name="CHIN YING MACHINERY SDN BHD", raw_id="111111A")
+    c2, _ = resolve_or_create_customer(db_session, raw_name="CHIN YING RESOURCES SDN BHD", raw_id="222222B")
+    assert c1 is not None and c2 is not None
+    assert c1.id != c2.id
+
+
+def test_link_same_company_proceed_and_company_merge_and_purity_customer_checks():
+    """link_same_company_proceed binds both BRNs & resumes session; /subagents/companies/merge merges cleanly."""
+    from app.models.tables import Subagent
+    from app.services.ai_purity_audit_helpers import scan_customer_accounts_readonly
+    from app.services.ai_verification_resolution_service import resolve_verification_finding
+
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        admin = User(id=new_id(), email="admin-merge@risklocker.com", password_hash="x", role=Role.ADMIN.value, status="active", created_at=now, updated_at=now)
+        auth_sess = AuthSession(id=new_id(), user_id=admin.id, token_hash="h-merge", last_activity_at=now, idle_expires_at=now + timedelta(hours=8), absolute_expires_at=now + timedelta(days=30))
+        sub = Subagent(id=new_id(), name="Agent Sub", is_active=True)
+        keeper = CustomerAccount(
+            id=new_id(), entity_type="corporate", id_type="brn_old", id_number="200701029249",
+            canonical_name="RAMACON ENGINEERING CONSTRUCTION SDN BHD", is_fleet=True,
+        )
+        dup = CustomerAccount(
+            id=new_id(), entity_type="corporate", id_type="brn_old", id_number="787273M",
+            old_brn="787273M", canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            is_fleet=True, subagent_id=sub.id, subagent_mode="assigned",
+        )
+        mis_1 = CustomerAccount(
+            id=new_id(), entity_type="individual", id_type="nric", id_number="590788U",
+            canonical_name="CASACITI SDN BHD",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="B-link", status=RecordStatus.READY.value)
+        db.add_all([admin, auth_sess, sub, keeper, dup, mis_1, batch])
+        db.flush()
+
+        # Purity audit customer scan catches misclassified 12-digit brn_old, nric ROC BRN, and near-duplicates
+        run = AIPurityAuditRun(id=new_id(), mode="readonly_full", status="running")
+        db.add(run)
+        db.flush()
+        _clean, created = scan_customer_accounts_readonly(
+            db, customers=[keeper, dup, mis_1], seen_keys=set(), run_id=run.id
+        )
+        assert created >= 3
+
+        # Merge endpoint dry_run + live merge
+        tv_dup = TrackedVehicle(id=new_id(), vehicle_no="JKR100", customer_id=dup.id)
+        db.add(tv_dup)
+        db.flush()
+        t_dup = InsuranceTenure(
+            id=new_id(), vehicle_no="JKR100", tracked_vehicle_id=tv_dup.id,
+            customer_id=dup.id, customer_name=dup.canonical_name,
+            coverage_start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2026, 12, 31, tzinfo=timezone.utc),
+            expiry_month="2026-12", status="draft",
+        )
+        db.add(t_dup)
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[settings_dep] = lambda: SimpleNamespace(
+            app_env="test", cors_origins=("http://localhost:3000",),
+            session_cookie_name="risklocker_session", session_cookie_secure=False,
+        )
+        app.dependency_overrides[current_auth] = lambda: AuthContext(user=admin, session=auth_sess, raw_token="tok-merge")
+        app.dependency_overrides[current_user] = lambda: admin
+        client = TestClient(app)
+        hdrs = {"Origin": "http://localhost:3000"}
+
+        dry = client.post(
+            "/api/subagents/companies/merge",
+            headers=hdrs,
+            json={"keeper_id": keeper.id, "duplicate_id": dup.id, "dry_run": True},
+        )
+        assert dry.status_code == 200, dry.text
+        assert dry.json()["dry_run"] is True
+        assert dry.json()["tenures_to_move"] == 1
+        assert dry.json()["vehicles_to_move"] == 1
+        assert dry.json()["warning_distinct_companies"] is False
+
+        exec_resp = client.post(
+            "/api/subagents/companies/merge",
+            headers=hdrs,
+            json={"keeper_id": keeper.id, "duplicate_id": dup.id, "dry_run": False},
+        )
+        assert exec_resp.status_code == 200, exec_resp.text
+        assert db.get(CustomerAccount, dup.id) is None
+        db.refresh(keeper)
+        assert keeper.subagent_id == sub.id
+        assert keeper.new_brn == "200701029249"
+        assert keeper.old_brn == "787273M"
+        db.refresh(t_dup)
+        assert t_dup.customer_id == keeper.id
+
+        # link_same_company_proceed resolves finding & resumes quarantined covernote session onto ledger
+        uf = UploadedFile(
+            id=new_id(), batch_id=batch.id, owner_id=admin.id,
+            original_filename="20270301_VLT1234_CoverNote_ETIQA.pdf",
+            content_type="application/pdf", storage_path="s/vlt.pdf", storage_status="available",
+            storage_sha256=hashlib.sha256(b"vlt").hexdigest(), security_scan={"result": "clean"},
+            size_bytes=100, status=RecordStatus.READY.value,
+        )
+        dr = QuotationDraft(
+            id=new_id(), uploaded_file_id=uf.id, owner_id=admin.id, revision=1,
+            fields={
+                "vehicle_no": {"value": "VLT1234"},
+                "customer_name": {"value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD"},
+                "ic_or_brn": {"value": "787273-M"},
+                "cn_start": {"value": "2027-03-01"},
+                "cn_end": {"value": "2028-02-29"},
+            },
+            scalar_decisions={}, warnings=[],
+            display_options={"needs_ledger_assignment": True, "unassigned_reason": "ai_verification_hold"},
+            status=RecordStatus.READY.value,
+        )
+        sess = QuotationSession(
+            id=new_id(), owner_id=admin.id, uploaded_file_id=uf.id, draft_id=dr.id,
+            document_type="covernote", status=RecordStatus.READY.value,
+        )
+        finding = AIVerificationFinding(
+            id=new_id(),
+            scope="upload_gate",
+            status="open",
+            severity="blocking",
+            conflict_type="company_name_mismatch",
+            session_id=sess.id,
+            candidate_customer_id=keeper.id,
+            summary="BRN / Company check hold",
+            evidence_json={
+                "pdf_customer_name": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+                "pdf_id_number": "787273-M",
+                "pdf_old_brn": "787273-M",
+                "db_id_number": "200701029249",
+            },
+        )
+        db.add_all([uf, dr, sess, finding])
+        db.commit()
+
+        resolved_f = resolve_verification_finding(
+            db,
+            finding=finding,
+            action="link_same_company_proceed",
+            actor=admin,
+        )
+        db.commit()
+        assert resolved_f.status == "resolved"
+        db.refresh(sess)
+        db.refresh(dr)
+        assert sess.customer_id == keeper.id
+        assert not (dr.display_options or {}).get("needs_ledger_assignment")
+        assert sess.tenure_id is not None
+        linked_t = db.get(InsuranceTenure, sess.tenure_id)
+        assert linked_t is not None
+        assert linked_t.covernote_session_id == sess.id
     finally:
         db.close()

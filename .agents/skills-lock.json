@@ -32,6 +32,16 @@
       "est_boot_tokens": 66,
       "updated_at": "2026-11-11T12:58:06+08:00"
     },
+    "product-and-system-impact-gate": {
+      "location": "active",
+      "path": ".agents/skills/product-and-system-impact-gate",
+      "category": "architecture",
+      "scope": "project",
+      "source": "risklocker-custom",
+      "description_chars": 221,
+      "est_boot_tokens": 69,
+      "updated_at": "2026-12-07T12:16:56+08:00"
+    },
     "shadcn": {
       "location": "active",
       "path": ".agents/skills/shadcn",

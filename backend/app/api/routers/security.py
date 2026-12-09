@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import AuthContext, current_auth, settings_dep
 from app.api.routers.common import DecimalNumberAPIRoute
+from app.api.schemas import (
+    CreateSecurityBanRequest,
+    RevokeSecurityBanRequest,
+    SecurityPolicyUpdateRequest,
+)
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
 from app.core.client_address import compute_network_prefix
@@ -19,9 +24,15 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import get_db
 from app.models.enums import Role
-from app.models.tables import AuditEvent, AuthSession, User
+from app.models.tables import AuditEvent, AuthSession, IpGeoCache, SecurityBan, SecurityThreatEvent, User
 from app.services.auth_service import revoke_all_other_sessions, revoke_session
 from app.services.realtime_hub import realtime_hub
+from app.services.security_ban_service import create_ban, revoke_ban
+from app.services.security_policy_service import (
+    get_security_policy,
+    serialize_security_policy,
+    update_security_policy,
+)
 from app.services.security_telemetry_service import get_container_runtime_telemetry, parse_user_agent
 
 router = APIRouter(prefix="/security", tags=["security"], route_class=DecimalNumberAPIRoute)
@@ -101,7 +112,7 @@ def _serialize_security_session(
     can_revoke = (
         session.revoked_at is None
         and session.id != current_session_id
-        and (actor_role == Role.SUPER_ADMIN.value or user.role != Role.SUPER_ADMIN.value)
+        and (actor_role == Role.DEV.value or user.role != Role.DEV.value)
     )
 
     return {
@@ -135,6 +146,13 @@ def _serialize_security_session(
         "is_current": session.id == current_session_id,
         "can_revoke": can_revoke,
         "risk_flags": risk_flags,
+        "auth_method": getattr(session, "auth_method", "password"),
+        "browser_geo_lat": float(session.browser_geo_lat) if getattr(session, "browser_geo_lat", None) is not None else None,
+        "browser_geo_lng": float(session.browser_geo_lng) if getattr(session, "browser_geo_lng", None) is not None else None,
+        "browser_geo_accuracy_m": float(session.browser_geo_accuracy_m) if getattr(session, "browser_geo_accuracy_m", None) is not None else None,
+        "gps_ip_distance_km": float(session.gps_ip_distance_km) if getattr(session, "gps_ip_distance_km", None) is not None else None,
+        "revocation_reason": getattr(session, "revocation_reason", None),
+        "otp_verified_at": session.otp_verified_at.isoformat() if getattr(session, "otp_verified_at", None) else None,
     }
 
 
@@ -144,7 +162,7 @@ def security_overview(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Read-only Security & Access overview KPIs, active networks, locations, and device breakdown."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
     now = datetime.now(timezone.utc)
     five_mins_ago = now - timedelta(minutes=5)
     since_24h = now - timedelta(hours=24)
@@ -159,8 +177,8 @@ def security_overview(
         )
         .order_by(AuthSession.last_activity_at.desc())
     )
-    if auth.user.role != Role.SUPER_ADMIN.value:
-        stmt = stmt.where(User.role != Role.SUPER_ADMIN.value)
+    if auth.user.role != Role.DEV.value:
+        stmt = stmt.where(User.role != Role.DEV.value)
 
     active_rows = db.execute(stmt).all()
 
@@ -313,7 +331,7 @@ def security_sessions_list(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """List active or historical user sessions with IP, network prefix, GeoIP, and device fingerprint."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
     now = datetime.now(timezone.utc)
 
     stmt = (
@@ -321,8 +339,8 @@ def security_sessions_list(
         .join(User, AuthSession.user_id == User.id)
         .order_by(AuthSession.last_activity_at.desc())
     )
-    if auth.user.role != Role.SUPER_ADMIN.value:
-        stmt = stmt.where(User.role != Role.SUPER_ADMIN.value)
+    if auth.user.role != Role.DEV.value:
+        stmt = stmt.where(User.role != Role.DEV.value)
     if user_id:
         stmt = stmt.where(AuthSession.user_id == user_id)
 
@@ -388,13 +406,13 @@ def security_revoke_single_session(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Immediately revoke a single session and disconnect its live SSE stream."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
     target_session = db.get(AuthSession, session_id)
     if not target_session:
         raise AppError("Session not found.", 404)
     target_user = db.get(User, target_session.user_id)
-    if auth.user.role != Role.SUPER_ADMIN.value and target_user and target_user.role == Role.SUPER_ADMIN.value:
-        raise AppError("You do not have permission to revoke the super administrator's session.", 403)
+    if auth.user.role != Role.DEV.value and target_user and target_user.role == Role.DEV.value:
+        raise AppError("You do not have permission to revoke a developer's session.", 403)
 
     record_audit_event(
         db,
@@ -423,7 +441,7 @@ def security_revoke_all_other_sessions(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Emergency button: revoke every active session except the caller's current session."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
     count = revoke_all_other_sessions(db, auth.user, auth.session.id)
     record_audit_event(
         db,
@@ -454,7 +472,7 @@ def security_audit_events(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Paginated forensic audit trail showing actor, IP, city, entity, and before/after diffs."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
 
     stmt = (
         select(AuditEvent, User)
@@ -527,5 +545,305 @@ def security_runtime_telemetry(
     settings: Settings = Depends(settings_dep),
 ) -> dict[str, Any]:
     """Read-only container, SSE, Postgres, process, TCP socket, and security posture telemetry."""
-    require_role(auth.user, Role.SUPER_ADMIN, Role.ADMIN)
+    require_role(auth.user, Role.DEV, Role.ADMIN)
     return get_container_runtime_telemetry(db, settings=settings)
+
+
+@router.get("/policies")
+def security_policies_get(
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    return {"policy": serialize_security_policy(get_security_policy(db))}
+
+
+@router.patch("/policies")
+def security_policies_update(
+    payload: SecurityPolicyUpdateRequest,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    updated = update_security_policy(
+        db,
+        auth.user,
+        payload.model_dump(exclude_none=True),
+        settings=settings,
+    )
+    return {"policy": serialize_security_policy(updated)}
+
+
+@router.get("/bans")
+def security_bans_list(
+    active_only: bool = Query(default=True),
+    limit: int = Query(default=200, ge=1, le=500),
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    stmt = select(SecurityBan).order_by(SecurityBan.banned_at.desc())
+    if active_only:
+        stmt = stmt.where(SecurityBan.is_active.is_(True))
+    rows = db.scalars(stmt.limit(limit)).all()
+    return {
+        "bans": [
+            {
+                "id": b.id,
+                "ban_type": b.ban_type,
+                "ban_value": b.ban_value,
+                "is_active": b.is_active,
+                "source": b.source,
+                "reason": b.reason,
+                "hit_count": int(b.hit_count or 1),
+                "last_hit_at": b.last_hit_at.isoformat() if b.last_hit_at else None,
+                "banned_at": b.banned_at.isoformat() if b.banned_at else None,
+                "lifted_at": b.lifted_at.isoformat() if b.lifted_at else None,
+                "lift_reason": b.lift_reason,
+                "evidence_json": b.evidence_json or {},
+            }
+            for b in rows
+        ]
+    }
+
+
+@router.post("/bans")
+def security_ban_create(
+    payload: CreateSecurityBanRequest,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    row = create_ban(
+        db,
+        ban_type=payload.ban_type,
+        ban_value=payload.ban_value,
+        reason=payload.reason,
+        source="manual",
+        actor=auth.user,
+    )
+    assert row is not None
+    return {
+        "ban": {
+            "id": row.id,
+            "ban_type": row.ban_type,
+            "ban_value": row.ban_value,
+            "is_active": row.is_active,
+            "source": row.source,
+            "reason": row.reason,
+            "banned_at": row.banned_at.isoformat() if row.banned_at else None,
+        }
+    }
+
+
+@router.post("/bans/{ban_id}/revoke")
+def security_ban_revoke(
+    ban_id: str,
+    payload: RevokeSecurityBanRequest,
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    row = revoke_ban(db, ban_id, actor=auth.user, lift_reason=payload.lift_reason)
+    return {
+        "revoked": True,
+        "ban_id": row.id,
+        "is_active": row.is_active,
+        "lifted_at": row.lifted_at.isoformat() if row.lifted_at else None,
+    }
+
+
+@router.get("/threats")
+def security_threats_list(
+    category: str | None = Query(default=None, max_length=32),
+    severity: str | None = Query(default=None, max_length=16),
+    hours: int = Query(default=72, ge=1, le=8760),
+    search: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=150, ge=1, le=500),
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    stmt = (
+        select(SecurityThreatEvent)
+        .where(SecurityThreatEvent.last_seen_at >= cutoff)
+        .order_by(SecurityThreatEvent.last_seen_at.desc())
+    )
+    if category and category != "all":
+        stmt = stmt.where(SecurityThreatEvent.category == category)
+    if severity and severity != "all":
+        stmt = stmt.where(SecurityThreatEvent.severity == severity)
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                SecurityThreatEvent.ip_address.ilike(pat),
+                SecurityThreatEvent.path.ilike(pat),
+                SecurityThreatEvent.rule_id.ilike(pat),
+                SecurityThreatEvent.attempted_email.ilike(pat),
+                SecurityThreatEvent.geo_city.ilike(pat),
+            )
+        )
+    rows = db.scalars(stmt.limit(limit)).all()
+    by_category: dict[str, int] = defaultdict(int)
+    for r in rows:
+        by_category[r.category] += int(r.hit_count or 1)
+    return {
+        "threats": [
+            {
+                "id": t.id,
+                "category": t.category,
+                "severity": t.severity,
+                "owasp_code": t.owasp_code,
+                "rule_id": t.rule_id,
+                "ip_address": t.ip_address,
+                "method": t.method,
+                "path": t.path,
+                "attempted_email": t.attempted_email,
+                "geo_city": t.geo_city,
+                "geo_country": t.geo_country,
+                "geo_country_code": t.geo_country_code,
+                "geo_isp": t.geo_isp,
+                "latitude": float(t.latitude) if t.latitude is not None else None,
+                "longitude": float(t.longitude) if t.longitude is not None else None,
+                "browser_geo_lat": float(t.browser_geo_lat) if t.browser_geo_lat is not None else None,
+                "browser_geo_lng": float(t.browser_geo_lng) if t.browser_geo_lng is not None else None,
+                "gps_ip_distance_km": float(t.gps_ip_distance_km) if t.gps_ip_distance_km is not None else None,
+                "device_type": t.device_type,
+                "device_os": t.device_os,
+                "device_browser": t.device_browser,
+                "action_taken": t.action_taken,
+                "hit_count": int(t.hit_count or 1),
+                "first_seen_at": t.first_seen_at.isoformat() if t.first_seen_at else None,
+                "last_seen_at": t.last_seen_at.isoformat() if t.last_seen_at else None,
+                "evidence_json": t.evidence_json or {},
+            }
+            for t in rows
+        ],
+        "summary_by_category": dict(by_category),
+    }
+
+
+@router.get("/map")
+def security_map_feed(
+    hours: int = Query(default=72, ge=1, le=720),
+    auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Unified GeoJSON-ready map feed: active sessions, historical logins, threats, and geofence overlay."""
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=hours)
+    policy = get_security_policy(db)
+
+    sess_stmt = (
+        select(AuthSession, User, IpGeoCache)
+        .join(User, AuthSession.user_id == User.id)
+        .outerjoin(IpGeoCache, AuthSession.last_ip == IpGeoCache.ip_address)
+        .where(AuthSession.created_at >= cutoff)
+        .order_by(AuthSession.last_activity_at.desc())
+        .limit(200)
+    )
+    if auth.user.role != Role.DEV.value:
+        sess_stmt = sess_stmt.where(User.role != Role.DEV.value)
+
+    markers: list[dict[str, Any]] = []
+    for s, u, geo_row in db.execute(sess_stmt).all():
+        lat = (
+            float(s.browser_geo_lat)
+            if getattr(s, "browser_geo_lat", None) is not None
+            else (float(geo_row.latitude) if geo_row and getattr(geo_row, "latitude", None) is not None else None)
+        )
+        lng = (
+            float(s.browser_geo_lng)
+            if getattr(s, "browser_geo_lng", None) is not None
+            else (float(geo_row.longitude) if geo_row and getattr(geo_row, "longitude", None) is not None else None)
+        )
+        if lat is None or lng is None:
+            continue
+        active = _session_is_active(s, now)
+        is_gps = getattr(s, "browser_geo_lat", None) is not None
+        markers.append(
+            {
+                "id": f"sess:{s.id}",
+                "kind": "active_session" if active else "recent_login",
+                "lat": lat,
+                "lng": lng,
+                "coord_source": "browser_gps" if is_gps else "ip_geo",
+                "title": u.name or u.email,
+                "subtitle": u.email,
+                "role": u.role,
+                "ip_address": s.last_ip or s.ip_address,
+                "city": s.geo_city,
+                "country": s.geo_country,
+                "isp": s.geo_isp,
+                "auth_method": getattr(s, "auth_method", "password"),
+                "gps_ip_distance_km": float(s.gps_ip_distance_km) if getattr(s, "gps_ip_distance_km", None) is not None else None,
+                "timestamp": s.last_activity_at.isoformat() if s.last_activity_at else None,
+                "revoked": s.revoked_at is not None,
+                "revocation_reason": getattr(s, "revocation_reason", None),
+            }
+        )
+
+    threat_rows = db.scalars(
+        select(SecurityThreatEvent)
+        .where(SecurityThreatEvent.last_seen_at >= cutoff)
+        .order_by(SecurityThreatEvent.last_seen_at.desc())
+        .limit(300)
+    ).all()
+    for t in threat_rows:
+        lat = (
+            float(t.browser_geo_lat)
+            if t.browser_geo_lat is not None
+            else (float(t.latitude) if t.latitude is not None else None)
+        )
+        lng = (
+            float(t.browser_geo_lng)
+            if t.browser_geo_lng is not None
+            else (float(t.longitude) if t.longitude is not None else None)
+        )
+        if lat is None or lng is None:
+            continue
+        markers.append(
+            {
+                "id": f"threat:{t.id}",
+                "kind": "blocked_threat",
+                "category": t.category,
+                "severity": t.severity,
+                "owasp_code": t.owasp_code,
+                "lat": lat,
+                "lng": lng,
+                "coord_source": "browser_gps" if t.browser_geo_lat is not None else "ip_geo",
+                "title": t.rule_id,
+                "subtitle": t.attempted_email or t.path or t.ip_address,
+                "ip_address": t.ip_address,
+                "city": t.geo_city,
+                "country": t.geo_country,
+                "isp": t.geo_isp,
+                "hit_count": int(t.hit_count or 1),
+                "action_taken": t.action_taken,
+                "timestamp": t.last_seen_at.isoformat() if t.last_seen_at else None,
+            }
+        )
+
+    geofence = None
+    if policy.geofence_enabled and policy.geofence_center_lat is not None and policy.geofence_center_lng is not None and policy.geofence_radius_km is not None:
+        geofence = {
+            "label": policy.geofence_label or "Permitted Geofence",
+            "lat": policy.geofence_center_lat,
+            "lng": policy.geofence_center_lng,
+            "radius_km": policy.geofence_radius_km,
+            "action": policy.geofence_action,
+        }
+
+    return {
+        "markers": markers,
+        "geofence": geofence,
+        "counts": {
+            "active_sessions": sum(1 for m in markers if m["kind"] == "active_session"),
+            "recent_logins": sum(1 for m in markers if m["kind"] == "recent_login"),
+            "blocked_threats": sum(1 for m in markers if m["kind"] == "blocked_threat"),
+        },
+    }

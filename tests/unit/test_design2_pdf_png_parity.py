@@ -105,7 +105,7 @@ def test_snapshot_context_uses_adjusted_total_unless_manual_override_and_respect
 
         uid, cid, pid, catid, crevid = new_id(), new_id(), new_id(), new_id(), new_id()
         tid, pgid, trevid, bid, fid, did = new_id(), new_id(), new_id(), new_id(), new_id(), new_id()
-        user = User(id=uid, email="admin@test.com", name="Admin", role="super_admin", password_hash="x")
+        user = User(id=uid, email="admin@test.com", name="Admin", role="dev", password_hash="x")
         comp = InsuranceCompany(id=cid, name="AmAssurance", slug="amassurance", detection_phrases=[], status="active")
         prod = InsuranceProduct(id=pid, company_id=cid, product_key="comm-lorry", name="Commercial Lorry", status="active")
         cat = BenefitCatalog(id=catid, company_id=cid, product_id=pid, name="Commercial", status="active")

@@ -358,15 +358,15 @@ def test_redetect_jobs_sync_and_http_rbac_ownership(db_setup, tmp_path):
         password_hash="x",
         status=AccountStatus.ACTIVE.value,
     )
-    unauthorized_dev = User(
+    unauthorized_guest = User(
         id=new_id(),
-        email="dev@risklocker.test",
-        name="Dev User",
-        role=Role.DEV.value,
+        email="guest@risklocker.test",
+        name="Guest User",
+        role="guest",
         password_hash="x",
         status=AccountStatus.ACTIVE.value,
     )
-    db.add_all([other_staff, unauthorized_dev])
+    db.add_all([other_staff, unauthorized_guest])
     db.commit()
 
     settings = get_settings()
@@ -430,9 +430,9 @@ def test_redetect_jobs_sync_and_http_rbac_ownership(db_setup, tmp_path):
     assert get_redetect_job(started["job_id"], user)["status"] == "completed"
     assert cancel_redetect_job(started["job_id"], user)["cancelled"] is True
 
-    # HTTP POST routes enforce RBAC/owner checks and return {job_id, job}
-    active_user["u"] = unauthorized_dev
-    assert client.post(f"/api/sessions/{session.id}/redetect").status_code == 404
+    # HTTP POST routes enforce RBAC checks and return {job_id, job}
+    active_user["u"] = unauthorized_guest
+    assert client.post(f"/api/sessions/{session.id}/redetect").status_code == 403
 
     active_user["u"] = user
     with patch("app.services.redetect_job_service.threading.Thread") as mock_thread:

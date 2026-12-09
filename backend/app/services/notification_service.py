@@ -138,7 +138,7 @@ def notify_extraction_job_failed(
         db.scalars(
             select(User).where(
                 User.status == AccountStatus.ACTIVE.value,
-                User.role.in_([Role.SUPER_ADMIN.value, Role.ADMIN.value]),
+                User.role.in_([Role.DEV.value, Role.ADMIN.value]),
             )
         ).all()
     )

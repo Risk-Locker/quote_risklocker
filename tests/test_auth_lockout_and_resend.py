@@ -1,4 +1,4 @@
-"""Hermetic tests for 5-attempt login lockout, Master Admin role gate, and Resend alert."""
+"""Hermetic tests for 5-attempt login lockout, Admin/Dev role gate, and Resend alert."""
 
 from datetime import datetime, timezone
 from typing import cast
@@ -122,11 +122,11 @@ def test_staff_cannot_manage_users():
         role=Role.STAFF.value,
         status=AccountStatus.ACTIVE.value,
     )
-    super_admin = User(
+    dev_user = User(
         id=str(uuid4()),
         email="system@risklocker.com",
         password_hash=hash_password("pw"),
-        role=Role.SUPER_ADMIN.value,
+        role=Role.DEV.value,
         status=AccountStatus.ACTIVE.value,
     )
     db = cast(Session, DummyFakeSession())
@@ -136,7 +136,7 @@ def test_staff_cannot_manage_users():
         create_user(db, staff_user, "new@example.com", Role.STAFF.value, password="secret-password")
 
     assert exc_info.value.status_code == 403
-    assert "master administrator" in exc_info.value.message
+    assert "Only developers and administrators" in exc_info.value.message
 
 
 def test_resend_security_alert_skipped_when_no_api_key(monkeypatch):

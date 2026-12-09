@@ -216,7 +216,7 @@ def create_tenure(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Create a new insurance tenure directly from staff comparison ledger input."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # Resolve or create customer if IC or name given
     cust_id = None
     if payload.ic_no or payload.customer_name:
@@ -360,7 +360,7 @@ def prune_tenure_superseded_quotations(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Maintenance endpoint to prune superseded quotation files for a tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -545,7 +545,7 @@ def lookup_vehicle_by_chassis_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Look up a physical vehicle, its plate history, and linked tenures anchored by chassis number."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.vehicle_plate_amendment_service import lookup_vehicle_by_chassis
 
     return lookup_vehicle_by_chassis(
@@ -566,7 +566,7 @@ def amend_vehicle_plate_route(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Amend a vehicle's car plate number anchored strictly on its chassis number."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     if payload.tenure_id:
         allowed, lock_info = realtime_hub.assert_can_edit("comparison", payload.tenure_id, user.id)
         if not allowed:
@@ -1437,7 +1437,7 @@ def update_tenure_ledger_fields(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Inline update operational fields on a tenure directly from the Motor Renewal Ledger."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -1893,7 +1893,7 @@ def bulk_confirm_hit(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Bulk confirm multiple tenures as won (Hit / Issued Policy) and roll forward next year renewals."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.insurance_tenure_service import (
         create_next_year_renewal_tenure,
         record_stage_timestamp,
@@ -1938,7 +1938,7 @@ def set_tenure_as_main(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Mark this tenure as the approved/main policy for this vehicle and cohort."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -2021,7 +2021,7 @@ def sync_next_year_renewals(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Admin endpoint to ensure next-year renewals are synced for all active vehicles."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     created = ensure_next_year_renewal_tenures(db, target_year=target_year, user_id=user.id)
     return {
         "status": "success",
@@ -2045,7 +2045,7 @@ def bulk_delete_tenures(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Soft-delete multiple vehicle renewal policy tenures into 30-day Trash in bulk."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     deleted_ids: list[str] = []
     for tid in payload.tenure_ids:
         tenure = db.get(InsuranceTenure, tid)
@@ -2085,7 +2085,7 @@ def delete_tenure_endpoint(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Soft-delete a vehicle renewal policy tenure into 30-day Trash."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -2152,7 +2152,7 @@ def assign_tenure_subagent_route(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Assign a Subagent, Individual, or Unassigned state on a tenure (with vehicle/company/term scope)."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.subagent_service import assign_tenure_subagent
 
     res = assign_tenure_subagent(
@@ -2215,7 +2215,7 @@ def generate_tenure_quote(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Generate or assign an official Risklocker quotation reference for an insurer under this tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
@@ -2256,7 +2256,7 @@ def update_tenure_outcome(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Update status, winning quote, won premium, or hit/miss notes for this tenure."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         updated = update_tenure_status(
             db,
@@ -2303,7 +2303,7 @@ def project_tenure_renewal(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Auto-projecting renewal slots is disabled. Policies strictly follow uploaded quotes."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return {
         "success": True,
         "message": "Auto-projection disabled. Policies are created when uploaded by staff.",
@@ -2321,7 +2321,7 @@ def shift_tenure_coverage_dates(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Shift tenure coverage dates (+1yr -1d sync) for late renewals or customer adjustments."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         updated = shift_tenure_dates(
             db,
@@ -2368,7 +2368,7 @@ def lapse_tenure(
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Mark tenure as lapsed (unrenewed/customer discontinued) while preserving historical record."""
-    require_role(user, Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         lapsed = mark_tenure_lapsed(
             db,

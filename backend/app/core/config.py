@@ -66,6 +66,13 @@ class Settings:
     session_cookie_secure: bool
     trash_retention_days: int
     cors_origins: tuple[str, ...]
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = ""
+    resend_api_key: str = ""
+    resend_from_email: str = "RiskLocker Security <no-reply@quote.risklocker.com>"
+    trust_cloudflare_headers: bool = False
+    geoip_mmdb_path: str = ""
     gemini_api_keys: tuple[str, ...] = ()
     gemini_model: str = "gemini-3.1-flash-lite"
     gemini_max_rpd_per_key: int = 480
@@ -80,6 +87,36 @@ class Settings:
         """RL-DISABLED shared upload limit — disabled 2026-08-13; compatibility alias until callers use typed limits."""
 
         return self.max_source_pdf_bytes
+
+    def _host_prefixed(self, base_name: str) -> str:
+        clean = base_name.strip()
+        if self.session_cookie_secure and not clean.startswith("__Host-"):
+            return f"__Host-{clean}"
+        return clean
+
+    @property
+    def effective_session_cookie_name(self) -> str:
+        return self._host_prefixed(self.session_cookie_name or "risklocker_session")
+
+    @property
+    def effective_csrf_cookie_name(self) -> str:
+        return (self.csrf_cookie_name or "risklocker_csrf").strip()
+
+    @property
+    def effective_oauth_tx_cookie_name(self) -> str:
+        return self._host_prefixed("rl_oauth_tx")
+
+    @property
+    def effective_otp_pending_cookie_name(self) -> str:
+        return self._host_prefixed("rl_otp_pending")
+
+    @property
+    def effective_otp_csrf_cookie_name(self) -> str:
+        return "rl_otp_csrf"
+
+    @property
+    def effective_device_cookie_name(self) -> str:
+        return self._host_prefixed("rl_dev")
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -266,16 +303,15 @@ def get_settings() -> Settings:
     max_catalog_import_rows = _bounded_int("MAX_CATALOG_IMPORT_ROWS", 5_000, 1, 50_000)
     max_template_json_bytes = _bounded_int("MAX_TEMPLATE_JSON_BYTES", 2 * 1024 * 1024, 1024, 10 * 1024 * 1024)
     max_template_elements = _bounded_int("MAX_TEMPLATE_ELEMENTS", 2_000, 1, 10_000)
-    session_idle_hours = _int("SESSION_IDLE_HOURS", 8)
-    session_max_days = _int("SESSION_MAX_DAYS", 30)
+    session_idle_hours = _bounded_int("SESSION_IDLE_HOURS", 12, 1, 72)
+    session_max_days = _bounded_int("SESSION_MAX_DAYS", 1, 1, 30)
     session_cookie_secure = _bool("SESSION_COOKIE_SECURE", app_env == "production")
+    trust_cloudflare_headers = _bool("TRUST_CLOUDFLARE_HEADERS", False)
     require_malware_scanner = _bool("REQUIRE_MALWARE_SCANNER", False)
     if retention_days < 1 or retention_days > 365:
         raise RuntimeError("PDF_RETENTION_DAYS must be between 1 and 365.")
     if max_upload_files != 1:
         raise RuntimeError("MAX_UPLOAD_FILES must be 1 for the v7 upload contract.")
-    if session_idle_hours != 8 or session_max_days != 30:
-        raise RuntimeError("Risklocker sessions require SESSION_IDLE_HOURS=8 and SESSION_MAX_DAYS=30.")
     if app_env == "production" and not session_cookie_secure:
         raise RuntimeError("SESSION_COOKIE_SECURE must be enabled in production.")
     return Settings(
@@ -325,6 +361,19 @@ def get_settings() -> Settings:
         session_cookie_secure=session_cookie_secure,
         trash_retention_days=_int("TRASH_RETENTION_DAYS", 14),
         cors_origins=origins,
+        google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),
+        google_redirect_uri=(
+            os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+            or f"{app_origin}/api/auth/google/callback"
+        ),
+        resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
+        resend_from_email=(
+            os.getenv("RESEND_FROM_EMAIL", "").strip()
+            or "RiskLocker Security <no-reply@quote.risklocker.com>"
+        ),
+        trust_cloudflare_headers=trust_cloudflare_headers,
+        geoip_mmdb_path=os.getenv("GEOIP_MMDB_PATH", "").strip(),
         gemini_api_keys=(),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite",
         gemini_max_rpd_per_key=_bounded_int("GEMINI_MAX_RPD_PER_KEY", 480, 10, 480),

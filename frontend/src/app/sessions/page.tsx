@@ -576,7 +576,7 @@ function SessionsPageContent() {
           <div className="space-y-5">
             {groupedSessions.map((group) => (
               <div key={group.label} className="space-y-2">
-                <div className="sticky top-[56px] z-10 flex items-center justify-between bg-[var(--rl-bg)]/95 backdrop-blur-xs py-1.5 px-1">
+                <div className="sticky top-0 z-10 flex items-center justify-between bg-[var(--rl-bg)]/95 backdrop-blur-xs py-1.5 px-1">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
                     {group.label}
                   </span>

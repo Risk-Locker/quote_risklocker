@@ -4,17 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user
+from app.api.deps import current_user, ensure_trusted_origin, settings_dep
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import require_role
+from app.core.config import Settings
+from app.core.errors import AppError
 from app.db.session import get_db
 from app.domain.motor.money import q2
 from app.models.enums import Role
-from app.models.tables import User
+from app.models.tables import (
+    AIVerificationFinding,
+    CustomerAccount,
+    InsuranceTenure,
+    Session as SessionModel,
+    TrackedVehicle,
+    User,
+)
+from app.core.audit import record_audit_event
 from app.services.realtime_hub import publish_realtime_update
 from app.services.subagent_service import (
     assign_company_subagent,
@@ -30,7 +41,7 @@ from app.services.subagent_service import (
 
 router = APIRouter(prefix="/subagents", tags=["subagents"], route_class=DecimalNumberAPIRoute)
 
-_ALLOWED_ROLES = (Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.DEV)
+_ALLOWED_ROLES = (Role.DEV, Role.ADMIN, Role.STAFF)
 
 
 class CreateSubagentRequest(BaseModel):
@@ -173,6 +184,129 @@ def create_company_account_route(
         "id_number": None if cust.id_number.startswith("PENDING-") else cust.id_number,
         "subagent_mode": cust.subagent_mode,
         "subagent_id": cust.subagent_id,
+    }
+
+
+class MergeCompaniesRequest(BaseModel):
+    keeper_id: str = Field(..., min_length=1)
+    duplicate_id: str = Field(..., min_length=1)
+    dry_run: bool = False
+
+
+@router.post("/companies/merge")
+def merge_company_accounts_route(
+    payload: MergeCompaniesRequest,
+    request: Request,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Preview or execute a safe database merge of two duplicate company accounts."""
+    ensure_trusted_origin(request, settings)
+    require_role(user, Role.DEV, Role.ADMIN)
+
+    keeper_id = payload.keeper_id.strip()
+    dup_id = payload.duplicate_id.strip()
+    if keeper_id == dup_id:
+        raise AppError("Primary and duplicate company must be different accounts.", 422)
+
+    keeper = db.get(CustomerAccount, keeper_id)
+    duplicate = db.get(CustomerAccount, dup_id)
+    if not keeper or not duplicate:
+        raise AppError("Company account not found.", 404)
+
+    from app.services.customer_account_service import merge_customer_accounts
+    from app.services.identity_normalization_service import (
+        are_distinct_companies,
+        extract_dual_government_ids,
+        normalize_display_name,
+        normalize_match_key,
+    )
+
+    veh_cnt = int(db.scalar(select(func.count(TrackedVehicle.id)).where(TrackedVehicle.customer_id == duplicate.id)) or 0)
+    ten_cnt = int(db.scalar(select(func.count(InsuranceTenure.id)).where(InsuranceTenure.customer_id == duplicate.id, InsuranceTenure.deleted_at.is_(None))) or 0)
+    sess_cnt = int(db.scalar(select(func.count(SessionModel.id)).where(SessionModel.customer_id == duplicate.id, SessionModel.status != "trash")) or 0)
+    find_cnt = int(
+        db.scalar(
+            select(func.count(AIVerificationFinding.id)).where(
+                or_(
+                    AIVerificationFinding.customer_id == duplicate.id,
+                    AIVerificationFinding.candidate_customer_id == duplicate.id,
+                )
+            )
+        )
+        or 0
+    )
+
+    k_parsed = extract_dual_government_ids(keeper.id_number, new_brn=keeper.new_brn, old_brn=keeper.old_brn, customer_name=keeper.canonical_name)
+    d_parsed = extract_dual_government_ids(duplicate.id_number, new_brn=duplicate.new_brn, old_brn=duplicate.old_brn, customer_name=duplicate.canonical_name)
+    res_new = k_parsed["new_brn"] or d_parsed["new_brn"]
+    res_old = k_parsed["old_brn"] or d_parsed["old_brn"]
+
+    k_disp = normalize_display_name(keeper.canonical_name) or keeper.canonical_name
+    d_disp = normalize_display_name(duplicate.canonical_name) or duplicate.canonical_name
+    res_name = k_disp
+    if d_disp and (("&" in d_disp and "&" not in k_disp) or (normalize_match_key(d_disp) == normalize_match_key(k_disp) and len(d_disp) > len(k_disp))):
+        res_name = d_disp
+
+    warning_distinct = are_distinct_companies(keeper.canonical_name, duplicate.canonical_name)
+
+    preview_payload = {
+        "dry_run": payload.dry_run,
+        "keeper_id": keeper.id,
+        "duplicate_id": duplicate.id,
+        "keeper_name": keeper.canonical_name,
+        "duplicate_name": duplicate.canonical_name,
+        "vehicles_to_move": veh_cnt,
+        "tenures_to_move": ten_cnt,
+        "sessions_to_move": sess_cnt,
+        "findings_to_move": find_cnt,
+        "resulting_name": res_name,
+        "resulting_new_brn": res_new,
+        "resulting_old_brn": res_old,
+        "warning_distinct_companies": warning_distinct,
+    }
+    if payload.dry_run:
+        return preview_payload
+
+    merged = merge_customer_accounts(db, keeper=keeper, duplicate=duplicate)
+    record_audit_event(
+        db,
+        user.id,
+        "customer_account.merge",
+        "customer_account",
+        merged.id,
+        {
+            "merged_duplicate_id": dup_id,
+            "duplicate_name": duplicate.canonical_name,
+            "moved_counts": {
+                "vehicles": veh_cnt,
+                "tenures": ten_cnt,
+                "sessions": sess_cnt,
+                "findings": find_cnt,
+            },
+            "resulting_new_brn": merged.new_brn,
+            "resulting_old_brn": merged.old_brn,
+        },
+        request=request,
+    )
+    db.commit()
+    publish_realtime_update(
+        scope="subagents",
+        resource_id=merged.id,
+        actor=user,
+        summary="Merged duplicate company account",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("clients", "ledger", "comparison", "sessions"),
+    )
+    return {
+        **preview_payload,
+        "merged": True,
+        "resulting_id_number": merged.id_number,
+        "resulting_name": merged.canonical_name,
+        "resulting_new_brn": merged.new_brn,
+        "resulting_old_brn": merged.old_brn,
     }
 
 

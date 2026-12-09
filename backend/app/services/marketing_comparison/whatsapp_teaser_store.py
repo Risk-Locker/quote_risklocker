@@ -215,7 +215,7 @@ def _assert_can_modify_template(row: WhatsAppTeaserTemplate, user: User) -> None
     if row.scope == "personal" and row.created_by_user_id != user.id:
         raise PermissionError("You can only modify your own personal templates.")
     if row.scope == "team" and row.created_by_user_id not in {None, user.id}:
-        if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.STAFF.value, Role.DEV.value}:
+        if user.role not in {Role.DEV.value, Role.ADMIN.value, Role.STAFF.value}:
             raise PermissionError("Insufficient permissions to edit team template.")
 
 

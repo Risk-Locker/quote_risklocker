@@ -2,6 +2,19 @@
 const nextConfig = {
   output: "standalone",
   typedRoutes: true,
+  async headers() {
+    const authFrameHeaders = [
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+      { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+      { key: "Referrer-Policy", value: "no-referrer" },
+    ];
+    return [
+      { source: "/", headers: authFrameHeaders },
+      { source: "/login", headers: authFrameHeaders },
+      { source: "/login/:path*", headers: authFrameHeaders },
+    ];
+  },
   async redirects() {
     return [
       {

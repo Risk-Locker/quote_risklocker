@@ -95,6 +95,30 @@ export function ContainerRuntimeTab({ runtime }: ContainerRuntimeTabProps) {
             </div>
           ))}
         </div>
+        {runtime.security_engine ? (
+          <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5 rounded-[var(--rl-radius-sm)] bg-[var(--rl-bg)] p-3 text-[12px]">
+            <div>
+              <span className="text-[var(--rl-text-muted)]">Auth Mode:</span>{" "}
+              <strong className="font-mono text-[var(--rl-text-strong)]">{runtime.security_engine.auth_mode}</strong>
+            </div>
+            <div>
+              <span className="text-[var(--rl-text-muted)]">Google OAuth:</span>{" "}
+              <strong className="text-[var(--rl-text-strong)]">{runtime.security_engine.google_oauth_configured ? "Ready" : "Missing"}</strong>
+            </div>
+            <div>
+              <span className="text-[var(--rl-text-muted)]">BanCache Active:</span>{" "}
+              <strong className="font-mono text-[var(--rl-text-strong)]">{runtime.security_engine.ban_cache?.total_active ?? 0}</strong>
+            </div>
+            <div>
+              <span className="text-[var(--rl-text-muted)]">Threat RAM Queue:</span>{" "}
+              <strong className="font-mono text-[var(--rl-text-strong)]">{runtime.security_engine.threat_buffer_keys}</strong>
+            </div>
+            <div>
+              <span className="text-[var(--rl-text-muted)]">Offline MMDB:</span>{" "}
+              <strong className="text-[var(--rl-text-strong)]">{runtime.security_engine.mmdb_loaded ? "Loaded" : "Fallback API"}</strong>
+            </div>
+          </div>
+        ) : null}
       </Card>
 
       <div className="grid gap-5 lg:grid-cols-2">

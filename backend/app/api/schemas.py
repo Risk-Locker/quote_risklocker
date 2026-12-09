@@ -17,11 +17,28 @@ class LoginRequest(StrictRequest):
     password: str = Field(min_length=1, max_length=255)
 
 
+class GoogleOAuthInitRequest(StrictRequest):
+    redirect_to: str | None = Field(default="/upload/marketing-comparison", max_length=300)
+    gps_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    gps_lng: float | None = Field(default=None, ge=-180.0, le=180.0)
+    gps_accuracy_m: float | None = Field(default=None, ge=0.0, le=100000.0)
+    gps_captured_at: str | None = Field(default=None, max_length=64)
+    browser_timezone: str | None = Field(default=None, max_length=80)
+    browser_screen: str | None = Field(default=None, max_length=40)
+
+
+class OtpVerifyRequest(StrictRequest):
+    code: str = Field(min_length=6, max_length=12)
+
+
 class UserCreateRequest(StrictRequest):
     name: str | None = Field(default=None, max_length=120)
     email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=8, max_length=255)
+    password: str | None = Field(default=None, min_length=8, max_length=255)
     role: str = "staff"
+    google_email: str | None = Field(default=None, max_length=255)
+    otp_email: str | None = Field(default=None, max_length=255)
+    alert_email: str | None = Field(default=None, max_length=255)
 
 
 class UserUpdateRequest(StrictRequest):
@@ -30,6 +47,51 @@ class UserUpdateRequest(StrictRequest):
     role: str | None = None
     status: str | None = None
     password: str | None = Field(default=None, min_length=8, max_length=255)
+    google_email: str | None = Field(default=None, max_length=255)
+    otp_email: str | None = Field(default=None, max_length=255)
+    alert_email: str | None = Field(default=None, max_length=255)
+    reset_google_sub: bool = False
+
+
+class SecurityPolicyUpdateRequest(StrictRequest):
+    auth_mode: Literal["transition", "google_otp_only"] | None = None
+    require_live_geolocation: bool | None = None
+    geolocation_max_age_seconds: int | None = Field(default=None, ge=30, le=900)
+    otp_length: Literal[6, 8] | None = None
+    otp_ttl_seconds: int | None = Field(default=None, ge=30, le=300)
+    otp_max_attempts: int | None = Field(default=None, ge=1, le=10)
+    session_idle_hours: int | None = Field(default=None, ge=1, le=72)
+    session_max_hours: int | None = Field(default=None, ge=1, le=720)
+    max_active_sessions_per_user: int | None = Field(default=None, ge=1, le=10)
+    auto_revoke_on_ip_change: bool | None = None
+    ip_drift_match_mode: Literal["exact", "subnet_24"] | None = None
+    auto_revoke_on_device_change: bool | None = None
+    auto_ban_unauthorized_google: bool | None = None
+    auto_ban_unauthorized_ip: bool | None = None
+    gps_ip_mismatch_alert_km: float | None = Field(default=None, ge=1.0, le=20000.0)
+    geofence_enabled: bool | None = None
+    geofence_label: str | None = Field(default=None, max_length=120)
+    geofence_center_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    geofence_center_lng: float | None = Field(default=None, ge=-180.0, le=180.0)
+    geofence_radius_km: float | None = Field(default=None, gt=0.0, le=20000.0)
+    geofence_action: Literal["alert_only", "block"] | None = None
+    bot_trap_enabled: bool | None = None
+    bot_trap_auto_ban_enabled: bool | None = None
+    bot_trap_ban_threshold: int | None = Field(default=None, ge=1, le=50)
+    bot_trap_window_seconds: int | None = Field(default=None, ge=60, le=86400)
+    threat_retention_days: int | None = Field(default=None, ge=7, le=365)
+    gps_retention_days: int | None = Field(default=None, ge=7, le=365)
+    trusted_ips_json: list[str] | None = None
+
+
+class CreateSecurityBanRequest(StrictRequest):
+    ban_type: Literal["ip", "network_prefix", "google_email", "device_token_hash"]
+    ban_value: str = Field(min_length=2, max_length=255)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class RevokeSecurityBanRequest(StrictRequest):
+    lift_reason: str = Field(default="Unbanned by administrator", max_length=300)
 
 
 class UserPasswordChangeRequest(StrictRequest):

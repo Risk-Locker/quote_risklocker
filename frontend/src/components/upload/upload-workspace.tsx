@@ -145,17 +145,19 @@ function estimateStagedFileTokens(file: File, explicitPages?: number): {
       ? explicitPages
       : Math.min(6, Math.max(1, Math.round(file.size / 1_500_000)));
 
-  // Insurance quotations average ~2,500 text tokens + 2,000 image tokens = 4,500 per page
+  // Insurance quotations average ~2,500 text tokens + 2,000 image tokens = 4,500 per page.
+  // Allow 43+ page PDFs (e.g. full Cover Note + PDS booklets) through client staging because
+  // backend token preflight automatically strips non-operative PDS/policy wording pages.
   const tokensPerPage = 4_500;
   const estimatedTokens = Math.round(8_500 + estPages * tokensPerPage);
-  const isEligible = estimatedTokens <= 200_000;
+  const exceedsHeuristic = estimatedTokens > 200_000;
   return {
     estimatedTokens,
     pageCount: estPages,
-    isEligible,
-    warning: isEligible
-      ? undefined
-      : `Exceeds safe 200k TPM quota window (~${Math.round(estimatedTokens / 1000)}k tokens across ${estPages} pages)`,
+    isEligible: true,
+    warning: exceedsHeuristic
+      ? `Large PDF (~${estPages} pages) — non-operative PDS pages will be filtered server-side`
+      : undefined,
   };
 }
 
@@ -248,7 +250,7 @@ export function UploadWorkspace({ defaultMode = "comparison" }: UploadWorkspaceP
   const searchParams = useSearchParams();
   const { user, loading: authLoading } = useAuth();
   const { reportActivity } = useAdminFollow();
-  const canManageAiSettings = Boolean(user && ["super_admin", "admin", "dev"].includes(user.role));
+  const canManageAiSettings = Boolean(user && ["dev", "admin"].includes(user.role));
   const existingTenureId = searchParams.get("tenure_id");
 
   const [mode, setMode] = useState<UploadMode>(defaultMode);

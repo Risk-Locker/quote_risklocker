@@ -14,7 +14,7 @@ from typing import Any
 PRESENCE_TTL_SECONDS = 30.0
 USER_ACTIVITY_TTL_SECONDS = 90.0
 SUBSCRIBER_QUEUE_MAXSIZE = 256
-ADMIN_SPECTATOR_ROLES = frozenset({"admin", "super_admin"})
+ADMIN_SPECTATOR_ROLES = frozenset({"admin", "dev"})
 
 
 def _utc_iso() -> str:
@@ -162,14 +162,25 @@ class RealtimeHub:
         with self._lock:
             self._subscribers.pop(sub_id, None)
 
-    def disconnect_session(self, session_id: str) -> int:
-        """Immediately signal any live SSE streams bound to a revoked session to close."""
-        if not session_id:
+    def disconnect_session(
+        self,
+        session_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        reason: str = "session_revoked",
+    ) -> int:
+        """Immediately signal any live SSE streams bound to a revoked session (or user) to close."""
+        if not session_id and not user_id:
             return 0
         with self._lock:
-            targets = [sub for sub in self._subscribers.values() if sub.session_id == session_id]
+            targets = [
+                sub
+                for sub in self._subscribers.values()
+                if (session_id and sub.session_id == session_id)
+                or (user_id and sub.user_id == user_id)
+            ]
         for sub in targets:
-            self._enqueue_on_subscriber(sub, {"event": "__disconnect__", "data": {"reason": "session_revoked"}})
+            self._enqueue_on_subscriber(sub, {"event": "__disconnect__", "data": {"reason": reason}})
         return len(targets)
 
     def disconnect_user(self, user_id: str, *, except_session_id: str | None = None) -> int:

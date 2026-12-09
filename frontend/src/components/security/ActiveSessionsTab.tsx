@@ -141,7 +141,7 @@ export function ActiveSessionsTab({
                       </div>
                       <div className="text-[12px] text-[var(--rl-text-muted)]">{s.user_email}</div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <Badge variant={s.user_role === "super_admin" || s.user_role === "admin" ? "success" : "default"}>
+                        <Badge variant={s.user_role === "dev" || s.user_role === "admin" ? "success" : "default"}>
                           {s.user_role}
                         </Badge>
                         {s.is_online ? (
@@ -149,8 +149,13 @@ export function ActiveSessionsTab({
                         ) : s.is_active ? (
                           <Badge variant="warning">Idle</Badge>
                         ) : (
-                          <Badge variant="danger">{s.revoked_at ? "Revoked" : "Expired"}</Badge>
+                          <Badge variant="danger">{s.revoked_at ? (s.revocation_reason ? `Revoked (${s.revocation_reason})` : "Revoked") : "Expired"}</Badge>
                         )}
+                        {s.auth_method ? (
+                          <Badge variant={s.auth_method === "google_oauth_otp" ? "info" : "default"}>
+                            {s.auth_method === "google_oauth_otp" ? "Google+OTP" : s.auth_method}
+                          </Badge>
+                        ) : null}
                       </div>
                     </td>
 
@@ -176,6 +181,23 @@ export function ActiveSessionsTab({
                       <div className="mt-1 text-[12px] text-[var(--rl-text-muted)]">
                         {s.geo_isp || "Unknown ISP"} {s.geo_asn ? `(${s.geo_asn})` : ""}
                       </div>
+                      {s.browser_geo_lat != null && s.browser_geo_lng != null && (
+                        <div className="mt-1 text-[11px]">
+                          <a
+                            href={`https://maps.google.com/?q=${s.browser_geo_lat},${s.browser_geo_lng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono font-semibold text-emerald-700 underline underline-offset-2"
+                          >
+                            GPS Pin ({s.browser_geo_lat.toFixed(4)}, {s.browser_geo_lng.toFixed(4)})
+                          </a>
+                          {s.gps_ip_distance_km != null && (
+                            <span className="ml-1.5 text-[var(--rl-text-muted)]">
+                              · {s.gps_ip_distance_km.toFixed(1)} km from IP
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-3 py-3 text-[13px]">

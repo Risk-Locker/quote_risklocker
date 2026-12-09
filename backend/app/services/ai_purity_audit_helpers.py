@@ -25,6 +25,7 @@ from app.services.identity_normalization_service import (
     are_distinct_companies,
     extract_dual_government_ids,
     normalize_canonical_name,
+    normalize_match_key,
 )
 
 
@@ -241,8 +242,29 @@ def scan_customer_accounts_readonly(
             )
             flagged = True
 
-        # 3. Pre-2019 corporate 12-digit SSM misclassified as NRIC, or Malaysian ROB Enterprise stored as Passport
-        if (cust.id_type or "").lower() == "nric" and parsed["id_type"] == "brn_new":
+        # 3. Corrupted BRN metadata / missing dual-BRN column backfill
+        if (cust.id_type or "").lower() == "brn_old" and parsed["id_type"] == "brn_new":
+            findings_created += persist_deduped_payloads(
+                db,
+                seen_keys=seen_keys,
+                payloads=[
+                    VerificationFindingPayload(
+                        conflict_type="pdf_value_mismatch",
+                        severity="warning",
+                        field="id_type",
+                        db_value=f"brn_old ({raw_id})",
+                        pdf_value=f"brn_new ({parsed['new_brn']})",
+                        customer_id=cust.id,
+                        summary=f"Corporate customer '{cust.canonical_name}' ({raw_id}) has id_type='brn_old' on a 12-digit SSM New BRN.",
+                    )
+                ],
+                customer_id=cust.id,
+                audit_run_id=run_id,
+            )
+            flagged = True
+
+        if (cust.id_type or "").lower() == "nric" and parsed["id_type"] in ("brn_new", "brn_old"):
+            target_t = parsed["id_type"]
             findings_created += persist_deduped_payloads(
                 db,
                 seen_keys=seen_keys,
@@ -252,9 +274,9 @@ def scan_customer_accounts_readonly(
                         severity="warning",
                         field="id_type",
                         db_value=f"nric ({raw_id})",
-                        pdf_value=f"brn_new ({parsed['new_brn']})",
+                        pdf_value=f"{target_t} ({parsed.get('new_brn') or parsed.get('old_brn') or raw_id})",
                         customer_id=cust.id,
-                        summary=f"Corporate customer '{cust.canonical_name}' ({raw_id}) is misclassified as NRIC instead of brn_new.",
+                        summary=f"Corporate customer '{cust.canonical_name}' ({raw_id}) is misclassified as NRIC instead of {target_t}.",
                     )
                 ],
                 customer_id=cust.id,
@@ -274,6 +296,26 @@ def scan_customer_accounts_readonly(
                         pdf_value=f"brn_old ({parsed['old_brn'] or raw_id})",
                         customer_id=cust.id,
                         summary=f"Malaysian ROB Enterprise '{cust.canonical_name}' ({raw_id}) is misclassified as passport instead of brn_old.",
+                    )
+                ],
+                customer_id=cust.id,
+                audit_run_id=run_id,
+            )
+            flagged = True
+
+        if (parsed["new_brn"] and not cust.new_brn) or (parsed["old_brn"] and not cust.old_brn):
+            findings_created += persist_deduped_payloads(
+                db,
+                seen_keys=seen_keys,
+                payloads=[
+                    VerificationFindingPayload(
+                        conflict_type="old_to_new_brn_upgrade",
+                        severity="warning",
+                        field="ic_or_brn",
+                        db_value=raw_id,
+                        pdf_value=f"New={parsed['new_brn'] or ''} / Old={parsed['old_brn'] or ''}",
+                        customer_id=cust.id,
+                        summary=f"Customer '{cust.canonical_name}' is missing new_brn/old_brn column backfill for '{raw_id}'.",
                     )
                 ],
                 customer_id=cust.id,
@@ -304,7 +346,7 @@ def scan_customer_accounts_readonly(
         if not flagged:
             clean += 1
 
-        cname = normalize_canonical_name(cust.canonical_name or "")
+        cname = normalize_match_key(cust.canonical_name or "") or normalize_canonical_name(cust.canonical_name or "")
         if cname:
             by_name.setdefault(cname, []).append(cust)
         for tok in {t for t in (parsed["new_brn"], parsed["old_brn"], cust.new_brn, cust.old_brn, parsed["primary_id"]) if t}:

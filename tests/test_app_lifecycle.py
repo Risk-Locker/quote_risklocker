@@ -101,7 +101,7 @@ def test_web_startup_checks_dependencies_without_mutating_schema_credentials_or_
 
 def test_default_data_seed_never_bootstraps_or_resets_primary_admin(monkeypatch):
     bootstrap = MagicMock()
-    monkeypatch.setattr(init_db, "ensure_super_admin", bootstrap)
+    monkeypatch.setattr(init_db, "ensure_dev_account", bootstrap)
     db = MagicMock()
 
     init_db.seed_defaults(db, cast(Any, SimpleNamespace()))

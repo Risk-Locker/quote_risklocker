@@ -232,8 +232,10 @@ def test_non_business_role_cannot_publish_or_list_templates():
         publish_template_revision(db, user("staff"), "template-1", base_revision=3)
     assert error.value.status_code == 403
     with pytest.raises(AppError) as error:
-        publish_template_revision(db, user("dev"), "template-1", base_revision=3)
+        publish_template_revision(db, user("guest"), "template-1", base_revision=3)
     assert error.value.status_code == 403
     with pytest.raises(AppError) as error:
-        list_published_templates(db, user("dev"))
+        list_published_templates(db, user("guest"))
     assert error.value.status_code == 403
+    published_dev = publish_template_revision(db, user("dev"), "template-1", base_revision=3)
+    assert published_dev.state == "published"

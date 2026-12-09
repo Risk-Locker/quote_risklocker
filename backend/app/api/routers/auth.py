@@ -11,7 +11,8 @@ from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Header, Query, Request, Response as FastAPIResponse, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from urllib.parse import quote_plus
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
@@ -39,8 +40,10 @@ from app.api.schemas import (
     ExtractionSettingsRequest,
     FieldAliasSaveRequest,
     GenerateSelectedRequest,
+    GoogleOAuthInitRequest,
     GroundingChatRequest,
     LoginRequest,
+    OtpVerifyRequest,
     OurSpecialSaveRequest,
     OurSpecialVariantSaveRequest,
     PackageCloneRequest,
@@ -99,7 +102,17 @@ from app.api.schemas import (
     BackfillConfirmRequest,
     VehicleOwnershipResolutionRequest,
 )
-from app.auth.cookies import clear_auth_cookies, set_auth_cookies
+from app.auth.cookies import (
+    clear_auth_cookies,
+    clear_oauth_tx_cookie,
+    clear_otp_pending_cookies,
+    ensure_device_token_cookie,
+    read_verified_device_token_hash,
+    set_auth_cookies,
+    set_oauth_tx_cookie,
+    set_otp_pending_cookies,
+    set_session_cookies,
+)
 from app.auth.rbac import can_view_owner_record, require_role
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -175,7 +188,15 @@ from app.services.auth_service import (
     serialize_user,
     update_user,
 )
-from app.services.security_notification_service import send_login_alert
+from app.services.security_notification_service import (
+    collect_login_alert_recipients,
+    collect_privileged_alert_recipients,
+    send_intrusion_alert,
+    send_login_alert,
+    send_login_alert_batch,
+    send_onboarding_notification,
+    send_otp_email,
+)
 from app.services.notification_service import (
     get_notifications,
     get_unread_count,
@@ -382,6 +403,246 @@ logger = logging.getLogger(__name__)
 router = APIRouter(route_class=DecimalNumberAPIRoute)
 
 
+def _mask_email(addr: str | None) -> str:
+    clean = (addr or "").strip()
+    if "@" not in clean:
+        return "***"
+    local, domain = clean.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[0] + "*"
+    else:
+        masked_local = f"{local[0]}{'*' * min(6, len(local) - 2)}{local[-1]}"
+    return f"{masked_local}@{domain}"
+
+
+@router.get("/auth/mode")
+def auth_mode(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    """Public authentication posture summary for /login rendering."""
+    from app.services.security_policy_service import get_security_policy
+
+    policy = get_security_policy(db)
+    return {
+        "auth_mode": policy.auth_mode,
+        "require_live_geolocation": policy.require_live_geolocation,
+        "geolocation_max_age_seconds": policy.geolocation_max_age_seconds,
+        "otp_length": policy.otp_length,
+        "otp_ttl_seconds": policy.otp_ttl_seconds,
+        "otp_max_attempts": policy.otp_max_attempts,
+        "geofence_enabled": policy.geofence_enabled,
+        "geofence_label": policy.geofence_label,
+        "google_oauth_configured": bool(
+            settings.google_client_id and settings.google_client_secret and settings.google_redirect_uri
+        ),
+    }
+
+
+@router.post("/auth/google/init")
+def auth_google_init(
+    payload: GoogleOAuthInitRequest,
+    request: Request,
+    response: FastAPIResponse,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, str]:
+    from app.core.client_address import resolve_request_client_ip
+    from app.services.google_oauth_service import init_google_oauth
+
+    ensure_trusted_origin(request, settings)
+    client_ip = resolve_request_client_ip(
+        request,
+        getattr(settings, "trusted_proxy_ips", ()) or (),
+        trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
+    )
+    device_hash = ensure_device_token_cookie(request, response, settings)
+    authorize_url, binding_cookie = init_google_oauth(
+        db,
+        settings,
+        redirect_to=payload.redirect_to,
+        client_ip=client_ip,
+        headers=dict(request.headers),
+        gps_lat=payload.gps_lat,
+        gps_lng=payload.gps_lng,
+        gps_accuracy_m=payload.gps_accuracy_m,
+        gps_captured_at=payload.gps_captured_at,
+        device_token_hash=device_hash,
+        browser_timezone=payload.browser_timezone,
+        browser_screen=payload.browser_screen,
+    )
+    set_oauth_tx_cookie(response, settings, binding_cookie, max_age=300)
+    return {"authorize_url": authorize_url}
+
+
+@router.get("/auth/google/callback")
+def auth_google_callback(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> RedirectResponse:
+    from app.core.client_address import resolve_request_client_ip
+    from app.services.google_oauth_service import GoogleOAuthBlockedError, complete_google_oauth
+    from app.services.otp_service import create_otp_challenge
+    from app.services.security_policy_service import get_security_policy
+    from app.services.security_telemetry_service import format_location_label, parse_user_agent
+
+    client_ip = resolve_request_client_ip(
+        request,
+        getattr(settings, "trusted_proxy_ips", ()) or (),
+        trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
+    )
+    binding_cookie = (
+        request.cookies.get(getattr(settings, "effective_oauth_tx_cookie_name", "rl_oauth_tx"), "")
+        or request.cookies.get("rl_oauth_tx", "")
+    )
+    device_hash = read_verified_device_token_hash(request, settings)
+    req_headers = dict(request.headers)
+    ua = request.headers.get("user-agent")
+    device_summary = parse_user_agent(ua).get("summary")
+
+    try:
+        completion = complete_google_oauth(
+            db,
+            settings,
+            code=code,
+            state=state,
+            binding_cookie=binding_cookie,
+            client_ip=client_ip,
+            headers=req_headers,
+            device_token_hash=device_hash,
+            error=error,
+        )
+        policy = get_security_policy(db)
+        _challenge, pending_token, plaintext_code = create_otp_challenge(db, settings, completion)
+        sent, err_msg = send_otp_email(
+            settings,
+            recipient_email=completion.user.otp_email or "",
+            user_name=completion.user.name,
+            otp_code=plaintext_code,
+            ttl_seconds=policy.otp_ttl_seconds,
+            ip_address=client_ip,
+            location_label=format_location_label(completion.ip_geo),
+            device_summary=device_summary,
+        )
+        if not sent:
+            raise AppError(err_msg or "Failed to send verification code to Outlook email.", 502)
+    except GoogleOAuthBlockedError as exc:
+        if exc.block_code in {"unauthorized_google_account", "google_sub_mismatch", "geofence_blocked"}:
+            admin_recipients = collect_privileged_alert_recipients(db)
+            if admin_recipients:
+                background_tasks.add_task(
+                    send_intrusion_alert,
+                    settings,
+                    recipients=admin_recipients,
+                    event_type=exc.block_code,
+                    attempted_email=exc.extra.get("attempted_email"),
+                    ip_address=client_ip,
+                    device_summary=device_summary,
+                    details=exc.message,
+                )
+        err_url = (
+            f"{settings.app_origin}/login?error={quote_plus(exc.block_code)}&reason={quote_plus(exc.message)}"
+        )
+        resp = RedirectResponse(url=err_url, status_code=302)
+        clear_oauth_tx_cookie(resp, settings)
+        return resp
+    except AppError as exc:
+        err_url = f"{settings.app_origin}/login?error=oauth_error&reason={quote_plus(exc.message)}"
+        resp = RedirectResponse(url=err_url, status_code=302)
+        clear_oauth_tx_cookie(resp, settings)
+        return resp
+
+    otp_url = (
+        f"{settings.app_origin}/login/verify-otp"
+        f"?masked_email={quote_plus(_mask_email(completion.user.otp_email))}"
+        f"&ttl={int(policy.otp_ttl_seconds)}"
+        f"&len={int(policy.otp_length)}"
+    )
+    resp = RedirectResponse(url=otp_url, status_code=302)
+    clear_oauth_tx_cookie(resp, settings)
+    set_otp_pending_cookies(resp, settings, pending_token, max_age=int(policy.otp_ttl_seconds) + 30)
+    return resp
+
+
+@router.post("/auth/otp/verify")
+def auth_otp_verify(
+    payload: OtpVerifyRequest,
+    request: Request,
+    response: FastAPIResponse,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+):
+    from app.core.client_address import resolve_request_client_ip
+    from app.services.otp_service import OtpChallengeTerminatedError, verify_otp_challenge
+    from app.services.security_telemetry_service import format_location_label
+
+    ensure_trusted_origin(request, settings)
+    client_ip = resolve_request_client_ip(
+        request,
+        getattr(settings, "trusted_proxy_ips", ()) or (),
+        trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
+    )
+    pending_token = (
+        request.cookies.get(getattr(settings, "effective_otp_pending_cookie_name", "rl_otp_pending"), "")
+        or request.cookies.get("rl_otp_pending", "")
+    )
+    device_hash = read_verified_device_token_hash(request, settings)
+
+    try:
+        user, session, raw_token, summary = verify_otp_challenge(
+            db,
+            settings,
+            pending_token=pending_token,
+            code=payload.code,
+            client_ip=client_ip,
+            headers=dict(request.headers),
+            device_token_hash=device_hash,
+        )
+    except OtpChallengeTerminatedError as exc:
+        err_resp = JSONResponse(
+            status_code=401,
+            content={"error": {"code": exc.term_code, "message": exc.message, "restart_required": True}},
+        )
+        clear_otp_pending_cookies(err_resp, settings)
+        return err_resp
+
+    clear_otp_pending_cookies(response, settings)
+    max_age = max(60, int((session.absolute_expires_at - session.last_activity_at).total_seconds()))
+    set_session_cookies(response, settings, raw_token, max_age)
+
+    recipients = collect_login_alert_recipients(db, user)
+    if recipients:
+        ip_geo = summary.get("ip_geo") or {}
+        parsed_ua = summary.get("parsed_ua") or {}
+        background_tasks.add_task(
+            send_login_alert_batch,
+            settings,
+            recipients=recipients,
+            actor_name=user.name,
+            actor_email=user.email,
+            actor_role=user.role,
+            google_email=summary.get("google_email"),
+            ip_address=client_ip,
+            location_label=format_location_label(ip_geo),
+            isp=ip_geo.get("isp"),
+            device_summary=parsed_ua.get("summary"),
+            user_agent=request.headers.get("user-agent"),
+            gps_lat=summary.get("browser_geo_lat"),
+            gps_lng=summary.get("browser_geo_lng"),
+            gps_ip_distance_km=summary.get("gps_ip_distance_km"),
+            anomalies=list(summary.get("anomalies") or []),
+            login_time_utc=datetime.now(timezone.utc),
+        )
+
+    return {"user": serialize_user(user), "redirect_to": summary.get("redirect_to") or "/upload/marketing-comparison"}
+
+
 @router.post("/auth/login")
 def auth_login(
     payload: LoginRequest,
@@ -480,18 +741,28 @@ def me(user: User = Depends(current_user)) -> dict:
 
 @router.post("/users")
 def user_create(payload: UserCreateRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    created = create_user(db, user, payload.email, payload.role, password=payload.password, name=payload.name)
+    created = create_user(
+        db,
+        user,
+        payload.email,
+        payload.role,
+        password=payload.password,
+        name=payload.name,
+        google_email=payload.google_email,
+        otp_email=payload.otp_email,
+        alert_email=payload.alert_email,
+    )
     return serialize_user(created)
 
 
 
 @router.get("/users")
 def users_list(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
-        raise AppError("Only administrators and developers can manage user accounts.", 403)
-        
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
+        raise AppError("Only developers and administrators can manage user accounts.", 403)
+
     five_mins_ago = utcnow() - timedelta(minutes=5)
-    
+
     active_session_subq = (
         select(AuthSession.user_id)
         .where(
@@ -505,9 +776,9 @@ def users_list(db: Session = Depends(get_db), user: User = Depends(current_user)
         active_session_subq, User.id == active_session_subq.c.user_id
     ).order_by(User.created_at.desc())
 
-    if user.role in {Role.ADMIN.value, Role.DEV.value}:
-        query = query.where(User.role != Role.SUPER_ADMIN.value)
-        
+    if user.role != Role.DEV.value:
+        query = query.where(User.role != Role.DEV.value)
+
     results = db.execute(query).all()
     return {"users": [serialize_user(u, is_online=bool(is_online)) for u, is_online in results]}
 
@@ -527,8 +798,56 @@ def users_update(user_id: str, payload: UserUpdateRequest, db: Session = Depends
         status=payload.status,
         password=payload.password,
         name=payload.name,
+        google_email=payload.google_email,
+        otp_email=payload.otp_email,
+        alert_email=payload.alert_email,
+        reset_google_sub=payload.reset_google_sub,
     )
     return serialize_user(updated)
+
+
+@router.post("/users/{user_id}/notify-onboarding")
+def user_notify_onboarding(
+    user_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    """Send onboarding instructions with assigned Google login email & Outlook OTP email."""
+    require_role(user, Role.DEV, Role.ADMIN)
+    target = db.get(User, user_id)
+    if not target:
+        raise AppError("User not found.", 404)
+    if user.role != Role.DEV.value and target.role == Role.DEV.value:
+        raise AppError("Administrators cannot trigger onboarding notifications for Dev accounts.", 403)
+    if not target.google_email or not target.otp_email:
+        raise AppError("Set both Google OAuth email and Outlook OTP email before sending onboarding instructions.", 400)
+
+    recipient = target.alert_email or target.otp_email
+    sent, err = send_onboarding_notification(
+        settings,
+        recipient_email=recipient,
+        user_name=target.name,
+        google_email=target.google_email,
+        otp_email=target.otp_email,
+        role=target.role,
+        login_url=f"{settings.app_origin}/login",
+    )
+    if not sent:
+        raise AppError(err or "Failed to send onboarding notification email.", 502)
+
+    target.auth_notified_at = utcnow()
+    db.add(
+        AuditEvent(
+            actor_id=user.id,
+            action="user.onboarding_notified",
+            entity_type="user",
+            entity_id=target.id,
+            details={"recipient": recipient, "google_email": target.google_email, "otp_email": target.otp_email},
+        )
+    )
+    db.commit()
+    return {"notified": True, "recipient": recipient, "auth_notified_at": target.auth_notified_at.isoformat()}
 
 
 
@@ -552,15 +871,13 @@ def user_sessions_revoke(
     from app.core.audit import record_audit_event
 
     user = auth.user
-    if user.role not in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
-        raise AppError("Only administrators and developers can manage user accounts and staff roles.", 403)
+    if user.role not in {Role.DEV.value, Role.ADMIN.value}:
+        raise AppError("Only developers and administrators can manage user accounts and staff roles.", 403)
     target = db.get(User, user_id)
     if not target:
         raise AppError("User not found.", 404)
-    if user.role == Role.ADMIN.value and target.role == Role.SUPER_ADMIN.value:
-        raise AppError("You do not have permission to revoke the super administrator's sessions.", 403)
-    if user.role == Role.DEV.value and target.role in {Role.SUPER_ADMIN.value, Role.ADMIN.value, Role.DEV.value}:
-        raise AppError("Developers cannot revoke sessions for administrators or developers.", 403)
+    if user.role != Role.DEV.value and target.role == Role.DEV.value:
+        raise AppError("You do not have permission to revoke a developer's sessions.", 403)
     revoked_count = revoke_user_sessions(db, target.id, user.id)
     record_audit_event(
         db,

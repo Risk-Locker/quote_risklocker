@@ -98,7 +98,7 @@ def _clear_user_stream(user_id: str, ev: threading.Event) -> None:
 def get_user_copilot_quota(db: Session, user: User) -> dict[str, Any]:
     """Return current user's today Copilot turn/token usage, policy caps, and live barrel availability."""
     policy = get_copilot_quota_policy(db)
-    is_admin = user.role in ("super_admin", "admin", "dev")
+    is_admin = user.role in ("admin", "dev")
     turns_limit = policy["admin_daily_turns"] if is_admin else policy["staff_daily_turns"]
     tokens_limit = policy["admin_daily_tokens"] if is_admin else policy["staff_daily_tokens"]
     max_tokens_per_turn = policy["max_tokens_per_turn"] if is_admin else policy["staff_max_tokens_per_turn"]
@@ -1383,7 +1383,7 @@ def stream_agent_turn(
 
             max_hops = int(policy["max_tool_hops"])
             max_input_tok = int(policy["max_input_tokens_per_turn"])
-            is_admin_user = user.role in ("super_admin", "admin", "dev")
+            is_admin_user = user.role in ("admin", "dev")
             turn_token_cap = int(
                 policy.get("max_tokens_per_turn", 150_000)
                 if is_admin_user
