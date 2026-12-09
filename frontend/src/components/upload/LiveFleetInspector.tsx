@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
+import { formatMalaysiaTime } from "@/lib/date-format";
 
 interface FleetAssignment {
   filename?: string | null;
@@ -160,7 +161,7 @@ export function LiveFleetInspector({ uploadRunId, className = "" }: LiveFleetIns
 
   async function handleCopyLogs() {
     const lines = filteredEvents.map((ev) => {
-      const ts = ev.created_at ? new Date(ev.created_at).toLocaleTimeString("en-GB", { hour12: false }) : "--:--:--";
+      const ts = ev.created_at ? formatMalaysiaTime(ev.created_at, { hour12: false, includeSeconds: true }, "--:--:--") : "--:--:--";
       return `[${ts}] [${ev.level.toUpperCase()}] [${ev.event_type}] ${ev.lane_id ? `(${ev.lane_id}) ` : ""}${ev.message}`;
     });
     const text = lines.length > 0 ? lines.join("\n") : "No fleet events recorded yet.";
@@ -392,7 +393,7 @@ export function LiveFleetInspector({ uploadRunId, className = "" }: LiveFleetIns
               ) : (
                 filteredEvents.map((ev) => {
                   const ts = ev.created_at
-                    ? new Date(ev.created_at).toLocaleTimeString("en-GB", { hour12: false })
+                    ? formatMalaysiaTime(ev.created_at, { hour12: false, includeSeconds: true }, "--:--:--")
                     : "--:--:--";
                   const levelCls =
                     ev.level === "error"

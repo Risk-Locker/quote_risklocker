@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import type LType from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import type { SecurityMapFeed, SecurityMapMarker } from "./types";
 
 function escapeHtml(raw: string | null | undefined): string {
@@ -124,7 +125,7 @@ export function LeafletSocMap({
             <div style="margin-top:4px;font-family:monospace">${escapeHtml(m.ip_address || "unknown")}</div>
             <div>${escapeHtml([m.city, m.country].filter(Boolean).join(", ") || "Unknown")} · ${escapeHtml(m.isp || "")}</div>
             <div>Source: <strong>${coordBadge}</strong>${distNote}</div>
-            <div style="color:#64748b;margin-top:2px">${m.timestamp ? escapeHtml(new Date(m.timestamp).toLocaleString()) : ""}</div>
+            <div style="color:#64748b;margin-top:2px">${m.timestamp ? escapeHtml(formatMalaysiaDateTime(m.timestamp)) : ""}</div>
           </div>`,
         );
         marker.addTo(group);

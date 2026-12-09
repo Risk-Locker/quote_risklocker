@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
+import { formatMalaysiaTime } from "@/lib/date-format";
 import type { SecurityRuntimeTelemetry } from "./types";
 
 type ContainerRuntimeTabProps = {
@@ -144,7 +145,7 @@ export function ContainerRuntimeTab({ runtime }: ContainerRuntimeTabProps) {
                     <tr key={sub.sub_id} className="border-b border-[var(--rl-border)]/70">
                       <td className="py-2 pr-3 font-medium text-[var(--rl-text-strong)]">{sub.user_email || sub.user_id}</td>
                       <td className="py-2 pr-3 font-mono">{sub.ip_address || "unknown"}</td>
-                      <td className="py-2 text-[var(--rl-text-muted)]">{new Date(sub.connected_at).toLocaleTimeString()}</td>
+                      <td className="py-2 text-[var(--rl-text-muted)]">{formatMalaysiaTime(sub.connected_at)}</td>
                     </tr>
                   ))}
                 </tbody>

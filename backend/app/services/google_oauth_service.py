@@ -36,6 +36,7 @@ from app.services.security_policy_service import SecurityPolicySnapshot, get_sec
 from app.services.security_telemetry_service import (
     compute_device_fingerprint,
     compute_transport_fingerprint,
+    format_location_label,
     resolve_ip_geo,
 )
 from app.services.threat_aggregator_service import threat_aggregator
@@ -498,10 +499,18 @@ def complete_google_oauth(
             threat_aggregator.flush_to_db(db, settings)
         except Exception:
             pass
+        blocked_extra = {
+            "attempted_email": google_email,
+            "location_label": format_location_label(ip_geo),
+            "isp": ip_geo.get("isp"),
+            "gps_lat": gps_lat,
+            "gps_lng": gps_lng,
+            "user_agent": challenge.user_agent,
+        }
         raise GoogleOAuthBlockedError(
             "unauthorized_google_account",
             "Unauthorized Google account. Access is restricted to pre-registered staff only; this attempt has been logged and blocked.",
-            extra={"attempted_email": google_email},
+            extra=blocked_extra,
         )
 
     if user.google_sub is None:
@@ -531,7 +540,14 @@ def complete_google_oauth(
         raise GoogleOAuthBlockedError(
             "google_sub_mismatch",
             "Google identity subject mismatch detected. Contact Dev or Admin to re-verify your identity.",
-            extra={"attempted_email": google_email},
+            extra={
+                "attempted_email": google_email,
+                "location_label": format_location_label(ip_geo),
+                "isp": ip_geo.get("isp"),
+                "gps_lat": gps_lat,
+                "gps_lng": gps_lng,
+                "user_agent": challenge.user_agent,
+            },
         )
 
     if blocked_geofence:
@@ -556,7 +572,14 @@ def complete_google_oauth(
         raise GoogleOAuthBlockedError(
             "geofence_blocked",
             "Login blocked: your location is outside the permitted RiskLocker office geofence.",
-            extra={"attempted_email": google_email},
+            extra={
+                "attempted_email": google_email,
+                "location_label": format_location_label(ip_geo),
+                "isp": ip_geo.get("isp"),
+                "gps_lat": gps_lat,
+                "gps_lng": gps_lng,
+                "user_agent": challenge.user_agent,
+            },
         )
 
     if not user.otp_email:

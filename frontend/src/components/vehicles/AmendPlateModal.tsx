@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
+import { formatMalaysiaDate } from "@/lib/date-format";
 
 export interface PlateHistoryEntry {
   id: string;
@@ -87,11 +88,7 @@ function formatShortDate(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return d.toLocaleDateString("en-MY", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatMalaysiaDate(d);
 }
 
 function normalizePlatePreview(raw: string): string {

@@ -19,6 +19,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
+import { formatMalaysiaDateTime } from "@/lib/date-format";
 import type { SecuritySessionItem } from "./types";
 
 type ActiveSessionsTabProps = {
@@ -39,12 +40,7 @@ function DeviceIcon({ type }: { type: string | null }) {
 }
 
 function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
+  return formatMalaysiaDateTime(iso);
 }
 
 export function ActiveSessionsTab({

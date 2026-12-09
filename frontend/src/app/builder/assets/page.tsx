@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { PageLoading } from "@/components/ui/page-loading";
 import { api, fileUrl } from "@/lib/api";
+import { formatMalaysiaDate } from "@/lib/date-format";
 import { apiErrorMessage } from "@/lib/errors";
 import { AssetDetailsModal } from "./components/AssetDetailsModal";
 
@@ -1133,7 +1134,7 @@ export default function AssetLibraryPage() {
                         </div>
                         {asset.created_at ? (
                           <p className="mt-0.5 text-[9.5px] text-[var(--rl-text-muted)]">
-                            {new Date(asset.created_at).toLocaleDateString("en-MY", { month: "short", day: "numeric", year: "numeric" })}
+                            {formatMalaysiaDate(asset.created_at)}
                           </p>
                         ) : null}
                         {asset.mapped_concepts && asset.mapped_concepts.length > 0 ? (

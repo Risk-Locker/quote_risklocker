@@ -25,6 +25,7 @@ import { EditUserIdentityDialog, type ManagedUser } from "@/components/settings/
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
+import { formatMalaysiaDate } from "@/lib/date-format";
 
 export default function SettingsUsersPage() {
   const { user: currentUser } = useAuth();
@@ -269,7 +270,7 @@ export default function SettingsUsersPage() {
                           </div>
                           {u.auth_notified_at ? (
                             <p className="mt-1 text-[11px] text-[var(--rl-text-muted)]">
-                              Notified {new Date(u.auth_notified_at).toLocaleDateString()}
+                              Notified {formatMalaysiaDate(u.auth_notified_at)}
                             </p>
                           ) : null}
                         </td>

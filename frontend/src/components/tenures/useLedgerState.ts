@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
+import { MALAYSIA_TIME_ZONE } from "@/lib/date-format";
 import type { SubagentItem } from "@/components/subagents/types";
 import type {
   LedgerAnchor,
@@ -714,7 +715,8 @@ export function useLedgerState() {
 
     const firstDay = new Date(yr, mo, 1).getDay();
     const daysInMonth = new Date(yr, mo + 1, 0).getDate();
-    const monthLabel = new Date(yr, mo, 1).toLocaleDateString("en-US", {
+    const monthLabel = new Date(yr, mo, 1).toLocaleDateString("en-GB", {
+      timeZone: MALAYSIA_TIME_ZONE,
       month: "long",
       year: "numeric",
     });
@@ -792,9 +794,10 @@ export function useLedgerState() {
     for (let d = 1; d <= daysInMonth; d++) {
       if (dayMap[d].length > 0) {
         const dt = new Date(yr, mo, d);
-        const dateStr = dt.toLocaleDateString("en-MY", {
+        const dateStr = dt.toLocaleDateString("en-GB", {
+          timeZone: MALAYSIA_TIME_ZONE,
           weekday: "short",
-          day: "numeric",
+          day: "2-digit",
           month: "short",
           year: "numeric",
         });

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 _MYT_TZ = timezone(timedelta(hours=8))
 _DEFAULT_FROM = "RiskLocker Security <no-reply@quote.risklocker.com>"
+_BRAND_LOGO_URL = "https://quote.risklocker.com/assets/brand/logo-black.png"
 
 _STATE_LOCK = threading.Lock()
 _RESEND_COOLDOWN_UNTIL = 0.0
@@ -61,9 +62,42 @@ def _format_myt_and_utc(dt: datetime | None = None) -> tuple[str, str]:
     now = dt or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    myt = now.astimezone(_MYT_TZ).strftime("%Y-%m-%d %H:%M:%S MYT (UTC+8)")
-    utc = now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    myt = now.astimezone(_MYT_TZ).strftime("%d/%m/%Y, %H:%M:%S MYT (UTC+8)")
+    utc = now.astimezone(timezone.utc).strftime("%d/%m/%Y, %H:%M:%S UTC")
     return myt, utc
+
+
+def _render_branded_email(
+    *,
+    badge_label: str,
+    badge_color: str,
+    badge_bg: str,
+    title: str,
+    intro_html: str,
+    body_html: str,
+    footer_note: str,
+    border_color: str = "#e2e8f0",
+) -> str:
+    """Wrap security emails in a consistent RiskLocker branded Outlook-safe layout."""
+    return f"""
+    <div style="background-color: #f8fafc; padding: 28px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+      <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid {border_color}; border-radius: 10px; overflow: hidden;">
+        <div style="padding: 20px 24px 16px; border-bottom: 1px solid #e2e8f0; background: #ffffff;">
+          <img src="{_BRAND_LOGO_URL}" alt="RiskLocker" height="32" style="display: block; height: 32px; width: auto; border: 0;" />
+        </div>
+        <div style="padding: 24px;">
+          <span style="display: inline-block; margin: 0 0 12px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: {badge_color}; background: {badge_bg};">{html.escape(badge_label, quote=True)}</span>
+          <h2 style="margin: 0 0 10px; font-size: 20px; line-height: 1.3; color: #0f172a;">{html.escape(title, quote=True)}</h2>
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.55; color: #334155;">{intro_html}</p>
+          {body_html}
+          <p style="margin: 20px 0 0; font-size: 12px; line-height: 1.5; color: #64748b;">{html.escape(footer_note, quote=True)}</p>
+        </div>
+        <div style="padding: 14px 24px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">
+          RiskLocker Sdn Bhd · 202301041962 (1535879-U) · Internal Portal: quote.risklocker.com · Asia/Kuala_Lumpur (MYT)
+        </div>
+      </div>
+    </div>
+    """
 
 
 def _dedupe_emails(emails: Iterable[str | None]) -> list[str]:
@@ -167,23 +201,30 @@ def send_otp_email(
     safe_dev = html.escape(device_summary or "Unknown Device", quote=True)
     myt_str, utc_str = _format_myt_and_utc()
 
-    html_body = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
-      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c;">RiskLocker Staff Authentication</p>
-      <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f172a;">Your One-Time Verification Code</h2>
-      <p style="margin: 0 0 18px; font-size: 14px; color: #334155;">Hello {safe_name}, enter this single-use verification code within <strong>{int(ttl_seconds)} seconds</strong> to finish signing in. If you did not initiate this Google sign-in, stop and notify RiskLocker Security immediately.</p>
-      <div style="margin: 18px 0; padding: 18px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center;">
-        <span style="font-family: 'Courier New', monospace; font-size: 30px; font-weight: 700; letter-spacing: 6px; color: #0f172a;">{safe_code}</span>
+    body_html = f"""
+      <div style="margin: 18px 0; padding: 20px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center;">
+        <span style="font-family: 'Courier New', monospace; font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #0f172a;">{safe_code}</span>
       </div>
-      <table style="width: 100%; border-collapse: collapse; font-size: 12px; color: #475569; margin-top: 12px;">
-        <tr><td style="padding: 6px 0; font-weight: 600;">Time (MYT):</td><td style="padding: 6px 0;">{html.escape(myt_str, quote=True)}</td></tr>
-        <tr><td style="padding: 6px 0; font-weight: 600;">Time (UTC):</td><td style="padding: 6px 0;">{html.escape(utc_str, quote=True)}</td></tr>
-        <tr><td style="padding: 6px 0; font-weight: 600;">IP Address:</td><td style="padding: 6px 0; font-family: monospace;">{safe_ip}</td></tr>
-        <tr><td style="padding: 6px 0; font-weight: 600;">Location:</td><td style="padding: 6px 0;">{safe_loc}</td></tr>
-        <tr><td style="padding: 6px 0; font-weight: 600;">Device:</td><td style="padding: 6px 0;">{safe_dev}</td></tr>
+      <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; color: #475569; margin-top: 12px;">
+        <tr><td style="padding: 7px 0; font-weight: 600; width: 140px; border-bottom: 1px solid #f1f5f9;">Time (MYT):</td><td style="padding: 7px 0; border-bottom: 1px solid #f1f5f9;">{html.escape(myt_str, quote=True)}</td></tr>
+        <tr><td style="padding: 7px 0; font-weight: 600; border-bottom: 1px solid #f1f5f9;">Time (UTC):</td><td style="padding: 7px 0; border-bottom: 1px solid #f1f5f9;">{html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 7px 0; font-weight: 600; border-bottom: 1px solid #f1f5f9;">IP Address:</td><td style="padding: 7px 0; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{safe_ip}</td></tr>
+        <tr><td style="padding: 7px 0; font-weight: 600; border-bottom: 1px solid #f1f5f9;">Location:</td><td style="padding: 7px 0; border-bottom: 1px solid #f1f5f9;">{safe_loc}</td></tr>
+        <tr><td style="padding: 7px 0; font-weight: 600;">Device:</td><td style="padding: 7px 0;">{safe_dev}</td></tr>
       </table>
-    </div>
     """
+    html_body = _render_branded_email(
+        badge_label="RiskLocker Staff Authentication · OTP",
+        badge_color="#b91c1c",
+        badge_bg="#fef2f2",
+        title="Your One-Time Verification Code",
+        intro_html=(
+            f"Hello <strong>{safe_name}</strong>, enter this single-use verification code within "
+            f"<strong>{int(ttl_seconds)} seconds</strong> to complete your sign-in. This code is never shared with anyone else."
+        ),
+        body_html=body_html,
+        footer_note="If you did not initiate this Google sign-in, close the tab immediately and alert RiskLocker Admin/Dev.",
+    )
 
     payload = {
         "from": from_email,
@@ -201,6 +242,93 @@ def send_otp_email(
     except Exception as exc:
         logger.error("Exception delivering Outlook OTP to %s: %s", recipient_email, exc)
         return False, "Email delivery error while sending verification code."
+
+
+def _build_gps_pin_row(
+    gps_lat: float | None,
+    gps_lng: float | None,
+    gps_ip_distance_km: float | None = None,
+) -> str:
+    if gps_lat is None or gps_lng is None:
+        return ""
+    maps_url = f"https://maps.google.com/?q={gps_lat:.6f},{gps_lng:.6f}"
+    dist_note = f" (GPS/IP distance: {gps_ip_distance_km:.1f} km)" if gps_ip_distance_km is not None else ""
+    return (
+        f'<tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Live GPS Pin:</td>'
+        f'<td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(maps_url, quote=True)}" style="color: #b91c1c; font-weight: 600;">{gps_lat:.5f}, {gps_lng:.5f}</a>{html.escape(dist_note, quote=True)}</td></tr>'
+    )
+
+
+def send_oauth_signin_notice_batch(
+    settings: Settings | None,
+    *,
+    recipients: list[str],
+    actor_name: str | None,
+    actor_email: str,
+    actor_role: str,
+    google_email: str | None = None,
+    ip_address: str | None = None,
+    location_label: str | None = None,
+    isp: str | None = None,
+    device_summary: str | None = None,
+    user_agent: str | None = None,
+    gps_lat: float | None = None,
+    gps_lng: float | None = None,
+    gps_ip_distance_km: float | None = None,
+    anomalies: list[str] | None = None,
+    otp_ttl_seconds: int = 60,
+    login_time_utc: datetime | None = None,
+) -> bool:
+    """Email #1: Notify actor + all active Admins & Devs right after Google OAuth passes and OTP is issued."""
+    api_key, from_email = _resolve_resend_credentials(settings)
+    targets = _dedupe_emails(recipients)
+    if not api_key or not targets:
+        return False
+
+    myt_str, utc_str = _format_myt_and_utc(login_time_utc)
+    anomaly_list = [str(a) for a in (anomalies or []) if a]
+    maps_row = _build_gps_pin_row(gps_lat, gps_lng, gps_ip_distance_km)
+    anomaly_banner = ""
+    if anomaly_list:
+        items_html = "".join(f"<li>{html.escape(a, quote=True)}</li>" for a in anomaly_list)
+        anomaly_banner = (
+            '<div style="margin: 12px 0; padding: 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">'
+            f"<strong>Risk Signals Detected:</strong><ul style='margin: 6px 0 0 18px; padding: 0;'>{items_html}</ul></div>"
+        )
+
+    body_html = f"""
+      {anomaly_banner}
+      <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Staff Member:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(actor_name or actor_email, quote=True)} ({html.escape(actor_role, quote=True)})</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Account / Google:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(actor_email, quote=True)}{(" · " + html.escape(google_email, quote=True)) if google_email else ""}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Client IP / ISP:</td><td style="padding: 8px; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{html.escape(ip_address or "Unknown", quote=True)} · {html.escape(isp or "Unknown ISP", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">City / Region:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(location_label or "Unknown", quote=True)}</td></tr>
+        {maps_row}
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Device:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(device_summary or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Attempt Time (MYT):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(myt_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Attempt Time (UTC):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">User-Agent:</td><td style="padding: 8px; font-size: 11px; font-family: monospace; word-break: break-all;">{html.escape(user_agent or "Unknown", quote=True)}</td></tr>
+      </table>
+    """
+    html_body = _render_branded_email(
+        badge_label="Sign-In Attempt Notice · Awaiting OTP",
+        badge_color="#9a3412",
+        badge_bg="#ffedd5",
+        title="Staff Google Sign-In Initiated",
+        intro_html=(
+            f"<strong>{html.escape(actor_name or actor_email, quote=True)}</strong> passed Google OAuth verification and received a private "
+            f"{int(otp_ttl_seconds)}-second Outlook verification code. A separate confirmation email will follow only if OTP verification succeeds."
+        ),
+        body_html=body_html,
+        footer_note="If this sign-in attempt was unexpected, revoke access or ban the IP/device in RiskLocker Security & Access Monitor (/settings/security).",
+    )
+    prefix = "[HIGH RISK Sign-In Notice]" if anomaly_list else "[Sign-In Notice]"
+    subject = f"{prefix} Google Verified (Awaiting OTP): {actor_name or actor_email} ({ip_address or 'Unknown IP'})"
+    batch_payloads = [
+        {"from": from_email, "to": [rcpt], "subject": subject, "html": html_body}
+        for rcpt in targets
+    ]
+    return _post_resend_batch(api_key, batch_payloads)
 
 
 def send_login_alert_batch(
@@ -222,7 +350,7 @@ def send_login_alert_batch(
     anomalies: list[str] | None = None,
     login_time_utc: datetime | None = None,
 ) -> bool:
-    """Dispatch individualized login audit emails to actor + all active Dev & Admin alert emails."""
+    """Email #3: Dispatch individualized login confirmed audit emails after OTP succeeds."""
     api_key, from_email = _resolve_resend_credentials(settings)
     targets = _dedupe_emails(recipients)
     if not api_key or not targets:
@@ -230,27 +358,17 @@ def send_login_alert_batch(
 
     myt_str, utc_str = _format_myt_and_utc(login_time_utc)
     anomaly_list = [str(a) for a in (anomalies or []) if a]
-    subject_prefix = "[HIGH RISK Login Alert]" if anomaly_list else "[Security Notice]"
-    maps_row = ""
-    if gps_lat is not None and gps_lng is not None:
-        maps_url = f"https://maps.google.com/?q={gps_lat:.6f},{gps_lng:.6f}"
-        dist_note = f" (GPS/IP distance: {gps_ip_distance_km:.1f} km)" if gps_ip_distance_km is not None else ""
-        maps_row = (
-            f'<tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">GPS Pin:</td>'
-            f'<td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(maps_url, quote=True)}" style="color: #b91c1c; font-weight: 600;">{gps_lat:.5f}, {gps_lng:.5f}</a>{html.escape(dist_note, quote=True)}</td></tr>'
-        )
+    subject_prefix = "[HIGH RISK Login Confirmed]" if anomaly_list else "[Login Confirmed]"
+    maps_row = _build_gps_pin_row(gps_lat, gps_lng, gps_ip_distance_km)
     anomaly_banner = ""
     if anomaly_list:
         items_html = "".join(f"<li>{html.escape(a, quote=True)}</li>" for a in anomaly_list)
         anomaly_banner = (
-            f'<div style="margin: 12px 0; padding: 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">'
+            '<div style="margin: 12px 0; padding: 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;">'
             f"<strong>Risk Signals Detected:</strong><ul style='margin: 6px 0 0 18px; padding: 0;'>{items_html}</ul></div>"
         )
 
-    html_body = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
-      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #b91c1c;">RiskLocker Security Monitor</p>
-      <h2 style="margin: 0 0 12px; font-size: 19px; color: #0f172a;">Staff Sign-In Notification</h2>
+    body_html = f"""
       {anomaly_banner}
       <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
         <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Staff Member:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(actor_name or actor_email, quote=True)} ({html.escape(actor_role, quote=True)})</td></tr>
@@ -263,9 +381,20 @@ def send_login_alert_batch(
         <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Login Time (UTC):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(utc_str, quote=True)}</td></tr>
         <tr><td style="padding: 8px; font-weight: bold; color: #475569;">User-Agent:</td><td style="padding: 8px; font-size: 11px; font-family: monospace; word-break: break-all;">{html.escape(user_agent or "Unknown", quote=True)}</td></tr>
       </table>
-      <p style="margin: 18px 0 0; font-size: 12px; color: #64748b;">If this login was not authorized, revoke the session immediately in RiskLocker Security &amp; Access Monitor (/settings/security).</p>
-    </div>
     """
+    html_body = _render_branded_email(
+        badge_label="Login Confirmed · Session Active",
+        badge_color="#065f46" if not anomaly_list else "#991b1b",
+        badge_bg="#d1fae5" if not anomaly_list else "#fee2e2",
+        title="Staff Sign-In Notification",
+        intro_html=(
+            f"<strong>{html.escape(actor_name or actor_email, quote=True)}</strong> completed Google OAuth + 8-digit Outlook OTP verification "
+            f"and started an active 12-hour single session on RiskLocker."
+        ),
+        body_html=body_html,
+        footer_note="If this login was not authorized, revoke the session immediately in RiskLocker Security & Access Monitor (/settings/security).",
+        border_color="#e2e8f0" if not anomaly_list else "#fca5a5",
+    )
 
     subject = f"{subject_prefix} Staff Login: {actor_name or actor_email} ({ip_address or 'Unknown IP'})"
     batch_payloads = [
@@ -283,7 +412,11 @@ def send_intrusion_alert(
     attempted_email: str | None,
     ip_address: str | None,
     location_label: str | None = None,
+    isp: str | None = None,
     device_summary: str | None = None,
+    user_agent: str | None = None,
+    gps_lat: float | None = None,
+    gps_lng: float | None = None,
     details: str | None = None,
     bypass_throttle: bool = False,
 ) -> bool:
@@ -305,20 +438,29 @@ def send_intrusion_alert(
             _INTRUSION_THROTTLE[t_key] = now_mono
 
     myt_str, utc_str = _format_myt_and_utc()
-    html_body = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 2px solid #dc2626; border-radius: 8px; background: #ffffff;">
-      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #dc2626;">CRITICAL SECURITY ALERT</p>
-      <h2 style="margin: 0 0 12px; font-size: 19px; color: #991b1b;">{html.escape(event_type, quote=True)}</h2>
-      <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">{html.escape(details or 'An unauthorized or suspicious access attempt was automatically blocked.', quote=True)}</p>
+    maps_row = _build_gps_pin_row(gps_lat, gps_lng)
+    body_html = f"""
       <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Attempted Email:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(attempted_email or "N/A", quote=True)}</td></tr>
-        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Source IP:</td><td style="padding: 8px; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{html.escape(ip_address or "Unknown", quote=True)}</td></tr>
-        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Location:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(location_label or "Unknown", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 150px; border-bottom: 1px solid #f1f5f9;">Attempted Email:</td><td style="padding: 8px; font-weight: 700; color: #991b1b; border-bottom: 1px solid #f1f5f9;">{html.escape(attempted_email or "N/A", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Source IP / ISP:</td><td style="padding: 8px; font-family: monospace; border-bottom: 1px solid #f1f5f9;">{html.escape(ip_address or "Unknown", quote=True)} · {html.escape(isp or "Unknown ISP", quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">City / Location:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(location_label or "Unknown", quote=True)}</td></tr>
+        {maps_row}
         <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Device:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(device_summary or "Unknown", quote=True)}</td></tr>
-        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">Time (MYT / UTC):</td><td style="padding: 8px;">{html.escape(myt_str, quote=True)} / {html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Time (MYT):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(myt_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">Time (UTC):</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;">{html.escape(utc_str, quote=True)}</td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569;">User-Agent:</td><td style="padding: 8px; font-size: 11px; font-family: monospace; word-break: break-all;">{html.escape(user_agent or "Unknown", quote=True)}</td></tr>
       </table>
-    </div>
     """
+    html_body = _render_branded_email(
+        badge_label="Critical Security Alert · Blocked",
+        badge_color="#991b1b",
+        badge_bg="#fee2e2",
+        title=f"Blocked Access Attempt ({event_type})",
+        intro_html=html.escape(details or "An unauthorized or suspicious access attempt was automatically blocked. No OTP code was generated or sent.", quote=True),
+        body_html=body_html,
+        footer_note="Forensic IP, device, and geolocation details have been logged in RiskLocker Security & Access Monitor (/settings/security).",
+        border_color="#dc2626",
+    )
     subject = f"[CRITICAL Security Alert] {event_type}: {attempted_email or ip_address or 'Unknown'}"
     batch_payloads = [
         {"from": from_email, "to": [rcpt], "subject": subject, "html": html_body}
@@ -342,19 +484,22 @@ def send_onboarding_notification(
     if not api_key:
         return False, "RESEND_API_KEY is not configured."
     safe_name = html.escape(user_name or "Team Member", quote=True)
-    html_body = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
-      <p style="margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #b91c1c;">RiskLocker Access Provisioned</p>
-      <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f172a;">Your Staff Login Credentials Are Ready</h2>
-      <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">Hello {safe_name}, your RiskLocker Quote System account ({html.escape(role, quote=True)}) has been configured for Google OAuth + 8-digit Outlook OTP login:</p>
+    body_html = f"""
       <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0;">
-        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 170px; border-bottom: 1px solid #f1f5f9;">Portal URL:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(login_url, quote=True)}">{html.escape(login_url, quote=True)}</a></td></tr>
+        <tr><td style="padding: 8px; font-weight: bold; color: #475569; width: 170px; border-bottom: 1px solid #f1f5f9;">Portal URL:</td><td style="padding: 8px; border-bottom: 1px solid #f1f5f9;"><a href="{html.escape(login_url, quote=True)}" style="color: #b91c1c; font-weight: 600;">{html.escape(login_url, quote=True)}</a></td></tr>
         <tr><td style="padding: 8px; font-weight: bold; color: #475569; border-bottom: 1px solid #f1f5f9;">1. Sign in with Google:</td><td style="padding: 8px; font-weight: 600; border-bottom: 1px solid #f1f5f9;">{html.escape(google_email, quote=True)}</td></tr>
         <tr><td style="padding: 8px; font-weight: bold; color: #475569;">2. OTP Delivery Outlook:</td><td style="padding: 8px; font-weight: 600;">{html.escape(otp_email, quote=True)}</td></tr>
       </table>
-      <p style="margin: 14px 0 0; font-size: 12px; color: #64748b;">Important: Always allow browser live location sharing when signing in, and only sign in with your assigned Google account above.</p>
-    </div>
     """
+    html_body = _render_branded_email(
+        badge_label="RiskLocker Access Provisioned",
+        badge_color="#b91c1c",
+        badge_bg="#fef2f2",
+        title="Your Staff Login Credentials Are Ready",
+        intro_html=f"Hello <strong>{safe_name}</strong>, your RiskLocker Quote System account ({html.escape(role, quote=True)}) has been configured for Google OAuth + 8-digit Outlook OTP login:",
+        body_html=body_html,
+        footer_note="Important: Always allow browser live location sharing when signing in, and only sign in with your assigned Google account above.",
+    )
     payload = {
         "from": from_email,
         "to": [recipient_email],
