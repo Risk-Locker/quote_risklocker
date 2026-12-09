@@ -249,6 +249,7 @@ export type SecurityMapMarker = {
   kind: "active_session" | "recent_login" | "blocked_threat";
   lat: number;
   lng: number;
+  accuracy_m?: number | null;
   coord_source: "browser_gps" | "ip_geo";
   title: string;
   subtitle: string | null;

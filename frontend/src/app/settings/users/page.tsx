@@ -5,6 +5,8 @@ import {
   Plus,
   ArrowsClockwise,
   ArrowCounterClockwise,
+  CheckCircle,
+  Prohibit,
   Trash,
   PencilSimple,
   PaperPlaneTilt,
@@ -40,8 +42,10 @@ export default function SettingsUsersPage() {
   const [creating, setCreating] = useState(false);
   const [notifyingId, setNotifyingId] = useState<string | null>(null);
   const [targetUserToDelete, setTargetUserToDelete] = useState<ManagedUser | null>(null);
+  const [targetUserToDisable, setTargetUserToDisable] = useState<ManagedUser | null>(null);
   const [targetUserToEdit, setTargetUserToEdit] = useState<ManagedUser | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [togglingStatusId, setTogglingStatusId] = useState<string | null>(null);
   const { toast } = useToast();
 
   async function load() {
@@ -105,6 +109,29 @@ export default function SettingsUsersPage() {
       setError(apiErrorMessage(err));
     } finally {
       setNotifyingId(null);
+    }
+  }
+
+  async function handleToggleUserStatus(u: ManagedUser, nextStatus: "active" | "inactive") {
+    setTogglingStatusId(u.id);
+    setError("");
+    try {
+      await api(`/users/${u.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      toast(
+        nextStatus === "inactive"
+          ? `Disabled ${u.name || u.email}: all sessions & access blocked immediately.`
+          : `Re-enabled ${u.name || u.email}.`,
+        "success",
+      );
+      setTargetUserToDisable(null);
+      await load();
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setTogglingStatusId(null);
     }
   }
 
@@ -316,6 +343,31 @@ export default function SettingsUsersPage() {
                               Revoke
                             </Button>
                             {canDelete ? (
+                              u.status === "active" ? (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  loading={togglingStatusId === u.id}
+                                  icon={<Prohibit size={14} weight="bold" />}
+                                  onClick={() => setTargetUserToDisable(u)}
+                                >
+                                  Disable
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  loading={togglingStatusId === u.id}
+                                  icon={<CheckCircle size={14} weight="bold" />}
+                                  onClick={() => void handleToggleUserStatus(u, "active")}
+                                >
+                                  Enable
+                                </Button>
+                              )
+                            ) : null}
+                            {canDelete ? (
                               <Button
                                 type="button"
                                 variant="danger"
@@ -345,6 +397,20 @@ export default function SettingsUsersPage() {
           </form>
         </Card>
       </section>
+
+      <ConfirmDialog
+        open={Boolean(targetUserToDisable)}
+        onOpenChange={(open) => !open && setTargetUserToDisable(null)}
+        title="Disable Staff Access"
+        message={`Disable ${targetUserToDisable?.name || targetUserToDisable?.email}? This immediately blocks Google login, Outlook OTP, and active sessions while keeping historical quotations intact.`}
+        confirmLabel="Disable User"
+        loading={Boolean(togglingStatusId)}
+        onConfirm={() => {
+          if (targetUserToDisable) {
+            void handleToggleUserStatus(targetUserToDisable, "inactive");
+          }
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(targetUserToDelete)}

@@ -300,12 +300,27 @@ def create_ban(
     return row
 
 
+def _related_bans_for_email(db: Session, norm_email: str) -> list[SecurityBan]:
+    active_rows = db.scalars(select(SecurityBan).where(SecurityBan.is_active.is_(True))).all()
+    matched: list[SecurityBan] = []
+    marker = f"({norm_email})"
+    for cand in active_rows:
+        ev_email = str((cand.evidence_json or {}).get("google_email") or "").strip().lower()
+        reason_low = (cand.reason or "").lower()
+        if cand.ban_type == "google_email" and cand.ban_value.strip().lower() == norm_email:
+            matched.append(cand)
+        elif ev_email == norm_email or marker in reason_low:
+            matched.append(cand)
+    return matched
+
+
 def revoke_ban(
     db: Session,
     ban_id: str,
     *,
     actor: User | None,
     lift_reason: str = "Unbanned by administrator",
+    cascade_related_email: bool = True,
 ) -> SecurityBan:
     row = db.get(SecurityBan, ban_id)
     if row is None:
@@ -313,24 +328,79 @@ def revoke_ban(
     if not row.is_active:
         return row
     now = datetime.now(timezone.utc)
-    row.is_active = False
-    row.lifted_by = actor.id if actor else None
-    row.lifted_at = now
-    row.lift_reason = (lift_reason or "Unbanned")[:300]
-    db.add(
-        AuditEvent(
-            actor_id=actor.id if actor else None,
-            action="security_ban_revoked",
-            entity_type="security_ban",
-            entity_id=row.id,
-            details={"ban_type": row.ban_type, "ban_value": row.ban_value, "lift_reason": row.lift_reason},
+    targets: list[SecurityBan] = [row]
+    if cascade_related_email and row.ban_type == "google_email":
+        norm_email = row.ban_value.strip().lower()
+        for rel in _related_bans_for_email(db, norm_email):
+            if rel.id != row.id:
+                targets.append(rel)
+
+    clean_reason = (lift_reason or "Unbanned")[:300]
+    for item in targets:
+        item.is_active = False
+        item.lifted_by = actor.id if actor else None
+        item.lifted_at = now
+        item.lift_reason = clean_reason
+        db.add(
+            AuditEvent(
+                actor_id=actor.id if actor else None,
+                action="security_ban_revoked",
+                entity_type="security_ban",
+                entity_id=item.id,
+                details={"ban_type": item.ban_type, "ban_value": item.ban_value, "lift_reason": clean_reason},
+            )
         )
-    )
     db.commit()
     db.refresh(row)
 
-    ban_cache.remove_entry_memory(row.ban_type, row.ban_value)
     from app.services.realtime_pg_bridge import notify_security_sync
 
-    notify_security_sync({"type": "ban_revoked", "ban_id": row.id})
+    for item in targets:
+        ban_cache.remove_entry_memory(item.ban_type, item.ban_value)
+        notify_security_sync({"type": "ban_revoked", "ban_id": item.id})
     return row
+
+
+def unblock_email_and_related(
+    db: Session,
+    email: str,
+    *,
+    actor: User | None,
+    lift_reason: str = "Email and linked device/IP blocks lifted by administrator",
+) -> list[SecurityBan]:
+    """Lift all active bans on a Google email plus any linked device or IP bans in one action."""
+    norm_email = (email or "").strip().lower()
+    if "@" not in norm_email:
+        raise AppError("Please enter a valid email address to unblock.", 422)
+    matched = _related_bans_for_email(db, norm_email)
+    if not matched:
+        return []
+    now = datetime.now(timezone.utc)
+    clean_reason = (lift_reason or "Unbanned")[:300]
+    for item in matched:
+        item.is_active = False
+        item.lifted_by = actor.id if actor else None
+        item.lifted_at = now
+        item.lift_reason = clean_reason
+        db.add(
+            AuditEvent(
+                actor_id=actor.id if actor else None,
+                action="security_ban_revoked",
+                entity_type="security_ban",
+                entity_id=item.id,
+                details={
+                    "ban_type": item.ban_type,
+                    "ban_value": item.ban_value,
+                    "lift_reason": clean_reason,
+                    "unblock_email": norm_email,
+                },
+            )
+        )
+    db.commit()
+
+    from app.services.realtime_pg_bridge import notify_security_sync
+
+    for item in matched:
+        ban_cache.remove_entry_memory(item.ban_type, item.ban_value)
+    notify_security_sync({"type": "ban_revoked", "unblock_email": norm_email})
+    return matched

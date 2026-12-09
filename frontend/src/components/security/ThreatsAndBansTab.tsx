@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowsClockwise, Prohibit, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
+import { ArrowsClockwise, EnvelopeOpen, Prohibit, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +32,10 @@ export function ThreatsAndBansTab() {
   const [banToRevoke, setBanToRevoke] = useState<SecurityBanItem | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
 
+  const [unblockEmail, setUnblockEmail] = useState("");
+  const [unblockBusy, setUnblockBusy] = useState(false);
+  const [showLifted, setShowLifted] = useState(false);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -40,7 +44,7 @@ export function ThreatsAndBansTab() {
       if (search.trim()) qs.set("search", search.trim());
       const [tRes, bRes] = await Promise.all([
         api<{ threats: SecurityThreatItem[] }>(`/security/threats?${qs.toString()}`),
-        api<{ bans: SecurityBanItem[] }>("/security/bans?active_only=true"),
+        api<{ bans: SecurityBanItem[] }>(`/security/bans?active_only=${showLifted ? "false" : "true"}`),
       ]);
       setThreats(tRes.threats || []);
       setBans(bRes.bans || []);
@@ -49,7 +53,7 @@ export function ThreatsAndBansTab() {
     } finally {
       setLoading(false);
     }
-  }, [categoryFilter, search]);
+  }, [categoryFilter, search, showLifted]);
 
   useEffect(() => {
     void loadData();
@@ -94,6 +98,41 @@ export function ThreatsAndBansTab() {
     }
   }
 
+  async function handleUnblockEmail(targetEmail: string) {
+    const clean = targetEmail.trim().toLowerCase();
+    if (!clean || !clean.includes("@")) {
+      setError("Enter a valid email address to unblock.");
+      return;
+    }
+    setUnblockBusy(true);
+    setError("");
+    try {
+      const res = await api<{ unblocked_count: number }>("/security/bans/unblock-email", {
+        method: "POST",
+        body: JSON.stringify({
+          email: clean,
+          lift_reason: "Email and linked device/IP blocks lifted from Security & Access Monitor",
+        }),
+      });
+      if (res.unblocked_count > 0) {
+        toast(`Freed ${clean} (${res.unblocked_count} block rule(s) lifted).`, "success");
+      } else {
+        toast(`No active blocks found for ${clean}.`, "info");
+      }
+      setUnblockEmail("");
+      await loadData();
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setUnblockBusy(false);
+    }
+  }
+
+  async function handleUnblockEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await handleUnblockEmail(unblockEmail);
+  }
+
   async function confirmRevokeBan() {
     if (!banToRevoke) return;
     setRevokeBusy(true);
@@ -125,16 +164,53 @@ export function ThreatsAndBansTab() {
           <div>
             <h3 className="text-[15px] font-bold text-[var(--rl-text-strong)] flex items-center gap-2">
               <Prohibit size={18} weight="bold" className="text-[var(--rl-red)]" />
-              Active Permanent Security Bans ({bans.length})
+              {showLifted ? `Security Ban History (${bans.length})` : `Active Permanent Security Bans (${bans.length})`}
             </h3>
             <p className="text-[12.5px] text-[var(--rl-text-muted)]">
-              Enforced in O(1) RAM before route handlers across all Uvicorn workers.
+              Enforced in O(1) RAM before route handlers across all workers. Unbanning a blocked Google email automatically frees its linked device/IP blocks too.
             </p>
           </div>
-          <Button variant="secondary" size="sm" loading={loading} icon={<ArrowsClockwise size={14} weight="bold" />} onClick={() => void loadData()}>
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--rl-text-muted)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showLifted}
+                onChange={(e) => setShowLifted(e.target.checked)}
+                className="h-3.5 w-3.5"
+              />
+              <span>Show Unbanned History</span>
+            </label>
+            <Button variant="secondary" size="sm" loading={loading} icon={<ArrowsClockwise size={14} weight="bold" />} onClick={() => void loadData()}>
+              Refresh
+            </Button>
+          </div>
         </div>
+
+        <form
+          onSubmit={handleUnblockEmailSubmit}
+          className="flex flex-wrap items-end gap-3 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-3"
+        >
+          <label className="grid gap-1 flex-1 min-w-[240px]">
+            <span className="text-[12px] font-semibold text-[var(--rl-text-strong)]">
+              Free / Unblock Email (Lifts Email + Linked Device/IP Bans in One Click)
+            </span>
+            <Input
+              type="email"
+              placeholder="e.g. staff.member@gmail.com"
+              value={unblockEmail}
+              onChange={(e) => setUnblockEmail(e.target.value)}
+              required
+            />
+          </label>
+          <Button
+            type="submit"
+            variant="secondary"
+            loading={unblockBusy}
+            icon={<EnvelopeOpen size={15} weight="bold" />}
+          >
+            Free Email
+          </Button>
+        </form>
 
         <form onSubmit={handleManualBan} className="grid gap-3 sm:grid-cols-4 items-end">
           <label className="grid gap-1">
@@ -193,9 +269,15 @@ export function ThreatsAndBansTab() {
                       {b.banned_at ? formatMalaysiaDateTime(b.banned_at) : "—"}
                     </td>
                     <td className="py-2.5 px-2">
-                      <Button size="sm" variant="secondary" icon={<ShieldCheck size={14} />} onClick={() => setBanToRevoke(b)}>
-                        Unban
-                      </Button>
+                      {b.is_active ? (
+                        <Button size="sm" variant="secondary" icon={<ShieldCheck size={14} />} onClick={() => setBanToRevoke(b)}>
+                          Unban
+                        </Button>
+                      ) : (
+                        <span className="text-[11.5px] text-[var(--rl-text-muted)]">
+                          Unbanned {b.lifted_at ? formatMalaysiaDateTime(b.lifted_at) : ""}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -281,9 +363,22 @@ export function ThreatsAndBansTab() {
                       {t.last_seen_at ? formatMalaysiaDateTime(t.last_seen_at) : "—"}
                     </td>
                     <td className="py-2.5 px-2">
-                      <Button size="sm" variant="danger" onClick={() => void quickBanIp(t.ip_address, t.rule_id)}>
-                        Ban IP
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {t.attempted_email ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={unblockBusy}
+                            icon={<EnvelopeOpen size={13} />}
+                            onClick={() => void handleUnblockEmail(t.attempted_email!)}
+                          >
+                            Free Email
+                          </Button>
+                        ) : null}
+                        <Button size="sm" variant="danger" onClick={() => void quickBanIp(t.ip_address, t.rule_id)}>
+                          Ban IP
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))

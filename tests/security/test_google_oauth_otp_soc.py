@@ -148,7 +148,9 @@ def test_security_policy_cache_guardrails_and_pg_sync_dispatch(monkeypatch):
     assert snap.auth_mode == "transition"
     assert snap.otp_length == 8
     assert snap.otp_ttl_seconds == 60
-    assert snap.session_idle_hours == 12
+    assert snap.session_idle_hours == 72
+    assert snap.session_max_hours == 72
+    assert snap.ip_drift_match_mode == "subnet_24"
     assert snap.max_active_sessions_per_user == 1
 
     fake_settings = replace(
@@ -736,7 +738,7 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
     from app.core.config import get_settings
     from app.models.tables import Base, User, new_id
     from app.services.security_notification_service import (
-        _BRAND_LOGO_URL,
+        _BRAND_LOGO_CID,
         collect_login_alert_recipients,
         reset_notification_state_for_tests,
         send_intrusion_alert,
@@ -789,9 +791,11 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         assert otp_payload["from"] == "RiskLocker Security <no-reply@quote.risklocker.com>"
         assert otp_payload["to"] == ["staff.otp@outlook.com"]
         assert "48291034" in otp_payload["html"]
-        assert _BRAND_LOGO_URL in otp_payload["html"]
+        assert f"cid:{_BRAND_LOGO_CID}" in otp_payload["html"]
+        assert otp_payload["attachments"][0]["content_id"] == _BRAND_LOGO_CID
+        assert "border-radius: 999px" not in otp_payload["html"]
 
-        # 1b. Email #1 Sign-In Notice (after Google OAuth, before OTP) goes to [actor + Dev + Admin] with DD/MM/YYYY MYT
+        # 1b. Email #1 Sign-In Notice (after Google OAuth, before OTP) goes to [actor + Dev + Admin] with DD/MM/YYYY MYT & inline CID logo
         sent_notice = send_oauth_signin_notice_batch(
             settings,
             recipients=recipients,
@@ -811,12 +815,14 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         )
         assert sent_notice is True
         notice_body = mock_post.call_args.kwargs["json"]
-        assert len(notice_body) == 3
-        assert _BRAND_LOGO_URL in notice_body[0]["html"]
-        assert "08/12/2026, 20:00:00 MYT" in notice_body[0]["html"]
-        assert "Google Verified (Awaiting OTP)" in notice_body[0]["subject"]
+        assert set(notice_body["to"]) == set(recipients)
+        assert f"cid:{_BRAND_LOGO_CID}" in notice_body["html"]
+        assert notice_body["attachments"][0]["content_id"] == _BRAND_LOGO_CID
+        assert "border-radius: 999px" not in notice_body["html"]
+        assert "08/12/2026, 20:00:00 MYT" in notice_body["html"]
+        assert "Google Verified (Awaiting OTP)" in notice_body["subject"]
 
-        # 2. Email #3 Batch login confirmed alert formats DD/MM/YYYY MYT + UTC, RiskLocker logo, and clickable Google Maps link
+        # 2. Email #3 Login confirmed alert formats DD/MM/YYYY MYT + UTC, inline RiskLocker logo, and clickable Google Maps link
         sent_batch = send_login_alert_batch(
             settings,
             recipients=recipients,
@@ -836,11 +842,13 @@ def test_resend_security_notification_otp_batch_throttle_and_circuit_breaker(mon
         )
         assert sent_batch is True
         batch_body = mock_post.call_args.kwargs["json"]
-        assert len(batch_body) == 3
-        assert _BRAND_LOGO_URL in batch_body[0]["html"]
-        assert "08/12/2026, 20:00:00 MYT" in batch_body[0]["html"]
-        assert "08/12/2026, 12:00:00 UTC" in batch_body[0]["html"]
-        assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body[0]["html"]
+        assert set(batch_body["to"]) == set(recipients)
+        assert f"cid:{_BRAND_LOGO_CID}" in batch_body["html"]
+        assert batch_body["attachments"][0]["content_id"] == _BRAND_LOGO_CID
+        assert "border-radius: 999px" not in batch_body["html"]
+        assert "08/12/2026, 20:00:00 MYT" in batch_body["html"]
+        assert "08/12/2026, 12:00:00 UTC" in batch_body["html"]
+        assert "https://maps.google.com/?q=1.546900,103.712800" in batch_body["html"]
 
         # 3. Intrusion throttle allows first alert even when VM uptime (monotonic clock) < 600s,
         #    and suppresses duplicate alert within cooldown window
@@ -1008,8 +1016,8 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
     monkeypatch.setattr(otp_service, "generate_numeric_otp", lambda length=8: "87654321")
 
     with patch("app.services.security_notification_service._post_resend_single", return_value=(True, 200, "ok")) as mock_single, patch(
-        "app.services.security_notification_service._post_resend_batch", return_value=True
-    ) as mock_batch:
+        "app.services.security_notification_service._post_resend_group", return_value=True
+    ) as mock_group:
         cb_res = client.get(
             f"/api/auth/google/callback?code=c1&state={state}",
             headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
@@ -1019,9 +1027,9 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         otp_csrf = client.cookies.get(settings.effective_otp_csrf_cookie_name)
         assert otp_csrf
         assert mock_single.call_count == 1  # Email #2: OTP
-        assert mock_batch.call_count == 1  # Email #1: Sign-In Attempt Notice
+        assert mock_group.call_count == 1  # Email #1: Sign-In Attempt Notice
 
-        # 4. Complete OTP verification -> sets canonical session cookies + triggers Email #3 login confirmed batch
+        # 4. Complete OTP verification -> sets canonical session cookies + triggers Email #3 login confirmed alert
         ver_res = client.post(
             "/api/auth/otp/verify",
             json={"code": "87654321"},
@@ -1035,6 +1043,7 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         assert ver_res.json()["user"]["email"] == "system@risklocker.com"
         assert ver_res.json()["user"]["name"] == "Sadik"
         assert ver_res.json()["redirect_to"] == "/sessions"
+        assert mock_group.call_count == 2  # Email #1 + Email #3 Login Confirmed
 
     csrf_tok = client.cookies.get(settings.effective_csrf_cookie_name)
     assert csrf_tok
@@ -1072,6 +1081,32 @@ def test_auth_oauth_otp_flow_and_soc_endpoints_end_to_end(monkeypatch):
         headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
     )
     assert rev_res.status_code == 200 and rev_res.json()["revoked"] is True
+
+    # 6b. Ban email + linked device, then one-click unblock-email lifts both
+    from app.services.security_ban_service import create_ban
+
+    create_ban(
+        db,
+        ban_type="google_email",
+        ban_value="wrongban@gmail.com",
+        reason="Unauthorized Google account",
+        source="auto_intrusion",
+    )
+    create_ban(
+        db,
+        ban_type="device_token_hash",
+        ban_value="deadbeef1234",
+        reason="Device used by unauthorized Google account (wrongban@gmail.com)",
+        source="auto_intrusion",
+        evidence={"google_email": "wrongban@gmail.com"},
+    )
+    free_res = client.post(
+        "/api/security/bans/unblock-email",
+        json={"email": "wrongban@gmail.com"},
+        headers={"Origin": "http://localhost:3000", "X-CSRF-Token": csrf_tok, "User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"},
+    )
+    assert free_res.status_code == 200
+    assert free_res.json()["unblocked_count"] == 2
 
     map_res = client.get("/api/security/map", headers={"User-Agent": "Mozilla/5.0 Chrome/121.0.0.0 Safari/537.36"})
     assert map_res.status_code == 200
@@ -1223,4 +1258,36 @@ def test_pre_deploy_cidr_floor_dev_self_identity_and_intrusion_email_details():
     # 3. GoogleOAuthBlockedError retains attempted_email in extra payload for intrusion alerts
     err = GoogleOAuthBlockedError("unauthorized_google_account", "Blocked", extra={"attempted_email": "intruder@gmail.com"})
     assert err.extra["attempted_email"] == "intruder@gmail.com"
+
+    # 4. Delete clean staff user clears nullable session/audit references without FK errors
+    from datetime import datetime, timedelta, timezone
+    from app.models.tables import AuditEvent, AuthSession
+
+    staff = User(
+        id=new_id(),
+        email="tempstaff@risklocker.com",
+        name="Temp Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+    )
+    db.add(staff)
+    db.flush()
+    now_dt = datetime.now(timezone.utc)
+    db.add(
+        AuthSession(
+            id=new_id(),
+            user_id=dev.id,
+            token_hash="tok-hash-del-test",
+            last_activity_at=now_dt,
+            idle_expires_at=now_dt + timedelta(hours=1),
+            absolute_expires_at=now_dt + timedelta(hours=1),
+            revoked_by=staff.id,
+        )
+    )
+    db.add(AuditEvent(actor_id=staff.id, action="login", entity_type="user", entity_id=staff.id))
+    db.commit()
+
+    delete_user(db, dev, staff)
+    assert db.get(User, staff.id) is None
     db.close()
