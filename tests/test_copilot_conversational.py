@@ -716,5 +716,313 @@ def test_copilot_context_payload_datetime_json_serialization(db_session: Session
     assert "contents" in captured_payload
 
 
+def test_copilot_brain_memories_skills_rbac_and_prompt_injection(db_session: Session):
+    from app.core.errors import AppError
+    from app.services.copilot_brain_service import (
+        build_brain_context_block,
+        delete_memory,
+        list_memories,
+        save_memory,
+        save_skill,
+    )
+
+    admin = User(id=new_id(), email="admin_b@rl.local", name="Admin", password_hash="x", role="admin", status="active")
+    staff = User(id=new_id(), email="staff_b@rl.local", name="Staff", password_hash="x", role="staff", status="active")
+    db_session.add_all([admin, staff])
+    db_session.commit()
+
+    # Staff cannot create global memory or skill
+    with pytest.raises(AppError):
+        save_memory(db_session, staff, title="Global Hack", content="x", scope="global")
+    with pytest.raises(AppError):
+        save_skill(db_session, staff, name="Global Skill", instructions_markdown="x", scope="global")
+
+    # Staff personal memory + Admin global memory/skill
+    m_staff = save_memory(db_session, staff, title="CV Note", content="Customer prefers agreed value.", category="cv", scope="user")
+    m_global = save_memory(db_session, admin, title="Agency Rule", content="Always verify BRN against SSM.", category="workflow", scope="global")
+    save_skill(
+        db_session,
+        admin,
+        name="BRN Audit Playbook",
+        slug="brn-audit",
+        description="Audit customer BRNs against source PDFs",
+        instructions_markdown="1. Query customer_accounts\n2. Inspect source PDF\n3. Propose plan.",
+        trigger_hints=["brn", "ramacon"],
+        scope="global",
+    )
+
+    assert len(list_memories(db_session, staff)) == 2
+    assert len(list_memories(db_session, admin)) == 1
+
+    ctx = build_brain_context_block(db_session, staff, "Please check ramacon brn mismatch")
+    assert "Customer prefers agreed value." in ctx
+    assert "Always verify BRN against SSM." in ctx
+    assert "BRN Audit Playbook" in ctx
+    assert "Inspect source PDF" in ctx
+
+    delete_memory(db_session, staff, m_staff["id"])
+    assert all(m["id"] != m_staff["id"] for m in list_memories(db_session, staff))
+    assert any(m["id"] == m_global["id"] for m in list_memories(db_session, staff))
+
+
+def test_copilot_sql_full_schema_role_guard_and_secret_scrubbing(db_session: Session, tmp_path):
+    from app.models.tables import AppSetting
+    from app.services.copilot_sql_guard import (
+        SQLGuardError,
+        execute_readonly_sql,
+        export_sql_to_scratch_file,
+        inspect_database_schema,
+    )
+
+    u = User(id=new_id(), email="staff_sql@rl.local", name="Staff One", password_hash="super-secret-hash", role="staff", status="active")
+    s1 = AppSetting(key="gemini_api_key_backup", value={"secret": "AIzaSecret"})
+    s2 = AppSetting(key="ui_banner_text", value={"text": "Welcome"})
+    db_session.add_all([u, s1, s2])
+    db_session.commit()
+
+    # Schema discovery hides password_hash and restricts staff from admin tables
+    staff_schema = inspect_database_schema(db_session, user_role="staff")
+    assert "users" not in staff_schema["tables"]
+    assert "auth_sessions" not in staff_schema["tables"]
+
+    admin_schema = inspect_database_schema(db_session, user_role="admin", tables=["users"])
+    assert "users" in admin_schema["tables"]
+    user_cols = {c["name"] for c in admin_schema["table_schemas"]["users"]}
+    assert "email" in user_cols
+    assert "password_hash" not in user_cols
+
+    # Staff blocked from querying users/app_settings directly
+    with pytest.raises(SQLGuardError):
+        execute_readonly_sql(db_session, "SELECT id, email FROM users", allow_full_schema=True, user_role="staff")
+
+    # DML always rejected
+    with pytest.raises(SQLGuardError):
+        execute_readonly_sql(db_session, "DELETE FROM insurance_companies", allow_full_schema=True, user_role="admin")
+
+    # Admin blocked from referencing secret column directly, and sensitive app_settings rows are scrubbed
+    with pytest.raises(SQLGuardError):
+        execute_readonly_sql(db_session, "SELECT password_hash FROM users", allow_full_schema=True, user_role="admin")
+
+    res_settings = execute_readonly_sql(db_session, "SELECT key, value FROM app_settings", allow_full_schema=True, user_role="admin")
+    keys_seen = [r["key"] for r in res_settings["rows"]]
+    assert "ui_banner_text" in keys_seen
+    assert "gemini_api_key_backup" not in keys_seen
+
+    # Scratch file streaming export
+    scratch = export_sql_to_scratch_file(
+        db_session,
+        "SELECT id, email, role FROM users",
+        dest_dir=tmp_path,
+        filename="users_dump.json",
+        user_role="admin",
+    )
+    assert scratch["row_count"] == 1
+    assert (tmp_path / "users_dump.json").is_file()
+
+
+def test_copilot_sandbox_multiformat_artifacts_and_security(db_session: Session, tmp_path):
+    from app.models.tables import CopilotArtifact, CopilotThread
+    from app.services.copilot_sandbox_service import run_sandbox_python
+
+    admin = User(id=new_id(), email="sb@rl.local", name="SB Admin", password_hash="x", role="admin", status="active")
+    db_session.add(admin)
+    db_session.flush()
+    thread = CopilotThread(id=new_id(), user_id=admin.id, title="Sandbox Thread")
+    db_session.add(thread)
+    db_session.commit()
+
+    sb_dir = tmp_path / "sb"
+    code = """
+import json
+wb = openpyxl.Workbook()
+ws = wb.active
+ws.append(["Plate", "Link"])
+ws.append(["VAA123", "/ledger?search=VAA123"])
+wb.save(str(OUT_DIR / "report.xlsx"))
+
+d = docx.Document()
+d.add_heading("RiskLocker Report", level=1)
+d.save(str(OUT_DIR / "summary.docx"))
+
+p = pptx.Presentation()
+s = p.slides.add_slide(p.slide_layouts[0])
+s.shapes.title.text = "YoY Deck"
+p.save(str(OUT_DIR / "deck.pptx"))
+
+plt.figure()
+plt.bar(["2025", "2026"], [100, 145])
+plt.savefig(str(OUT_DIR / "yoy.png"))
+
+(OUT_DIR / "payload.json").write_text(json.dumps({"rows": 1}))
+(OUT_DIR / "chart.html").write_text("<html><body><h1>YoY</h1></body></html>")
+print("ALL_FORMATS_DONE")
+"""
+    res = run_sandbox_python(db_session, user=admin, thread_id=thread.id, sandbox_dir=sb_dir, code=code)
+    assert res["status"] == "ok"
+    assert "ALL_FORMATS_DONE" in res["stdout"]
+    kinds = {a["kind"] for a in res["artifacts"]}
+    assert {"xlsx", "docx", "pptx", "png", "json", "html"}.issubset(kinds)
+    assert db_session.query(CopilotArtifact).filter_by(thread_id=thread.id).count() == 6
+
+    # Security: socket / env secrets / parent traversal blocked
+    sec_res = run_sandbox_python(
+        db_session,
+        user=admin,
+        thread_id=thread.id,
+        sandbox_dir=sb_dir,
+        code="import os, socket\nassert 'DATABASE_URL' not in os.environ\nsocket.socket().connect(('127.0.0.1', 80))\n",
+    )
+    assert sec_res["status"] == "error"
+    assert "PermissionError" in sec_res["stderr"] or "blocked" in sec_res["stderr"].lower()
+
+
+def test_copilot_plan_mode_checkbox_execution_and_zip_bundle(tmp_path, dummy_settings):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, settings_dep
+    from app.api.routers.copilot import router as copilot_router
+    from app.core.errors import register_error_handlers
+    from app.db.session import get_db
+    from app.models.tables import CopilotThread, CustomerAccount
+    from app.services.copilot_plan_service import create_action_plan
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    db_session = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+
+    admin = User(id=new_id(), email="plan_admin@rl.local", name="Plan Admin", password_hash="x", role="admin", status="active")
+    db_session.add(admin)
+    cust1 = CustomerAccount(id=new_id(), canonical_name="RAMACON WRONG", entity_type="company", id_type="brn", id_number="0001")
+    cust2 = CustomerAccount(id=new_id(), canonical_name="TOP MIX WRONG", entity_type="company", id_type="brn", id_number="0002")
+    db_session.add_all([cust1, cust2])
+
+    # Local PDF file for zip approval test
+    pdf_path = tmp_path / "covernote_1.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF")
+    batch = Batch(id=new_id(), owner_id=admin.id, name="Plan Batch", status="active")
+    db_session.add(batch)
+    db_session.flush()
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        original_filename="covernote_1.pdf",
+        content_type="application/pdf",
+        storage_path=str(pdf_path),
+        storage_provider="local",
+        storage_status="available",
+        status="uploaded",
+    )
+    db_session.add(uf)
+    thread = CopilotThread(id=new_id(), user_id=admin.id, title="Plan Thread")
+    db_session.add(thread)
+    db_session.commit()
+
+    plan = create_action_plan(
+        db_session,
+        user=admin,
+        thread_id=thread.id,
+        title="Fix Customer Name & Zip Covernote",
+        summary="Approve checked items only",
+        plan_kind="db_fix",
+        items=[
+            {
+                "item_id": "fix_1",
+                "action_type": "update_customer_account",
+                "label": "Ramacon Name",
+                "target_entity": "customer_accounts",
+                "target_id": cust1.id,
+                "field": "canonical_name",
+                "current_value": "RAMACON WRONG",
+                "proposed_value": "RAMACON SDN BHD",
+                "payload": {"updates": {"canonical_name": "RAMACON SDN BHD", "new_brn": "201401009536"}},
+            },
+            {
+                "item_id": "fix_2",
+                "action_type": "update_customer_account",
+                "label": "Top Mix Name (leave unchecked)",
+                "target_entity": "customer_accounts",
+                "target_id": cust2.id,
+                "field": "canonical_name",
+                "current_value": "TOP MIX WRONG",
+                "proposed_value": "TOP MIX GLOBAL SDN BHD",
+                "payload": {"updates": {"canonical_name": "TOP MIX GLOBAL SDN BHD"}},
+            },
+            {
+                "item_id": "zip_1",
+                "action_type": "bundle_files_to_zip",
+                "label": "covernote_1.pdf",
+                "target_entity": "uploaded_files",
+                "target_id": uf.id,
+                "field": "zip",
+                "current_value": "PDF",
+                "proposed_value": "Include in ZIP",
+                "payload": {"file_id": uf.id},
+            },
+        ],
+    )
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(copilot_router)
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[current_user] = lambda: admin
+    app.dependency_overrides[settings_dep] = lambda: dummy_settings
+    client = TestClient(app)
+
+    # Approve ONLY fix_1 and zip_1 (leave fix_2 unchecked)
+    resp = client.post(f"/copilot/plans/{plan.id}/execute", json={"approved_item_ids": ["fix_1", "zip_1"], "reject": False})
+    assert resp.status_code == 200
+    res_plan = resp.json()["plan"]
+    assert res_plan["status"] == "applied"
+    assert res_plan["execution_result"]["item_results"]["fix_2"]["status"] == "skipped"
+    assert len(res_plan["execution_result"]["artifacts"]) == 1
+
+    db_session.expire_all()
+    assert db_session.get(CustomerAccount, cust1.id).canonical_name == "RAMACON SDN BHD"
+    assert db_session.get(CustomerAccount, cust1.id).new_brn == "201401009536"
+    assert db_session.get(CustomerAccount, cust2.id).canonical_name == "TOP MIX WRONG"
+    db_session.close()
+
+
+def test_copilot_source_inspector_rbac_and_secret_block(db_session: Session):
+    from app.core.errors import AppError
+    from app.services.copilot_source_inspector import inspect_system_source
+
+    admin = User(id=new_id(), email="src_a@rl.local", name="A", password_hash="x", role="admin", status="active")
+    staff = User(id=new_id(), email="src_s@rl.local", name="S", password_hash="x", role="staff", status="active")
+
+    with pytest.raises(AppError):
+        inspect_system_source(staff, action="list", path="frontend/src")
+    with pytest.raises(AppError):
+        inspect_system_source(admin, action="read", path=".env")
+    with pytest.raises(AppError):
+        inspect_system_source(admin, action="read", path="../secrets.txt")
+
+    found = inspect_system_source(admin, action="search", path="frontend/src/components/copilot", pattern="CopilotPlanCard")
+    assert len(found["matches"]) >= 1
+
+
+def test_copilot_runtime_state_inspector(db_session: Session):
+    from app.services.copilot_file_service import inspect_runtime_state
+
+    admin = User(id=new_id(), email="rt_a@rl.local", name="RT Admin", password_hash="x", role="admin", status="active")
+    db_session.add(admin)
+    db_session.commit()
+
+    rt = inspect_runtime_state(db_session, admin, domain="all")
+    assert "live_staff" in rt
+    assert "jobs" in rt
+    assert "workers" in rt
+    assert "ai_fleet" in rt
+
+
+
+
 
 

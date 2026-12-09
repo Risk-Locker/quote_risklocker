@@ -16,7 +16,6 @@ import {
   Copy,
   DownloadSimple,
   FileText,
-  FileXls,
   HourglassMedium,
   Robot,
   ShieldCheck,
@@ -35,7 +34,9 @@ import { api, API_BASE } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/lib/auth";
 import { CopilotMarkdown } from "./CopilotMarkdown";
-import type { CopilotArtifact, CopilotMessage, CopilotPageContext, CopilotQueueStatus } from "./types";
+import { CopilotPlanCard } from "./CopilotPlanCard";
+import { artifactIcon } from "./CopilotArtifactPane";
+import type { CopilotActionPlan, CopilotArtifact, CopilotMessage, CopilotPageContext, CopilotQueueStatus } from "./types";
 
 type CopilotMessageStreamProps = {
   messages: CopilotMessage[];
@@ -92,6 +93,7 @@ function linkIcon(kind: string) {
       return <Columns size={13} weight="bold" />;
     case "client":
       return <Users size={13} weight="bold" />;
+    case "source_pdf":
     case "session":
       return <FileText size={13} weight="bold" />;
     default:
@@ -395,16 +397,34 @@ export function CopilotMessageStream({
                     <div className="pt-2.5 border-t border-neutral-100 flex flex-wrap gap-1.5">
                       {m.verified_links.map((lnk, lIdx) => {
                         const isBatch = lnk.kind === "ledger_batch";
+                        const isApiOrExternal =
+                          lnk.href.startsWith("/api/") || lnk.href.startsWith("http://") || lnk.href.startsWith("https://");
+                        const cls = `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          isBatch
+                            ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                            : "border-neutral-200 bg-neutral-50 hover:bg-neutral-900 hover:text-white hover:border-neutral-900 text-[var(--rl-text-strong)]"
+                        }`;
+                        if (isApiOrExternal) {
+                          return (
+                            <a
+                              key={lIdx}
+                              href={lnk.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={cls}
+                            >
+                              {linkIcon(lnk.kind)}
+                              <span>{lnk.label}</span>
+                              <ArrowSquareOut size={11} weight="bold" />
+                            </a>
+                          );
+                        }
                         return (
                           <Link
                             key={lIdx}
                             href={lnk.href as Route}
                             onClick={() => onNavigateDeepLink?.()}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                              isBatch
-                                ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
-                                : "border-neutral-200 bg-neutral-50 hover:bg-neutral-900 hover:text-white hover:border-neutral-900 text-[var(--rl-text-strong)]"
-                            }`}
+                            className={cls}
                           >
                             {linkIcon(lnk.kind)}
                             <span>{lnk.label}</span>
@@ -415,22 +435,24 @@ export function CopilotMessageStream({
                     </div>
                   )}
 
-                  {/* Excel / Table Artifacts */}
+                  {/* Multi-Format Artifacts (xlsx, docx, pptx, pdf, zip, json, png, svg, html) */}
                   {m.artifacts && m.artifacts.length > 0 && (
                     <div className="flex flex-col gap-2">
                       {m.artifacts.map((art) => (
                         <div
                           key={art.id}
-                          className="rounded-[var(--rl-radius-sm)] border border-emerald-200 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2"
+                          className="rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50/70 p-3 flex flex-wrap items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="size-8 rounded bg-emerald-700 text-white grid place-items-center shrink-0">
-                              <FileXls size={18} weight="fill" />
+                            <div className="size-8 rounded bg-[var(--rl-black)] text-white grid place-items-center shrink-0">
+                              {artifactIcon(art.kind, 18)}
                             </div>
                             <div className="min-w-0">
                               <div className="text-xs font-bold text-[var(--rl-text-strong)] truncate">{art.filename}</div>
                               <div className="text-[11px] text-[var(--rl-text-muted)] font-mono">
-                                {art.row_count.toLocaleString()} rows · {(art.size_bytes / 1024).toFixed(1)} KB
+                                {art.kind.toUpperCase()}
+                                {art.row_count > 0 ? ` · ${art.row_count.toLocaleString()} items` : ""} ·{" "}
+                                {(art.size_bytes / 1024).toFixed(1)} KB
                               </div>
                             </div>
                           </div>
@@ -442,7 +464,7 @@ export function CopilotMessageStream({
                               onClick={() => onOpenArtifact(art)}
                               className="h-7 text-xs"
                             >
-                              Preview Table
+                              Preview
                             </Button>
                             <Button
                               type="button"
@@ -451,7 +473,7 @@ export function CopilotMessageStream({
                               icon={<DownloadSimple size={13} weight="bold" />}
                               className="h-7 text-xs"
                             >
-                              Download .xlsx
+                              Download .{art.kind || "file"}
                             </Button>
                           </div>
                         </div>
@@ -459,11 +481,21 @@ export function CopilotMessageStream({
                     </div>
                   )}
 
-                  {/* Human-in-the-Loop Action Cards */}
+                  {/* Human-in-the-Loop Action Cards & Universal Plan Mode */}
                   {m.action_cards && m.action_cards.length > 0 && (
                     <div className="flex flex-col gap-2">
                       {m.action_cards.map((act, aIdx) => {
                         const aKey = `${m.id}_${aIdx}`;
+                        if (act.type === "action_plan" && act.plan_id) {
+                          return (
+                            <CopilotPlanCard
+                              key={act.plan_id}
+                              plan={act as CopilotActionPlan}
+                              readOnly={readOnly}
+                              onNavigateDeepLink={onNavigateDeepLink}
+                            />
+                          );
+                        }
                         if (act.type === "session_cleanup") {
                           return (
                             <Card key={aIdx} className="p-3 border border-[var(--rl-border)] bg-neutral-50 flex flex-col gap-2">

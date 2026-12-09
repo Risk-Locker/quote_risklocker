@@ -28,6 +28,7 @@ from app.models.enums import AccountStatus, Role
 from app.models.tables import AuditEvent, AuthSession, IpGeoCache, SecurityBan, SecurityThreatEvent, User
 from app.services.auth_service import revoke_all_other_sessions, revoke_session
 from app.services.realtime_hub import realtime_hub
+from app.services.reverse_geocoding_service import lookup_cached_gps_address, search_map_places
 from app.services.security_ban_service import create_ban, revoke_ban, unblock_email_and_related
 from app.services.security_policy_service import (
     get_security_policy,
@@ -42,6 +43,10 @@ _AUTH_ACTIONS = frozenset(
     {
         "login",
         "login_failed",
+        "login_google_otp_verified",
+        "unauthorized_google_login_blocked",
+        "otp_failed",
+        "otp_expired",
         "auth.logout",
         "auth.change_password",
         "session.ip_drift",
@@ -55,6 +60,10 @@ _ADMIN_SECURITY_ACTIONS = frozenset(
         "security.revoke_session",
         "security.revoke_user_sessions",
         "security.revoke_all_other_sessions",
+        "security.policy.update",
+        "security.ban.create",
+        "security.ban.revoke",
+        "security.ban.unblock_email",
         "admin.road_tax_rule.save",
         "admin.road_tax_rule.delete",
         "admin.runner_fee.update",
@@ -151,6 +160,7 @@ def _serialize_security_session(
         "browser_geo_lat": float(session.browser_geo_lat) if getattr(session, "browser_geo_lat", None) is not None else None,
         "browser_geo_lng": float(session.browser_geo_lng) if getattr(session, "browser_geo_lng", None) is not None else None,
         "browser_geo_accuracy_m": float(session.browser_geo_accuracy_m) if getattr(session, "browser_geo_accuracy_m", None) is not None else None,
+        "gps_address": getattr(session, "gps_address", None),
         "gps_ip_distance_km": float(session.gps_ip_distance_km) if getattr(session, "gps_ip_distance_km", None) is not None else None,
         "revocation_reason": getattr(session, "revocation_reason", None),
         "otp_verified_at": session.otp_verified_at.isoformat() if getattr(session, "otp_verified_at", None) else None,
@@ -259,15 +269,25 @@ def security_overview(
         )
         devices_map[dev_key] += 1
 
-    failed_logins_24h = int(
+    failed_audit_24h = int(
         db.scalar(
             select(func.count(AuditEvent.id)).where(
-                AuditEvent.action == "login_failed",
+                AuditEvent.action.in_({"login_failed", "unauthorized_google_login_blocked"}),
                 AuditEvent.created_at >= since_24h,
             )
         )
         or 0
     )
+    failed_threat_24h = int(
+        db.scalar(
+            select(func.count(SecurityThreatEvent.id)).where(
+                SecurityThreatEvent.category.in_({"unauthorized_oauth", "otp_bruteforce"}),
+                SecurityThreatEvent.last_seen_at >= since_24h,
+            )
+        )
+        or 0
+    )
+    failed_logins_24h = failed_audit_24h + failed_threat_24h
     total_audit_events_24h = int(
         db.scalar(
             select(func.count(AuditEvent.id)).where(AuditEvent.created_at >= since_24h)
@@ -371,6 +391,7 @@ def security_sessions_list(
                 AuthSession.geo_city.ilike(pat),
                 AuthSession.geo_country.ilike(pat),
                 AuthSession.geo_isp.ilike(pat),
+                AuthSession.gps_address.ilike(pat),
                 AuthSession.device_os.ilike(pat),
                 AuthSession.device_browser.ilike(pat),
             )
@@ -737,6 +758,7 @@ def security_threats_list(
                 SecurityThreatEvent.rule_id.ilike(pat),
                 SecurityThreatEvent.attempted_email.ilike(pat),
                 SecurityThreatEvent.geo_city.ilike(pat),
+                SecurityThreatEvent.gps_address.ilike(pat),
             )
         )
     rows = db.scalars(stmt.limit(limit)).all()
@@ -763,6 +785,7 @@ def security_threats_list(
                 "longitude": float(t.longitude) if t.longitude is not None else None,
                 "browser_geo_lat": float(t.browser_geo_lat) if t.browser_geo_lat is not None else None,
                 "browser_geo_lng": float(t.browser_geo_lng) if t.browser_geo_lng is not None else None,
+                "gps_address": getattr(t, "gps_address", None),
                 "gps_ip_distance_km": float(t.gps_ip_distance_km) if t.gps_ip_distance_km is not None else None,
                 "device_type": t.device_type,
                 "device_os": t.device_os,
@@ -784,18 +807,22 @@ def security_map_feed(
     hours: int = Query(default=72, ge=1, le=720),
     auth: AuthContext = Depends(current_auth),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
 ) -> dict[str, Any]:
-    """Unified GeoJSON-ready map feed: active sessions, historical logins, threats, and geofence overlay."""
+    """Unified GeoJSON-ready map feed: GPS-verified sessions, threats, and geofence overlay."""
     require_role(auth.user, Role.DEV, Role.ADMIN)
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=hours)
     policy = get_security_policy(db)
 
     sess_stmt = (
-        select(AuthSession, User, IpGeoCache)
+        select(AuthSession, User)
         .join(User, AuthSession.user_id == User.id)
-        .outerjoin(IpGeoCache, AuthSession.last_ip == IpGeoCache.ip_address)
-        .where(AuthSession.created_at >= cutoff)
+        .where(
+            AuthSession.created_at >= cutoff,
+            AuthSession.browser_geo_lat.is_not(None),
+            AuthSession.browser_geo_lng.is_not(None),
+        )
         .order_by(AuthSession.last_activity_at.desc())
         .limit(200)
     )
@@ -803,28 +830,17 @@ def security_map_feed(
         sess_stmt = sess_stmt.where(User.role != Role.DEV.value)
 
     markers: list[dict[str, Any]] = []
-    for s, u, geo_row in db.execute(sess_stmt).all():
-        eff_ip = (s.last_ip or s.ip_address or "").strip()
-        lat = (
-            float(s.browser_geo_lat)
-            if getattr(s, "browser_geo_lat", None) is not None
-            else (float(geo_row.latitude) if geo_row and getattr(geo_row, "latitude", None) is not None else None)
-        )
-        lng = (
-            float(s.browser_geo_lng)
-            if getattr(s, "browser_geo_lng", None) is not None
-            else (float(geo_row.longitude) if geo_row and getattr(geo_row, "longitude", None) is not None else None)
-        )
-        mmdb_fallback = None
-        if (lat is None or lng is None) and eff_ip:
-            mmdb_fallback = _lookup_mmdb_geo(eff_ip)
-            if mmdb_fallback and mmdb_fallback.get("latitude") is not None and mmdb_fallback.get("longitude") is not None:
-                lat = float(mmdb_fallback["latitude"])
-                lng = float(mmdb_fallback["longitude"])
-        if lat is None or lng is None:
-            continue
+
+    for s, u in db.execute(sess_stmt).all():
+        lat = float(s.browser_geo_lat)
+        lng = float(s.browser_geo_lng)
+        gps_addr = getattr(s, "gps_address", None)
+        if not gps_addr:
+            cached_addr = lookup_cached_gps_address(db, lat, lng)
+            if cached_addr and cached_addr.get("formatted_address"):
+                gps_addr = str(cached_addr["formatted_address"])[:320]
+
         active = _session_is_active(s, now)
-        is_gps = getattr(s, "browser_geo_lat", None) is not None
         markers.append(
             {
                 "id": f"sess:{s.id}",
@@ -832,13 +848,14 @@ def security_map_feed(
                 "lat": lat,
                 "lng": lng,
                 "accuracy_m": float(s.browser_geo_accuracy_m) if getattr(s, "browser_geo_accuracy_m", None) is not None else None,
-                "coord_source": "browser_gps" if is_gps else "ip_geo",
+                "coord_source": "browser_gps",
+                "gps_address": gps_addr,
                 "title": u.name or u.email,
                 "subtitle": u.email,
                 "role": u.role,
                 "ip_address": s.last_ip or s.ip_address,
-                "city": s.geo_city or (mmdb_fallback.get("city") if mmdb_fallback else None),
-                "country": s.geo_country or (mmdb_fallback.get("country") if mmdb_fallback else None),
+                "city": s.geo_city,
+                "country": s.geo_country,
                 "isp": s.geo_isp,
                 "auth_method": getattr(s, "auth_method", "password"),
                 "gps_ip_distance_km": float(s.gps_ip_distance_km) if getattr(s, "gps_ip_distance_km", None) is not None else None,
@@ -884,6 +901,7 @@ def security_map_feed(
                 "lng": lng,
                 "accuracy_m": None,
                 "coord_source": "browser_gps" if t.browser_geo_lat is not None else "ip_geo",
+                "gps_address": getattr(t, "gps_address", None),
                 "title": t.rule_id,
                 "subtitle": t.attempted_email or t.path or t.ip_address,
                 "ip_address": t.ip_address,
@@ -909,9 +927,27 @@ def security_map_feed(
     return {
         "markers": markers,
         "geofence": geofence,
+        "google_maps_browser_key": settings.google_maps_browser_key or None,
+        "geocoding_provider": (
+            "geoapify"
+            if settings.geoapify_api_key
+            else ("google" if settings.google_maps_geocoding_api_key else "nominatim")
+        ),
         "counts": {
             "active_sessions": sum(1 for m in markers if m["kind"] == "active_session"),
             "recent_logins": sum(1 for m in markers if m["kind"] == "recent_login"),
             "blocked_threats": sum(1 for m in markers if m["kind"] == "blocked_threat"),
         },
     }
+
+
+@router.get("/map/search")
+def security_map_search(
+    q: str = Query(..., min_length=2, max_length=160),
+    limit: int = Query(default=6, ge=1, le=10),
+    auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    """Search streets, Tamans, cities, or places for the SOC map search bar."""
+    require_role(auth.user, Role.DEV, Role.ADMIN)
+    return search_map_places(settings, q, limit=limit)

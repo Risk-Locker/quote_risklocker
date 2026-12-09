@@ -48,6 +48,8 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
     pageContext,
     contextPinned,
     setContextPinned,
+    inspectedElement,
+    setInspectedElement,
     activeArtifact,
     setActiveArtifact,
     isAdminUser,
@@ -96,7 +98,7 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
                 {activeThread?.title || "RiskLocker AI Copilot"}
               </h3>
               <Badge variant="default" className="text-[10px] px-1.5 py-0 shrink-0">
-                Agentic DB
+                Flash-Lite Agent
               </Badge>
             </div>
           </div>
@@ -252,6 +254,8 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
               pageContext={pageContext}
               contextPinned={contextPinned}
               onToggleContextPinned={setContextPinned}
+              inspectedElement={inspectedElement}
+              onSetInspectedElement={setInspectedElement}
               onSend={(text, opts) => sendMessage(text, opts)}
               onStop={stopStreaming}
               externalDraft={externalDraft}

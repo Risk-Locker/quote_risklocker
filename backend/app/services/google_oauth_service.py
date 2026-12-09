@@ -31,6 +31,7 @@ from app.core.errors import AppError
 from app.core.security import keyed_hash
 from app.models.enums import AccountStatus
 from app.models.tables import AuditEvent, AuthOAuthChallenge, User
+from app.services.reverse_geocoding_service import resolve_location_label, reverse_geocode_gps
 from app.services.security_ban_service import ban_cache, create_ban
 from app.services.security_policy_service import SecurityPolicySnapshot, get_security_policy
 from app.services.security_telemetry_service import (
@@ -79,6 +80,7 @@ class GoogleOAuthCompletionResult:
     gps_ip_distance_km: float | None
     ip_geo: dict[str, Any]
     anomalies: tuple[str, ...]
+    gps_address: str | None = None
 
 
 def _pkce_fernet(secret: str) -> Fernet:
@@ -421,6 +423,9 @@ def complete_google_oauth(
     gps_lat = float(challenge.browser_geo_lat) if challenge.browser_geo_lat is not None else None
     gps_lng = float(challenge.browser_geo_lng) if challenge.browser_geo_lng is not None else None
     gps_acc = float(challenge.browser_geo_accuracy_m) if challenge.browser_geo_accuracy_m is not None else None
+    geo_addr_info = reverse_geocode_gps(db, settings, gps_lat, gps_lng)
+    gps_address = geo_addr_info.get("formatted_address") if geo_addr_info else None
+    resolved_loc_label = resolve_location_label(gps_address, ip_geo)
     gps_ip_dist, anomalies, blocked_geofence = _evaluate_geography(
         policy=policy,
         ip_geo=ip_geo,
@@ -480,6 +485,7 @@ def complete_google_oauth(
             google_sub=google_sub,
             browser_geo_lat=gps_lat,
             browser_geo_lng=gps_lng,
+            gps_address=gps_address,
             gps_ip_distance_km=gps_ip_dist,
             user_agent=challenge.user_agent,
             action_taken="banned_and_blocked" if policy.auto_ban_unauthorized_google else "blocked_403",
@@ -501,7 +507,8 @@ def complete_google_oauth(
             pass
         blocked_extra = {
             "attempted_email": google_email,
-            "location_label": format_location_label(ip_geo),
+            "location_label": resolved_loc_label,
+            "gps_address": gps_address,
             "isp": ip_geo.get("isp"),
             "gps_lat": gps_lat,
             "gps_lng": gps_lng,
@@ -531,6 +538,7 @@ def complete_google_oauth(
             user_id=user.id,
             browser_geo_lat=gps_lat,
             browser_geo_lng=gps_lng,
+            gps_address=gps_address,
             gps_ip_distance_km=gps_ip_dist,
             user_agent=challenge.user_agent,
             action_taken="blocked_403",
@@ -542,7 +550,8 @@ def complete_google_oauth(
             "Google identity subject mismatch detected. Contact Dev or Admin to re-verify your identity.",
             extra={
                 "attempted_email": google_email,
-                "location_label": format_location_label(ip_geo),
+                "location_label": resolved_loc_label,
+                "gps_address": gps_address,
                 "isp": ip_geo.get("isp"),
                 "gps_lat": gps_lat,
                 "gps_lng": gps_lng,
@@ -564,6 +573,7 @@ def complete_google_oauth(
             user_id=user.id,
             browser_geo_lat=gps_lat,
             browser_geo_lng=gps_lng,
+            gps_address=gps_address,
             gps_ip_distance_km=gps_ip_dist,
             user_agent=challenge.user_agent,
             action_taken="blocked_geofence_403",
@@ -574,7 +584,8 @@ def complete_google_oauth(
             "Login blocked: your location is outside the permitted RiskLocker office geofence.",
             extra={
                 "attempted_email": google_email,
-                "location_label": format_location_label(ip_geo),
+                "location_label": resolved_loc_label,
+                "gps_address": gps_address,
                 "isp": ip_geo.get("isp"),
                 "gps_lat": gps_lat,
                 "gps_lng": gps_lng,
@@ -614,4 +625,5 @@ def complete_google_oauth(
         gps_ip_distance_km=gps_ip_dist,
         ip_geo=ip_geo,
         anomalies=tuple(anomalies),
+        gps_address=gps_address,
     )

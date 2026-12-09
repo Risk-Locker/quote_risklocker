@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Crosshair,
   FileXls,
   Globe,
   PaperPlaneRight,
@@ -9,7 +10,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import type { CopilotPageContext, CopilotUserQuota } from "./types";
+import type { CopilotInspectedElement, CopilotPageContext, CopilotUserQuota } from "./types";
 
 type CopilotComposerProps = {
   streaming: boolean;
@@ -17,6 +18,8 @@ type CopilotComposerProps = {
   pageContext: CopilotPageContext;
   contextPinned: boolean;
   onToggleContextPinned: (pinned: boolean) => void;
+  inspectedElement?: CopilotInspectedElement | null;
+  onSetInspectedElement?: (el: CopilotInspectedElement | null) => void;
   onSend: (text: string, opts: { enableWebResearch: boolean; usePageContext: boolean }) => void;
   onStop: () => void;
   externalDraft?: string;
@@ -29,14 +32,56 @@ export function CopilotComposer({
   pageContext,
   contextPinned,
   onToggleContextPinned,
+  inspectedElement,
+  onSetInspectedElement,
   onSend,
   onStop,
   externalDraft,
   onConsumeExternalDraft,
 }: CopilotComposerProps) {
   const [text, setText] = useState("");
-  const [webResearch, setWebResearch] = useState(false);
+  const [webResearch, setWebResearch] = useState(true);
+  const [pickingElement, setPickingElement] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!pickingElement) return;
+    function onDocClick(e: MouseEvent) {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("[data-copilot-inspector-ignore='true']")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = target.getBoundingClientRect();
+      const cs = window.getComputedStyle(target);
+      onSetInspectedElement?.({
+        tag: target.tagName.toLowerCase(),
+        text: (target.innerText || target.getAttribute("aria-label") || "").trim().slice(0, 80),
+        id: target.id || undefined,
+        classes: typeof target.className === "string" ? target.className.slice(0, 220) : undefined,
+        width_px: Math.round(rect.width * 10) / 10,
+        height_px: Math.round(rect.height * 10) / 10,
+        padding: cs.padding,
+        font_size: cs.fontSize,
+        font_weight: cs.fontWeight,
+        border_radius: cs.borderRadius,
+        color: cs.color,
+        background: cs.backgroundColor,
+      });
+      setPickingElement(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setPickingElement(false);
+    }
+    document.addEventListener("click", onDocClick, true);
+    window.addEventListener("keydown", onKey);
+    document.body.style.cursor = "crosshair";
+    return () => {
+      document.removeEventListener("click", onDocClick, true);
+      window.removeEventListener("keydown", onKey);
+      document.body.style.cursor = "";
+    };
+  }, [pickingElement, onSetInspectedElement]);
 
   useEffect(() => {
     if (externalDraft) {
@@ -124,6 +169,39 @@ export function CopilotComposer({
             <FileXls size={12} />
             <span>Excel</span>
           </button>
+
+          {onSetInspectedElement && (
+            <button
+              type="button"
+              data-copilot-inspector-ignore="true"
+              onClick={() => setPickingElement((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                pickingElement
+                  ? "border-amber-600 bg-amber-50 text-amber-800"
+                  : "border-[var(--rl-border)] bg-white text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+              }`}
+              title="Click any UI button or element on screen to send its exact size & CSS styles to Copilot"
+            >
+              <Crosshair size={12} weight={pickingElement ? "fill" : "regular"} />
+              <span>{pickingElement ? "Click any element..." : "Inspect UI"}</span>
+            </button>
+          )}
+
+          {inspectedElement && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 px-2.5 py-0.5 text-[11px] font-mono">
+              <span>
+                &lt;{inspectedElement.tag}&gt; {inspectedElement.width_px}×{inspectedElement.height_px}px
+              </span>
+              <button
+                type="button"
+                onClick={() => onSetInspectedElement?.(null)}
+                className="hover:text-indigo-600 cursor-pointer"
+                title="Clear inspected element"
+              >
+                <X size={10} weight="bold" />
+              </button>
+            </span>
+          )}
         </div>
 
         {/* Subtle Status Pill (only when paused or running low) */}

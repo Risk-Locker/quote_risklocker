@@ -105,6 +105,7 @@ class AuthSession(Base, TimestampMixin):
     browser_geo_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     browser_geo_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     browser_geo_accuracy_m: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    gps_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
     gps_ip_distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     login_telemetry_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
     otp_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -1839,6 +1840,61 @@ class CopilotArtifact(Base, TimestampMixin):
     owner: Mapped["User"] = relationship(foreign_keys=[owner_id])
 
 
+class CopilotMemory(Base, TimestampMixin):
+    __tablename__ = "copilot_memories"
+    __table_args__ = (
+        Index("ix_copilot_memories_scope_owner_active", "scope", "owner_user_id", "is_active", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, default="user", server_default=text("'user'"))
+    owner_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    category: Mapped[str] = mapped_column(String(60), nullable=False, default="general", server_default=text("'general'"))
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    tags_json: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+
+
+class CopilotSkill(Base, TimestampMixin):
+    __tablename__ = "copilot_skills"
+    __table_args__ = (
+        Index("ix_copilot_skills_scope_owner_active", "scope", "owner_user_id", "is_active", "slug"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, default="user", server_default=text("'user'"))
+    owner_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    slug: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    instructions_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    trigger_hints_json: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+
+
+class CopilotActionPlan(Base, TimestampMixin):
+    __tablename__ = "copilot_action_plans"
+    __table_args__ = (
+        Index("ix_copilot_action_plans_thread_created", "thread_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(ForeignKey("copilot_threads.id", ondelete="CASCADE"), nullable=False, index=True)
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("copilot_messages.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    plan_kind: Mapped[str] = mapped_column(String(40), nullable=False, default="generic", server_default=text("'generic'"))
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending", server_default=text("'pending'"))
+    items_json: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    execution_result_json: Mapped[dict] = mapped_column(JSON, default=dict, server_default=text("'{}'"), nullable=False)
+    approved_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AIFleetEvent(Base):
     __tablename__ = "ai_fleet_events"
     __table_args__ = (
@@ -1878,6 +1934,22 @@ class IpGeoCache(Base):
     is_hosting: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="lookup", server_default=text("'lookup'"))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class GeoAddressCache(Base):
+    __tablename__ = "geo_address_cache"
+
+    coord_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    formatted_address: Mapped[str] = mapped_column(String(320), nullable=False)
+    area: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    state: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    postcode: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -2117,6 +2189,8 @@ class AuthOtpChallenge(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_alert_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gps_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -2164,6 +2238,7 @@ class SecurityThreatEvent(Base):
     longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     browser_geo_lat: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     browser_geo_lng: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    gps_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
     gps_ip_distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     device_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     device_os: Mapped[str | None] = mapped_column(String(80), nullable=True)

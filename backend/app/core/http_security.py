@@ -127,9 +127,15 @@ class SecurityHeadersMiddleware:
                     headers["X-Robots-Tag"] = "noindex, nofollow"
                 if headers.get("content-type") != "application/pdf":
                     headers["X-Frame-Options"] = "SAMEORIGIN"
-                    headers["Content-Security-Policy"] = (
-                        "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+                    is_copilot_html_preview = (
+                        req_path.startswith("/api/copilot/artifacts/")
+                        and req_path.endswith("/preview")
+                        and (headers.get("content-type") or "").startswith("text/html")
                     )
+                    if not is_copilot_html_preview or "content-security-policy" not in headers:
+                        headers["Content-Security-Policy"] = (
+                            "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+                        )
                 if self.production:
                     headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
             await send(message)

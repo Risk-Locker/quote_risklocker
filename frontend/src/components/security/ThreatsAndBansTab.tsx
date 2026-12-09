@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowsClockwise, EnvelopeOpen, Prohibit, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
+import { EnvelopeOpen, Prohibit, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +14,7 @@ import { useToast } from "@/components/ui/toast";
 import { formatMalaysiaDateTime } from "@/lib/date-format";
 import type { SecurityBanItem, SecurityThreatItem } from "./types";
 
-export function ThreatsAndBansTab() {
+export function ThreatsAndBansTab({ refreshNonce = 0 }: { refreshNonce?: number }) {
   const { toast } = useToast();
   const [threats, setThreats] = useState<SecurityThreatItem[]>([]);
   const [bans, setBans] = useState<SecurityBanItem[]>([]);
@@ -57,7 +57,7 @@ export function ThreatsAndBansTab() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, refreshNonce]);
 
   async function handleManualBan(e: React.FormEvent) {
     e.preventDefault();
@@ -165,6 +165,7 @@ export function ThreatsAndBansTab() {
             <h3 className="text-[15px] font-bold text-[var(--rl-text-strong)] flex items-center gap-2">
               <Prohibit size={18} weight="bold" className="text-[var(--rl-red)]" />
               {showLifted ? `Security Ban History (${bans.length})` : `Active Permanent Security Bans (${bans.length})`}
+              {loading ? <span className="text-[11px] font-medium text-[var(--rl-text-muted)]">Syncing...</span> : null}
             </h3>
             <p className="text-[12.5px] text-[var(--rl-text-muted)]">
               Enforced in O(1) RAM before route handlers across all workers. Unbanning a blocked Google email automatically frees its linked device/IP blocks too.
@@ -180,9 +181,6 @@ export function ThreatsAndBansTab() {
               />
               <span>Show Unbanned History</span>
             </label>
-            <Button variant="secondary" size="sm" loading={loading} icon={<ArrowsClockwise size={14} weight="bold" />} onClick={() => void loadData()}>
-              Refresh
-            </Button>
           </div>
         </div>
 
@@ -343,8 +341,11 @@ export function ThreatsAndBansTab() {
                       </div>
                       <div className="mt-1 font-semibold text-[var(--rl-text-strong)]">{t.rule_id}</div>
                     </td>
-                    <td className="py-2.5 px-2">
+                    <td className="py-2.5 px-2 max-w-[260px]">
                       <div className="font-mono font-semibold text-[var(--rl-text-strong)]">{t.ip_address}</div>
+                      {t.gps_address ? (
+                        <div className="text-[11.5px] font-medium text-[var(--rl-text-strong)]">{t.gps_address}</div>
+                      ) : null}
                       <div className="text-[11.5px] text-[var(--rl-text-muted)]">
                         {[t.geo_city, t.geo_country].filter(Boolean).join(", ") || "Geo pending"} {t.geo_isp ? `· ${t.geo_isp}` : ""}
                       </div>

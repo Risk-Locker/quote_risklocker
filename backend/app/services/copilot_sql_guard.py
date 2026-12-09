@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import json
 import re
 import time
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -72,6 +75,100 @@ FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
         "STORAGE_CONNECTIONS",
         "RATE_LIMIT_BUCKETS",
     }
+)
+
+PERMANENT_FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "TRUNCATE",
+        "GRANT",
+        "REVOKE",
+        "COPY",
+        "EXECUTE",
+        "CALL",
+        "DO",
+        "SET",
+        "RESET",
+        "VACUUM",
+        "ANALYZE",
+        "LOCK",
+        "LISTEN",
+        "NOTIFY",
+        "PREPARE",
+        "DEALLOCATE",
+        "MERGE",
+        "INTO",
+        "RECURSIVE",
+        "RETURNING",
+        "PG_READ_FILE",
+        "PG_READ_BINARY_FILE",
+        "PG_LS_DIR",
+        "PG_SLEEP",
+        "PG_STAT_ACTIVITY",
+        "PG_CATALOG",
+        "INFORMATION_SCHEMA",
+        "DBLINK",
+        "LO_IMPORT",
+        "LO_EXPORT",
+    }
+)
+
+ALWAYS_BLOCKED_TABLES: frozenset[str] = frozenset(
+    {
+        "auth_login_codes",
+        "auth_oauth_challenges",
+        "auth_otp_challenges",
+        "storage_connections",
+        "rate_limit_buckets",
+    }
+)
+
+ADMIN_ONLY_TABLES: frozenset[str] = frozenset(
+    {
+        "users",
+        "auth_sessions",
+        "audit_events",
+        "security_policies",
+        "security_bans",
+        "security_threat_events",
+        "app_settings",
+        "gemini_api_call_logs",
+        "ai_fleet_lanes",
+        "ai_fleet_events",
+        "copilot_threads",
+        "copilot_messages",
+        "copilot_memories",
+        "copilot_skills",
+        "copilot_action_plans",
+    }
+)
+
+_SECRET_COLUMN_TOKENS: tuple[str, ...] = (
+    "password_hash",
+    "token_hash",
+    "refresh_token",
+    "device_token",
+    "otp_hash",
+    "code_hash",
+    "api_key",
+    "secret",
+    "private_key",
+    "encrypted_credentials",
+)
+
+_SENSITIVE_SETTING_KEY_TOKENS: tuple[str, ...] = (
+    "gemini",
+    "key",
+    "secret",
+    "token",
+    "password",
+    "oauth",
+    "resend",
 )
 
 _SQLITE_SEMANTIC_VIEW_DDL: tuple[str, ...] = (
@@ -444,13 +541,35 @@ def _extract_cte_names(tokens: list[tuple[str, str]]) -> set[str]:
     return ctes
 
 
-def validate_readonly_sql(sql: str, *, max_rows: int = 50) -> str:
-    """Validate that SQL is a single read-only SELECT/WITH over ALLOWED_AI_VIEWS and enforce row cap."""
+def _is_secret_column_name(col_name: str) -> bool:
+    low = (col_name or "").lower()
+    return any(tok in low for tok in _SECRET_COLUMN_TOKENS)
+
+
+def _is_table_allowed_for_role(table_name: str, *, allow_full_schema: bool, user_role: str) -> bool:
+    tbl = (table_name or "").strip().lower()
+    if tbl in ALWAYS_BLOCKED_TABLES:
+        return False
+    if not allow_full_schema:
+        return tbl in ALLOWED_AI_VIEWS
+    if (user_role or "").lower() not in {"admin", "dev"} and tbl in ADMIN_ONLY_TABLES:
+        return False
+    return True
+
+
+def validate_readonly_sql(
+    sql: str,
+    *,
+    max_rows: int = 50,
+    allow_full_schema: bool = False,
+    user_role: str = "staff",
+) -> str:
+    """Validate that SQL is a single read-only SELECT/WITH and enforce role-scoped table & row caps."""
     raw = (sql or "").strip()
     if not raw:
         raise SQLGuardError("SQL query cannot be empty.")
-    if len(raw) > 8_000:
-        raise SQLGuardError("SQL query exceeds 8,000 character limit.")
+    if len(raw) > 16_000:
+        raise SQLGuardError("SQL query exceeds 16,000 character limit.")
 
     clean_sql, tokens = _strip_comments_and_tokenize(raw)
     if not tokens:
@@ -460,11 +579,14 @@ def validate_readonly_sql(sql: str, *, max_rows: int = 50) -> str:
     if first_word not in {"SELECT", "WITH"}:
         raise SQLGuardError("Only read-only SELECT or WITH queries are permitted.")
 
+    forbidden_set = PERMANENT_FORBIDDEN_SQL_KEYWORDS if allow_full_schema else FORBIDDEN_SQL_KEYWORDS
     for kind, val in tokens:
         if kind in {"WORD", "IDENT"}:
             upper = val.upper()
-            if upper in FORBIDDEN_SQL_KEYWORDS:
+            if upper in forbidden_set:
                 raise SQLGuardError(f"Forbidden SQL keyword or restricted table: {upper}")
+            if allow_full_schema and _is_secret_column_name(val):
+                raise SQLGuardError(f"Access to sensitive column '{val}' is not allowed.")
 
     cte_names = _extract_cte_names(tokens)
 
@@ -485,7 +607,7 @@ def validate_readonly_sql(sql: str, *, max_rows: int = 50) -> str:
         if tokens[j] == ("PUNCT", "("):
             continue
 
-        # Support optional schema prefix `public.ai_v_...`
+        # Support optional schema prefix `public.<table>`
         first_tok = tokens[j]
         if first_tok[0] not in {"WORD", "IDENT"}:
             raise SQLGuardError(f"Invalid table reference after {kw}.")
@@ -496,12 +618,16 @@ def validate_readonly_sql(sql: str, *, max_rows: int = 50) -> str:
                 raise SQLGuardError(f"Access to schema '{schema_name}' is not allowed.")
             table_name = tokens[j + 2][1].lower()
 
-        if table_name not in ALLOWED_AI_VIEWS and table_name not in cte_names:
+        if table_name not in cte_names and not _is_table_allowed_for_role(
+            table_name, allow_full_schema=allow_full_schema, user_role=user_role
+        ):
+            if allow_full_schema:
+                raise SQLGuardError(f"Table or view '{table_name}' is restricted or not accessible for role '{user_role}'.")
             raise SQLGuardError(
                 f"Table or view '{table_name}' is not in the allowed AI semantic views: {sorted(ALLOWED_AI_VIEWS)}"
             )
 
-    safe_limit = max(1, min(int(max_rows), 25_000))
+    safe_limit = max(1, min(int(max_rows), 50_000))
     return f"SELECT * FROM ({clean_sql}) AS _ai_q LIMIT {safe_limit}"
 
 
@@ -537,15 +663,40 @@ def _get_readonly_pg_engine(url: str):
     return eng
 
 
+def _scrub_rows_and_columns(
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    *,
+    raw_sql: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    safe_cols = [c for c in columns if not _is_secret_column_name(c)]
+    queries_settings = "app_settings" in (raw_sql or "").lower()
+    cleaned_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if queries_settings:
+            key_val = str(row.get("key") or "").lower()
+            if any(tok in key_val for tok in _SENSITIVE_SETTING_KEY_TOKENS):
+                continue
+        cleaned_rows.append({c: row.get(c) for c in safe_cols})
+    return safe_cols, cleaned_rows
+
+
 def execute_readonly_sql(
     db: Session,
     sql: str,
     *,
     max_rows: int = 50,
     timeout_ms: int = 5_000,
+    allow_full_schema: bool = False,
+    user_role: str = "staff",
 ) -> dict[str, Any]:
-    """Validate and execute a strictly read-only SQL query over the 6 ai_v_* semantic views."""
-    safe_sql = validate_readonly_sql(sql, max_rows=max_rows)
+    """Validate and execute a strictly read-only SQL query with role-aware table & column scrubbing."""
+    safe_sql = validate_readonly_sql(
+        sql,
+        max_rows=max_rows,
+        allow_full_schema=allow_full_schema,
+        user_role=user_role,
+    )
     fingerprint = hashlib.sha256(safe_sql.encode("utf-8")).hexdigest()[:16]
     settings = get_settings()
     ro_url = getattr(settings, "ai_readonly_database_url", "") or ""
@@ -577,16 +728,122 @@ def execute_readonly_sql(
         raw_rows = result.fetchall()
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    rows: list[dict[str, Any]] = [
+    raw_dicts: list[dict[str, Any]] = [
         {col: _serialize_cell(row[idx]) for idx, col in enumerate(columns)}
         for row in raw_rows
     ]
+    safe_cols, rows = _scrub_rows_and_columns(columns, raw_dicts, raw_sql=sql)
     return {
-        "columns": columns,
+        "columns": safe_cols,
         "rows": rows,
         "row_count": len(rows),
-        "truncated": len(rows) >= max_rows,
+        "truncated": len(raw_dicts) >= max_rows,
         "elapsed_ms": elapsed_ms,
         "executed_sql": safe_sql,
         "sql_fingerprint": fingerprint,
+    }
+
+
+def inspect_database_schema(
+    db: Session,
+    *,
+    user_role: str = "staff",
+    table_filter: str | None = None,
+    tables: list[str] | None = None,
+) -> dict[str, Any]:
+    """List accessible DB tables/views and inspect exact column schemas (excluding secret columns)."""
+    bind = getattr(db, "bind", None) or (db.get_bind() if hasattr(db, "get_bind") else None)
+    if bind is None:
+        raise SQLGuardError("Database connection unavailable for schema inspection.")
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect_name == "sqlite":
+        ensure_semantic_views(db)
+
+    insp = inspect(bind)
+    schema_arg = "public" if dialect_name == "postgresql" else None
+    all_tables = sorted(set(insp.get_table_names(schema=schema_arg)))
+    all_views = sorted(set(insp.get_view_names(schema=schema_arg)))
+
+    accessible_tables = [
+        t for t in all_tables if _is_table_allowed_for_role(t, allow_full_schema=True, user_role=user_role)
+    ]
+    accessible_views = [
+        v for v in all_views if _is_table_allowed_for_role(v, allow_full_schema=True, user_role=user_role)
+    ]
+
+    flt = (table_filter or "").strip().lower()
+    if flt:
+        accessible_tables = [t for t in accessible_tables if flt in t.lower()]
+        accessible_views = [v for v in accessible_views if flt in v.lower()]
+
+    detailed: dict[str, list[dict[str, str]]] = {}
+    requested_tables = [str(t or "").strip().lower() for t in (tables or []) if str(t or "").strip()][:15]
+    for tbl in requested_tables:
+        if not _is_table_allowed_for_role(tbl, allow_full_schema=True, user_role=user_role):
+            continue
+        if tbl not in all_tables and tbl not in all_views:
+            continue
+        try:
+            cols = insp.get_columns(tbl, schema=schema_arg)
+            detailed[tbl] = [
+                {"name": str(c["name"]), "type": str(c.get("type") or "")}
+                for c in cols
+                if not _is_secret_column_name(str(c["name"]))
+            ]
+        except Exception:
+            continue
+
+    return {
+        "dialect": dialect_name or "unknown",
+        "views": accessible_views,
+        "tables": accessible_tables,
+        "table_schemas": detailed,
+    }
+
+
+def export_sql_to_scratch_file(
+    db: Session,
+    sql: str,
+    *,
+    dest_dir: Path,
+    filename: str,
+    user_role: str = "staff",
+    max_rows: int = 50_000,
+) -> dict[str, Any]:
+    """Stream up to 50,000 read-only SQL rows into sandbox input JSON/CSV file at zero LLM token cost."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    raw_name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "query_data.json").strip()).strip("._") or "query_data.json"
+    if not raw_name.lower().endswith((".json", ".csv")):
+        raw_name = f"{raw_name}.json"
+    target = (dest_dir / raw_name).resolve()
+    if not target.is_relative_to(dest_dir.resolve()):
+        raise SQLGuardError("Invalid scratch filename.")
+
+    res = execute_readonly_sql(
+        db,
+        sql,
+        max_rows=max_rows,
+        timeout_ms=15_000,
+        allow_full_schema=True,
+        user_role=user_role,
+    )
+    rows = res["rows"]
+    cols = res["columns"]
+    if target.suffix.lower() == ".csv":
+        with target.open("w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=cols)
+            writer.writeheader()
+            for r in rows:
+                writer.writerow({c: r.get(c) for c in cols})
+    else:
+        target.write_text(json.dumps({"columns": cols, "rows": rows}, default=str), encoding="utf-8")
+
+    return {
+        "file_name": target.name,
+        "sandbox_path": f"in/{target.name}",
+        "columns": cols,
+        "row_count": res["row_count"],
+        "truncated": res["truncated"],
+        "elapsed_ms": res["elapsed_ms"],
+        "sample_rows": rows[:5],
     }

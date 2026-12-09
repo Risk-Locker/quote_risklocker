@@ -493,7 +493,7 @@ def send_intrusion_alert(
         ]
     )
     is_unauth_google = event_type == "unauthorized_google_account"
-    alert_title = "Unauthorized sign-in blocked" if is_unauth_google else "Security alert"
+    alert_title = "Unauthorized sign-in attempt blocked" if is_unauth_google else "Security alert"
     intro_text = (
         "An unrecognized account attempted to sign in and was blocked before verification."
         if is_unauth_google
@@ -507,7 +507,7 @@ def send_intrusion_alert(
         critical=True,
     )
     subject = (
-        f"Unauthorized sign-in blocked: {attempted_email or ip_address or 'Unknown'}"
+        f"Unauthorized sign-in attempt blocked: {attempted_email or ip_address or 'Unknown'}"
         if is_unauth_google
         else f"Security alert: {event_type} ({attempted_email or ip_address or 'Unknown'})"
     )

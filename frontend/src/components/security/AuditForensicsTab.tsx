@@ -25,9 +25,23 @@ type AuditForensicsTabProps = {
 };
 
 function actionBadgeVariant(action: string): "success" | "warning" | "danger" | "info" | "default" {
-  if (action === "login_failed" || action.includes("delete") || action.includes("revoke")) return "danger";
-  if (action.includes("ip_drift") || action.includes("lapse") || action.includes("change_password")) return "warning";
-  if (action === "login") return "success";
+  if (
+    action === "login_failed" ||
+    action.includes("blocked") ||
+    action.includes("otp_failed") ||
+    action.includes("otp_expired") ||
+    action.includes("delete") ||
+    action.includes("revoke") ||
+    action.includes("ban")
+  ) {
+    return "danger";
+  }
+  if (action.includes("ip_drift") || action.includes("lapse") || action.includes("change_password")) {
+    return "warning";
+  }
+  if (action === "login" || action === "login_google_otp_verified") {
+    return "success";
+  }
   return "info";
 }
 

@@ -40,6 +40,7 @@ class _AggregatedThreat:
     user_id: str | None = None
     browser_geo_lat: float | None = None
     browser_geo_lng: float | None = None
+    gps_address: str | None = None
     gps_ip_distance_km: float | None = None
     user_agent: str | None = None
     action_taken: str = "blocked_403"
@@ -88,6 +89,7 @@ class ThreatAggregator:
         user_id: str | None = None,
         browser_geo_lat: float | None = None,
         browser_geo_lng: float | None = None,
+        gps_address: str | None = None,
         gps_ip_distance_km: float | None = None,
         user_agent: str | None = None,
         action_taken: str = "blocked_403",
@@ -125,6 +127,7 @@ class ThreatAggregator:
                     user_id=user_id,
                     browser_geo_lat=browser_geo_lat,
                     browser_geo_lng=browser_geo_lng,
+                    gps_address=(gps_address[:320] if isinstance(gps_address, str) and gps_address.strip() else None),
                     gps_ip_distance_km=gps_ip_distance_km,
                     user_agent=user_agent[:500] if user_agent else None,
                     action_taken=action_taken[:40],
@@ -219,6 +222,25 @@ class ThreatAggregator:
                     geo = {}
                 geo_by_ip[item.ip_address] = geo
             parsed_ua = parse_user_agent(item.user_agent)
+            eff_gps_address = item.gps_address
+            if (
+                not eff_gps_address
+                and item.browser_geo_lat is not None
+                and item.browser_geo_lng is not None
+            ):
+                try:
+                    from app.services.reverse_geocoding_service import reverse_geocode_gps
+
+                    resolved_addr = reverse_geocode_gps(
+                        db,
+                        eff_settings,
+                        item.browser_geo_lat,
+                        item.browser_geo_lng,
+                    )
+                    if resolved_addr:
+                        eff_gps_address = resolved_addr.get("formatted_address")
+                except Exception:
+                    pass
             db.add(
                 SecurityThreatEvent(
                     id=new_id(),
@@ -251,6 +273,7 @@ class ThreatAggregator:
                         if item.browser_geo_lng is not None
                         else None
                     ),
+                    gps_address=(eff_gps_address[:320] if isinstance(eff_gps_address, str) and eff_gps_address.strip() else None),
                     gps_ip_distance_km=(
                         Decimal(str(round(item.gps_ip_distance_km, 2)))
                         if item.gps_ip_distance_km is not None
@@ -313,7 +336,7 @@ def prune_retention_and_pdpa(db: Session, policy: SecurityPolicySnapshot | None 
             AuthSession.created_at < gps_cutoff,
             (AuthSession.browser_geo_lat.is_not(None)) | (AuthSession.browser_geo_lng.is_not(None)),
         )
-        .values(browser_geo_lat=None, browser_geo_lng=None, browser_geo_accuracy_m=None)
+        .values(browser_geo_lat=None, browser_geo_lng=None, browser_geo_accuracy_m=None, gps_address=None)
     ).rowcount or 0
 
     del_oauth = db.execute(

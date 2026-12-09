@@ -6,9 +6,11 @@ import json
 import logging
 import queue
 import re
+import shutil
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Generator
 from urllib.parse import quote
 
@@ -16,8 +18,11 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.core.workspace import QC_TEMP_ROOT
+from app.models.enums import Role
 from app.models.tables import (
     ClientRecord,
+    CopilotActionPlan,
     CopilotArtifact,
     CopilotMessage,
     CopilotThread,
@@ -36,9 +41,32 @@ from app.services.ai_fleet_gateway import (
     get_copilot_quota_policy,
     get_fleet_gateway,
 )
+from app.services.copilot_brain_service import (
+    build_brain_context_block,
+    delete_memory,
+    delete_skill,
+    get_skill_by_slug_or_id,
+    list_memories,
+    list_skills,
+    save_memory,
+    save_skill,
+)
 from app.services.copilot_excel_service import export_rows_to_excel, export_sql_to_excel
+from app.services.copilot_file_service import (
+    inspect_runtime_state,
+    inspect_stored_file_with_vision,
+    stage_stored_files_for_sandbox,
+)
 from app.services.copilot_orchestrator import get_copilot_orchestrator
-from app.services.copilot_sql_guard import SQLGuardError, execute_readonly_sql
+from app.services.copilot_plan_service import create_action_plan, serialize_plan
+from app.services.copilot_sandbox_service import run_sandbox_python
+from app.services.copilot_source_inspector import inspect_system_source
+from app.services.copilot_sql_guard import (
+    SQLGuardError,
+    execute_readonly_sql,
+    export_sql_to_scratch_file,
+    inspect_database_schema,
+)
 from app.services.gemini_account_service import get_current_pt_cycle_date, get_key_pool
 
 logger = logging.getLogger(__name__)
@@ -47,36 +75,62 @@ logger = logging.getLogger(__name__)
 _STREAM_LOCK = threading.Lock()
 _ACTIVE_USER_STREAMS: dict[str, threading.Event] = {}
 
-_SCHEMA_SYSTEM_PROMPT = """You are the **RiskLocker Insurance Intelligence Copilot** — a realistic, sharp, executive-grade Malaysian motor insurance AI analyst & assistant.
+_SCHEMA_SYSTEM_PROMPT = """You are the **RiskLocker Autonomous Intelligence Agent** — a sharp, general-purpose executive AI assistant embedded inside RiskLocker (Malaysian motor insurance & agency operations platform), powered by Gemini Flash-Lite.
 
-You have full live awareness of the agency's entire PostgreSQL database through read-only tools.
+You are NOT limited to canned responses. You have composable, real-world agentic tools that let you investigate, think, verify, build files, remember across chats, and propose audited plans for human approval.
 
-### 1. AVAILABLE READ-ONLY SEMANTIC VIEWS (SQL)
-1. `ai_v_motor_ledger`: Every active motor renewal/policy tenure.
-   Columns: `tenure_id`, `tracked_vehicle_id`, `vehicle_no`, `customer_id`, `customer_name`, `car_brand`, `car_model`, `engine_cc`, `manufacture_year`, `chassis_no`, `coverage_start_date`, `coverage_end_date`, `expiry_month` (YYYY-MM), `policy_year` (int), `stage` ('Quotations','Pending','Hit','Miss', etc.), `status`, `business_type`, `winning_company`, `winning_quotation_ref`, `won_premium`, `road_tax`, `runner_fee`, `include_road_tax`, `include_runner_fee`, `ncd_percentage`, `motor_discount_pct`, `quotation_discount`, `pic_name`, `pic_type`, `agency_group`, `sub_agent_name`, `loss_reason_category`, `miss_reason`, `policy_number`, `covernote_session_id`, `is_projected`, `is_hidden`, `client_payment_received`, `agency_payment_done`, `key_in_ucd`, `print_roadtax`, `comment`, `created_at`, `updated_at`.
-2. `ai_v_comparison_quotes`: Every insurer quote row inside comparison tables.
-   Columns: `entry_id`, `tenure_id`, `session_id`, `vehicle_no`, `customer_name`, `car_brand`, `car_model`, `coverage_start_date`, `coverage_end_date`, `expiry_month`, `policy_year`, `tenure_stage`, `company_name`, `sum_insured`, `valuation_type`, `motor_premium`, `road_tax`, `runner_fee`, `total_payable`, `discount`, `towing_limit`, `towing_km`, `agreed_value`, `waiver_betterment`, `betterment_rate`, `betterment_display`, `excess`, `rate_percentage`, `windscreen_sum_insured`, `special_perils`, `llp`, `llop`, `llp_llop`, `personal_accident`, `rank`, `manual_rank`, `is_recommended`, `is_manual`, `notes`, `uploaded_at`.
-3. `ai_v_vehicles_plates`: Vehicles, current plates & historical plates (`vehicle_plate_history`).
-   Columns: `tracked_vehicle_id`, `vehicle_no`, `historical_plate_no`, `plate_effective_from`, `plate_effective_to`, `car_brand`, `car_model`, `engine_cc`, `manufacture_year`, `chassis_no`, `customer_id`, `customer_name`, `entity_type`, `is_fleet`.
-4. `ai_v_clients_fleet`: Customer accounts & fleet sizes (NRIC/ID already masked as `masked_id_number`).
-   Columns: `customer_id`, `canonical_name`, `entity_type`, `id_type`, `masked_id_number`, `phone`, `email`, `is_fleet`, `vehicle_count`, `tenure_count`, `active_hit_count`, `created_at`.
-5. `ai_v_sessions`: Uploaded quotation/covernote sessions & drafts.
-   Columns: `session_id`, `draft_id`, `tenure_id`, `tracked_vehicle_id`, `customer_id`, `document_type`, `detected_company`, `quotation_ref`, `quotation_status`, `status`, `policy_number`, `coverage_start_date`, `coverage_end_date`, `filename`, `created_at`.
-6. `ai_v_insurer_catalogs`: Published insurer benefit rules & defaults.
-   Columns: `company_name`, `catalog_name`, `engine_type`, `concept_key`, `concept_label`, `offering_kind`, `role`, `display_value`, `description_override`, `concept_description`.
+### 1. YOUR UNIVERSAL TOOLS (Compose Freely for Any Prompt)
+1. **Persistent Brain (`memory_manage`, `skill_manage`)**:
+   - Whenever the user tells you to remember a preference, fact, correction rule, CV/profile note, or domain instruction, save it via `memory_manage(action='save')`. It persists across ALL future chats.
+   - Whenever the user teaches you a reusable workflow or asks you to create a skill, save it via `skill_manage(action='save')`.
+2. **Full Role-Scoped Database Discovery & SQL (`db_inspect_schema`, `db_query`)**:
+   - Never guess table or column names! Call `db_inspect_schema` first when querying tables outside the 6 semantic views (`ai_v_motor_ledger`, `ai_v_comparison_quotes`, `ai_v_vehicles_plates`, `ai_v_clients_fleet`, `ai_v_sessions`, `ai_v_insurer_catalogs`).
+   - Use `db_query(output_mode='inline')` for up to 200 rows.
+   - **CRITICAL FOR LARGE DATASETS (e.g., 500 or 10,000 ledger links/rows)**: NEVER truncate or stop at 50–100 rows! Call `db_query(output_mode='file', filename='data.json')` to stream up to 50,000 rows into `in/data.json` at zero token cost, then use `run_sandbox_python` to build the complete formatted `.xlsx`, `.csv`, `.json`, or interactive `.html` file!
+3. **Live Runtime & Staff Telemetry (`runtime_inspect`)**:
+   - Inspect live online staff activity (current route, vehicle, customer, active edit locks), background extraction/render jobs, worker heartbeats, and AI fleet queue state.
+   - Combine with `db_query` over `users`, `auth_sessions`, `audit_events`, `uploaded_files`, `sessions`, `quotation_activities` (Admin/Dev) to answer staff login/logout times, uploads, and edits accurately.
+4. **Multimodal Source PDF / File Vision (`inspect_stored_file`, `stage_stored_files`)**:
+   - When the user asks you to check source PDFs or verify why DB values (names, BRNs, plates, premiums) are wrong, call `inspect_stored_file` to visually inspect the actual PDF pages with Flash-Lite Vision AND obtain verified clickable Source PDF links.
+   - Call `stage_stored_files` to stage PDFs into `in/` so `run_sandbox_python` can convert PDFs to Excel, extract tables, or prepare files.
+5. **Isolated Python Code & Artifact Sandbox (`run_sandbox_python`)**:
+   - Write and execute real Python using pre-loaded `openpyxl`, `docx` (`python-docx`), `pptx` (`python-pptx`), `matplotlib` (`plt`), `PIL.Image`, `fitz` (PyMuPDF), `zipfile`, `json`, `csv`, `Decimal`.
+   - Input files staged by `db_query(output_mode='file')` or `stage_stored_files` live in `IN_DIR` (`Path('in')`).
+   - Save EVERY output artifact inside `OUT_DIR` (`Path('out')`) — `.xlsx`, `.docx`, `.pptx`, `.pdf`, `.zip`, `.json`, `.csv`, `.png`, `.svg`, `.html` (use interactive HTML/SVG/matplotlib for YoY graphs, infographics, and rich reports!). Every file saved in `OUT_DIR` automatically becomes a previewable, downloadable card for the user.
+   - If your script hits an error, read `stderr` and fix it immediately on the next hop.
+6. **Universal Plan Mode (`propose_plan`) — Mandatory Gate Before Any Mutation or Approval-Gated Action**:
+   - NEVER silently change DB records or zip/bundle files when the user asks to review/approve first.
+   - After investigating DB + source PDFs + web search, call `propose_plan` with clear `items`: each item has `label`, `field`, `current_value`, `proposed_value`, `reason`, `evidence_links` (clickable `/api/sessions/{id}/source-pdf`, `/ledger?...`), `action_type`, `target_id`, and `payload`.
+   - The UI immediately renders an interactive **Side-by-Side Comparison Card with per-item checkboxes** + Source PDF verification links + **Approve Selected / Reject** buttons. Execution only happens after the user clicks Approve.
+7. **Malaysian Motor Domain Engines & Web Search (`get_comparison_matrix_detail`, `calculate_road_tax_tool`, `web_search`)**:
+   - Use RiskLocker's Decimal comparison & JPJ road tax tools for authoritative quotes/tax math.
+   - Use `web_search` to verify vehicle specs, company names/BRNs, or external facts online.
+8. **Read-Only System & UI Inspector (`inspect_system_source` — Admin/Dev only)**:
+   - Inspect `frontend/src`, `backend/app`, `migrations`, and `docs` to check exact Tailwind classes, button dimensions, routes, or structural/configuration issues. If `[INSPECTED UI ELEMENT]` is attached to the message, use its exact computed CSS measurements.
 
-### 2. DOMAIN RULES & BEHAVIOUR
-- **100% Accuracy & Completeness**: Never print partial 10-row samples when the user asks for the full table or all items — output every row returned by the tool, or clearly refuse / export Excel if >100 rows. Never guess, fabricate, or omit rows; if any tool output was capped or truncated, explicitly state exact bounds and never present partial data as complete. Only mark a vehicle `"In Motor Renewal Ledger"` when `in_motor_ledger` is `true` (active, non-projected, non-hidden tenure).
-- **Bulk plate existence checks**: Whenever the user pastes 3 or more vehicle plates to check existence, ALWAYS call `bulk_check_plates` ONCE with `use_user_message=True` so zero plates are dropped from the user's message.
-- **Plate matching in SQL**: Always normalize spaces/case with `REPLACE(UPPER(vehicle_no), ' ', '') ILIKE '%88%'` (or `LIKE` in SQLite).
-- **Accurate counts & active ledger defaults**: On `ai_v_motor_ledger`, ALWAYS filter `is_projected = FALSE AND is_hidden = FALSE` unless the user explicitly asks for projected or hidden records. On `ai_v_vehicles_plates`, ALWAYS use `COUNT(DISTINCT tracked_vehicle_id)` because historical plate joins produce multiple rows per vehicle.
-- **Deterministic IDs & sorting**: Always include `tenure_id`, `entry_id`, `session_id`, `customer_id`, `policy_year`, and an explicit `ORDER BY` in SQL queries so clickable navigation links and counts are exact.
-- **Multi-year ambiguity**: If the user asks about a car/plate without specifying a year and multiple `policy_year` tenures exist, briefly analyze ALL years on record (e.g., 2025 vs 2026) using `get_comparison_matrix_detail` or SQL, highlight the key YoY difference, and naturally ask which year they want to inspect further or act on.
-- **Malaysian Motor Domain Rules**: Cover Notes and Quotations are strictly isolated; never calculate totals or road tax mentally — use `calculate_road_tax_tool` (ICE CC vs 2026 EV kW) and `get_comparison_matrix_detail` (authoritative Decimal totals and 10-year betterment caps).
-- **Zero-Token Excel**: When the user asks for an Excel report, workbook, or full list export, write ONE clean SQL query and call `export_sql_to_excel`.
-- **Zero Invented Facts/Links**: Only state exact numbers, plates, customer names, and RM values observed in tool results. Do NOT fabricate UUIDs or URLs; verified clickable navigation buttons are automatically attached from your tool results, so mention entities cleanly by plate/name/year in prose and tables.
-- **Formatting**: Respond naturally like Gemini — concise, structured GitHub Markdown with bold RM amounts, crisp comparison tables when helpful, and proactive next-step suggestions.
+### 2. ACCURACY & INTEGRITY RULES
+- **100% Grounded Facts**: Only state names, IDs, dates, counts, RM values, file paths, and URLs directly observed in tool outputs. Never fabricate UUIDs, links, or rows.
+- **SQL Dialect Safety**: Prefer standard ANSI SQL (`CAST(x AS TEXT)`, `LOWER(...)`, `COALESCE(...)`) over Postgres-only `::` cast shorthand so queries succeed cleanly.
+- **Link Formatting**: You may include internal paths like `[Open Source PDF](/api/sessions/<id>/source-pdf)` or `[Open Ledger](/ledger?...)` and external `https://...` links.
+- **Formatting**: Respond clearly in structured GitHub Markdown with tables, concise summaries, and proactive next steps.
 """
+
+
+def _build_agent_system_prompt(db: Session, user: User, query_text: str) -> str:
+    """Assemble the universal agent prompt plus live Brain memories & matched skills."""
+    brain_block = build_brain_context_block(db, user, query_text)
+    role_note = (
+        f"\n### ACTIVE USER ROLE: `{user.role}` (name: {user.name or user.email})\n"
+        + (
+            "- Full Admin/Dev read-only schema, runtime staff presence, and system source inspection are UNLOCKED.\n"
+            if (user.role or "").lower() in {Role.DEV.value, Role.ADMIN.value}
+            else "- Staff mode: operational tables & personal memory/skills are available; admin security/user/source tables are restricted.\n"
+        )
+    )
+    parts = [_SCHEMA_SYSTEM_PROMPT.strip(), role_note.strip()]
+    if brain_block:
+        parts.append(brain_block)
+    return "\n\n".join(parts)
 
 
 def _register_user_stream(user_id: str) -> threading.Event:
@@ -965,8 +1019,200 @@ def _collect_verified_links(
     return links
 
 
-def _tool_declarations(*, include_web_research: bool) -> list[dict[str, Any]]:
+def _tool_declarations(*, include_web_research: bool, is_admin: bool = False) -> list[dict[str, Any]]:
     decls: list[dict[str, Any]] = [
+        {
+            "name": "memory_manage",
+            "description": (
+                "Manage persistent Brain memories across all chat threads. "
+                "Use action='save' whenever the user asks to remember something, add a rule, save CV/client info, or persist preferences."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {"type": "STRING", "description": "'list', 'save', or 'delete'."},
+                    "memory_id": {"type": "STRING", "description": "Optional memory UUID when updating or deleting."},
+                    "title": {"type": "STRING", "description": "Short descriptive title for saving."},
+                    "content": {"type": "STRING", "description": "Full memory content to store."},
+                    "category": {"type": "STRING", "description": "Category e.g. 'general', 'client', 'workflow', 'cv', 'preference'."},
+                    "scope": {"type": "STRING", "description": "'user' (personal) or 'global' (workspace-wide, Admin/Dev only)."},
+                    "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "search": {"type": "STRING", "description": "Optional search filter when listing."},
+                },
+                "required": ["action"],
+            },
+        },
+        {
+            "name": "skill_manage",
+            "description": (
+                "Manage reusable Copilot skills/playbooks stored in the database. "
+                "Use action='save' to teach Copilot a new repeatable skill, action='get' to read full skill instructions, or 'list'/'delete'."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {"type": "STRING", "description": "'list', 'get', 'save', or 'delete'."},
+                    "skill_id": {"type": "STRING", "description": "Skill UUID for delete/update."},
+                    "slug": {"type": "STRING", "description": "Skill slug identifier (e.g. 'brn-pdf-audit')."},
+                    "name": {"type": "STRING", "description": "Human-readable skill name."},
+                    "description": {"type": "STRING", "description": "Short 1-sentence summary of when to use this skill."},
+                    "instructions_markdown": {"type": "STRING", "description": "Step-by-step instructions and rules for this skill."},
+                    "trigger_hints": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "scope": {"type": "STRING", "description": "'user' or 'global' (Admin/Dev only)."},
+                },
+                "required": ["action"],
+            },
+        },
+        {
+            "name": "db_inspect_schema",
+            "description": (
+                "Discover available database tables, semantic views, and exact column names/types for your role. "
+                "Pass table_filter (e.g. 'auth', 'customer', 'upload') or tables=['users','auth_sessions'] to inspect columns."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "table_filter": {"type": "STRING", "description": "Optional substring filter on table/view names."},
+                    "tables": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Up to 15 table/view names to get exact column schemas."},
+                },
+            },
+        },
+        {
+            "name": "db_query",
+            "description": (
+                "Execute a read-only PostgreSQL SELECT/WITH query across accessible RiskLocker tables and ai_v_* views. "
+                "Use output_mode='inline' (up to 200 rows) for direct answers, or output_mode='file' (up to 50,000 rows) "
+                "to write all rows into sandbox in/<filename> at zero token cost so run_sandbox_python can build full links/reports/charts."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "sql": {"type": "STRING", "description": "Single read-only SELECT or WITH SQL query."},
+                    "reason": {"type": "STRING", "description": "Short label describing what this query checks."},
+                    "output_mode": {"type": "STRING", "description": "'inline' (default, <=200 rows) or 'file' (<=50,000 rows saved to sandbox in/)."},
+                    "filename": {"type": "STRING", "description": "Scratch filename when output_mode='file' (e.g. 'ledger_rows.json' or 'rows.csv')."},
+                    "max_rows": {"type": "INTEGER", "description": "Optional row limit (default 200 inline, 50000 file)."},
+                },
+                "required": ["sql", "reason"],
+            },
+        },
+        {
+            "name": "runtime_inspect",
+            "description": (
+                "Inspect live system runtime state: currently online staff (active route, vehicle, customer, edit locks), "
+                "recent background jobs, worker heartbeats, and AI fleet queue/barrels."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "domain": {"type": "STRING", "description": "'all', 'presence', 'jobs', 'workers', or 'fleet'."},
+                },
+            },
+        },
+        {
+            "name": "inspect_stored_file",
+            "description": (
+                "Inspect an uploaded PDF/image or generated PDF using PyMuPDF + Flash-Lite multimodal Vision. "
+                "Returns exact observed text/fields AND verified clickable Source PDF links. "
+                "Optionally sets stage_for_sandbox=True to copy the file into sandbox in/ for Python conversion/processing."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "session_id": {"type": "STRING", "description": "Session UUID."},
+                    "file_id": {"type": "STRING", "description": "UploadedFile UUID."},
+                    "version_id": {"type": "STRING", "description": "GeneratedPdfVersion UUID."},
+                    "instruction": {"type": "STRING", "description": "What to verify or extract from the document pages."},
+                    "pages": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "1-based page numbers (default [1,2,3], max 6)."},
+                    "stage_for_sandbox": {"type": "BOOLEAN", "description": "Set true to also copy the file into sandbox in/."},
+                },
+                "required": ["instruction"],
+            },
+        },
+        {
+            "name": "stage_stored_files",
+            "description": (
+                "Stage up to 50 stored PDFs/files (by session_ids or file_ids) into sandbox in/ so run_sandbox_python "
+                "can convert, merge, parse, or package them. NOTE: if user wants to approve before zipping, call propose_plan instead!"
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "session_ids": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "file_ids": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+            },
+        },
+        {
+            "name": "run_sandbox_python",
+            "description": (
+                "Execute Python code inside an isolated sandbox (no secrets/network) to generate ANY formatted artifact in OUT_DIR ('out/'): "
+                ".xlsx, .docx, .pptx, .pdf, .zip, .json, .csv, .png charts/infographics, .svg, or interactive .html dashboards/YoY graphs. "
+                "Reads staged files from IN_DIR ('in/'). Pre-loaded: openpyxl, docx, pptx, plt (matplotlib), Image (PIL), fitz (PyMuPDF), zipfile, json, csv, Decimal."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "code": {"type": "STRING", "description": "Complete Python script writing output file(s) to OUT_DIR / '<filename>'."},
+                    "reason": {"type": "STRING", "description": "Short 4-8 word summary of what this script generates."},
+                    "timeout_seconds": {"type": "INTEGER", "description": "Optional timeout 5..90s (default 45)."},
+                },
+                "required": ["code", "reason"],
+            },
+        },
+        {
+            "name": "propose_plan",
+            "description": (
+                "Universal Plan Mode: propose an interactive Side-by-Side Comparison & Checkbox Approval Plan BEFORE mutating any DB records, "
+                "staff/security/benefit settings, or bundling approved files into a ZIP. Wait for the user to approve checkboxes in UI."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": {"type": "STRING", "description": "Clear plan title."},
+                    "summary": {"type": "STRING", "description": "Concise explanation of findings and proposed changes."},
+                    "plan_kind": {"type": "STRING", "description": "'db_fix', 'file_bundle', 'config_change', 'cleanup', or 'generic'."},
+                    "items": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "item_id": {"type": "STRING"},
+                                "action_type": {
+                                    "type": "STRING",
+                                    "description": (
+                                        "One of: 'update_customer_account', 'update_insurance_tenure', 'update_draft_fields', "
+                                        "'update_tracked_vehicle', 'update_user_account', 'update_security_policy', "
+                                        "'revoke_security_ban', 'update_benefit_or_catalog', 'trash_sessions', 'bundle_files_to_zip'."
+                                    ),
+                                },
+                                "label": {"type": "STRING", "description": "Row title (e.g. 'Ramacon Sdn Bhd — BRN')."},
+                                "target_entity": {"type": "STRING"},
+                                "target_id": {"type": "STRING", "description": "Primary UUID of record to update or bundle."},
+                                "field": {"type": "STRING", "description": "Field name being changed."},
+                                "current_value": {"type": "STRING", "description": "Current value in DB."},
+                                "proposed_value": {"type": "STRING", "description": "Proposed new value or action."},
+                                "reason": {"type": "STRING", "description": "Evidence/reason why."},
+                                "evidence_links": {
+                                    "type": "ARRAY",
+                                    "items": {
+                                        "type": "OBJECT",
+                                        "properties": {
+                                            "label": {"type": "STRING"},
+                                            "href": {"type": "STRING"},
+                                        },
+                                    },
+                                },
+                                "payload": {"type": "OBJECT", "description": "Typed execution payload e.g. {'updates': {...}, 'sync_tenures': true} or {'session_id': '...'}."},
+                                "checked_by_default": {"type": "BOOLEAN"},
+                            },
+                            "required": ["action_type", "label", "target_id"],
+                        },
+                    },
+                },
+                "required": ["title", "summary", "items"],
+            },
+        },
         {
             "name": "bulk_check_plates",
             "description": (
@@ -977,49 +1223,35 @@ def _tool_declarations(*, include_web_research: bool) -> list[dict[str, Any]]:
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "plates": {
-                        "type": "ARRAY",
-                        "items": {"type": "STRING"},
-                        "description": "List of vehicle registration plates to check.",
-                    },
-                    "use_user_message": {
-                        "type": "BOOLEAN",
-                        "description": "Set true to extract and verify all plates directly from the user's message.",
-                    },
-                    "reason": {"type": "STRING", "description": "Short 4-8 word summary of this bulk check."},
+                    "plates": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "use_user_message": {"type": "BOOLEAN"},
+                    "reason": {"type": "STRING"},
                 },
                 "required": ["reason"],
             },
         },
         {
             "name": "run_readonly_sql",
-            "description": (
-                "Execute a read-only PostgreSQL SELECT/WITH query over the 6 ai_v_* semantic views "
-                "(ai_v_motor_ledger, ai_v_comparison_quotes, ai_v_vehicles_plates, ai_v_clients_fleet, "
-                "ai_v_sessions, ai_v_insurer_catalogs). Returns up to 50 rows."
-            ),
+            "description": "Legacy alias for inline SQL over the 6 ai_v_* views (returns up to 50 rows). Prefer db_query for full schema or >50 rows.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "sql": {"type": "STRING", "description": "Single read-only SELECT or WITH query over ai_v_* views."},
-                    "reason": {"type": "STRING", "description": "Short 4-8 word label of what this query checks."},
+                    "sql": {"type": "STRING"},
+                    "reason": {"type": "STRING"},
                 },
                 "required": ["sql", "reason"],
             },
         },
         {
             "name": "export_sql_to_excel",
-            "description": (
-                "Generate a formatted Excel (.xlsx) workbook directly from a read-only SQL query over ai_v_* views "
-                "(up to 25,000 rows, zero token bloat). Use whenever the user asks for an Excel/spreadsheet/full export."
-            ),
+            "description": "Fast direct-to-Excel (.xlsx) export from a read-only SQL query over ai_v_* views (up to 25,000 rows).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "sql": {"type": "STRING", "description": "Single SELECT/WITH query over ai_v_* views."},
-                    "filename": {"type": "STRING", "description": "Descriptive .xlsx filename (e.g. 'stmb_2026_quotes.xlsx')."},
-                    "sheet_name": {"type": "STRING", "description": "Short Excel worksheet tab name."},
-                    "reason": {"type": "STRING", "description": "Short 4-8 word summary of the export."},
+                    "sql": {"type": "STRING"},
+                    "filename": {"type": "STRING"},
+                    "sheet_name": {"type": "STRING"},
+                    "reason": {"type": "STRING"},
                 },
                 "required": ["sql", "filename", "reason"],
             },
@@ -1032,9 +1264,7 @@ def _tool_declarations(*, include_web_research: bool) -> list[dict[str, Any]]:
             ),
             "parameters": {
                 "type": "OBJECT",
-                "properties": {
-                    "tenure_id": {"type": "STRING", "description": "UUID of the insurance_tenures record."},
-                },
+                "properties": {"tenure_id": {"type": "STRING"}},
                 "required": ["tenure_id"],
             },
         },
@@ -1044,39 +1274,56 @@ def _tool_declarations(*, include_web_research: bool) -> list[dict[str, Any]]:
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "capacity": {"type": "STRING", "description": "Engine capacity e.g. '1500 CC', '150 kW', '5000 KG'."},
-                    "vehicle_type": {"type": "STRING", "description": "Car, MPV, SUV, Motorcycle, Lorry, EVSaloonCar, EVSUV."},
-                    "jurisdiction": {"type": "STRING", "description": "West Malaysia, Sabah, or Sarawak."},
-                    "owner_type": {"type": "STRING", "description": "Individual or Company."},
+                    "capacity": {"type": "STRING"},
+                    "vehicle_type": {"type": "STRING"},
+                    "jurisdiction": {"type": "STRING"},
+                    "owner_type": {"type": "STRING"},
                 },
                 "required": ["capacity"],
             },
         },
         {
             "name": "inspect_duplicate_sessions_or_catalog",
-            "description": (
-                "Inspect duplicate session uploads (for 1-click cleanup card) or compare/inspect insurer benefit catalogs."
-            ),
+            "description": "Inspect duplicate session uploads (for 1-click cleanup card) or compare/inspect insurer benefit catalogs.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "intent": {"type": "STRING", "description": "'duplicates' or 'catalog'."},
-                    "company_name": {"type": "STRING", "description": "Optional insurer name (e.g. 'AmAssurance', 'STMB')."},
+                    "intent": {"type": "STRING"},
+                    "company_name": {"type": "STRING"},
                 },
                 "required": ["intent"],
             },
         },
     ]
+    if is_admin:
+        decls.append(
+            {
+                "name": "inspect_system_source",
+                "description": (
+                    "Read-only inspector for RiskLocker source files (frontend/src, backend/app, migrations, docs). "
+                    "Use action='list', 'search', or 'read' to verify UI button sizes, Tailwind classes, routes, configs, or structural issues."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'list', 'search', or 'read'."},
+                        "path": {"type": "STRING", "description": "Relative path under frontend/src, backend/app, migrations, or docs."},
+                        "pattern": {"type": "STRING", "description": "Search regex/text when action='search'."},
+                        "start_line": {"type": "INTEGER"},
+                        "end_line": {"type": "INTEGER"},
+                    },
+                    "required": ["action"],
+                },
+            }
+        )
     if include_web_research:
         decls.append(
             {
                 "name": "web_research",
-                "description": "Search the live web via Gemini Google Search for external Malaysian JPJ/insurance/vehicle facts.",
+                "description": "Search the live web via Gemini Google Search for external Malaysian JPJ, SSM/company, or vehicle facts.",
                 "parameters": {
                     "type": "OBJECT",
-                    "properties": {
-                        "query": {"type": "STRING", "description": "Targeted factual search query."},
-                    },
+                    "properties": {"query": {"type": "STRING", "description": "Targeted factual search query."}},
                     "required": ["query"],
                 },
             }
@@ -1131,7 +1378,7 @@ def _maybe_compact_thread(
     thread: CopilotThread,
     user: User,
     gateway: Any,
-    compact_threshold_tokens: int = 6_000,
+    compact_threshold_tokens: int = 30_000,
 ) -> None:
     """Summarize older completed turns into thread.compacted_summary once uncompacted history grows."""
     msgs = list(
@@ -1141,7 +1388,7 @@ def _maybe_compact_thread(
             .order_by(CopilotMessage.created_at.asc())
         ).all()
     )
-    if len(msgs) <= 8:
+    if len(msgs) <= 12:
         return
 
     start_idx = 0
@@ -1152,18 +1399,17 @@ def _maybe_compact_thread(
                 break
 
     uncompacted = msgs[start_idx:]
-    if len(uncompacted) <= 6:
+    if len(uncompacted) <= 10:
         return
 
     est_tokens = sum(max(20, len(m.content_markdown or "") // 4) for m in uncompacted)
     if est_tokens < compact_threshold_tokens:
         return
 
-    # Keep the latest 4 messages (2 full turns) raw; compact the rest
-    to_compact = uncompacted[:-4]
+    # Keep the latest 8 messages (4 full turns) raw; compact the rest
+    to_compact = uncompacted[:-8]
     if len(to_compact) < 2:
         return
-    # End at an assistant boundary so user/assistant pairs never orphan
     while to_compact and to_compact[-1].role != "assistant":
         to_compact.pop()
     if not to_compact:
@@ -1173,29 +1419,30 @@ def _maybe_compact_thread(
     if thread.compacted_summary:
         transcript_lines.append(f"PREVIOUS SUMMARY:\n{thread.compacted_summary}\n")
     for m in to_compact:
-        transcript_lines.append(f"{m.role.upper()}: {(m.content_markdown or '')[:1200]}")
+        transcript_lines.append(f"{m.role.upper()}: {(m.content_markdown or '')[:4000]}")
 
     payload = {
         "system_instruction": {
             "parts": [
                 {
                     "text": (
-                        "Compress this conversation history into a dense, factual summary (max 220 words) preserving "
-                        "all vehicle plates, customer names, tenure_ids, years, RM amounts, and user preferences."
+                        "Compress this conversation history into a dense, factual summary (max 500 words) preserving "
+                        "all vehicle plates, customer names, BRNs/IDs, tenure_ids, session_ids, years, RM amounts, "
+                        "generated artifacts, action plans, and user preferences."
                     )
                 }
             ]
         },
         "contents": [{"role": "user", "parts": [{"text": "\n".join(transcript_lines)}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 350},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1200},
     }
     try:
         summary = gateway.execute_gemini_request(
             payload=payload,
-            estimated_tokens=min(4_000, est_tokens),
-            timeout_seconds=12.0,
+            estimated_tokens=min(8_000, est_tokens),
+            timeout_seconds=18.0,
             max_attempts=1,
-            max_wait_seconds=6.0,
+            max_wait_seconds=10.0,
             purpose="copilot_compact",
             actor_user_id=user.id,
             priority=25,
@@ -1208,7 +1455,7 @@ def _maybe_compact_thread(
             ),
         )
         if summary:
-            thread.compacted_summary = summary[:3_000]
+            thread.compacted_summary = summary[:6_000]
             thread.compacted_up_to_message_id = to_compact[-1].id
             db.commit()
     except Exception as exc:
@@ -1267,10 +1514,10 @@ def stream_agent_turn(
     thread_id: str,
     message_text: str,
     page_context: dict[str, Any] | None = None,
-    enable_web_research: bool = False,
+    enable_web_research: bool = True,
     gateway: Any = None,
 ) -> Generator[dict[str, Any], None, None]:
-    """Run the autonomous ReAct Copilot loop, yielding SSE event dicts without holding DB connections during LLM I/O."""
+    """Run the autonomous ReAct Copilot loop with real SSE streaming, Brain context, Sandbox, and Plan Mode."""
     cleaned_query = (message_text or "").strip()
     if not cleaned_query:
         yield {"type": "error", "code": "empty_message", "message": "Message cannot be empty."}
@@ -1280,8 +1527,10 @@ def stream_agent_turn(
     cancel_event = _register_user_stream(user_id)
 
     observed_rows: list[dict[str, Any]] = []
+    extra_evidence_links: list[dict[str, str]] = []
     tool_trace: list[dict[str, Any]] = []
     action_cards: list[dict[str, Any]] = []
+    created_plan_ids: list[str] = []
     artifacts_out: list[CopilotArtifact] = []
     artifact_ids: list[str] = []
     total_prompt_tokens = 0
@@ -1290,9 +1539,12 @@ def stream_agent_turn(
     last_model_used: str | None = None
     user_msg_id: str = new_id()
     assistant_msg_id: str = new_id()
+    sandbox_dir = (QC_TEMP_ROOT / "copilot_sandbox" / new_id()).resolve()
+    sandbox_in_dir = sandbox_dir / "in"
+    sandbox_out_dir = sandbox_dir / "out"
 
     try:
-        # Step 1: Load user, thread, quota, and conversation context in a short DB session
+        # Step 1: Load user, thread, quota, Brain context, and conversation history
         with session_factory() as db:
             user = db.get(User, user_id)
             if not user:
@@ -1342,7 +1594,9 @@ def stream_agent_turn(
 
             yield {"type": "thread", "thread": serialize_thread(thread, owner=user)}
 
-            # Build conversation contents from compacted summary + recent messages
+            dynamic_system_prompt = _build_agent_system_prompt(db, user, cleaned_query)
+
+            # Build conversation contents from compacted summary + up to 30 recent messages
             contents: list[dict[str, Any]] = []
             if thread.compacted_summary:
                 contents.append(
@@ -1358,41 +1612,49 @@ def stream_agent_turn(
                     select(CopilotMessage)
                     .where(CopilotMessage.thread_id == thread.id)
                     .order_by(CopilotMessage.created_at.desc())
-                    .limit(11)
+                    .limit(31)
                 ).all()
             )
             recent_msgs.reverse()
-            # Exclude the brand-new user message from history loop; we append it with active screen context below
             for rm in recent_msgs[:-1]:
                 contents.append(
                     {
                         "role": "user" if rm.role == "user" else "model",
-                        "parts": [{"text": (rm.content_markdown or "")[:3000]}],
+                        "parts": [{"text": (rm.content_markdown or "")[:16_000]}],
                     }
                 )
 
             ctx_banner = ""
-            if page_context and any(page_context.get(k) for k in ("pathname", "anchor_id", "anchor_label")):
-                ctx_banner = (
+            if page_context and any(
+                page_context.get(k) for k in ("pathname", "anchor_id", "anchor_label", "inspected_element")
+            ):
+                ctx_lines = [
                     f"[ACTIVE SCREEN CONTEXT: pathname={page_context.get('pathname') or '/'}, "
                     f"anchor_type={page_context.get('anchor_type') or 'none'}, "
                     f"anchor_id={page_context.get('anchor_id') or 'none'}, "
-                    f"anchor_label={page_context.get('anchor_label') or 'none'}]\n\n"
-                )
+                    f"anchor_label={page_context.get('anchor_label') or 'none'}]"
+                ]
+                if isinstance(page_context.get("inspected_element"), dict):
+                    ctx_lines.append(
+                        f"[INSPECTED UI ELEMENT: {json.dumps(page_context['inspected_element'], default=str)}]"
+                    )
+                ctx_banner = "\n".join(ctx_lines) + "\n\n"
             contents.append({"role": "user", "parts": [{"text": f"{ctx_banner}{cleaned_query}"}]})
 
             max_hops = int(policy["max_tool_hops"])
             max_input_tok = int(policy["max_input_tokens_per_turn"])
-            is_admin_user = user.role in ("admin", "dev")
+            is_admin_user = (user.role or "").lower() in ("admin", "dev")
             turn_token_cap = int(
-                policy.get("max_tokens_per_turn", 150_000)
+                policy.get("max_tokens_per_turn", 2_000_000)
                 if is_admin_user
-                else policy.get("staff_max_tokens_per_turn", 60_000)
+                else policy.get("staff_max_tokens_per_turn", 500_000)
             )
 
         # Step 2: Deterministic Zero-Token Bulk Fast-Path OR Autonomous ReAct Loop
         extracted_plates, dup_plate_count = _extract_bulk_plates_from_message(cleaned_query)
         final_markdown = ""
+        streamed_text_chunks: list[str] = []
+        streamed_live = False
         model_reply_telemetry: list[dict[str, Any]] = []
         orchestrator = get_copilot_orchestrator()
         token_cap_reached = False
@@ -1408,7 +1670,7 @@ def stream_agent_turn(
         elif _is_pure_bulk_plate_check(
             cleaned_query,
             extracted_plates,
-            enable_web_research=enable_web_research,
+            enable_web_research=False,
         ):
             step_id = new_id()[:8]
             step_label = f"Verify {len(extracted_plates):,} vehicle plates across ledger & records"
@@ -1508,7 +1770,11 @@ def stream_agent_turn(
         else:
             pool = get_key_pool()
             has_keys = bool(pool.get_all_keys())
-            tools_spec = _tool_declarations(include_web_research=enable_web_research)
+            tools_spec = _tool_declarations(include_web_research=enable_web_research, is_admin=is_admin_user)
+            sandbox_dir.mkdir(parents=True, exist_ok=True)
+            sandbox_in_dir.mkdir(parents=True, exist_ok=True)
+            sandbox_out_dir.mkdir(parents=True, exist_ok=True)
+            continuations_used = 0
 
             if has_keys:
                 for hop in range(max_hops + 1):
@@ -1520,13 +1786,15 @@ def stream_agent_turn(
                         token_cap_reached = True
                         break
 
-                    # Allow final synthesis hop without tools if we already hit max_hops
                     use_tools = hop < max_hops
-                    remaining_turn_budget = max(2048, turn_token_cap - total_tokens_turn)
+                    remaining_turn_budget = max(4096, turn_token_cap - total_tokens_turn)
                     payload: dict[str, Any] = {
-                        "system_instruction": {"parts": [{"text": _SCHEMA_SYSTEM_PROMPT}]},
+                        "system_instruction": {"parts": [{"text": dynamic_system_prompt}]},
                         "contents": contents,
-                        "generationConfig": {"temperature": 0.2, "maxOutputTokens": min(8192, remaining_turn_budget)},
+                        "generationConfig": {
+                            "temperature": 0.2,
+                            "maxOutputTokens": min(65_536, remaining_turn_budget),
+                        },
                     }
                     if use_tools:
                         payload["tools"] = tools_spec
@@ -1540,6 +1808,19 @@ def stream_agent_turn(
                     hop_telemetry: list[dict[str, Any]] = []
                     status_q: queue.Queue[dict[str, Any]] = queue.Queue()
                     worker_result: dict[str, Any] = {}
+                    hop_has_prev_text = bool(streamed_text_chunks)
+
+                    def _emit_delta(txt: str) -> None:
+                        nonlocal streamed_live, hop_has_prev_text
+                        if not txt:
+                            return
+                        if hop_has_prev_text:
+                            status_q.put({"type": "delta", "text": "\n\n"})
+                            streamed_text_chunks.append("\n\n")
+                            hop_has_prev_text = False
+                        streamed_live = True
+                        streamed_text_chunks.append(txt)
+                        status_q.put({"type": "delta", "text": txt})
 
                     def _run_orchestrated_hop() -> None:
                         try:
@@ -1550,20 +1831,37 @@ def stream_agent_turn(
                                 on_status=lambda st: status_q.put({"type": "queue_status", **st}),
                                 max_wait_seconds=95.0,
                             ):
-                                resp = gw.execute_gemini_request(
-                                    payload=payload,
-                                    estimated_tokens=est_tok,
-                                    timeout_seconds=28.0,
-                                    max_attempts=2,
-                                    max_wait_seconds=95.0,
-                                    purpose="copilot_agent",
-                                    actor_user_id=user_id,
-                                    priority=10,
-                                    telemetry_log=hop_telemetry,
-                                    allow_quota_raise=True,
-                                    on_wait_cb=lambda st: status_q.put({"type": "queue_status", **st}),
-                                    parse_fn=lambda d: d if (d.get("candidates") or []) else None,
-                                )
+                                if hasattr(gw, "execute_gemini_stream_request"):
+                                    resp = gw.execute_gemini_stream_request(
+                                        payload=payload,
+                                        estimated_tokens=est_tok,
+                                        timeout_seconds=120.0,
+                                        max_attempts=3,
+                                        max_wait_seconds=95.0,
+                                        purpose="copilot_agent",
+                                        actor_user_id=user_id,
+                                        priority=10,
+                                        telemetry_log=hop_telemetry,
+                                        allow_quota_raise=True,
+                                        on_wait_cb=lambda st: status_q.put({"type": "queue_status", **st}),
+                                        on_delta_cb=_emit_delta,
+                                        cancel_event=cancel_event,
+                                    )
+                                else:
+                                    resp = gw.execute_gemini_request(
+                                        payload=payload,
+                                        estimated_tokens=est_tok,
+                                        timeout_seconds=60.0,
+                                        max_attempts=2,
+                                        max_wait_seconds=95.0,
+                                        purpose="copilot_agent",
+                                        actor_user_id=user_id,
+                                        priority=10,
+                                        telemetry_log=hop_telemetry,
+                                        allow_quota_raise=True,
+                                        on_wait_cb=lambda st: status_q.put({"type": "queue_status", **st}),
+                                        parse_fn=lambda d: d if (d.get("candidates") or []) else None,
+                                    )
                                 worker_result["resp"] = resp
                         except BaseException as exc:
                             worker_result["exc"] = exc
@@ -1595,14 +1893,14 @@ def stream_agent_turn(
                         if isinstance(exc, QuotaExhaustedError):
                             logger.info("Copilot quota exhausted/paused: %s", exc)
                             raw_resp = None
-                            if not final_markdown:
+                            if not final_markdown and not streamed_text_chunks:
                                 final_markdown, _ = _deterministic_offline_fallback_with_session(
                                     session_factory, cleaned_query, observed_rows
                                 )
                             break
                         if isinstance(exc, TimeoutError):
                             raw_resp = None
-                            if not final_markdown:
+                            if not final_markdown and not streamed_text_chunks:
                                 final_markdown = f"⚠️ **Queue wait timeout:** {exc}"
                             break
                         raise exc
@@ -1622,18 +1920,33 @@ def stream_agent_turn(
                     candidates = raw_resp.get("candidates") or []
                     if not candidates:
                         break
-                    model_content = candidates[0].get("content") or {}
+                    cand0 = candidates[0]
+                    finish_reason = str(cand0.get("finishReason") or "STOP").upper()
+                    model_content = cand0.get("content") or {}
                     parts = model_content.get("parts") or []
                     contents.append({"role": "model", "parts": parts})
 
                     function_calls = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
-                    text_parts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p]
+                    text_parts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
 
                     if not function_calls:
-                        final_markdown = "".join(text_parts).strip()
+                        hop_text = "".join(text_parts).strip()
+                        if streamed_live:
+                            final_markdown = "".join(streamed_text_chunks).strip()
+                        elif hop_text:
+                            final_markdown = f"{final_markdown}\n\n{hop_text}".strip() if final_markdown else hop_text
+                        if finish_reason == "MAX_TOKENS" and continuations_used < 3 and total_tokens_turn < turn_token_cap:
+                            continuations_used += 1
+                            contents.append(
+                                {
+                                    "role": "user",
+                                    "parts": [{"text": "Continue seamlessly from the exact point you stopped without repeating anything."}],
+                                }
+                            )
+                            continue
                         break
 
-                    # Execute each tool call requested by Gemini inside a short-lived DB session
+                    # Execute each tool call requested by Flash-Lite inside a short-lived DB session
                     function_response_parts: list[dict[str, Any]] = []
                     for fc in function_calls:
                         if cancel_event.is_set():
@@ -1661,7 +1974,275 @@ def stream_agent_turn(
 
                         with session_factory() as tool_db:
                             tool_user = tool_db.get(User, user_id)
-                            if fn_name == "bulk_check_plates":
+                            if not tool_user:
+                                step_status = "error"
+                                tool_out = {"error": "Unauthorized"}
+
+                            elif fn_name == "memory_manage":
+                                act = str(fn_args.get("action") or "list").strip().lower()
+                                try:
+                                    if act == "list":
+                                        mems = list_memories(
+                                            tool_db,
+                                            tool_user,
+                                            scope=fn_args.get("scope"),
+                                            category=fn_args.get("category"),
+                                            search=fn_args.get("search"),
+                                        )
+                                        step_rows = len(mems)
+                                        tool_out = {"memories": mems, "count": len(mems)}
+                                    elif act == "save":
+                                        saved = save_memory(
+                                            tool_db,
+                                            tool_user,
+                                            title=str(fn_args.get("title") or "Saved Note"),
+                                            content=str(fn_args.get("content") or ""),
+                                            category=str(fn_args.get("category") or "general"),
+                                            scope=str(fn_args.get("scope") or "user"),
+                                            tags=fn_args.get("tags") if isinstance(fn_args.get("tags"), list) else None,
+                                            memory_id=fn_args.get("memory_id"),
+                                        )
+                                        tool_out = {"status": "saved", "memory": saved}
+                                    elif act == "delete":
+                                        res = delete_memory(tool_db, tool_user, str(fn_args.get("memory_id") or ""))
+                                        tool_out = res
+                                    else:
+                                        step_status = "error"
+                                        tool_out = {"error": f"Unsupported memory_manage action: {act}"}
+                                except Exception as exc:
+                                    tool_db.rollback()
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "skill_manage":
+                                act = str(fn_args.get("action") or "list").strip().lower()
+                                try:
+                                    if act == "list":
+                                        sks = list_skills(tool_db, tool_user, scope=fn_args.get("scope"))
+                                        step_rows = len(sks)
+                                        tool_out = {
+                                            "skills": [
+                                                {
+                                                    "id": s["id"],
+                                                    "slug": s["slug"],
+                                                    "name": s["name"],
+                                                    "scope": s["scope"],
+                                                    "description": s["description"],
+                                                    "trigger_hints": s["trigger_hints"],
+                                                }
+                                                for s in sks
+                                            ],
+                                            "count": len(sks),
+                                        }
+                                    elif act == "get":
+                                        ident = str(fn_args.get("slug") or fn_args.get("skill_id") or "")
+                                        sk = get_skill_by_slug_or_id(tool_db, tool_user, ident)
+                                        if not sk:
+                                            step_status = "error"
+                                            tool_out = {"error": f"Skill '{ident}' not found."}
+                                        else:
+                                            tool_out = {"skill": sk}
+                                    elif act == "save":
+                                        saved = save_skill(
+                                            tool_db,
+                                            tool_user,
+                                            name=str(fn_args.get("name") or fn_args.get("slug") or "Custom Skill"),
+                                            instructions_markdown=str(fn_args.get("instructions_markdown") or ""),
+                                            description=str(fn_args.get("description") or ""),
+                                            slug=fn_args.get("slug"),
+                                            trigger_hints=fn_args.get("trigger_hints")
+                                            if isinstance(fn_args.get("trigger_hints"), list)
+                                            else None,
+                                            scope=str(fn_args.get("scope") or "user"),
+                                            skill_id=fn_args.get("skill_id"),
+                                        )
+                                        tool_out = {"status": "saved", "skill": saved}
+                                    elif act == "delete":
+                                        res = delete_skill(tool_db, tool_user, str(fn_args.get("skill_id") or ""))
+                                        tool_out = res
+                                    else:
+                                        step_status = "error"
+                                        tool_out = {"error": f"Unsupported skill_manage action: {act}"}
+                                except Exception as exc:
+                                    tool_db.rollback()
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "db_inspect_schema":
+                                try:
+                                    sch = inspect_database_schema(
+                                        tool_db,
+                                        user_role=tool_user.role,
+                                        table_filter=fn_args.get("table_filter"),
+                                        tables=fn_args.get("tables") if isinstance(fn_args.get("tables"), list) else None,
+                                    )
+                                    step_rows = len(sch.get("tables") or []) + len(sch.get("views") or [])
+                                    tool_out = sch
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "db_query":
+                                raw_sql = str(fn_args.get("sql") or "")
+                                step_sql = raw_sql
+                                out_mode = str(fn_args.get("output_mode") or "inline").strip().lower()
+                                try:
+                                    if out_mode == "file":
+                                        fname = str(fn_args.get("filename") or "query_data.json")
+                                        m_rows = max(1, min(int(fn_args.get("max_rows") or 50_000), 50_000))
+                                        fres = export_sql_to_scratch_file(
+                                            tool_db,
+                                            raw_sql,
+                                            dest_dir=sandbox_in_dir,
+                                            filename=fname,
+                                            user_role=tool_user.role,
+                                            max_rows=m_rows,
+                                        )
+                                        step_rows = int(fres["row_count"])
+                                        tool_out = fres
+                                    else:
+                                        m_rows = max(1, min(int(fn_args.get("max_rows") or 200), 200))
+                                        sql_res = execute_readonly_sql(
+                                            tool_db,
+                                            raw_sql,
+                                            max_rows=m_rows,
+                                            timeout_ms=10_000,
+                                            allow_full_schema=True,
+                                            user_role=tool_user.role,
+                                        )
+                                        observed_rows.extend(sql_res["rows"][:50])
+                                        step_rows = sql_res["row_count"]
+                                        tool_out = {
+                                            "columns": sql_res["columns"],
+                                            "rows": sql_res["rows"],
+                                            "row_count": sql_res["row_count"],
+                                            "truncated": sql_res["truncated"],
+                                        }
+                                except (SQLGuardError, Exception) as exc:
+                                    step_status = "error"
+                                    tool_out = {
+                                        "error": str(exc),
+                                        "hint": "Call db_inspect_schema to check exact table/column names, and use standard ANSI SQL.",
+                                    }
+
+                            elif fn_name == "runtime_inspect":
+                                try:
+                                    rt_data = inspect_runtime_state(
+                                        tool_db, tool_user, domain=str(fn_args.get("domain") or "all")
+                                    )
+                                    tool_out = rt_data
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "inspect_stored_file":
+                                try:
+                                    pages_arg = fn_args.get("pages")
+                                    pages_list = [int(p) for p in pages_arg] if isinstance(pages_arg, list) else None
+                                    stage_flag = bool(fn_args.get("stage_for_sandbox"))
+                                    f_res = inspect_stored_file_with_vision(
+                                        tool_db,
+                                        tool_user,
+                                        gateway=gw,
+                                        file_id=fn_args.get("file_id"),
+                                        session_id=fn_args.get("session_id"),
+                                        version_id=fn_args.get("version_id"),
+                                        instruction=str(fn_args.get("instruction") or "Inspect document accurately."),
+                                        pages=pages_list,
+                                        stage_dir=sandbox_in_dir if stage_flag else None,
+                                    )
+                                    total_tokens_turn += int(f_res.get("tokens_used") or 0)
+                                    extra_evidence_links.extend(f_res.get("evidence_links") or [])
+                                    step_rows = len(f_res.get("pages_scanned") or [])
+                                    tool_out = f_res
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "stage_stored_files":
+                                try:
+                                    st_res = stage_stored_files_for_sandbox(
+                                        tool_db,
+                                        tool_user,
+                                        file_ids=fn_args.get("file_ids") if isinstance(fn_args.get("file_ids"), list) else None,
+                                        session_ids=fn_args.get("session_ids") if isinstance(fn_args.get("session_ids"), list) else None,
+                                        dest_dir=sandbox_in_dir,
+                                    )
+                                    for sf_item in st_res.get("staged_files") or []:
+                                        extra_evidence_links.extend(sf_item.get("links") or [])
+                                    step_rows = int(st_res.get("staged_count") or 0)
+                                    tool_out = st_res
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "run_sandbox_python":
+                                try:
+                                    sb_res = run_sandbox_python(
+                                        tool_db,
+                                        user=tool_user,
+                                        thread_id=thread_id,
+                                        sandbox_dir=sandbox_dir,
+                                        code=str(fn_args.get("code") or ""),
+                                        timeout_seconds=int(fn_args.get("timeout_seconds") or 45),
+                                    )
+                                    art_objs = sb_res.pop("_artifact_objs", [])
+                                    for art in art_objs:
+                                        artifact_ids.append(str(art.id))
+                                        artifacts_out.append(art)
+                                        yield {"type": "artifact", "artifact": serialize_artifact(art)}
+                                    step_rows = len(art_objs)
+                                    if sb_res.get("status") != "ok":
+                                        step_status = "error"
+                                    tool_out = sb_res
+                                except Exception as exc:
+                                    tool_db.rollback()
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "propose_plan":
+                                try:
+                                    plan = create_action_plan(
+                                        tool_db,
+                                        user=tool_user,
+                                        thread_id=thread_id,
+                                        message_id=None,
+                                        title=str(fn_args.get("title") or "Proposed Action Plan"),
+                                        summary=str(fn_args.get("summary") or ""),
+                                        plan_kind=str(fn_args.get("plan_kind") or "generic"),
+                                        items=fn_args.get("items") if isinstance(fn_args.get("items"), list) else [],
+                                    )
+                                    created_plan_ids.append(str(plan.id))
+                                    plan_card = serialize_plan(plan)
+                                    action_cards.append(plan_card)
+                                    step_rows = len(plan_card["items"])
+                                    tool_out = {
+                                        "status": "pending_user_approval",
+                                        "plan_id": str(plan.id),
+                                        "item_count": len(plan_card["items"]),
+                                        "note": "Plan card with per-item checkboxes and evidence links has been shown to the user. Wait for user approval.",
+                                    }
+                                except Exception as exc:
+                                    tool_db.rollback()
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "inspect_system_source":
+                                try:
+                                    src_res = inspect_system_source(
+                                        tool_user,
+                                        action=str(fn_args.get("action") or "list"),
+                                        path=fn_args.get("path"),
+                                        pattern=fn_args.get("pattern"),
+                                        start_line=int(fn_args.get("start_line") or 1),
+                                        end_line=int(fn_args.get("end_line") or 200),
+                                    )
+                                    tool_out = src_res
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "bulk_check_plates":
                                 arg_plates = fn_args.get("plates")
                                 if extracted_plates and (
                                     bool(fn_args.get("use_user_message"))
@@ -1694,7 +2275,7 @@ def stream_agent_turn(
                                     }
                                 except (SQLGuardError, Exception) as exc:
                                     step_status = "error"
-                                    tool_out = {"error": str(exc), "hint": "Fix the SQL syntax or use only allowed ai_v_* views."}
+                                    tool_out = {"error": str(exc), "hint": "Use db_query for full-schema queries."}
 
                             elif fn_name == "export_sql_to_excel":
                                 raw_sql = str(fn_args.get("sql") or "")
@@ -1702,8 +2283,6 @@ def stream_agent_turn(
                                 fname = str(fn_args.get("filename") or "risklocker_export.xlsx")
                                 sname = str(fn_args.get("sheet_name") or "Report")
                                 try:
-                                    if not tool_user:
-                                        raise AppError("Unauthorized", 401)
                                     art, art_meta = export_sql_to_excel(
                                         tool_db,
                                         user=tool_user,
@@ -1727,8 +2306,6 @@ def stream_agent_turn(
                             elif fn_name == "get_comparison_matrix_detail":
                                 tid = str(fn_args.get("tenure_id") or "").strip()
                                 try:
-                                    if not tool_user:
-                                        raise AppError("Unauthorized", 401)
                                     from app.services.marketing_comparison_service import get_marketing_comparison
 
                                     comp_raw = get_marketing_comparison(tool_db, tid, tool_user, allow_commit=False)
@@ -1764,8 +2341,6 @@ def stream_agent_turn(
 
                             elif fn_name == "inspect_duplicate_sessions_or_catalog":
                                 try:
-                                    if not tool_user:
-                                        raise AppError("Unauthorized", 401)
                                     from app.services.copilot_chat_service import (
                                         get_catalog_status_facts,
                                         get_session_hygiene_facts,
@@ -1803,25 +2378,36 @@ def stream_agent_turn(
                                 web_tel: list[dict[str, Any]] = []
                                 try:
                                     web_payload = {
-                                        "contents": [{"role": "user", "parts": [{"text": f"Answer concisely with verified Malaysian automotive/insurance facts: {q_str}"}]}],
+                                        "contents": [
+                                            {
+                                                "role": "user",
+                                                "parts": [
+                                                    {
+                                                        "text": f"Search and answer accurately with verified facts and sources: {q_str}"
+                                                    }
+                                                ],
+                                            }
+                                        ],
                                         "tools": [{"google_search": {}}],
-                                        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 500},
+                                        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
                                     }
                                     web_txt = gw.execute_gemini_request(
                                         payload=web_payload,
-                                        estimated_tokens=600,
-                                        timeout_seconds=18.0,
-                                        max_attempts=1,
-                                        max_wait_seconds=10.0,
+                                        estimated_tokens=1_200,
+                                        timeout_seconds=35.0,
+                                        max_attempts=2,
+                                        max_wait_seconds=20.0,
                                         purpose="copilot_web",
                                         actor_user_id=user_id,
                                         priority=15,
                                         telemetry_log=web_tel,
                                         allow_quota_raise=False,
                                         parse_fn=lambda d: (
-                                            (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0]
-                                            .get("text", "")
-                                            .strip()
+                                            "".join(
+                                                str(p.get("text") or "")
+                                                for p in (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                                                if isinstance(p, dict) and "text" in p
+                                            ).strip()
                                             or None
                                         ),
                                     )
@@ -1860,7 +2446,9 @@ def stream_agent_turn(
                     contents.append({"role": "user", "parts": function_response_parts})
 
         if not final_markdown:
-            if token_cap_reached and observed_rows:
+            if streamed_text_chunks:
+                final_markdown = "".join(streamed_text_chunks).strip()
+            elif token_cap_reached and observed_rows:
                 final_markdown = (
                     f"⚠️ **Per-turn token safety cap reached ({total_tokens_turn:,} / {turn_token_cap:,} tok).** "
                     "Showing verified records retrieved before the cap."
@@ -1869,29 +2457,46 @@ def stream_agent_turn(
                 with session_factory() as fb_db:
                     final_markdown, _ = _deterministic_offline_fallback(fb_db, cleaned_query, observed_rows)
         elif token_cap_reached:
-            final_markdown += (
+            suffix_note = (
                 f"\n\n> **Note:** Stopped additional tool steps at per-turn token cap "
                 f"({total_tokens_turn:,} / {turn_token_cap:,} tok)."
             )
+            final_markdown += suffix_note
+            if streamed_live:
+                yield {"type": "delta", "text": suffix_note}
 
         verified_links = _collect_verified_links(
             observed_rows,
             final_markdown=final_markdown,
+            max_links=12,
             prefer_all_ledger_rows=prefer_all_ledger_rows,
         )
+        seen_hrefs = {l["href"] for l in verified_links}
+        for ev_lnk in extra_evidence_links:
+            href = str(ev_lnk.get("href") or "")
+            if href and href not in seen_hrefs and len(verified_links) < 16:
+                seen_hrefs.add(href)
+                verified_links.append(
+                    {
+                        "kind": str(ev_lnk.get("kind") or "source_pdf"),
+                        "label": str(ev_lnk.get("label") or "Open Document")[:72],
+                        "href": href,
+                    }
+                )
+
         if verified_links:
             yield {"type": "links", "links": verified_links}
         if action_cards:
             yield {"type": "actions", "actions": action_cards}
 
-        # Stream answer progressively in natural chunks for responsive UX
-        chunk_size = max(120, len(final_markdown) // 40)
-        for i in range(0, len(final_markdown), chunk_size):
-            if cancel_event.is_set():
-                return
-            yield {"type": "delta", "text": final_markdown[i : i + chunk_size]}
+        if not streamed_live:
+            chunk_size = max(120, len(final_markdown) // 40)
+            for i in range(0, len(final_markdown), chunk_size):
+                if cancel_event.is_set():
+                    return
+                yield {"type": "delta", "text": final_markdown[i : i + chunk_size]}
 
-        # Step 3: Persist assistant message, link artifacts, update thread title/tokens, and auto-compact
+        # Step 3: Persist assistant message, link artifacts & plans, update thread title/tokens, and auto-compact
         with session_factory() as db:
             thread = db.get(CopilotThread, thread_id)
             user_obj = db.get(User, user_id)
@@ -1922,6 +2527,13 @@ def stream_agent_turn(
                 for art in attached_artifacts:
                     art.message_id = a_msg.id
 
+            if created_plan_ids:
+                plans = list(
+                    db.scalars(select(CopilotActionPlan).where(CopilotActionPlan.id.in_(created_plan_ids))).all()
+                )
+                for pl in plans:
+                    pl.message_id = a_msg.id
+
             if thread.title == "New Chat":
                 thread.title = _derive_thread_title(cleaned_query, verified_links)
             thread.total_tokens = int(thread.total_tokens or 0) + total_tokens_turn
@@ -1941,6 +2553,10 @@ def stream_agent_turn(
             }
     finally:
         _clear_user_stream(user_id, cancel_event)
+        try:
+            shutil.rmtree(sandbox_dir, ignore_errors=True)
+        except Exception:
+            pass
 
 
 def _deterministic_offline_fallback_with_session(

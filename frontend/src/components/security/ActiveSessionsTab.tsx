@@ -127,7 +127,8 @@ export function ActiveSessionsTab({
               </tr>
             ) : (
               sessions.map((s) => {
-                const locationText = [s.geo_city, s.geo_region, s.geo_country].filter(Boolean).join(", ") || "Unknown Location";
+                const ipGeoText = [s.geo_city, s.geo_region, s.geo_country].filter(Boolean).join(", ");
+                const primaryLocation = s.gps_address || ipGeoText || "Unknown Location";
                 return (
                   <tr key={s.id} className="border-b border-[var(--rl-border)]/70 align-top hover:bg-[var(--rl-bg)]/50">
                     <td className="px-3 py-3 text-[13px]">
@@ -169,12 +170,17 @@ export function ActiveSessionsTab({
                       </div>
                     </td>
 
-                    <td className="px-3 py-3 text-[13px]">
-                      <div className="flex items-center gap-1.5 font-medium text-[var(--rl-text-strong)]">
-                        <GlobeHemisphereWest size={14} className="shrink-0 text-[var(--rl-text-muted)]" />
-                        <span>{locationText}</span>
+                    <td className="px-3 py-3 text-[13px] max-w-[300px]">
+                      <div className="flex items-start gap-1.5 font-medium text-[var(--rl-text-strong)]">
+                        <GlobeHemisphereWest size={14} className="shrink-0 mt-0.5 text-[var(--rl-text-muted)]" />
+                        <span>{primaryLocation}</span>
                       </div>
-                      <div className="mt-1 text-[12px] text-[var(--rl-text-muted)]">
+                      {s.gps_address && ipGeoText ? (
+                        <div className="mt-1 text-[11.5px] text-[var(--rl-text-muted)]">
+                          IP GeoIP: {ipGeoText}
+                        </div>
+                      ) : null}
+                      <div className="mt-0.5 text-[12px] text-[var(--rl-text-muted)]">
                         {s.geo_isp || "Unknown ISP"} {s.geo_asn ? `(${s.geo_asn})` : ""}
                       </div>
                       {s.browser_geo_lat != null && s.browser_geo_lng != null && (
@@ -183,7 +189,7 @@ export function ActiveSessionsTab({
                             href={`https://maps.google.com/?q=${s.browser_geo_lat},${s.browser_geo_lng}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="font-mono font-semibold text-emerald-700 underline underline-offset-2"
+                            className="font-mono font-semibold text-[var(--rl-success)] underline underline-offset-2"
                           >
                             GPS Pin ({s.browser_geo_lat.toFixed(4)}, {s.browser_geo_lng.toFixed(4)})
                           </a>
