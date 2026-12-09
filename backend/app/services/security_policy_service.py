@@ -425,8 +425,9 @@ def update_security_policy(
             actor_id=actor.id,
             action="security_policy_updated",
             entity_type="security_policy",
-            entity_id="1",
+            entity_id=None,
             details={
+                "policy_id": 1,
                 "before_auth_mode": before.auth_mode,
                 "after_auth_mode": row.auth_mode,
                 "changed_fields": sorted(payload.keys()),

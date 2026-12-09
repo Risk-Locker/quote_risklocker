@@ -116,13 +116,13 @@ def test_three_role_hierarchy_dev_highest_and_zero_super_admin_refs():
 
 def test_security_policy_cache_guardrails_and_pg_sync_dispatch(monkeypatch):
     from dataclasses import replace
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, select
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
     from app.core.config import get_settings
     from app.core.errors import AppError
-    from app.models.tables import Base, User, new_id
+    from app.models.tables import AuditEvent, Base, User, new_id
     from app.services import realtime_pg_bridge
     from app.services.security_policy_service import (
         get_security_policy,
@@ -203,6 +203,9 @@ def test_security_policy_cache_guardrails_and_pg_sync_dispatch(monkeypatch):
     assert updated.geofence_enabled is True
     assert updated.trusted_ips == ("203.0.113.0/24",)
     assert sync_calls == [{"type": "policy_updated"}]
+    ev = db.scalar(select(AuditEvent).where(AuditEvent.action == "security_policy_updated"))
+    assert ev is not None
+    assert ev.entity_id is None
 
     # Cross-worker bridge invalidates local cache and disconnects revoked sessions
     disconnected = []
