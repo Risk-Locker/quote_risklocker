@@ -31,18 +31,71 @@ case "${CMD}" in
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
     echo "== Cloning live Motor (postgres) -> rl_motor_staging..."
-    docker exec "${PG_CONTAINER}" pg_dump -U "${PG_SUPERUSER}" -Fc -Z 3 postgres > "${TMP_DIR}/motor.dump"
+    docker exec "${PG_CONTAINER}" pg_dump -U "${PG_SUPERUSER}" --schema=public -Fc -Z 3 postgres > "${TMP_DIR}/motor.dump"
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='rl_motor_staging' AND pid <> pg_backend_pid();" >/dev/null || true
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "DROP DATABASE IF EXISTS rl_motor_staging;"
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "CREATE DATABASE rl_motor_staging OWNER \"${STAGING_DB_USER}\";"
-    docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_motor_staging --no-owner --no-privileges < "${TMP_DIR}/motor.dump" >/dev/null 2>&1 || true
+    docker exec -i "${PG_CONTAINER}" psql -v ON_ERROR_STOP=1 -U "${PG_SUPERUSER}" -d rl_motor_staging <<SQL
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
+GRANT USAGE ON SCHEMA extensions TO "${STAGING_DB_USER}";
+SQL
+    docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_motor_staging --no-owner --no-privileges < "${TMP_DIR}/motor.dump"
 
     echo "== Cloning live Non-Motor (rl_nonmotor) -> rl_nonmotor_staging..."
-    docker exec "${PG_CONTAINER}" pg_dump -U "${PG_SUPERUSER}" -Fc -Z 3 rl_nonmotor > "${TMP_DIR}/nonmotor.dump"
+    docker exec "${PG_CONTAINER}" pg_dump -U "${PG_SUPERUSER}" --schema=public -Fc -Z 3 rl_nonmotor > "${TMP_DIR}/nonmotor.dump"
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='rl_nonmotor_staging' AND pid <> pg_backend_pid();" >/dev/null || true
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "DROP DATABASE IF EXISTS rl_nonmotor_staging;"
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "CREATE DATABASE rl_nonmotor_staging OWNER \"${STAGING_DB_USER}\";"
-    docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_nonmotor_staging --no-owner --no-privileges < "${TMP_DIR}/nonmotor.dump" >/dev/null 2>&1 || true
+    docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_nonmotor_staging --no-owner --no-privileges < "${TMP_DIR}/nonmotor.dump"
+
+    echo "== Locking staging firewall & transferring object ownership to ${STAGING_DB_USER}..."
+    NONMOTOR_USER_VAL="${NONMOTOR_DB_USER:-rl_nonmotor_app}"
+    for sdb in rl_motor_staging rl_nonmotor_staging; do
+      docker exec -i "${PG_CONTAINER}" psql -v ON_ERROR_STOP=1 -U "${PG_SUPERUSER}" -d "${sdb}" <<SQL
+REVOKE ALL ON DATABASE "${sdb}" FROM PUBLIC, "${NONMOTOR_USER_VAL}";
+GRANT CONNECT, TEMP, CREATE ON DATABASE "${sdb}" TO "${STAGING_DB_USER}";
+ALTER SCHEMA public OWNER TO "${STAGING_DB_USER}";
+GRANT ALL ON SCHEMA public TO "${STAGING_DB_USER}";
+DO \$\$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename, '${STAGING_DB_USER}');
+  END LOOP;
+  FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER SEQUENCE public.%I OWNER TO %I', r.sequencename, '${STAGING_DB_USER}');
+  END LOOP;
+  FOR r IN SELECT viewname FROM pg_views WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER VIEW public.%I OWNER TO %I', r.viewname, '${STAGING_DB_USER}');
+  END LOOP;
+  FOR r IN SELECT matviewname FROM pg_matviews WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER MATERIALIZED VIEW public.%I OWNER TO %I', r.matviewname, '${STAGING_DB_USER}');
+  END LOOP;
+  FOR r IN
+    SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
+  LOOP
+    EXECUTE format('ALTER FUNCTION public.%I(%s) OWNER TO %I', r.proname, r.args, '${STAGING_DB_USER}');
+  END LOOP;
+END
+\$\$;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO "${STAGING_DB_USER}";
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "${STAGING_DB_USER}";
+SQL
+    done
+
+    echo "== Verifying ${STAGING_DB_USER} read/schema access on staging DBs..."
+    docker exec -e PGPASSWORD="${STAGING_DB_PASS}" "${PG_CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "${STAGING_DB_USER}" -d rl_motor_staging \
+      -tAc "SELECT 'STAGING_MOTOR_USERS=' || count(*) FROM public.users;"
+    docker exec -e PGPASSWORD="${STAGING_DB_PASS}" "${PG_CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "${STAGING_DB_USER}" -d rl_nonmotor_staging \
+      -tAc "SELECT 'STAGING_NONMOTOR_STAGE=' || schema_stage FROM public.non_motor_portal_meta WHERE id = 1;"
 
     echo "== Writing neutered ${STAGING_ENV} (DISABLE_OUTBOUND_EMAILS=true)..."
     python3 - "${PROD_ENV}" "${STAGING_ENV}" "${STAGING_DB_USER}" "${STAGING_DB_PASS}" <<'PY'
@@ -52,6 +105,9 @@ user, pw = sys.argv[3], sys.argv[4]
 overrides = {
     "APP_ENV": "staging",
     "APP_STAGE_LABEL": "STAGING",
+    "APP_ORIGIN": "http://127.0.0.1:3010",
+    "TRUSTED_HOSTS": "127.0.0.1,localhost",
+    "CORS_ORIGINS": "http://127.0.0.1:3010,http://localhost:3010",
     "DISABLE_OUTBOUND_EMAILS": "true",
     "ENABLE_EMBEDDED_WORKER": "0",
     "SESSION_COOKIE_SECURE": "false",

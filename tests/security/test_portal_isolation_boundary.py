@@ -240,6 +240,23 @@ def test_portal_rbac_and_persistence_lifecycle():
         active_user_box["user"] = no_access
         assert client.get("/api/non-motor/health").status_code == 403
         assert client.get("/api/tenures").status_code == 403
+
+        # Non-Motor-only Admin: blocked 403 on Motor routes inside system.py, allowed on Non-Motor & platform backups
+        nm_admin_user = create_user(
+            db_session,
+            dev_actor,
+            "nm.admin@risklocker.test",
+            "admin",
+            name="NM Admin",
+            portal_roles={"motor": "none", "non_motor": "admin"},
+        )
+        active_user_box["user"] = nm_admin_user
+        assert client.get("/api/non-motor/health").status_code == 200
+        assert client.get("/api/system/backups/status").status_code == 200
+        assert client.get("/api/trash").status_code == 403
+        assert client.get("/api/admin/companies").status_code == 403
+        assert client.get("/api/admin/road-tax-rules").status_code == 403
+        assert client.get("/api/admin/windscreen-catalog/status").status_code == 403
     finally:
         app.dependency_overrides.clear()
         db_session.close()
@@ -280,6 +297,9 @@ def test_portal_scoped_live_staff_follow_and_staging_email_suppression(monkeypat
 
     motor_admin = SimpleNamespace(role="admin", portal_roles={"motor": "admin", "non_motor": "none"})
     nm_admin = SimpleNamespace(role="admin", portal_roles={"motor": "none", "non_motor": "admin"})
+    hidden_admin = SimpleNamespace(role="admin", portal_roles={"motor": "none", "non_motor": "none"})
+    staff_downgraded_admin = SimpleNamespace(role="admin", portal_roles={"motor": "staff", "non_motor": "staff"})
+    legacy_admin = SimpleNamespace(role="admin")
     dev_user = SimpleNamespace(role="dev", portal_roles={"motor": "admin", "non_motor": "admin"})
 
     motor_feed = hub.get_live_staff_snapshot(allowed_portals=resolve_observer_portals(motor_admin))
@@ -287,6 +307,10 @@ def test_portal_scoped_live_staff_follow_and_staging_email_suppression(monkeypat
 
     nm_feed = hub.get_live_staff_snapshot(allowed_portals=resolve_observer_portals(nm_admin))
     assert [row["user_id"] for row in nm_feed] == ["u-nm"]
+
+    assert resolve_observer_portals(hidden_admin) == frozenset()
+    assert resolve_observer_portals(staff_downgraded_admin) == frozenset()
+    assert resolve_observer_portals(legacy_admin) == frozenset({"motor", "non_motor"})
 
     dev_feed = hub.get_live_staff_snapshot(allowed_portals=resolve_observer_portals(dev_user))
     assert {row["user_id"] for row in dev_feed} == {"u-motor", "u-nm"}

@@ -297,6 +297,7 @@ jobs:
           ssh -i ~/.ssh/quote_deploy_key -o ServerAliveInterval=30 -o ServerAliveCountMax=8 -p "${VPS_PORT:-22}" "$VPS_USER@$VPS_HOST" "GITHUB_SHA='${GITHUB_SHA}' bash -s" <<'EOF'
             set -euo pipefail
             cd /var/www/html/quote_risklocker
+            chmod +x deploy/*.sh deploy/backups/*.sh 2>/dev/null || true
 
             test -f .env || {
               echo "Missing /var/www/html/quote_risklocker/.env. Create it once on the VPS; CI never writes secrets."

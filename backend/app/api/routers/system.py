@@ -17,7 +17,15 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, settings_dep
+from app.api.deps import (
+    AuthContext,
+    current_auth,
+    current_auth_optional,
+    current_user,
+    ensure_trusted_origin,
+    require_motor_portal_user,
+    settings_dep,
+)
 from app.core.audit import record_audit_event
 from app.api.schemas import (
     BenefitAliasSaveRequest,
@@ -533,21 +541,21 @@ def notification_mark_all_read(db: Session = Depends(get_db), user: User = Depen
 
 
 
-@router.get("/trash")
+@router.get("/trash", dependencies=[Depends(require_motor_portal_user)])
 def trash(db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
     from app.services.trash_service import list_trash_categorized
     return list_trash_categorized(db, user, settings.trash_retention_days)
 
 
 
-@router.post("/trash/{uploaded_file_id}/restore")
+@router.post("/trash/{uploaded_file_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_restore(uploaded_file_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     restore_from_trash(db, user, uploaded_file_id)
     return {"status": "Ready"}
 
 
 
-@router.post("/trash/templates/{template_id}/restore")
+@router.post("/trash/templates/{template_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_template_restore(template_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_template
@@ -555,7 +563,7 @@ def trash_template_restore(template_id: str, db: Session = Depends(get_db), user
     return {"status": "Ready"}
 
 
-@router.post("/trash/our-specials/{special_id}/restore")
+@router.post("/trash/our-specials/{special_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_special_restore(special_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_special
@@ -563,7 +571,7 @@ def trash_special_restore(special_id: str, db: Session = Depends(get_db), user: 
     return {"status": "Ready"}
 
 
-@router.post("/trash/our-special-variants/{variant_id}/restore")
+@router.post("/trash/our-special-variants/{variant_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_variant_restore(variant_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_special_variant
@@ -571,7 +579,7 @@ def trash_variant_restore(variant_id: str, db: Session = Depends(get_db), user: 
     return {"status": "Ready"}
 
 
-@router.post("/trash/client-records/{record_id}/restore")
+@router.post("/trash/client-records/{record_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_record_restore(record_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_client_record
@@ -579,7 +587,7 @@ def trash_record_restore(record_id: str, db: Session = Depends(get_db), user: Us
     return {"status": "Ready"}
 
 
-@router.post("/trash/template-assets/{asset_id}/restore")
+@router.post("/trash/template-assets/{asset_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_asset_restore(asset_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_template_asset
@@ -587,7 +595,7 @@ def trash_asset_restore(asset_id: str, db: Session = Depends(get_db), user: User
     return {"status": "Ready"}
 
 
-@router.post("/trash/tenures/{tenure_id}/restore")
+@router.post("/trash/tenures/{tenure_id}/restore", dependencies=[Depends(require_motor_portal_user)])
 def trash_tenure_restore(tenure_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.trash_service import restore_tenure
@@ -595,7 +603,7 @@ def trash_tenure_restore(tenure_id: str, db: Session = Depends(get_db), user: Us
     return {"status": "Ready"}
 
 
-@router.post("/trash/purge-expired")
+@router.post("/trash/purge-expired", dependencies=[Depends(require_motor_portal_user)])
 def trash_purge(user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     # RL-DISABLED timed trash purge — disabled 2026-08-14; compatibility route.
@@ -603,14 +611,14 @@ def trash_purge(user: User = Depends(current_user)) -> dict:
 
 
 
-@router.post("/trash/empty")
+@router.post("/trash/empty", dependencies=[Depends(require_motor_portal_user)])
 def trash_empty(db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
     from app.services.trash_service import empty_all_trash
     return {"emptied": empty_all_trash(db, user, SupabaseStorage(settings))}
 
 
 
-@router.post("/trash/delete-forever")
+@router.post("/trash/delete-forever", dependencies=[Depends(require_motor_portal_user)])
 def trash_delete_forever(payload: TrashDeleteForeverRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
     from app.services import trash_service
 
@@ -631,7 +639,7 @@ def trash_delete_forever(payload: TrashDeleteForeverRequest, db: Session = Depen
 
 
 
-@router.post("/trash/bulk-delete-forever")
+@router.post("/trash/bulk-delete-forever", dependencies=[Depends(require_motor_portal_user)])
 def trash_bulk_delete_forever(payload: BulkDeleteRequest, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
     from app.services import trash_service
     # Trash records are listed in trash UI as trash.id
@@ -644,7 +652,7 @@ def trash_bulk_delete_forever(payload: BulkDeleteRequest, db: Session = Depends(
 
 
 
-@router.get("/admin/companies")
+@router.get("/admin/companies", dependencies=[Depends(require_motor_portal_user)])
 def admin_companies(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     return {
@@ -663,14 +671,14 @@ def admin_companies(db: Session = Depends(get_db), user: User = Depends(current_
 
 
 
-@router.post("/admin/companies")
+@router.post("/admin/companies", dependencies=[Depends(require_motor_portal_user)])
 def admin_company_save(payload: CompanySaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     company = upsert_company(db, user, payload.model_dump(exclude_none=True))
     return {"company": {"id": company.id, "name": company.name, "category": company.category, "status": company.status, "detection_phrases": company.detection_phrases}}
 
 
 
-@router.delete("/admin/companies/{company_id}")
+@router.delete("/admin/companies/{company_id}", dependencies=[Depends(require_motor_portal_user)])
 def admin_company_delete(company_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import delete_company
@@ -679,14 +687,14 @@ def admin_company_delete(company_id: str, db: Session = Depends(get_db), user: U
 
 
 
-@router.post("/admin/our-special-variants")
+@router.post("/admin/our-special-variants", dependencies=[Depends(require_motor_portal_user)])
 def admin_our_special_variant_save(payload: OurSpecialVariantSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     variant = upsert_variant(db, user, payload.model_dump(exclude_none=True))
     return {"variant": {"id": variant.id, "special_id": variant.special_id, "label": variant.label, "secondary_label": variant.secondary_label, "value_text": variant.value_text, "icon_asset_id": variant.icon_asset_id, "shape": variant.shape, "bg_color": variant.bg_color, "text_color": variant.text_color, "border_width": variant.border_width, "border_color": variant.border_color, "shadow": variant.shadow, "status": variant.status}}
 
 
 
-@router.delete("/admin/our-special-variants/{variant_id}")
+@router.delete("/admin/our-special-variants/{variant_id}", dependencies=[Depends(require_motor_portal_user)])
 def admin_our_special_variant_delete(variant_id: str, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     delete_special_variant(db, settings, user, variant_id)
@@ -694,7 +702,7 @@ def admin_our_special_variant_delete(variant_id: str, db: Session = Depends(get_
 
 
 
-@router.post("/admin/our-special-variants/{variant_id}/move")
+@router.post("/admin/our-special-variants/{variant_id}/move", dependencies=[Depends(require_motor_portal_user)])
 def admin_our_special_variant_move(variant_id: str, payload: VariantMoveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     variant = move_variant(db, user, variant_id, payload.special_id)
@@ -702,7 +710,7 @@ def admin_our_special_variant_move(variant_id: str, payload: VariantMoveRequest,
 
 
 
-@router.get("/admin/dictionaries")
+@router.get("/admin/dictionaries", dependencies=[Depends(require_motor_portal_user)])
 def admin_dictionaries(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     return {
@@ -713,14 +721,14 @@ def admin_dictionaries(db: Session = Depends(get_db), user: User = Depends(curre
 
 
 
-@router.post("/admin/dictionaries/field-aliases")
+@router.post("/admin/dictionaries/field-aliases", dependencies=[Depends(require_motor_portal_user)])
 def admin_field_alias_save(payload: FieldAliasSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     item = upsert_field_alias(db, user, payload.model_dump(exclude_none=True))
     return {"field_alias": {"id": item.id, "field_name": item.field_name, "aliases": item.aliases}}
 
 
 
-@router.delete("/admin/dictionaries/field-aliases/{field_name}")
+@router.delete("/admin/dictionaries/field-aliases/{field_name}", dependencies=[Depends(require_motor_portal_user)])
 def admin_field_alias_delete(field_name: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     delete_field_alias(db, user, field_name)
@@ -728,7 +736,7 @@ def admin_field_alias_delete(field_name: str, db: Session = Depends(get_db), use
 
 
 
-@router.get("/admin/dictionaries/field-aliases/export")
+@router.get("/admin/dictionaries/field-aliases/export", dependencies=[Depends(require_motor_portal_user)])
 def admin_field_alias_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
     import csv, io
     require_role(user, Role.DEV, Role.ADMIN)
@@ -744,7 +752,7 @@ def admin_field_alias_export(db: Session = Depends(get_db), user: User = Depends
 
 
 
-@router.post("/admin/dictionaries/field-aliases/import")
+@router.post("/admin/dictionaries/field-aliases/import", dependencies=[Depends(require_motor_portal_user)])
 async def admin_field_alias_import(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -781,21 +789,21 @@ async def admin_field_alias_import(
 
 
 
-@router.post("/admin/dictionaries/vehicle-brands")
+@router.post("/admin/dictionaries/vehicle-brands", dependencies=[Depends(require_motor_portal_user)])
 def admin_vehicle_brand_save(payload: VehicleBrandSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     item = upsert_vehicle_brand(db, user, payload.model_dump(exclude_none=True))
     return {"vehicle_brand": {"id": item.id, "name": item.name, "aliases": item.aliases}}
 
 
 
-@router.post("/admin/dictionaries/vehicle-models")
+@router.post("/admin/dictionaries/vehicle-models", dependencies=[Depends(require_motor_portal_user)])
 def admin_vehicle_model_save(payload: VehicleModelSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     item = upsert_vehicle_model(db, user, payload.model_dump(exclude_none=True))
     return {"vehicle_model": {"id": item.id, "name": item.name, "aliases": item.aliases}}
 
 
 
-@router.delete("/admin/dictionaries/vehicle-brands/{brand_id}")
+@router.delete("/admin/dictionaries/vehicle-brands/{brand_id}", dependencies=[Depends(require_motor_portal_user)])
 def admin_vehicle_brand_delete(brand_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     delete_vehicle_brand(db, user, brand_id)
@@ -803,7 +811,7 @@ def admin_vehicle_brand_delete(brand_id: str, db: Session = Depends(get_db), use
 
 
 
-@router.delete("/admin/dictionaries/vehicle-models/{model_id}")
+@router.delete("/admin/dictionaries/vehicle-models/{model_id}", dependencies=[Depends(require_motor_portal_user)])
 def admin_vehicle_model_delete(model_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     delete_vehicle_model(db, user, model_id)
@@ -811,7 +819,7 @@ def admin_vehicle_model_delete(model_id: str, db: Session = Depends(get_db), use
 
 
 
-@router.get("/admin/dictionaries/vehicles/export")
+@router.get("/admin/dictionaries/vehicles/export", dependencies=[Depends(require_motor_portal_user)])
 def admin_vehicles_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
     import csv, io
     require_role(user, Role.DEV, Role.ADMIN)
@@ -828,21 +836,21 @@ def admin_vehicles_export(db: Session = Depends(get_db), user: User = Depends(cu
 
 
 
-@router.post("/admin/extraction-settings")
+@router.post("/admin/extraction-settings", dependencies=[Depends(require_motor_portal_user)])
 def admin_extraction_settings_save(payload: ExtractionSettingsRequest, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     setting = save_strategy_settings(db, user, payload.model_dump())
     return {"setting": {"key": setting.key, "value": setting.value}}
 
 
 
-@router.get("/admin/road-tax-rules")
+@router.get("/admin/road-tax-rules", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_rules_list(vehicle_type: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     return {"rules": [serialize_rule(r) for r in list_rules(db, vehicle_type=vehicle_type)]}
 
 
 
-@router.post("/admin/road-tax-rules")
+@router.post("/admin/road-tax-rules", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.DEV, Role.ADMIN)
     rule = upsert_road_tax_rule(db, payload.model_dump(exclude_none=True))
@@ -852,7 +860,7 @@ def road_tax_rule_save(payload: RoadTaxRuleSaveRequest, db: Session = Depends(ge
 
 
 
-@router.delete("/admin/road-tax-rules/{rule_id}")
+@router.delete("/admin/road-tax-rules/{rule_id}", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.DEV, Role.ADMIN)
     delete_road_tax_rule(db, rule_id)
@@ -862,7 +870,7 @@ def road_tax_rule_delete(rule_id: str, db: Session = Depends(get_db), user: User
 
 
 
-@router.get("/admin/road-tax-rules/export")
+@router.get("/admin/road-tax-rules/export", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_rules_export(db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
     require_role(user, Role.DEV, Role.ADMIN)
     return Response(
@@ -873,7 +881,7 @@ def road_tax_rules_export(db: Session = Depends(get_db), user: User = Depends(cu
 
 
 
-@router.post("/admin/road-tax-rules/import")
+@router.post("/admin/road-tax-rules/import", dependencies=[Depends(require_motor_portal_user)])
 async def road_tax_rules_import(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
@@ -882,7 +890,7 @@ async def road_tax_rules_import(file: UploadFile = File(...), db: Session = Depe
 
 
 
-@router.post("/admin/road-tax-rules/seed-standard")
+@router.post("/admin/road-tax-rules/seed-standard", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_rules_seed_standard(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
@@ -893,7 +901,7 @@ def road_tax_rules_seed_standard(
 
 
 
-@router.post("/admin/road-tax-rules/calculate")
+@router.post("/admin/road-tax-rules/calculate", dependencies=[Depends(require_motor_portal_user)])
 def road_tax_calculate_preview(
     payload: RoadTaxCalculateRequest,
     db: Session = Depends(get_db),
@@ -911,7 +919,7 @@ def road_tax_calculate_preview(
 
 
 
-@router.post("/admin/dictionaries/vehicles/import")
+@router.post("/admin/dictionaries/vehicles/import", dependencies=[Depends(require_motor_portal_user)])
 async def vehicles_import(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     data = await file.read()
@@ -920,14 +928,14 @@ async def vehicles_import(file: UploadFile = File(...), db: Session = Depends(ge
 
 
 
-@router.get("/admin/settings/runner-fee")
+@router.get("/admin/settings/runner-fee", dependencies=[Depends(require_motor_portal_user)])
 def runner_fee_get(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     return {"amount": get_runner_fee_default(db)}
 
 
 
-@router.post("/admin/settings/runner-fee")
+@router.post("/admin/settings/runner-fee", dependencies=[Depends(require_motor_portal_user)])
 def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.DEV, Role.ADMIN)
     amount = set_runner_fee_default(db, user, payload.amount)
@@ -936,7 +944,7 @@ def runner_fee_set(payload: RunnerFeeUpdateRequest, db: Session = Depends(get_db
     return {"amount": amount}
 
 
-@router.get("/admin/settings/upload-limits")
+@router.get("/admin/settings/upload-limits", dependencies=[Depends(require_motor_portal_user)])
 def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import get_comparison_upload_limit
@@ -947,7 +955,7 @@ def upload_limits_get(db: Session = Depends(get_db), user: User = Depends(curren
     }
 
 
-@router.post("/admin/settings/upload-limits")
+@router.post("/admin/settings/upload-limits", dependencies=[Depends(require_motor_portal_user)])
 def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(get_db), user: User = Depends(current_user), request: Request = None) -> dict:  # type: ignore[assignment]
     require_role(user, Role.DEV, Role.ADMIN)
     from app.services.admin_service import (
@@ -995,7 +1003,7 @@ def upload_limits_set(payload: UploadLimitsUpdateRequest, db: Session = Depends(
     }
 
 
-@router.get("/upload/limits")
+@router.get("/upload/limits", dependencies=[Depends(require_motor_portal_user)])
 def operational_upload_limits(
     db: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
@@ -1827,7 +1835,7 @@ def admin_storage_microsoft_connect(user: User = Depends(current_user)) -> dict:
     raise AppError("Microsoft 365 archive requires Entra application credentials before it can be connected.", 503)
 
 
-@router.get("/admin/windscreen-catalog/status")
+@router.get("/admin/windscreen-catalog/status", dependencies=[Depends(require_motor_portal_user)])
 def admin_windscreen_catalog_status(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
@@ -1838,7 +1846,7 @@ def admin_windscreen_catalog_status(
     return get_windscreen_catalog_status(db)
 
 
-@router.post("/admin/windscreen-catalog/sync")
+@router.post("/admin/windscreen-catalog/sync", dependencies=[Depends(require_motor_portal_user)])
 def admin_windscreen_catalog_sync(
     request: Request,
     db: Session = Depends(get_db),

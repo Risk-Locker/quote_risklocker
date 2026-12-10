@@ -309,11 +309,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const filteredSections = isNonMotorRoute ? nonMotorNavSections : navSections;
+  const useNonMotorSidebar = isNonMotorRoute || (isSettingsRoute && !canMotor && canNonMotor);
+  const filteredSections =
+    isSettingsRoute && !canMotor && !canNonMotor
+      ? nonMotorNavSections.filter((s) => s.title === "PLATFORM")
+      : useNonMotorSidebar
+        ? nonMotorNavSections
+        : navSections;
   const isSessionWorkspace = /^\/sessions\/[^/]+/.test(pathname || "");
   const isComparisonWorkspace = Boolean(pathname?.startsWith("/comparison") || pathname?.startsWith("/non-motor/compare"));
   const showPortalSwitcher = Boolean((canMotor && canNonMotor) || isPlatformAdmin);
-  const logoHref = (isNonMotorRoute ? "/non-motor" : showPortalSwitcher ? "/hub?choose=1" : "/upload") as Route;
+  const logoHref = (
+    showPortalSwitcher
+      ? "/hub?choose=1"
+      : isNonMotorRoute || (!canMotor && canNonMotor)
+        ? "/non-motor"
+        : "/upload/marketing-comparison"
+  ) as Route;
   const showMotorCopilot = !isNonMotorRoute && !isSettingsRoute && canMotor;
 
   return (
@@ -528,7 +540,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {filteredSections.map((section, sIdx) => {
                   const isSectionLocked =
                     Boolean(section.staffRestricted) &&
-                    (isNonMotorRoute
+                    (useNonMotorSidebar
                       ? section.title === "CONFIGURATION"
                         ? !hasPortalAdmin(user, "non_motor")
                         : isStaff
@@ -627,7 +639,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {filteredSections.map((section, sIdx) => {
               const isSectionLocked =
                 Boolean(section.staffRestricted) &&
-                (isNonMotorRoute
+                (useNonMotorSidebar
                   ? section.title === "CONFIGURATION"
                     ? !hasPortalAdmin(user, "non_motor")
                     : isStaff
@@ -675,7 +687,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             : "gap-3 px-3 py-2 text-[13px] font-medium"
                         } ${
                           active
-                            ? isNonMotorRoute
+                            ? useNonMotorSidebar
                               ? "bg-[var(--rl-red)] text-white shadow-card"
                               : "bg-[var(--rl-black)] text-white shadow-card"
                             : "text-[var(--rl-text)] hover:bg-[var(--rl-surface)] hover:text-[var(--rl-text-strong)]"
