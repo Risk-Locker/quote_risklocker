@@ -13,6 +13,7 @@ STAGING_ENV="${DEPLOY_DIR}/.env.staging"
 ISO_ENV="/etc/risklocker/db-isolation.env"
 PG_CONTAINER="${SUPABASE_DB_CONTAINER:-supabase-db}"
 PG_SUPERUSER="${SUPABASE_PG_SUPERUSER:-supabase_admin}"
+STAGING_ECOSYSTEM="/run/rl-staging-ecosystem.config.json"
 
 CMD="${1:-status}"
 
@@ -40,6 +41,8 @@ CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 GRANT USAGE ON SCHEMA extensions TO "${STAGING_DB_USER}";
+ALTER DATABASE rl_motor_staging SET search_path TO "\$user", public, extensions;
+DROP SCHEMA IF EXISTS public CASCADE;
 SQL
     docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_motor_staging --no-owner --no-privileges < "${TMP_DIR}/motor.dump"
 
@@ -48,6 +51,7 @@ SQL
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='rl_nonmotor_staging' AND pid <> pg_backend_pid();" >/dev/null || true
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "DROP DATABASE IF EXISTS rl_nonmotor_staging;"
     docker exec "${PG_CONTAINER}" psql -U "${PG_SUPERUSER}" -d postgres -c "CREATE DATABASE rl_nonmotor_staging OWNER \"${STAGING_DB_USER}\";"
+    docker exec -i "${PG_CONTAINER}" psql -v ON_ERROR_STOP=1 -U "${PG_SUPERUSER}" -d rl_nonmotor_staging -c "DROP SCHEMA IF EXISTS public CASCADE;"
     docker exec -i "${PG_CONTAINER}" pg_restore -U "${PG_SUPERUSER}" -d rl_nonmotor_staging --no-owner --no-privileges < "${TMP_DIR}/nonmotor.dump"
 
     echo "== Locking staging firewall & transferring object ownership to ${STAGING_DB_USER}..."
@@ -139,20 +143,72 @@ PY
     [ -f "${STAGING_ENV}" ] || { echo "Run 'deploy/staging-ctl.sh refresh' first." >&2; exit 1; }
     echo "== Starting isolated staging API (:8110) and Frontend (:3010)..."
     pm2 delete rl-staging-api rl-staging-frontend 2>/dev/null || true
-    cd "${DEPLOY_DIR}/backend"
-    set -a
-    # shellcheck disable=SC1090
-    source "${STAGING_ENV}"
-    set +a
-    RISKLOCKER_SKIP_DOTENV=1 PYTHONPATH="${DEPLOY_DIR}/backend" pm2 start "${DEPLOY_DIR}/.venv/bin/python" \
-      --name rl-staging-api -- -m uvicorn app.main:app --host 127.0.0.1 --port 8110
-    cd "${DEPLOY_DIR}/frontend/.next/standalone"
-    NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3010 BACKEND_API_ORIGIN=http://127.0.0.1:8110 \
-      pm2 start server.js --name rl-staging-frontend
+    python3 - "${STAGING_ENV}" "${STAGING_ECOSYSTEM}" "${DEPLOY_DIR}" <<'PY'
+import json
+import os
+import sys
+
+env_file, out_file, deploy_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+parsed_env = {}
+with open(env_file, encoding="utf-8") as fh:
+    for line in fh:
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        key = k.strip()
+        val = v.strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1]
+        parsed_env[key] = val
+
+api_env = {
+    **parsed_env,
+    "RISKLOCKER_SKIP_DOTENV": "1",
+    "PYTHONPATH": f"{deploy_dir}/backend",
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
+fe_env = {
+    "NODE_ENV": "production",
+    "HOSTNAME": "127.0.0.1",
+    "PORT": "3010",
+    "BACKEND_API_ORIGIN": "http://127.0.0.1:8110",
+    "SESSION_COOKIE_NAME": parsed_env.get("SESSION_COOKIE_NAME", "risklocker_session"),
+}
+payload = {
+    "apps": [
+        {
+            "name": "rl-staging-api",
+            "cwd": f"{deploy_dir}/backend",
+            "script": f"{deploy_dir}/.venv/bin/python",
+            "args": "-m uvicorn app.main:app --host 127.0.0.1 --port 8110",
+            "interpreter": "none",
+            "env": api_env,
+            "max_memory_restart": "512M",
+            "autorestart": True,
+            "time": True,
+        },
+        {
+            "name": "rl-staging-frontend",
+            "cwd": f"{deploy_dir}/frontend/.next/standalone",
+            "script": "server.js",
+            "env": fe_env,
+            "max_memory_restart": "400M",
+            "autorestart": True,
+            "time": True,
+        },
+    ]
+}
+with open(out_file, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+os.chmod(out_file, 0o600)
+PY
+    pm2 start "${STAGING_ECOSYSTEM}"
     echo "== Staging online at http://127.0.0.1:3010 (API :8110). Run 'stop' when done to free RAM."
     ;;
   stop)
     pm2 delete rl-staging-api rl-staging-frontend 2>/dev/null || true
+    rm -f "${STAGING_ECOSYSTEM}"
     echo "== Staging processes stopped and deleted (0 MB RAM)."
     ;;
   status)
