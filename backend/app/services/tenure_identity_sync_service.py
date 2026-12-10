@@ -176,12 +176,13 @@ def _apply_tenure_fees_and_ncd(
     include_runner_fee: bool | None,
     windscreen_target: float | Decimal | None,
     ncd_percentage: float | Decimal | None,
-    current_ncd: float | Decimal | None,
+    current_ncd: float | Decimal | None = None,
+    reset_ncd_to_pdf: bool = False,
     quotation_discount: float | Decimal | None,
     motor_discount_pct: float | Decimal | None = None,
     coverage_type: str | None = None,
-) -> None:
-    """Apply fixed fee toggles, Decimal fee amounts, coverage type, and NCD percentages onto InsuranceTenure."""
+) -> bool:
+    """Apply fixed fee toggles, Decimal fee amounts, coverage type, and isolated per-tenure NCD."""
     if include_road_tax is not None:
         tenure.include_road_tax = include_road_tax
     elif road_tax is not None and _to_decimal(road_tax) == Decimal("0.00"):
@@ -214,50 +215,45 @@ def _apply_tenure_fees_and_ncd(
         from app.domain.motor.discount_calculator import clamp_discount_pct
 
         tenure.motor_discount_pct = clamp_discount_pct(motor_discount_pct)
+
+    ncd_explicitly_updated = False
+    if reset_ncd_to_pdf:
+        from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
+
+        sync_tenure_ncd_from_documents(db, tenure, reset_manual=True)
+        ncd_explicitly_updated = True
+    elif ncd_percentage is not None:
+        ncd_dec_in = q2(_to_decimal(ncd_percentage))
+        if ncd_dec_in < ZERO or ncd_dec_in > Decimal("100.00"):
+            raise ValueError("NCD percentage must be between 0 and 100%.")
+        tenure.ncd_percentage = ncd_dec_in
+        tenure.ncd_source = "manual"
+        ncd_explicitly_updated = True
+
     if windscreen_target is not None:
         tenure.windscreen_target = max(ZERO, _to_decimal(windscreen_target))
-    if ncd_percentage is not None:
-        tenure.ncd_percentage = _to_decimal(ncd_percentage)
     if coverage_type is not None:
         norm_cov = normalize_canonical_coverage_type(coverage_type)
         if norm_cov:
             tenure.coverage_type = norm_cov[:100]
 
+    # Strict per-tenure isolation: never mutate previous_tenure or store stale current_ncd shadow copies.
     if current_ncd is not None:
-        c_ncd_val = _to_decimal(current_ncd)
-        prev_t = tenure.previous_tenure
-        if prev_t is None and tenure.coverage_start_date is not None:
-            from sqlalchemy import or_ as _or
-
-            prev_clauses = []
-            if tenure.tracked_vehicle_id:
-                prev_clauses.append(InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id)
-            if tenure.vehicle_no and not is_unplated_or_provisional(tenure.vehicle_no):
-                prev_clauses.append(InsuranceTenure.vehicle_no == tenure.vehicle_no)
-            prev_t = (
-                db.scalar(
-                    select(InsuranceTenure)
-                    .where(
-                        _or(*prev_clauses),
-                        InsuranceTenure.id != tenure.id,
-                        InsuranceTenure.coverage_start_date < tenure.coverage_start_date,
-                        InsuranceTenure.is_discarded.is_(False),
-                        InsuranceTenure.deleted_at.is_(None),
-                    )
-                    .order_by(InsuranceTenure.coverage_start_date.desc())
-                    .limit(1)
-                )
-                if prev_clauses
-                else None
-            )
-            if prev_t is not None and not tenure.previous_tenure_id:
-                tenure.previous_tenure_id = prev_t.id
-        if prev_t is not None:
-            prev_t.ncd_percentage = c_ncd_val
-        cur_json = dict(tenure.recommended_sum_insured_json or {})
-        cur_json["current_ncd"] = str(c_ncd_val)
+        logger.warning(
+            "Ignoring deprecated current_ncd write on tenure %s to preserve per-tenure NCD isolation",
+            tenure.id,
+        )
+    if (
+        (ncd_explicitly_updated or current_ncd is not None)
+        and isinstance(tenure.recommended_sum_insured_json, dict)
+        and "current_ncd" in tenure.recommended_sum_insured_json
+    ):
+        cur_json = dict(tenure.recommended_sum_insured_json)
+        cur_json.pop("current_ncd", None)
         tenure.recommended_sum_insured_json = cur_json
         flag_modified(tenure, "recommended_sum_insured_json")
+
+    return ncd_explicitly_updated
 
 
 def _sync_tenure_customer(
@@ -594,6 +590,9 @@ def _update_single_draft_fields(
     clear_engine_no: bool = False,
     clear_chassis_no: bool = False,
     respect_manual_decisions: dict[str, Any] | None = None,
+    ncd_explicitly_updated: bool = False,
+    reset_ncd_to_pdf: bool = False,
+    session_obj: Any = None,
 ) -> dict[str, Any]:
     """Return updated draft fields dictionary with canonical identity and fee totals."""
     f = dict(fields)
@@ -670,7 +669,24 @@ def _update_single_draft_fields(
         _set_draft_field(f, "coverage_end_date", dt_end.isoformat())
     if dt_start and dt_end:
         _set_draft_field(f, "cover_period", f"{dt_start.strftime('%d/%m/%Y')} - {dt_end.strftime('%d/%m/%Y')}")
-    if tenure.ncd_percentage is not None:
+    if reset_ncd_to_pdf:
+        from app.services.marketing_comparison.ncd_evaluator import _extract_pdf_ncd_from_session
+
+        restored_ncd = _extract_pdf_ncd_from_session(session_obj, ignore_manual_override=True) if session_obj is not None else None
+        if restored_ncd is not None:
+            ncd_dec = q2(restored_ncd)
+            ncd_str = f"{ncd_dec.normalize():f}" if ncd_dec != ZERO else "0"
+            cur_ncd_obj = f.get("ncd_percent")
+            if isinstance(cur_ncd_obj, dict):
+                f["ncd_percent"] = {
+                    **cur_ncd_obj,
+                    "value": ncd_str,
+                    "detected_value": ncd_str,
+                    "status": "ready",
+                }
+            else:
+                f["ncd_percent"] = {"value": ncd_str, "detected_value": ncd_str, "status": "ready"}
+    elif ncd_explicitly_updated and tenure.ncd_percentage is not None:
         ncd_dec = q2(tenure.ncd_percentage)
         ncd_str = f"{ncd_dec.normalize():f}" if ncd_dec != ZERO else "0"
         _set_draft_field(f, "ncd_percent", ncd_str)
@@ -921,7 +937,7 @@ def apply_canonical_ledger_identity_to_fields(
             _set_identity_value("quotation_discount", f"{_to_decimal(t_flat):.2f}")
 
         t_ncd = getattr(tenure, "ncd_percentage", None)
-        if t_ncd is not None:
+        if t_ncd is not None and getattr(tenure, "ncd_source", None) == "manual":
             ncd_dec = q2(t_ncd)
             ncd_str = f"{ncd_dec.normalize():f}" if ncd_dec != ZERO else "0"
             _set_identity_value("ncd_percent", ncd_str)
@@ -1034,6 +1050,8 @@ def _propagate_to_session_drafts(
     clear_engine_no: bool = False,
     clear_chassis_no: bool = False,
     source_draft_id: str | None = None,
+    ncd_explicitly_updated: bool = False,
+    reset_ncd_to_pdf: bool = False,
 ) -> None:
     """Propagate canonical changes with strict vehicle/tenure vs customer-only isolation."""
     session_conditions = [SessionModel.tenure_id == tenure.id]
@@ -1084,6 +1102,9 @@ def _propagate_to_session_drafts(
                     clear_engine_no=clear_engine_no,
                     clear_chassis_no=clear_chassis_no,
                     respect_manual_decisions=(s.draft.scalar_decisions or {}) if (source_draft_id is not None and s.draft.id == source_draft_id) else None,
+                    ncd_explicitly_updated=ncd_explicitly_updated,
+                    reset_ncd_to_pdf=reset_ncd_to_pdf,
+                    session_obj=s,
                 )
                 s.draft.fields = updated
                 flag_modified(s.draft, "fields")
@@ -1224,6 +1245,7 @@ def sync_tenure_identity_transaction(
     windscreen_target: float | Decimal | None = None,
     ncd_percentage: float | Decimal | None = None,
     current_ncd: float | Decimal | None = None,
+    reset_ncd_to_pdf: bool = False,
     quotation_discount: float | Decimal | None = None,
     motor_discount_pct: float | Decimal | None = None,
     coverage_type: str | None = None,
@@ -1242,7 +1264,7 @@ def sync_tenure_identity_transaction(
     if not tenure:
         raise ValueError(f"Tenure {tenure_id} not found")
 
-    _apply_tenure_fees_and_ncd(
+    ncd_explicitly_updated = _apply_tenure_fees_and_ncd(
         db,
         tenure,
         road_tax=road_tax,
@@ -1252,6 +1274,7 @@ def sync_tenure_identity_transaction(
         windscreen_target=windscreen_target,
         ncd_percentage=ncd_percentage,
         current_ncd=current_ncd,
+        reset_ncd_to_pdf=reset_ncd_to_pdf,
         quotation_discount=quotation_discount,
         motor_discount_pct=motor_discount_pct,
         coverage_type=coverage_type,
@@ -1339,6 +1362,8 @@ def sync_tenure_identity_transaction(
         clear_engine_no=clear_engine_no,
         clear_chassis_no=clear_chassis_no,
         source_draft_id=source_draft_id,
+        ncd_explicitly_updated=ncd_explicitly_updated,
+        reset_ncd_to_pdf=reset_ncd_to_pdf,
     )
     _propagate_to_comparison_entries(db, tenure, eff_rt, eff_rf)
     return tenure

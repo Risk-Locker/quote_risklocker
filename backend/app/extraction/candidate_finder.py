@@ -650,8 +650,18 @@ def _add(results: dict[str, list[CandidateValue]], field: str, value: str | None
             return
         cleaned = normalized_money
     if field == "ncd_percent":
-        ncd_match = re.search(r"\d{1,2}(?:\.\d+)?", cleaned)
-        cleaned = ncd_match.group(0) if ncd_match else cleaned
+        ncd_match = re.search(r"\b(\d{1,2}(?:\.\d+)?)\s*%", cleaned)
+        if not ncd_match and source not in {"label_nearby", "label_percent"}:
+            ncd_match = re.search(r"^\s*(\d{1,2}(?:\.\d+)?)\s*$", cleaned)
+        if not ncd_match:
+            return
+        try:
+            ncd_num = float(ncd_match.group(1))
+        except ValueError:
+            return
+        if not (0.0 <= ncd_num <= 55.0):
+            return
+        cleaned = ncd_match.group(1)
     if field == "coverage_type":
         cleaned = cleaned.replace("Cover Type", "").replace("Jenis Perlindungan", "").strip(" :/-")
         upper_c = cleaned.upper()
@@ -1345,11 +1355,23 @@ def _add_contribution_rows(text: str, page_text: list[dict], results: dict[str, 
             or "dtt" in lower
             or "diskaun tanpa tuntutan" in lower
         ):
-            percent = re.search(r"\((?P<ncd>\d{1,2}(?:\.\d+)?)\s*%\)|(?P<ncd2>\d{1,2}(?:\.\d+)?)\s*%|(?i:\b(?:ncd|ncb)\b[^\d]{0,10}(?P<ncd3>\d{1,2}(?:\.\d+)?))", line)
-            if percent:
-                _add_line_value(results, "ncd_percent", percent.group("ncd") or percent.group("ncd2") or percent.group("ncd3"), "semantic_contribution_row", 0.96, line, text, page_text)
-            if money_values:
-                _add_line_value(results, "ncd_amount", money_values[0], "semantic_contribution_row", 0.9, line, text, page_text)
+            is_toc_or_wording = bool(
+                re.match(r"^(?:section\s+[a-z0-9]+|\d+\.\s+)", lower)
+                or any(w in lower for w in ("your ncd", "maximum of 55", "1st year", "2nd year", "3rd year", "4th year", "5th year", "scale of"))
+            )
+            if not is_toc_or_wording:
+                percent = re.search(r"\((?P<ncd>\d{1,2}(?:\.\d+)?)\s*%\)|(?P<ncd2>\d{1,2}(?:\.\d+)?)\s*%", line)
+                if not percent:
+                    bare_m = re.search(r"(?i:\b(?:ncd|ncb)\b\s*[:=\-]?\s*(?P<ncd3>\d{1,2}(?:\.\d+)?)(?!\s*[-/]\d))", line)
+                    if bare_m and bare_m.group("ncd3") in {"0", "0.0", "0.00", "15", "15.0", "15.00", "20", "20.0", "20.00", "25", "25.0", "25.00", "30", "30.0", "30.00", "38.33", "45", "45.0", "45.00", "55", "55.0", "55.00"}:
+                        percent = bare_m
+                if percent:
+                    ncd_raw = percent.group("ncd") if "ncd" in percent.groupdict() and percent.group("ncd") else (
+                        percent.group("ncd2") if "ncd2" in percent.groupdict() and percent.group("ncd2") else percent.group("ncd3")
+                    )
+                    _add_line_value(results, "ncd_percent", ncd_raw, "semantic_contribution_row", 0.96, line, text, page_text)
+                if money_values:
+                    _add_line_value(results, "ncd_amount", money_values[0], "semantic_contribution_row", 0.9, line, text, page_text)
         if lower.startswith("total payable") or lower.startswith("total amount") or lower.startswith("amount payable") or lower.startswith("total contribution payable") or lower.startswith("jumlah bayaran") or lower.startswith("jumlah perlu dibayar"):
             amount = row_amount(index)
             if amount:
@@ -1943,8 +1965,26 @@ def find_candidates(
     if messy_name:
         _add(results, "customer_name", messy_name.group("name"), "messy_text_window", 0.82, text, messy_name.start(), messy_name.end(), page_text)
 
-    for match in re.finditer(r"(?i)\b(?:NCD|NCB)\b[^\d]{0,15}(?P<ncd>\d{1,2}(?:\.\d+)?)\s*%?", text):
-        _add(results, "ncd_percent", match.group("ncd"), "label_percent", 0.78, text, match.start(), match.end(), page_text)
+    from app.extraction.benefit_lines import is_pds_text
+    from app.extraction.page_filter import is_policy_wording_page_text
+
+    if page_text:
+        op_pages_ncd = [
+            str(p.get("text") or "")
+            for idx, p in enumerate(page_text, start=1)
+            if not is_pds_text(str(p.get("text") or ""), page_number=int(p.get("page") or idx))
+            and not is_policy_wording_page_text(str(p.get("text") or ""), page_number=int(p.get("page") or idx))
+        ]
+        ncd_search_text = "\n".join(op_pages_ncd) if op_pages_ncd else text
+        ncd_search_pages = page_text
+    else:
+        ncd_search_text = text
+        ncd_search_pages = page_text
+
+    for match in re.finditer(r"(?i)\b(?:NCD|NCB|DTT)\b(?:\s*(?:percentage|rate|entitlement))?\s*(?:[:=\-]|\bat\b|\()?\s*(?P<ncd>\d{1,2}(?:\.\d{1,2})?)\s*%", ncd_search_text):
+        _add(results, "ncd_percent", match.group("ncd") + "%", "label_percent", 0.85, ncd_search_text, match.start(), match.end(), ncd_search_pages)
+    for match in re.finditer(r"(?i)(?P<ncd>\d{1,2}(?:\.\d{1,2})?)\s*%\s*(?:NCD|NCB|DTT)\b", ncd_search_text):
+        _add(results, "ncd_percent", match.group("ncd") + "%", "label_percent", 0.88, ncd_search_text, match.start(), match.end(), ncd_search_pages)
 
     # Valuation type detection (Agreed Value vs Market Value)
     if re.search(r"(?i)\bagreed\s*value\s*[:=\-]?\s*(?:no|tidak|false|0)\b", text):

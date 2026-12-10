@@ -77,7 +77,7 @@ export function ExecutiveSnapshotCard({
   const isLongPayableAmount = formattedPayable.length >= 10;
 
   const ncdValue =
-    card.ncd_percentage ?? ncdData?.next ?? tenure.ncd_percentage ?? ncdData?.current ?? 0;
+    card.ncd_percentage ?? ncdData?.next ?? tenure.ncd_percentage ?? 0;
 
   const specRows = buildCardSpecRows(
     card,

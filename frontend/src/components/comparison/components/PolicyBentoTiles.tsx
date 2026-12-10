@@ -42,6 +42,8 @@ export interface PolicyBentoTilesProps {
   onTriggerReplace: () => void; onUnlinkCovernote?: () => void;
   onUnlinkTimelineCovernote?: (targetTenureId: string, periodLabel: string) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
+  onViewPdf?: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
+  activePdfFileId?: string | null;
   canTriggerReplace: boolean;
 }
 
@@ -90,8 +92,11 @@ export function PolicyBentoTiles({
   onUnlinkCovernote,
   onUnlinkTimelineCovernote,
   onOpenWorkspace,
+  onViewPdf,
+  activePdfFileId,
   canTriggerReplace,
 }: PolicyBentoTilesProps) {
+  const isViewingThisPdf = Boolean(activePdfFileId && uploadedFileId && activePdfFileId === uploadedFileId);
   return (
     <>
       {/* Tile 1: Financials */}
@@ -218,7 +223,7 @@ export function PolicyBentoTiles({
         <div className="flex justify-between items-center gap-1">
           <span className="text-[#6e6e73]">NCD</span>
           <span className="font-mono font-bold text-[#1b1717]">
-            {displayNcd != null ? `${displayNcd}%` : "—"}
+            {displayNcd != null ? `${parseFloat(Number(displayNcd).toFixed(2))}%` : "—"}
           </span>
         </div>
         <div className="flex justify-between items-center gap-1">
@@ -465,19 +470,47 @@ export function PolicyBentoTiles({
         <div className="flex flex-wrap items-center gap-1">
           {uploadedFileId && (
             <>
-              <a
-                href={fileUrl(`/uploaded-files/${uploadedFileId}/content`)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 font-semibold ${
-                  isCurrent
-                    ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
-                    : "bg-white hover:border-[#1b1717] text-[#1b1717] border-[#e5e5ea]"
-                }`}
-              >
-                <FilePdf size={11} weight="bold" className={isCurrent ? "text-white" : "text-[#ed1c24]"} />
-                <span>PDF</span>
-              </a>
+              {onViewPdf ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onViewPdf({
+                      sessionId: sessionId || `file-${uploadedFileId}`,
+                      companyName: `${companyName || "Policy"} (${isCurrent ? "Cover Note" : card?.year ?? "Policy"})`,
+                      uploadedFileId,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 font-semibold cursor-pointer ${
+                    isViewingThisPdf
+                      ? "bg-[#1b1717] text-white border-[#1b1717]"
+                      : isCurrent
+                        ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
+                        : "bg-white hover:border-[#1b1717] text-[#1b1717] border-[#e5e5ea]"
+                  }`}
+                  title="Open source PDF in side-by-side viewer"
+                >
+                  <FilePdf
+                    size={11}
+                    weight="bold"
+                    className={isViewingThisPdf ? "text-amber-300" : isCurrent ? "text-white" : "text-[#ed1c24]"}
+                  />
+                  <span>{isViewingThisPdf ? "Viewing PDF ★" : "PDF"}</span>
+                </button>
+              ) : (
+                <a
+                  href={fileUrl(`/uploaded-files/${uploadedFileId}/content`)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 font-semibold ${
+                    isCurrent
+                      ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
+                      : "bg-white hover:border-[#1b1717] text-[#1b1717] border-[#e5e5ea]"
+                  }`}
+                >
+                  <FilePdf size={11} weight="bold" className={isCurrent ? "text-white" : "text-[#ed1c24]"} />
+                  <span>PDF</span>
+                </a>
+              )}
               <a
                 href={fileUrl(`/uploaded-files/${uploadedFileId}/content`)}
                 download={uploadedFileName}

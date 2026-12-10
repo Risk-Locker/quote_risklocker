@@ -401,8 +401,8 @@ export function LedgerFiltersBar({
         </div>
       </div>
 
-      {/* 3. ACTIVE RENEWALS VS LOST CLIENTS PANEL & SEARCH CONTROLS (STICKY HEADER) */}
-      <div className="sticky top-0 z-40 bg-[#f5f5f7]/95 backdrop-blur-md py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2 transition-all">
+      {/* 3. ACTIVE RENEWALS VS LOST CLIENTS PANEL & SEARCH CONTROLS */}
+      <div className="bg-[#f5f5f7] py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2 transition-all">
         <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2">
           {/* Category Switcher: Active Renewals vs Issued vs Pending vs Lost Clients */}
           <div className="flex items-center gap-2 flex-wrap">

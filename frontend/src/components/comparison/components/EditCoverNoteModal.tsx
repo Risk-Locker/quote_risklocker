@@ -82,6 +82,7 @@ export function EditCoverNoteModal({
   const [incRf, setIncRf] = useState(true);
   const [valuationType, setValuationType] = useState<"agreed_value" | "market_value" | "not_applicable">("market_value");
   const [excess, setExcess] = useState("");
+  const [ncdInput, setNcdInput] = useState("");
   const [windscreen, setWindscreen] = useState("");
   const [wsCalcStatus, setWsCalcStatus] = useState<{ info: string | null; error: string | null }>({
     info: null,
@@ -131,6 +132,7 @@ export function EditCoverNoteModal({
           : "market_value"
     );
     setExcess(covernotePolicy.excess != null ? String(covernotePolicy.excess) : "0");
+    setNcdInput(covernotePolicy.ncd_percentage != null ? String(covernotePolicy.ncd_percentage) : "");
     setWindscreen(covernotePolicy.windscreen_sum_insured != null ? String(covernotePolicy.windscreen_sum_insured) : "0");
     setWsCalcStatus({ info: null, error: null });
     setTowingLimit(String(covernotePolicy.towing_limit || covernotePolicy.towing_km || "Unlimited"));
@@ -239,6 +241,8 @@ export function EditCoverNoteModal({
     const parsedPrem = parseFloat(motorPremium || "0");
     const parsedTotal = parseFloat(totalPayableInput || "0");
     const parsedEx = parseFloat(excess || "0");
+    const trimmedNcd = ncdInput.trim();
+    const parsedNcd = trimmedNcd !== "" ? parseFloat(trimmedNcd) : null;
     const parsedWs = parseFloat(windscreen || "0");
     const parsedYom = yomInput.trim() ? parseInt(yomInput.trim(), 10) : null;
 
@@ -256,6 +260,10 @@ export function EditCoverNoteModal({
     }
     if (!Number.isFinite(parsedEx) || parsedEx < 0) {
       setError("Excess must be a non-negative amount.");
+      return;
+    }
+    if (parsedNcd !== null && (!Number.isFinite(parsedNcd) || parsedNcd < 0 || parsedNcd > 100)) {
+      setError("NCD percentage must be between 0 and 100%.");
       return;
     }
     if (!Number.isFinite(parsedWs) || parsedWs < 0) {
@@ -286,6 +294,7 @@ export function EditCoverNoteModal({
       agreed_value: valuationType === "agreed_value",
       valuation_type: valuationType,
       excess: parsedEx,
+      ...(parsedNcd !== null && parsedNcd !== Number(covernotePolicy.ncd_percentage ?? NaN) ? { ncd_percentage: parsedNcd } : {}),
       windscreen_sum_insured: parsedWs,
       towing_limit: towingLimit.trim() || "Unlimited",
       special_perils: specialPerils,
@@ -416,7 +425,7 @@ export function EditCoverNoteModal({
           </div>
 
           {/* Financials & Fixed Costs */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
             <div>
               <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
                 Sum Insured (RM)
@@ -466,6 +475,21 @@ export function EditCoverNoteModal({
                 min="0"
                 value={excess}
                 onChange={(e) => setExcess(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1">
+                NCD (%)
+              </label>
+              <Input
+                type="number"
+                step="any"
+                min="0"
+                max="100"
+                value={ncdInput}
+                onChange={(e) => setNcdInput(e.target.value)}
+                placeholder="e.g. 12.56"
                 className="font-mono text-xs"
               />
             </div>

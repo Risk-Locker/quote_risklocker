@@ -72,6 +72,7 @@ logger = logging.getLogger(__name__)
 from app.services.marketing_comparison.ncd_evaluator import (
     COMMERCIAL_NCD_SCALE,
     NCD_RATE_SCALE,
+    _format_ncd_key,
     _towing_sort_value,
     calculate_betterment_rate,
     calculate_ncd_pair,
@@ -83,6 +84,8 @@ from app.services.marketing_comparison.ncd_evaluator import (
     normalize_betterment_display,
     normalize_towing_km,
     rank_comparison_entries,
+    resolve_tenure_ncd_from_sessions,
+    sync_tenure_ncd_from_documents,
 )
 
 
@@ -1603,65 +1606,27 @@ def _build_marketing_comparison_payload(
         tb = veh_brand or (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None)
         safe_tb = tb.strip() if (tb and not is_blocked_vehicle_field_value(tb)) else None
         veh_model = combine_brand_and_model(safe_tb, veh_model)
-    # 4. Resolve NCD and In-Flight Jobs
+    # 4. Resolve NCD and In-Flight Jobs (strictly per-tenure, document-driven, zero auto-stepping)
     is_commercial_veh = resolved_vtype in ("CommercialVehicle", "Motorcycle", "EVMotorcycle") or "commercial" in (resolved_vtype or "").lower()
-    cand_ncd: Decimal | None = None
-    if tenure.ncd_percentage is not None:
-        cand_ncd = to_decimal(tenure.ncd_percentage)
-    else:
-        for s in sessions:
-            if s.draft and isinstance(s.draft.fields, dict):
-                ext_ncd = _extract_ncd_from_draft(s.draft.fields)
-                if ext_ncd is not None:
-                    cand_ncd = ext_ncd
-                    if allow_commit:
-                        tenure.ncd_percentage = cand_ncd
-                    needs_commit = True
-                    break
-        if cand_ncd is None:
-            prev_ncd_src = (
-                to_decimal(prev_tenure.ncd_percentage)
-                if (prev_tenure and prev_tenure.ncd_percentage is not None)
-                else (
-                    to_decimal(prev_policy_data["ncd_percentage"])
-                    if (prev_policy_data and prev_policy_data.get("ncd_percentage") is not None)
-                    else None
-                )
-            )
-            if prev_ncd_src is not None:
-                _, cand_ncd = calculate_ncd_pair(prev_ncd_src, is_commercial=is_commercial_veh)
-                if cand_ncd is not None and allow_commit:
-                    tenure.ncd_percentage = cand_ncd
-                    needs_commit = True
+    resolved_ncd_meta = resolve_tenure_ncd_from_sessions(tenure, sessions, db=db)
+    cand_ncd: Decimal | None = resolved_ncd_meta["ncd_percentage"]
+    resolved_ncd_source: str | None = resolved_ncd_meta["ncd_source"]
+    if allow_commit and (
+        cand_ncd != (to_decimal(tenure.ncd_percentage) if tenure.ncd_percentage is not None else None)
+        or (resolved_ncd_source is not None and getattr(tenure, "ncd_source", None) != resolved_ncd_source)
+    ):
+        if getattr(tenure, "ncd_source", None) != "manual":
+            tenure.ncd_percentage = cand_ncd
+            tenure.ncd_source = resolved_ncd_source
+            needs_commit = True
 
     next_ncd = cand_ncd
-    saved_current_ncd = (tenure.recommended_sum_insured_json or {}).get("current_ncd") if isinstance(tenure.recommended_sum_insured_json, dict) else None
-
-    if saved_current_ncd is not None:
-        cleaned_cur_ncd = re.sub(r"[^\d.-]", "", str(saved_current_ncd).strip())
-        current_ncd = to_decimal(cleaned_cur_ncd) if cleaned_cur_ncd else None
-    elif prev_policy_data and prev_policy_data.get("ncd_percentage") is not None:
+    if prev_policy_data and prev_policy_data.get("ncd_percentage") is not None:
         current_ncd = to_decimal(prev_policy_data["ncd_percentage"])
     elif prev_tenure and prev_tenure.ncd_percentage is not None:
         current_ncd = to_decimal(prev_tenure.ncd_percentage)
     else:
-        # Fallback to predecessor on Malaysian PIAM scale
-        scale = COMMERCIAL_NCD_SCALE if is_commercial_veh else NCD_RATE_SCALE
-        if next_ncd is not None:
-            best_idx = 0
-            min_diff = INF
-            for idx, tier in enumerate(scale):
-                diff = abs(tier - next_ncd)
-                if diff < min_diff:
-                    min_diff = diff
-                    best_idx = idx
-            pred_idx = max(0, best_idx - 1)
-            current_ncd = scale[pred_idx]
-        else:
-            current_ncd = None
-
-    if next_ncd is None and current_ncd is not None:
-        _, next_ncd = calculate_ncd_pair(current_ncd, is_commercial=is_commercial_veh)
+        current_ncd = None
 
     # Count pending/processing jobs
     pending_jobs_count = 0
@@ -2290,6 +2255,7 @@ def _build_marketing_comparison_payload(
             "windscreen_auto_calc_premium": ws_tenure_auto.premium_amount if ws_tenure_auto else None,
             "windscreen_auto_calc_label": ws_tenure_auto.matched_label if ws_tenure_auto else None,
             "ncd_percentage": cand_ncd,
+            "ncd_source": resolved_ncd_source,
             "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand,
             "vehicle_model": veh_model or "Motor Vehicle",
             "vehicle_type": resolved_vtype,
@@ -2349,9 +2315,22 @@ def _build_marketing_comparison_payload(
         "recommended_sum_insured": rec_sum_insured,
         "ncd": {
             "current": current_ncd,
+            "previous": current_ncd,
             "next": next_ncd,
+            "future": (
+                to_decimal(future_cards[0]["ncd_percentage"])
+                if (future_cards and future_cards[0].get("ncd_percentage") is not None)
+                else None
+            ),
+            "source": resolved_ncd_source,
+            "pdf_ncd": resolved_ncd_meta.get("pdf_ncd"),
+            "conflict": resolved_ncd_meta.get("ncd_conflict"),
+            "previous_tenure_id": prev_tenure.id if prev_tenure else None,
+            "future_tenure_id": future_cards[0].get("tenure_id") if future_cards else None,
             "current_period": current_ncd_period,
+            "previous_period": current_ncd_period,
             "next_period": next_ncd_period,
+            "future_period": (future_cards[0].get("period") or "") if future_cards else "",
             "has_previous_policy": bool(prev_tenure or (prev_policy_data and prev_policy_data.get("insurer"))),
         },
         "vehicle_age": veh_age,
@@ -2387,7 +2366,7 @@ def _build_marketing_comparison_payload(
                     "basic_figure": f"{ed.get('basic_figure_name')}: RM {ed.get('basic_figure_amount', 0.0):,.2f}",
                     "sum_insured": f"RM {ed.get('sum_insured', 0.0):,.2f} ({'Agreed Value' if ed.get('valuation_type') == 'agreed_value' or ed.get('agreed_value') else 'Not Applicable' if ed.get('valuation_type') == 'not_applicable' else 'Market Value'})",
                     "rate_factor": ed.get("rate_factor_formatted") or "0.000000",
-                    "ncd": f"{ed.get('ncd_percentage', 0.0):.0f}%" if ed.get("ncd_percentage") is not None else "0%",
+                    "ncd": f"{_format_ncd_key(to_decimal(ed.get('ncd_percentage')))}%" if ed.get("ncd_percentage") is not None else "0%",
                     "excess": f"RM {ed.get('excess', 0.0):,.2f} (Schedule Contract)",
                     "perils_breakdown": [
                         (
@@ -2606,6 +2585,7 @@ def update_tenure_fixed_costs(
     windscreen_target: float | None = None,
     ncd_percentage: float | None = None,
     current_ncd: float | None = None,
+    reset_ncd_to_pdf: bool = False,
     coverage_start_date: str | None = None,
     coverage_end_date: str | None = None,
     customer_name: str | None = None,
@@ -2635,6 +2615,7 @@ def update_tenure_fixed_costs(
         windscreen_target=windscreen_target,
         ncd_percentage=ncd_percentage,
         current_ncd=current_ncd,
+        reset_ncd_to_pdf=reset_ncd_to_pdf,
         coverage_start_date=coverage_start_date,
         coverage_end_date=coverage_end_date,
         customer_name=customer_name,
@@ -3786,6 +3767,7 @@ def rescan_comparison_tenure(
                     except Exception:
                         pass
 
+    sync_tenure_ncd_from_documents(db, tenure, sessions=sessions)
     db.commit()
     return get_marketing_comparison(db, tenure_id, allow_commit=True)
 

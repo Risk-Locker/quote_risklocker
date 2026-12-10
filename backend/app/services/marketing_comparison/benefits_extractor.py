@@ -254,13 +254,13 @@ def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | Non
             val = _extract_val(raw)
             if isinstance(val, (int, float, Decimal)) and not isinstance(val, bool):
                 fval = to_decimal(val, ZERO)
-                if ZERO <= fval <= Decimal("55"):
+                if ZERO <= fval <= Decimal("100"):
                     return fval
             s = str(val).strip()
             m = re.search(r"(\d+(?:\.\d+)?)", s)
             if m:
                 fval = to_decimal(m.group(1), Decimal("-1"))
-                if ZERO <= fval <= Decimal("55"):
+                if ZERO <= fval <= Decimal("100"):
                     return fval
 
     # Fallback to extraction record candidates & raw/ocr text on session object
@@ -270,39 +270,48 @@ def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | Non
         if ext_rec:
             cands = getattr(ext_rec, "candidates", None) or {}
             if isinstance(cands, dict):
+                valid_tiers = {Decimal("0"), Decimal("15"), Decimal("20"), Decimal("25"), Decimal("30"), Decimal("38.33"), Decimal("45"), Decimal("55")}
+                ranked_cands: list[tuple[int, int, Decimal, Decimal]] = []
                 for ck in ("ncd_percent", "ncd", "ncb", "no_claim_discount", "no_claim_bonus", "dtt"):
                     cv = cands.get(ck)
-                    if cv:
-                        if isinstance(cv, list):
-                            for it in cv:
-                                it_v = it.get("value") if isinstance(it, dict) else it
-                                m = re.search(r"(\d+(?:\.\d+)?)", str(it_v))
-                                if m:
-                                    d_m = to_decimal(m.group(1), Decimal("-1"))
-                                    if ZERO <= d_m <= Decimal("55"):
-                                        return d_m
-                        else:
-                            m = re.search(r"(\d+(?:\.\d+)?)", str(cv))
-                            if m:
-                                d_m = to_decimal(m.group(1), Decimal("-1"))
-                                if ZERO <= d_m <= Decimal("55"):
-                                    return d_m
+                    if not cv:
+                        continue
+                    items = cv if isinstance(cv, list) else [cv]
+                    for it in items:
+                        it_v = it.get("value") if isinstance(it, dict) else it
+                        src_m = str(it.get("source_method") or it.get("source") or "").lower() if isinstance(it, dict) else ""
+                        sc = to_decimal(it.get("score"), ZERO) if isinstance(it, dict) else Decimal("0.5")
+                        s_it = str(it_v or "").strip()
+                        if not s_it or not re.fullmatch(r"\d{1,2}(?:\.\d+)?%?", s_it):
+                            continue
+                        d_m = to_decimal(s_it.rstrip("%"), Decimal("-1"))
+                        if ZERO <= d_m <= Decimal("55"):
+                            prio = 3 if ("gemini" in src_m or "vision" in src_m) else (2 if ("semantic" in src_m or "profile" in src_m) else 1)
+                            is_tier = 1 if any(abs(d_m - t) <= Decimal("0.05") for t in valid_tiers) else 0
+                            ranked_cands.append((prio, is_tier, sc, d_m))
+                if ranked_cands:
+                    ranked_cands.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+                    return ranked_cands[0][3]
 
             text_to_search = (getattr(ext_rec, "ocr_text", "") or "") + "\n" + (getattr(ext_rec, "raw_text", "") or "")
             if text_to_search:
                 patterns = [
-                    r"(?i)(?:ncd|ncb|dtt|no\s+claim\s+discount|no\s+claim\s+bonus)\s*(?:[:=]|\bat\b)?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
-                    r"(?i)\b([0-9]{1,2}(?:\.[0-9]+)?)\s*%\s*(?:ncd|ncb|dtt)\b",
-                    r"(?i)less\s*:\s*(?:ncd|ncb)\s*\(?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%\s*\)?",
-                    r"(?i)n\.c\.d\.?\s*[:]?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
-                    r"(?i)n\.c\.b\.?\s*[:]?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
+                    r"(?i)less\s*[:\-]?\s*(?:ncd|ncb|dtt)\s*\(?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%\s*\)?",
+                    r"(?i)(?:ncd|ncb|dtt|no\s+claim\s+discount|no\s+claim\s+bonus)\s*(?:percentage|rate|entitlement|%|/dtt|/ncb)?\s*(?:[:=\-]|\bat\b|\()?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
+                    r"(?i)\b([0-9]{1,2}(?:\.\d+)?)\s*%\s*(?:ncd|ncb|dtt)\b",
+                    r"(?i)n\.c\.d\.?\s*[:=\-]?\s*\(?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
+                    r"(?i)n\.c\.b\.?\s*[:=\-]?\s*\(?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%",
                 ]
-                for p in patterns:
-                    m = re.search(p, text_to_search)
-                    if m:
-                        fval = to_decimal(m.group(1), Decimal("-1"))
-                        if ZERO <= fval <= Decimal("55"):
-                            return fval
+                for line in text_to_search.splitlines():
+                    low_ln = line.lower()
+                    if any(sk in low_ln for sk in ("1st year", "2nd year", "3rd year", "4th year", "5th year", "scale of", "maximum of 55", "relief", "endorsement 111")):
+                        continue
+                    for p in patterns:
+                        m = re.search(p, line)
+                        if m:
+                            fval = to_decimal(m.group(1), Decimal("-1"))
+                            if ZERO <= fval <= Decimal("55"):
+                                return fval
     return None
 
 

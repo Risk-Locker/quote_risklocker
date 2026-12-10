@@ -23,9 +23,23 @@ export interface PreviousPolicyValuationPaneProps {
   recommended_sum_insured: Record<string, number>;
   ncd?: {
     current: number | null;
+    previous?: number | null;
     next: number | null;
+    future?: number | null;
+    source?: string | null;
+    pdf_ncd?: number | null;
+    conflict?: {
+      has_conflict: boolean;
+      values: number[];
+      by_company?: Array<{ company: string; ncd: number; session_id?: string | null }>;
+      message?: string;
+    } | null;
+    previous_tenure_id?: string | null;
+    future_tenure_id?: string | null;
     current_period?: string;
+    previous_period?: string;
     next_period?: string;
+    future_period?: string;
     has_previous_policy?: boolean;
   } | null;
   tenureId: string;
@@ -58,6 +72,8 @@ export interface PreviousPolicyValuationPaneProps {
   onRedetectPolicy?: (sessionId: string) => void;
   redetectingSessionId?: string | null;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
+  onViewPdf?: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
+  activePdfFileId?: string | null;
   onActiveTabChange?: (selection: {
     prevTenureId: string | null;
     futureTenureId: string | null;
@@ -92,8 +108,12 @@ export function PreviousPolicyValuationPane({
   onRedetectPolicy,
   redetectingSessionId = null,
   onOpenWorkspace,
+  onViewPdf,
+  activePdfFileId = null,
   onActiveTabChange,
 }: PreviousPolicyValuationPaneProps) {
+  const formatNcdPct = (val: number | null | undefined): string =>
+    val == null ? "—" : `${parseFloat(Number(val).toFixed(2))}%`;
   const prevFileInputRef = React.useRef<HTMLInputElement>(null);
   const addPrevBoxFileRef = React.useRef<HTMLInputElement>(null);
   const addFutureBoxFileRef = React.useRef<HTMLInputElement>(null);
@@ -351,7 +371,7 @@ export function PreviousPolicyValuationPane({
           tenure={tenure}
           tenureId={tenureId}
           currentYear={currentYear}
-          ncdPct={ncd?.current ?? cn.ncd_percentage ?? null}
+          ncdPct={cn.ncd_percentage ?? tenure.ncd_percentage ?? null}
           roundingMode={roundingMode}
           activeDynamicAddons={activeDynamicAddons}
           dynamicAddonCatalog={dynamicAddonCatalog}
@@ -364,6 +384,8 @@ export function PreviousPolicyValuationPane({
           onRedetectPolicy={onRedetectPolicy}
           redetectingSessionId={redetectingSessionId}
           onOpenWorkspace={onOpenWorkspace}
+          onViewPdf={onViewPdf}
+          activePdfFileId={activePdfFileId}
           onFocusField={onFocusField}
         />
       ) : (
@@ -484,6 +506,8 @@ export function PreviousPolicyValuationPane({
               onRedetectPolicy={onRedetectPolicy}
               redetectingSessionId={redetectingSessionId}
               onOpenWorkspace={onOpenWorkspace}
+              onViewPdf={onViewPdf}
+              activePdfFileId={activePdfFileId}
               onFocusField={onFocusField}
             />
           ) : !showAddFutureSlot ? (
@@ -535,37 +559,46 @@ export function PreviousPolicyValuationPane({
         </div>
 
         <div className="rounded-[var(--rl-radius)] border border-[#e5e5ea] bg-white p-2.5 shadow-2xs space-y-1.5">
-          <div className="flex items-center justify-between border-b border-[#e5e5ea] pb-1">
+          <div className="flex items-center justify-between border-b border-[#e5e5ea] pb-1 gap-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#1b1717]">
               NCD Entitlement
             </span>
-            {!isReadOnly && (
-              <button
-                type="button"
-                onClick={onOpenNcdModal}
-                className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#f5f5f7] hover:border-[#1b1717] px-1.5 py-0.5 text-[10px] font-semibold text-[#1b1717] cursor-pointer"
-                title="Edit Current or Next NCD / Upload last year policy"
-              >
-                <PencilSimple size={10} weight="bold" />
-                <span>Edit</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1">
+              {ncd?.source && (
+                <span
+                  className={`rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                    ncd.source === "covernote"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : ncd.source === "manual"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-neutral-100 text-[#454545]"
+                  }`}
+                  title={`NCD source for this policy: ${ncd.source}`}
+                >
+                  {ncd.source === "covernote" ? "CN" : ncd.source === "manual" ? "Manual" : "Quote"}
+                </span>
+              )}
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={onOpenNcdModal}
+                  className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#f5f5f7] hover:border-[#1b1717] px-1.5 py-0.5 text-[10px] font-semibold text-[#1b1717] cursor-pointer"
+                  title="Edit this policy's NCD (isolated to this year only)"
+                >
+                  <PencilSimple size={10} weight="bold" />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-1.5 text-center">
+          <div className="grid grid-cols-3 gap-1.5 text-center">
             <div
-              onClick={() => {
-                if (!isReadOnly) onOpenNcdModal();
-              }}
-              className={`rounded-[var(--rl-radius-sm)] bg-[#f5f5f7] p-1.5 border border-[#e5e5ea] ${
-                isReadOnly ? "cursor-default" : "cursor-pointer hover:border-[#1b1717]"
-              }`}
-              title={isReadOnly ? "View-Only Mode" : "Click to edit Current NCD"}
+              className="rounded-[var(--rl-radius-sm)] bg-[#f5f5f7] p-1.5 border border-[#e5e5ea] cursor-default"
+              title="Previous policy year's NCD (read-only reference)"
             >
-              <span className="text-[9px] text-[#6e6e73] block font-bold uppercase">Current</span>
+              <span className="text-[9px] text-[#6e6e73] block font-bold uppercase">Previous</span>
               <span className="font-mono font-black text-xs text-[#1b1717] block">
-                {ncd?.current != null
-                  ? `${ncd.current % 1 === 0 ? ncd.current.toFixed(0) : ncd.current.toFixed(2)}%`
-                  : "—"}
+                {formatNcdPct(activePrevCard?.ncd_percentage ?? ncd?.previous ?? ncd?.current ?? null)}
               </span>
             </div>
             <div
@@ -575,16 +608,28 @@ export function PreviousPolicyValuationPane({
               className={`rounded-[var(--rl-radius-sm)] bg-emerald-50/80 p-1.5 border border-emerald-200 ${
                 isReadOnly ? "cursor-default" : "cursor-pointer hover:border-emerald-400"
               }`}
-              title={isReadOnly ? "View-Only Mode" : "Click to edit Next NCD"}
+              title={isReadOnly ? "View-Only Mode" : "Click to edit current policy's NCD"}
             >
-              <span className="text-[9px] text-emerald-800 block font-bold uppercase">Next</span>
+              <span className="text-[9px] text-emerald-800 block font-bold uppercase">Current</span>
               <span className="font-mono font-black text-xs text-emerald-800 block">
-                {ncd?.next != null
-                  ? `${ncd.next % 1 === 0 ? ncd.next.toFixed(0) : ncd.next.toFixed(2)}%`
-                  : "—"}
+                {formatNcdPct(ncd?.next ?? tenure.ncd_percentage ?? null)}
+              </span>
+            </div>
+            <div
+              className="rounded-[var(--rl-radius-sm)] bg-[#f5f5f7] p-1.5 border border-[#e5e5ea] cursor-default"
+              title="Next renewal policy year's NCD (populated from next year's quotation/cover note)"
+            >
+              <span className="text-[9px] text-[#6e6e73] block font-bold uppercase">Next</span>
+              <span className="font-mono font-black text-xs text-[#1b1717] block">
+                {formatNcdPct(activeFutureCard?.ncd_percentage ?? ncd?.future ?? null)}
               </span>
             </div>
           </div>
+          {ncd?.conflict?.has_conflict && (
+            <p className="text-[9.5px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 leading-tight">
+              {ncd.conflict.message || `Quotes differ on NCD (${ncd.conflict.values.join("%, ")}%)`}
+            </p>
+          )}
         </div>
       </div>
     </div>

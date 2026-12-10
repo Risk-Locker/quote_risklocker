@@ -76,6 +76,8 @@ interface CustomerVehicleLedgerPaneProps {
   entries?: ComparisonEntry[];
   onOpenSubagentModal?: () => void;
   onOpenAmendPlate?: () => void;
+  onViewPdf?: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
+  activePdfFileId?: string | null;
   isReadOnly?: boolean;
   remoteFocus?: string | null;
 }
@@ -135,6 +137,8 @@ export function CustomerVehicleLedgerPane({
   entries,
   onOpenSubagentModal,
   onOpenAmendPlate,
+  onViewPdf,
+  activePdfFileId = null,
   isReadOnly = false,
   remoteFocus = null,
 }: CustomerVehicleLedgerPaneProps) {
@@ -233,16 +237,38 @@ export function CustomerVehicleLedgerPane({
                     ) : null}
                   </span>
                   {tenure.ledger_source.uploaded_file_id ? (
-                    <a
-                      href={fileUrl(`/uploaded-files/${tenure.ledger_source.uploaded_file_id}/content`)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[#1b1717] hover:underline inline-flex items-center gap-0.5 font-semibold shrink-0"
-                      title="Open authoritative source PDF"
-                    >
-                      <FilePdf size={12} weight="bold" />
-                      <span>PDF</span>
-                    </a>
+                    onViewPdf ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onViewPdf({
+                            sessionId: `ledger-${tenure.id}`,
+                            companyName: `${tenure.ledger_source?.company_name || "Ledger"} Source`,
+                            uploadedFileId: tenure.ledger_source?.uploaded_file_id,
+                          })
+                        }
+                        className={`inline-flex items-center gap-0.5 font-semibold shrink-0 cursor-pointer ${
+                          activePdfFileId === tenure.ledger_source.uploaded_file_id
+                            ? "text-emerald-700 underline"
+                            : "text-[#1b1717] hover:underline"
+                        }`}
+                        title="Open authoritative source PDF in side-by-side viewer"
+                      >
+                        <FilePdf size={12} weight="bold" />
+                        <span>{activePdfFileId === tenure.ledger_source.uploaded_file_id ? "Viewing ★" : "PDF"}</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={fileUrl(`/uploaded-files/${tenure.ledger_source.uploaded_file_id}/content`)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#1b1717] hover:underline inline-flex items-center gap-0.5 font-semibold shrink-0"
+                        title="Open authoritative source PDF"
+                      >
+                        <FilePdf size={12} weight="bold" />
+                        <span>PDF</span>
+                      </a>
+                    )
                   ) : null}
                 </div>
               )}
@@ -369,18 +395,36 @@ export function CustomerVehicleLedgerPane({
                     ({covernotePolicy.policy_number || "Official Issue"})
                   </span>
                   {covernotePolicy.uploaded_file_id && (
-                    <a
-                      href={fileUrl(
-                        `/uploaded-files/${covernotePolicy.uploaded_file_id}/content`
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-0.5 underline font-semibold ml-1"
-                      title="Open source Cover Note PDF"
-                    >
-                      <FilePdf size={12} weight="bold" />
-                      <span>PDF</span>
-                    </a>
+                    onViewPdf ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onViewPdf({
+                            sessionId: covernotePolicy.session_id || `cn-${tenure.id}`,
+                            companyName: `${covernotePolicy.company_name || "Policy"} (Cover Note)`,
+                            uploadedFileId: covernotePolicy.uploaded_file_id,
+                          })
+                        }
+                        className="text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-0.5 underline font-semibold ml-1 cursor-pointer"
+                        title="Open source Cover Note PDF in side-by-side viewer"
+                      >
+                        <FilePdf size={12} weight="bold" />
+                        <span>{activePdfFileId === covernotePolicy.uploaded_file_id ? "Viewing ★" : "PDF"}</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={fileUrl(
+                          `/uploaded-files/${covernotePolicy.uploaded_file_id}/content`
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-0.5 underline font-semibold ml-1"
+                        title="Open source Cover Note PDF"
+                      >
+                        <FilePdf size={12} weight="bold" />
+                        <span>PDF</span>
+                      </a>
+                    )
                   )}
                 </p>
               ) : null}
