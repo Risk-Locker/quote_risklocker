@@ -70,11 +70,7 @@ def resolve_observer_portals(user: Any) -> frozenset[str]:
         return frozenset({"motor", "non_motor", "platform"})
     portal_roles = resolve_user_portal_roles(user)
     portals = {key for key in PORTAL_KEYS if portal_roles.get(key) == "admin"}
-    if portals:
-        return frozenset(portals)
-    if global_role == Role.ADMIN.value:
-        return frozenset({"motor", "non_motor"})
-    return frozenset()
+    return frozenset(portals)
 
 
 def has_portal_access(user: Any, portal_key: str) -> bool:

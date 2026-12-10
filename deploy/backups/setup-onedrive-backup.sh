@@ -26,7 +26,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=${BACKUP_SCRIPT}
+ExecStart=/bin/bash ${BACKUP_SCRIPT}
 EOF
 
 cat >/etc/systemd/system/risklocker-backup.timer <<EOF
@@ -48,7 +48,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=${BACKUP_SCRIPT} --daily --with-storage
+ExecStart=/bin/bash ${BACKUP_SCRIPT} --daily --with-storage
 EOF
 
 cat >/etc/systemd/system/risklocker-backup-nightly.timer <<EOF
@@ -70,7 +70,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=${VERIFY_SCRIPT}
+ExecStart=/bin/bash ${VERIFY_SCRIPT}
 EOF
 
 cat >/etc/systemd/system/risklocker-backup-verify.timer <<EOF

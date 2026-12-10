@@ -181,7 +181,6 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
   const roleLower = (user?.role || "").toLowerCase();
   const isObserverRole =
     roleLower === "dev" ||
-    roleLower === "admin" ||
     hasPortalAdmin(user, "motor") ||
     hasPortalAdmin(user, "non_motor");
 
