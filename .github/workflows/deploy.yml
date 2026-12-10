@@ -258,6 +258,7 @@ jobs:
             -e "ssh -i ~/.ssh/quote_deploy_key -o ServerAliveInterval=30 -o ServerAliveCountMax=8 -p ${VPS_PORT:-22}" \
             --exclude ".git/" \
             --exclude ".env" \
+            --exclude ".env.staging" \
             --exclude "frontend/.env" \
             --exclude "node_modules/" \
             --exclude "frontend/node_modules/" \
