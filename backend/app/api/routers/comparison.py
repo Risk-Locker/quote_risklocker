@@ -130,10 +130,12 @@ class FixedCostsUpdateRequest(BaseModel):
     vehicle_model: str | None = Field(None, description="Vehicle make and model")
     car_model: str | None = Field(None, description="Car model alias")
     vehicle_type: str | None = Field(None, description="Vehicle type (e.g. Car, NonSaloonCar, Lorry, Motorcycle, CompanyCar)")
+    ownership_type: str | None = Field(None, description="Explicit ownership ('Private' or 'Company')")
     coverage_type: str | None = Field(None, description="Coverage type (Comprehensive, Third Party Fire & Theft, Third Party)")
     manufacture_year: int | None = Field(None, description="Vehicle year of manufacture (e.g. 2020)")
     quotation_discount: float | None = Field(None, description="Global quotation discount in MYR")
     motor_discount_pct: float | None = Field(None, description="Percentage discount applied to motor insurance (0-100%)")
+    plate_change_mode: Literal["correction", "interchange"] = Field("correction", description="'correction' or 'interchange' when changing an existing real plate")
 
     @field_validator("road_tax", "runner_fee", "windscreen_target", "ncd_percentage", "current_ncd", "quotation_discount", "motor_discount_pct", mode="before")
     def parse_floats(cls, v):
@@ -805,10 +807,13 @@ def update_fixed_costs(
             chassis_no=payload.chassis_no,
             vehicle_model=payload.vehicle_model or payload.car_model,
             vehicle_type=payload.vehicle_type,
+            ownership_type=payload.ownership_type,
             coverage_type=payload.coverage_type,
             manufacture_year=payload.manufacture_year,
             quotation_discount=payload.quotation_discount,
             motor_discount_pct=payload.motor_discount_pct,
+            plate_change_mode=payload.plate_change_mode,
+            user_id=user.id,
         )
         record_audit_event(
             db,
@@ -1004,7 +1009,7 @@ def upsert_entry(
             resource_id=tenure_id,
             actor=user,
             summary="Comparison entry saved",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
         )
@@ -1049,7 +1054,7 @@ def delete_entry(
             resource_id=tenure_id,
             actor=user,
             summary="Comparison entry deleted",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
         )
@@ -1085,7 +1090,7 @@ def reset_entry(
             resource_id=tenure_id,
             actor=user,
             summary="Comparison entry reset",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
         )
@@ -1753,7 +1758,7 @@ async def _ingest_timeline_policy_upload(
             resource_id=tenure_id,
             actor=user,
             summary=f"{'Previous' if direction == 'previous' else 'Future'} policy extracted and linked to ledger",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         )
@@ -1905,6 +1910,7 @@ def patch_comparison_entry(
 
     from datetime import datetime, timezone
     from decimal import Decimal
+    from app.services.marketing_comparison.benefits_extractor import _extract_valuation_type
     from app.services.marketing_comparison.dynamic_addons import sanitize_extra_addons_map
     from app.services.marketing_comparison.ncd_evaluator import (
         check_has_betterment_peril,
@@ -1977,39 +1983,31 @@ def patch_comparison_entry(
     b_mode = (payload.betterment_mode or "").strip().lower()
     if b_mode == "auto":
         clear_field = "waiver_betterment"
-    elif b_mode in ("no", "none", "na", "not_applicable"):
+    elif b_mode in ("na", "not_applicable", "not applicable"):
+        entry.waiver_betterment = False
+        entry.betterment_rate = None
+        entry.betterment_display = "Not Applicable"
+        edited_fields.extend(["waiver_betterment", "betterment_rate"])
+    elif b_mode in ("no", "none", "copay"):
         entry.waiver_betterment = False
         entry.betterment_rate = None
         entry.betterment_display = "No"
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
-    elif b_mode == "waived":
+    elif b_mode in ("waived", "yes"):
         entry.waiver_betterment = True
-        entry.betterment_rate = ZERO
-        entry.betterment_display = "Yes (0%)"
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes"
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
     elif payload.betterment_rate is not None:
         b_rate_val = q2(payload.betterment_rate)
         entry.waiver_betterment = b_rate_val == ZERO
-        entry.betterment_rate = b_rate_val
-        entry.betterment_display = format_betterment_waiver_display(entry.waiver_betterment, b_rate_val)
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes" if entry.waiver_betterment else "No"
         edited_fields.extend(["waiver_betterment", "betterment_rate"])
-    elif payload.waiver_betterment is not None or b_mode == "copay":
-        waived_flag = False if b_mode == "copay" else bool(payload.waiver_betterment)
-        entry.waiver_betterment = waived_flag
-        if entry.waiver_betterment:
-            entry.betterment_rate = ZERO
-            entry.betterment_display = "Yes (0%)"
-        else:
-            veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
-            if veh_yom:
-                quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
-                veh_age = max(0, quote_year - veh_yom)
-                b_rate, b_disp = get_standard_betterment_rate(veh_age)
-                entry.betterment_rate = b_rate
-                entry.betterment_display = b_disp
-            else:
-                entry.betterment_rate = None
-                entry.betterment_display = "No"
+    elif payload.waiver_betterment is not None:
+        entry.waiver_betterment = bool(payload.waiver_betterment)
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes" if entry.waiver_betterment else "No"
         edited_fields.append("waiver_betterment")
 
     if payload.extra_addons is not None:
@@ -2129,6 +2127,8 @@ def patch_comparison_entry(
                 "llp_llop": ("llp_llop",),
                 "excess": ("excess", "excess_amount"),
                 "windscreen_sum_insured": ("windscreen_sum_insured", "windscreen"),
+                "agreed_value": ("valuation_type", "agreed_value"),
+                "valuation_type": ("valuation_type", "agreed_value"),
             }
             for dk in draft_keys_map.get(clear_field, ()):
                 if isinstance(f_rev.get(dk), dict) and f_rev[dk].get("status") == "manual_override":
@@ -2144,7 +2144,15 @@ def patch_comparison_entry(
                 float(tenure.windscreen_target) if (tenure and tenure.windscreen_target) else None,
             )
             if clear_field in ("towing_limit", "towing_km"):
-                entry.towing_limit = b_rev.get("towing_km") or "Unlimited"
+                from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+                tv_clr = getattr(tenure, "tracked_vehicle", None) if tenure else None
+                is_no_tow_clr = is_motorcycle_or_lorry(
+                    vehicle_type=getattr(tv_clr, "vehicle_type", None) if tv_clr else None,
+                    car_model=getattr(tv_clr, "car_model", None) if tv_clr else None,
+                    capacity_str=getattr(tv_clr, "engine_cc", None) if tv_clr else None,
+                )
+                entry.towing_limit = "Not Included" if is_no_tow_clr else (b_rev.get("towing_km") or "Not Included")
                 entry.towing_km = entry.towing_limit
             elif clear_field == "special_perils":
                 entry.special_perils = b_rev.get("special_perils")
@@ -2190,11 +2198,20 @@ def patch_comparison_entry(
                 reg_dt_rev = reg_raw_rev.get("value") if isinstance(reg_raw_rev, dict) else reg_raw_rev
                 cov_raw_rev = f_rev.get("coverage_type")
                 cov_val_rev = cov_raw_rev.get("value") if isinstance(cov_raw_rev, dict) else (cov_raw_rev or getattr(s_rev, "coverage_type", None))
+                from app.extraction.entity_classifier import is_passenger_car_category
+
+                tv_bet_clr = getattr(tenure, "tracked_vehicle", None) if tenure else None
+                is_car_bet_clr = is_passenger_car_category(
+                    vehicle_type=getattr(tv_bet_clr, "vehicle_type", None) if tv_bet_clr else None,
+                    car_model=getattr(tv_bet_clr, "car_model", None) if tv_bet_clr else None,
+                    capacity_str=getattr(tv_bet_clr, "engine_cc", None) if tv_bet_clr else None,
+                )
                 w_auto, r_auto, d_auto = evaluate_betterment_rules(
                     yom=veh_yom,
                     quote_year=quote_year,
                     company_name=entry.company_name,
                     has_betterment_peril=has_p,
+                    is_comprehensive_private=is_car_bet_clr,
                     registration_date=reg_dt_rev,
                     coverage_start_date=tenure.coverage_start_date if tenure else None,
                     coverage_type=cov_val_rev,
@@ -2208,9 +2225,43 @@ def patch_comparison_entry(
                 entry.windscreen_sum_insured = b_rev.get("windscreen_sum_insured")
             elif clear_field == "excess":
                 entry.excess = _extract_excess(f_rev, s_obj=s_rev)
+            elif clear_field in ("agreed_value", "valuation_type"):
+                from app.extraction.validators import normalize_valuation_code
+
+                if "valuation_type" in detected_baseline or "agreed_value" in detected_baseline:
+                    val_t_rev, agr_rev = normalize_valuation_code(
+                        detected_baseline.get("valuation_type"),
+                        detected_baseline.get("agreed_value"),
+                    )
+                else:
+                    val_t_rev, agr_rev = _extract_valuation_type(f_rev, s_obj=s_rev)
+                entry.valuation_type = val_t_rev
+                entry.agreed_value = agr_rev
+                vt_restored = (
+                    "Agreed Value"
+                    if val_t_rev == "agreed_value"
+                    else "Not Applicable"
+                    if val_t_rev == "not_applicable"
+                    else "Market Value"
+                )
+                if s_rev.draft:
+                    f_rev["valuation_type"] = {"value": vt_restored, "status": "ready"}
+                    f_rev["agreed_value"] = {"value": "Yes" if agr_rev else "No", "status": "ready"}
+                    s_rev.draft.fields = f_rev
+                    flag_modified(s_rev.draft, "fields")
+                    sd_rev = dict(s_rev.draft.scalar_decisions or {}) if isinstance(s_rev.draft.scalar_decisions, dict) else {}
+                    if "valuation_type" in sd_rev:
+                        sd_rev.pop("valuation_type", None)
+                        s_rev.draft.scalar_decisions = sd_rev
+                        flag_modified(s_rev.draft, "scalar_decisions")
+                record_manual_overrides(entry, clear_field="agreed_value")
+                record_manual_overrides(entry, clear_field="valuation_type")
             elif clear_field == "notes":
                 entry.notes = None
     elif clear_field:
+        if clear_field in ("agreed_value", "valuation_type"):
+            record_manual_overrides(entry, clear_field="agreed_value")
+            record_manual_overrides(entry, clear_field="valuation_type")
         if clear_field == "special_perils":
             entry.special_perils = None
         elif clear_field == "llp":
@@ -2274,10 +2325,24 @@ def patch_comparison_entry(
                     auto_cleared_fields.append(ef)
             else:
                 remaining_edited.append(ef)
-        if "agreed_value" in auto_cleared_fields and "valuation_type" not in auto_cleared_fields:
-            auto_cleared_fields.append("valuation_type")
-        if "valuation_type" in auto_cleared_fields and "agreed_value" not in auto_cleared_fields:
-            auto_cleared_fields.append("agreed_value")
+        # Only auto-clear agreed_value / valuation_type when BOTH match the detected baseline
+        if "agreed_value" in auto_cleared_fields or "valuation_type" in auto_cleared_fields:
+            av_matches = "agreed_value" in detected_baseline and _matches_detected_val(
+                "agreed_value", entry.agreed_value, detected_baseline["agreed_value"]
+            )
+            vt_matches = "valuation_type" in detected_baseline and _matches_detected_val(
+                "valuation_type", entry.valuation_type, detected_baseline["valuation_type"]
+            )
+            if av_matches and vt_matches:
+                for af in ("agreed_value", "valuation_type"):
+                    if af not in auto_cleared_fields:
+                        auto_cleared_fields.append(af)
+            else:
+                for af in ("agreed_value", "valuation_type"):
+                    if af in auto_cleared_fields:
+                        auto_cleared_fields.remove(af)
+                    if af in edited_fields and af not in remaining_edited:
+                        remaining_edited.append(af)
         # Only auto-clear waiver_betterment / betterment_rate when BOTH match the detected baseline
         if ("waiver_betterment" in auto_cleared_fields or "betterment_rate" in auto_cleared_fields):
             wb_matches = "waiver_betterment" in detected_baseline and _matches_detected_val(
@@ -2898,7 +2963,7 @@ def patch_tenure_covernote(
             resource_id=tenure_id,
             actor=user,
             summary="Cover note updated",
-            extra_scopes=("ledger",),
+            extra_scopes=("ledger", "workspace", "sessions"),
             targets=build_tenure_sync_targets(db, tenure_id),
             origin_tab_id=x_client_tab_id,
         )

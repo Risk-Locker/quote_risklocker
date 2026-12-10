@@ -9,6 +9,7 @@ import { formatDateTimeSafe } from "./types";
 export interface TenureStageSelectorProps {
   tenure: TenureRow;
   compact?: boolean;
+  isOverdue?: boolean;
   onPatchField: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
   onOpenCovernoteUpload: (tenure: TenureRow) => void;
   onOpenHitModal: (tenure: TenureRow) => void;
@@ -19,6 +20,7 @@ export interface TenureStageSelectorProps {
 export function TenureStageSelector({
   tenure: t,
   compact = false,
+  isOverdue = false,
   onPatchField,
   onOpenCovernoteUpload,
   onOpenHitModal,
@@ -29,6 +31,18 @@ export function TenureStageSelector({
   const isHit = t.stage === "Close - Win";
   const isMiss = t.stage === "Close - Lose";
   const canHit = t.stage === "Issue Policy";
+  const daysBadge = (
+    <span
+      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono shrink-0 ${
+        isOverdue
+          ? "bg-rose-100 text-rose-800 border border-rose-200"
+          : "bg-neutral-100 text-neutral-700"
+      }`}
+      title={`Days in stage: ${t.days_in_stage || 0}`}
+    >
+      {t.days_in_stage || 0}d
+    </span>
+  );
 
   const linearStages = [
     { id: "Quotations", label: "Quotations", shortLabel: "Quotes" },
@@ -83,6 +97,7 @@ export function TenureStageSelector({
         >
           Revert
         </button>
+        {daysBadge}
       </div>
     );
   }
@@ -106,6 +121,7 @@ export function TenureStageSelector({
         >
           Reopen
         </button>
+        {daysBadge}
       </div>
     );
   }
@@ -264,6 +280,7 @@ export function TenureStageSelector({
           <XCircle size={11} weight="bold" />
           <span>Miss</span>
         </button>
+        {daysBadge}
       </div>
     </div>
   );

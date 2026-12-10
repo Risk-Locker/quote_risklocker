@@ -50,11 +50,11 @@ def test_betterment_exact_age_with_string_and_datetime_inputs():
 
 
 def test_evaluate_betterment_rules_exact_calendar_age_wiring():
-    """Verify evaluate_betterment_rules honors exact calendar registration date."""
+    """Verify evaluate_betterment_rules honors exact calendar registration date (zero-percentage output)."""
     from app.services.marketing_comparison.ncd_evaluator import evaluate_betterment_rules
 
     # 1. Non-QBE vehicle aged 9 years 11 months 29 days (registered 2016-06-15, coverage 2026-06-14)
-    # Must be 35% (9 completed years), NOT 40%
+    # Within 5-10 yrs -> No (not waived, no percentage)
     waiver, rate, disp = evaluate_betterment_rules(
         yom=2016,
         quote_year=2026,
@@ -64,10 +64,10 @@ def test_evaluate_betterment_rules_exact_calendar_age_wiring():
         coverage_start_date="2026-06-14",
     )
     assert waiver is False
-    assert rate == 35.0
-    assert "35%" in disp
+    assert rate is None
+    assert disp == "No"
 
-    # 2. Same vehicle on 10th anniversary day (2026-06-15) -> 40% (10 completed years)
+    # 2. Same vehicle on 10th anniversary day (2026-06-15) -> 10 completed years (<=10 cap) -> No without peril
     waiver_10, rate_10, disp_10 = evaluate_betterment_rules(
         yom=2016,
         quote_year=2026,
@@ -77,10 +77,23 @@ def test_evaluate_betterment_rules_exact_calendar_age_wiring():
         coverage_start_date="2026-06-15",
     )
     assert waiver_10 is False
-    assert rate_10 == 40.0
-    assert "40%" in disp_10
+    assert rate_10 is None
+    assert disp_10 == "No"
 
-    # 3. QBE vehicle aged 9 years 11 months 29 days (< 10 completed years) gets automatic 0% waiver
+    # 2b. On 11th anniversary day (2027-06-15) -> 11 completed years (>10 cap) -> Not Applicable
+    waiver_11, rate_11, disp_11 = evaluate_betterment_rules(
+        yom=2016,
+        quote_year=2027,
+        company_name="Allianz",
+        has_betterment_peril=True,
+        registration_date="2016-06-15",
+        coverage_start_date="2027-06-15",
+    )
+    assert waiver_11 is False
+    assert rate_11 is None
+    assert disp_11 == "Not Applicable"
+
+    # 3. QBE vehicle aged 9 years 11 months 29 days (<= 10 completed years) gets automatic Yes waiver
     qbe_waiver, qbe_rate, qbe_disp = evaluate_betterment_rules(
         yom=2016,
         quote_year=2026,
@@ -90,7 +103,7 @@ def test_evaluate_betterment_rules_exact_calendar_age_wiring():
         coverage_start_date="2026-06-14",
     )
     assert qbe_waiver is True
-    assert qbe_rate == 0.0
-    assert "0%" in qbe_disp
+    assert qbe_rate is None
+    assert qbe_disp == "Yes"
 
 

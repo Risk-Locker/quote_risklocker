@@ -28,24 +28,24 @@ DEFAULT_BETTERMENT_NOTE_VERSIONS: dict[str, list[dict[str, Any]]] = {
     "waived": [
         {
             "id": "builtin_waived_v1",
-            "label": "Standard Waived",
-            "text": "Betterment charges for new replacement parts are waived.",
+            "label": "Standard Yes",
+            "text": "Replacement with brand-new original parts without paying extra from own pocket.",
             "is_builtin": True,
         }
     ],
     "copay": [
         {
             "id": "builtin_copay_pct",
-            "label": "Percentage Co-Pay",
-            "text": "Need to pay {rate} of the cost to replace brand-new original parts.",
+            "label": "Standard No",
+            "text": "Betterment applies when replacing with brand-new original parts (percentage determined at claim).",
             "is_builtin": True,
         },
     ],
     "not_covered": [
         {
             "id": "builtin_not_covered_full",
-            "label": "Full Cost Wording",
-            "text": "Need to pay full cost to replace brand new original parts.",
+            "label": "Not Applicable",
+            "text": "Not applicable for this vehicle or coverage type.",
             "is_builtin": True,
         }
     ],
@@ -178,18 +178,19 @@ def normalize_betterment_notes(raw: Any) -> dict[str, Any]:
             selected_version_ids[case_key] = default_selected[case_key]
 
     copay_text = _clean_note_text(source.get("copay"), DEFAULT_BETTERMENT_NOTES["copay"])
+    if "{rate}" in copay_text or copay_text == "Need to pay full cost to replace brand new original parts.":
+        copay_text = DEFAULT_BETTERMENT_NOTES["copay"]
     if selected_version_ids.get("copay") == "builtin_copay_full":
         selected_version_ids["copay"] = "builtin_copay_pct"
-        if copay_text == "Need to pay full cost to replace brand new original parts.":
-            copay_text = DEFAULT_BETTERMENT_NOTES["copay"]
+
+    not_covered_text = _clean_note_text(source.get("not_covered"), DEFAULT_BETTERMENT_NOTES["not_covered"])
+    if not_covered_text == "Need to pay full cost to replace brand new original parts.":
+        not_covered_text = DEFAULT_BETTERMENT_NOTES["not_covered"]
 
     return {
         "waived": _clean_note_text(source.get("waived"), DEFAULT_BETTERMENT_NOTES["waived"]),
         "copay": copay_text,
-        "not_covered": _clean_note_text(
-            source.get("not_covered"),
-            DEFAULT_BETTERMENT_NOTES["not_covered"],
-        ),
+        "not_covered": not_covered_text,
         "selected_version_ids": selected_version_ids,
     }
 

@@ -137,16 +137,17 @@ export function buildEntryInversePatch(
       }
       inverse.extra_addons = invMap;
     } else if (key === "betterment_mode") {
+      const dispLow = String(entry.betterment_display || "").trim().toLowerCase();
       inverse.betterment_mode = entry.betterment_is_auto
         ? "auto"
         : entry.waiver_betterment
           ? "waived"
-          : entry.betterment_rate != null
-            ? "copay"
+          : dispLow === "not applicable" || dispLow === "n/a"
+            ? "not_applicable"
             : "no";
       if (!entry.betterment_is_auto) {
         inverse.waiver_betterment = Boolean(entry.waiver_betterment);
-        inverse.betterment_rate = entry.betterment_rate ?? null;
+        inverse.betterment_rate = null;
       }
     } else {
       inverse[key] = entry[key] ?? null;
@@ -173,16 +174,17 @@ export function buildCovernoteInversePatch(
     } else if (key === "included_perils") {
       inverse.included_perils = Array.isArray(cn.canonical_perils) ? [...cn.canonical_perils] : [];
     } else if (key === "betterment_mode") {
+      const dispLow = String(cn.betterment_display || "").trim().toLowerCase();
       inverse.betterment_mode = cn.betterment_is_auto
         ? "auto"
         : cn.waiver_betterment
           ? "waived"
-          : cn.betterment_rate != null
-            ? "copay"
+          : dispLow === "not applicable" || dispLow === "n/a"
+            ? "not_applicable"
             : "no";
       if (!cn.betterment_is_auto) {
         inverse.waiver_betterment = Boolean(cn.waiver_betterment);
-        inverse.betterment_rate = cn.betterment_rate ?? null;
+        inverse.betterment_rate = null;
       }
     } else if (key === "windscreen_sum_insured") {
       inverse[key] = cn.windscreen_sum_insured ?? 0;

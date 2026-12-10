@@ -14,23 +14,24 @@ interface RowActionsCellProps {
 }
 
 const SECONDARY_ACTION =
-  "inline-flex items-center justify-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white text-neutral-700 hover:border-[#1b1717] hover:text-[#1b1717] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1b1717]/30";
+  "inline-flex w-full items-center justify-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white text-neutral-700 hover:border-[#1b1717] hover:text-[#1b1717] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1b1717]/30";
 
-/** Single consolidated action column: Compare (primary), Logs, Edit. Compact renders icon-only buttons. */
+/** Single compact vertical-stack action column: Compare, Logs, Edit. */
 export function RowActionsCell({ tenure, isCompact, onOpenDrawer, onOpenEditModal }: RowActionsCellProps) {
-  const size = isCompact ? "h-6 px-1.5 text-[11px]" : "h-7 px-2 text-xs font-semibold";
+  const size = isCompact ? "h-5 px-1.5 text-[10.5px] font-semibold" : "h-6 px-2 text-[11px] font-semibold";
+  const iconCls = isCompact ? "w-3 h-3 shrink-0" : "w-3.5 h-3.5 shrink-0";
   return (
-    <div className="flex items-center justify-end gap-1">
+    <div className="flex flex-col items-stretch gap-1 w-full">
       <Link
         href={`/comparison?tenure_id=${tenure.id}` as Route}
         target="_blank"
         rel="noopener noreferrer"
-        className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black text-white font-bold transition-colors ${size}`}
+        className={`inline-flex w-full items-center justify-center gap-1 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black text-white font-bold transition-colors ${size}`}
         title="Open Marketing Comparison for this vehicle (new tab)"
         aria-label="Open Marketing Comparison for this vehicle"
       >
-        <Columns className="w-3.5 h-3.5" />
-        {!isCompact && <span>Compare</span>}
+        <Columns className={iconCls} />
+        <span>Compare</span>
       </Link>
       <button
         type="button"
@@ -39,8 +40,8 @@ export function RowActionsCell({ tenure, isCompact, onOpenDrawer, onOpenEditModa
         title="Open activity timeline & logs"
         aria-label="Open activity timeline and logs"
       >
-        <ClockCounterClockwise className="w-3.5 h-3.5" />
-        {!isCompact && <span>Logs</span>}
+        <ClockCounterClockwise className={iconCls} />
+        <span>Logs</span>
       </button>
       <button
         type="button"
@@ -49,8 +50,8 @@ export function RowActionsCell({ tenure, isCompact, onOpenDrawer, onOpenEditModa
         title="Edit customer, plate & vehicle details"
         aria-label="Edit customer, plate and vehicle details"
       >
-        <PencilSimple className="w-3.5 h-3.5" />
-        {!isCompact && <span>Edit</span>}
+        <PencilSimple className={iconCls} />
+        <span>Edit</span>
       </button>
     </div>
   );

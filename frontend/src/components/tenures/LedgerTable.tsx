@@ -263,7 +263,7 @@ export function LedgerTable({
         <th
           data-col-key="select"
           rowSpan={headerRowSpan}
-          className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"}`}
+          className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-1.5 px-1" : "py-2.5 px-1"}`}
         >
           <div className="flex items-center justify-center">
             <input

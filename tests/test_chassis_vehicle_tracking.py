@@ -681,3 +681,207 @@ def test_ledger_fields_and_fixed_costs_preserve_malaysia2026(db_session: Session
     db_session.expire_all()
     assert db_session.get(TrackedVehicle, tv.id).vehicle_no == "MALAYSIA2026"
     assert db_session.get(InsuranceTenure, tenure.id).vehicle_no == "MALAYSIA2026"
+
+
+def test_historical_plate_history_protection_and_collision_detach(db_session: Session):
+    import hashlib
+    from app.services.workspace_value_verifier import verify_tenure_ledger_values
+
+    user = _create_test_user(db_session)
+    client = _make_api_client(db_session, user)
+
+    tv = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="MALAYSIA2026",
+        is_provisional=False,
+        chassis_no="WMW1234567890001",
+    )
+    tv_other = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VAA9999",
+        is_provisional=False,
+        chassis_no="ZZZ9876543210001",
+    )
+    db_session.add_all([tv, tv_other])
+    db_session.flush()
+
+    hist_old = VehiclePlateHistory(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        chassis_no=tv.chassis_no,
+        plate_no="CT9",
+        effective_from=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        effective_to=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    hist_curr = VehiclePlateHistory(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        chassis_no=tv.chassis_no,
+        plate_no="MALAYSIA2026",
+        effective_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        effective_to=None,
+    )
+    db_session.add_all([hist_old, hist_curr])
+
+    t_hist = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        vehicle_no="CT9",
+        customer_name="CHIN YING TRADING SDN BHD",
+        coverage_start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2025, 12, 31, tzinfo=timezone.utc),
+        expiry_month="2025-12",
+        status="Close - Win",
+    )
+    t_other = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv_other.id,
+        vehicle_no="VAA9999",
+        customer_name="OTHER OWNER",
+        coverage_start_date=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 2, 28, tzinfo=timezone.utc),
+        expiry_month="2027-02",
+        status="sourced",
+    )
+    batch = Batch(id=new_id(), owner_id=user.id, name="B-hist", status=RecordStatus.READY.value)
+    db_session.add_all([t_hist, t_other, batch])
+    db_session.flush()
+
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=user.id,
+        original_filename="other.pdf",
+        content_type="application/pdf",
+        storage_path="s/other.pdf",
+        storage_status="available",
+        storage_sha256=hashlib.sha256(b"other").hexdigest(),
+        security_scan={"result": "clean"},
+        size_bytes=100,
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(uf)
+    db_session.flush()
+    draft_other = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=user.id,
+        revision=1,
+        fields={"vehicle_no": {"value": "VAA9999", "status": "ready"}},
+        scalar_decisions={},
+        warnings=[],
+        display_options={},
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(draft_other)
+    db_session.flush()
+    sess_other = QuotationSession(
+        id=new_id(),
+        owner_id=user.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft_other.id,
+        tenure_id=t_other.id,
+        tracked_vehicle_id=tv_other.id,
+        document_type="quotation",
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(sess_other)
+    db_session.commit()
+
+    # 1. Historical plate in VehiclePlateHistory suppresses false plate_mismatch warning
+    ver = verify_tenure_ledger_values(db_session, tenure=t_hist, persist_findings=False)
+    assert [f for f in ver["issues"] if f["conflict_type"] == "plate_mismatch"] == []
+
+    # 2. Reading historical Close - Win comparison does not overwrite TrackedVehicle.vehicle_no backwards to CT9
+    r_comp = client.get(f"/api/comparison/{t_hist.id}")
+    assert r_comp.status_code == 200
+    db_session.expire_all()
+    assert db_session.get(TrackedVehicle, tv.id).vehicle_no == "MALAYSIA2026"
+
+    # 3. Interchange to colliding plate VAA9999 detaches tv_other's open tenure & session draft to N/A
+    r_amend = client.post(
+        "/api/tenures/vehicles/amend-plate",
+        json={
+            "chassis_no": "WMW1234567890001",
+            "new_plate": "VAA9999",
+            "mode": "interchange",
+        },
+    )
+    assert r_amend.status_code == 200, r_amend.text
+    db_session.expire_all()
+    assert db_session.get(TrackedVehicle, tv.id).vehicle_no == "VAA9999"
+    assert db_session.get(InsuranceTenure, t_other.id).vehicle_no == "N/A"
+    assert db_session.get(QuotationDraft, draft_other.id).fields["vehicle_no"]["value"] == "N/A"
+
+
+def test_special_plate_validation_legacy_unlinked_and_unplate_via_fixed_costs(db_session: Session):
+    from app.extraction.validators import validate_vehicle_number
+
+    ok, err = validate_vehicle_number("MALAYSIA 2026")
+    assert ok is True
+    assert err is None
+
+    user = _create_test_user(db_session)
+    client = _make_api_client(db_session, user)
+
+    tv_no_chassis = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="WAA1122",
+        is_provisional=False,
+        chassis_no=None,
+    )
+    db_session.add(tv_no_chassis)
+    db_session.flush()
+
+    legacy_t = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv_no_chassis.id,
+        vehicle_no="WAA1122",
+        customer_name="LEGACY TESTER",
+        coverage_start_date=datetime(2026, 4, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 3, 31, tzinfo=timezone.utc),
+        expiry_month="2027-03",
+        status="sourced",
+    )
+    db_session.add(legacy_t)
+    db_session.commit()
+
+    # Invalid plate rejected with 422
+    r_bad = client.post(
+        f"/api/comparison/{legacy_t.id}/fixed-costs",
+        json={"vehicle_no": "!!!", "road_tax": 90.0, "runner_fee": 20.0},
+    )
+    assert r_bad.status_code == 422
+
+    # Valid plate succeeds even when TrackedVehicle.chassis_no is initially None
+    r_ok = client.post(
+        f"/api/comparison/{legacy_t.id}/fixed-costs",
+        json={
+            "vehicle_no": "VBB3344",
+            "chassis_no": "LEG1234567890123",
+            "plate_change_mode": "interchange",
+            "road_tax": 90.0,
+            "runner_fee": 20.0,
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    db_session.expire_all()
+    t_after = db_session.get(InsuranceTenure, legacy_t.id)
+    assert t_after.vehicle_no == "VBB3344"
+    assert db_session.get(TrackedVehicle, t_after.tracked_vehicle_id).chassis_no == "LEG1234567890123"
+
+    # Unplating to N/A closes open plate history rows
+    r_unplate = client.post(
+        f"/api/comparison/{legacy_t.id}/fixed-costs",
+        json={"vehicle_no": "N/A", "road_tax": 90.0, "runner_fee": 20.0},
+    )
+    assert r_unplate.status_code == 200, r_unplate.text
+    db_session.expire_all()
+    assert db_session.get(InsuranceTenure, legacy_t.id).vehicle_no == "N/A"
+    open_hist = db_session.scalars(
+        select(VehiclePlateHistory).where(
+            VehiclePlateHistory.tracked_vehicle_id == t_after.tracked_vehicle_id,
+            VehiclePlateHistory.effective_to.is_(None),
+        )
+    ).all()
+    assert open_hist == []

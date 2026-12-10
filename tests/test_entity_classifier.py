@@ -199,3 +199,63 @@ def test_lonpac_cc_watts_tonnage_and_seating_capacity_never_false_ev():
     assert ev_fields["engine_cc"]["value"] == "150 kW"
     assert ev_fields["vehicle_type"]["value"] == "EVNonSaloonCar"
 
+
+def test_motorcycle_boilerplate_never_lorry_and_lorry_ownership_default_not_locked():
+    """
+    Two-step classification rules:
+    1. Motorcycle identity with policy-wording boilerplate ('bus', 'bas', 'goods vehicle', 'trailer', 'cargo')
+       must NEVER be reclassified as Lorry.
+    2. Lorry auto-defaults to Company ownership on initial detection, while an explicit 'Private' override
+       is preserved cleanly and never forced back to Company.
+    """
+    from app.extraction.referee import audit_and_reconcile_draft
+
+    # Motorcycle with boilerplate words must stay Motorcycle (Private for individual name)
+    rec_moto, _ = audit_and_reconcile_draft(
+        {
+            "customer_name": {"value": "AHMAD BIN ALI"},
+            "ic_or_brn": {"value": "-".join(("920101", "10", "1234"))},
+            "vehicle_type": {"value": "Motorcycle"},
+            "car_model": {"value": "YAMAHA Y15ZR"},
+            "engine_cc": {"value": "150 CC"},
+        },
+        raw_text="Excludes bus, bas, trailer, cargo and goods carrying vehicle unless endorsed.",
+    )
+    assert rec_moto["vehicle_type"]["value"] == "Motorcycle"
+    assert rec_moto["client_type"]["value"] == "Private"
+
+    # Initial Lorry auto-defaults to Company even if name lacks Sdn Bhd
+    rec_lorry_default, _ = audit_and_reconcile_draft(
+        {
+            "customer_name": {"value": "AHMAD BIN ALI"},
+            "ic_or_brn": {"value": "-".join(("920101", "10", "1234"))},
+            "vehicle_type": {"value": "Lorry"},
+            "car_model": {"value": "ISUZU NPR PRO"},
+            "engine_cc": {"value": "5000 KG"},
+        }
+    )
+    assert rec_lorry_default["vehicle_type"]["value"] == "Lorry"
+    assert rec_lorry_default["client_type"]["value"] == "Company"
+
+    # Explicit Private override on Lorry must NOT be locked/forced back to Company
+    own, vtype = classify_client_entity(
+        "AHMAD BIN ALI",
+        ic_or_brn="-".join(("920101", "10", "1234")),
+        current_vehicle_type="Lorry",
+        explicit_ownership="Private",
+    )
+    assert own == "Private"
+    assert vtype == "Lorry"
+    rec_lorry_priv, _ = audit_and_reconcile_draft(
+        {
+            "customer_name": {"value": "AHMAD BIN ALI"},
+            "ic_or_brn": {"value": "-".join(("920101", "10", "1234"))},
+            "vehicle_type": {"value": "Lorry"},
+            "car_model": {"value": "ISUZU NPR PRO"},
+            "engine_cc": {"value": "5000 KG"},
+            "client_type": {"value": "Private", "source": "manual_override"},
+        }
+    )
+    assert rec_lorry_priv["vehicle_type"]["value"] == "Lorry"
+    assert rec_lorry_priv["client_type"]["value"] == "Private"
+

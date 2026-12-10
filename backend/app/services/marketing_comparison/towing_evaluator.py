@@ -94,8 +94,17 @@ def resolve_insurer_towing_limit(
     *,
     company_obj: Any = None,
     disabled_bundle_aliases: Sequence[str] = (),
+    vehicle_type: str | None = None,
+    is_towing_excluded: bool = False,
 ) -> str:
     """Resolve exact towing limit string (RM, km, Unlimited, or Not Included) from DB policy_rules."""
+    if is_towing_excluded:
+        return "Not Included"
+    if vehicle_type:
+        from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+        if is_motorcycle_or_lorry(vehicle_type=vehicle_type):
+            return "Not Included"
     comp = (company_name or getattr(company_obj, "name", None) or "").lower().strip()
     if "mmip" in comp or "motor insurance pool" in comp:
         return "Not Included"

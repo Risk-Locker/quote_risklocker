@@ -16,6 +16,7 @@ from app.extraction.entity_classifier import (
     is_commercial_heavy_vehicle,
     is_corporate_name,
     is_malaysian_nric,
+    is_motorcycle_vehicle_info,
     is_non_saloon_model,
     is_private_passenger_class,
     strip_commercial_form_boilerplate,
@@ -92,9 +93,44 @@ def audit_and_reconcile_draft(
     cleaned_raw = strip_commercial_form_boilerplate(raw_text)
     struct_evidence = f"{brand} {model} {capacity} {curr_vclass}".upper()
 
-    # 1. Company vs Individual Check
+    # 1. Vehicle Category Check FIRST (field-scoped, immune to 0.00 Trailer & motorcycle boilerplate)
+    is_explicit_private_car = is_private_passenger_class(
+        vehicle_class=curr_vclass,
+        capacity_str=capacity,
+        car_model=f"{brand} {model}".strip(),
+    )
+    is_explicit_motorcycle = is_motorcycle_vehicle_info(
+        vehicle_type=curr_vtype,
+        car_brand=brand,
+        car_model=model,
+        vehicle_class=curr_vclass,
+        capacity_str=capacity,
+    )
+    has_struct_lorry = bool(LORRY_INDICATORS.search(struct_evidence))
+    weight_scan_text = capacity if (is_explicit_private_car or is_explicit_motorcycle) else f"{capacity} {cleaned_raw}"
+    has_nonzero_weight = bool(_NONZERO_WEIGHT_RE.search(weight_scan_text.upper()))
+    is_commercial_lorry = (
+        has_struct_lorry
+        or has_nonzero_weight
+        or is_commercial_heavy_vehicle(
+            vehicle_type="" if (is_explicit_private_car or is_explicit_motorcycle) else curr_vtype,
+            car_model=f"{brand} {model}".strip(),
+            vehicle_class=curr_vclass,
+            capacity_str=capacity,
+            raw_text="" if (is_explicit_private_car or is_explicit_motorcycle) else cleaned_raw,
+        )
+    )
+
+    # 2. Company vs Individual Ownership Check SECOND (Lorry defaults to Company unless manually set Private)
     is_corp = is_corporate_name(cust_name) or is_business_registration(id_no)
     is_individual = is_malaysian_nric(id_no) and not is_corporate_name(cust_name)
+    client_type_manual = (
+        isinstance(reconciled.get("client_type"), dict)
+        and (
+            reconciled["client_type"].get("status") == "manual_override"
+            or reconciled["client_type"].get("source") == "manual_override"
+        )
+    )
 
     if is_corp and curr_client_type.lower() != "company":
         _set_field(
@@ -104,6 +140,15 @@ def audit_and_reconcile_draft(
             "Referee Fact-Check: Customer name/BRN contains corporate indicator; reclassified to Company",
             notices,
         )
+    elif is_commercial_lorry and not client_type_manual:
+        if curr_client_type.lower() != "company":
+            _set_field(
+                reconciled,
+                "client_type",
+                "Company",
+                "Referee Fact-Check: Commercial lorry defaults to Company ownership unless manually changed to Private",
+                notices,
+            )
     elif is_individual:
         if curr_client_type.lower() == "company":
             _set_field(
@@ -120,25 +165,23 @@ def audit_and_reconcile_draft(
             else:
                 reconciled["client_type"] = {"value": "Private", "status": "ready"}
 
-    # 2. Commercial Vehicle / Lorry Check (field-scoped, immune to 0.00 Trailer boilerplate headers)
-    is_explicit_private_car = is_private_passenger_class(
-        vehicle_class=curr_vclass,
-        capacity_str=capacity,
-        car_model=f"{brand} {model}".strip(),
-    )
-    has_struct_lorry = bool(LORRY_INDICATORS.search(struct_evidence))
-    has_nonzero_weight = bool(_NONZERO_WEIGHT_RE.search(f"{capacity} {cleaned_raw}".upper()))
-    is_commercial_lorry = (
-        has_struct_lorry
-        or has_nonzero_weight
-        or is_commercial_heavy_vehicle(
-            vehicle_type="" if is_explicit_private_car else curr_vtype,
-            car_model=f"{brand} {model}".strip(),
-            vehicle_class=curr_vclass,
-            capacity_str=capacity,
-            raw_text="" if is_explicit_private_car else cleaned_raw,
+    eff_client_type = _get_val(reconciled.get("client_type"))
+
+    if is_explicit_motorcycle and not has_struct_lorry and not has_nonzero_weight and curr_vtype in {"Lorry", "Truck", "Commercial", "EVCommercial"}:
+        is_ev_moto, ev_cat = classify_vehicle_ev_status(brand, model, capacity, curr_vtype)
+        if is_ev_moto and ev_cat == "EVMotorcycle":
+            restored_moto = "EVMotorcycle"
+        elif eff_client_type.lower() == "company":
+            restored_moto = "CompanyMotorcycle"
+        else:
+            restored_moto = "Motorcycle"
+        _set_field(
+            reconciled,
+            "vehicle_type",
+            restored_moto,
+            f"Referee Fact-Check: Vehicle class/model ('{curr_vclass or model}') confirms motorcycle ({restored_moto})",
+            notices,
         )
-    )
 
     if is_explicit_private_car and not has_struct_lorry and not has_nonzero_weight and curr_vtype in {"Lorry", "Truck", "Commercial", "EVCommercial"}:
         is_ev_car, ev_cat = classify_vehicle_ev_status(brand, model, capacity, curr_vtype)

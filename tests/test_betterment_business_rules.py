@@ -1,13 +1,13 @@
 """Hermetic tests for Betterment Waiver Rule Engine.
 
 Covers:
-1. Condition 1: 0 to 5 years (YOM + 4 > Quote Year) -> Waiver = YES -> 'Yes (0%)'
+1. Condition 1: 0 to 5 years (YOM + 4 > Quote Year) -> Waiver = YES -> 'Yes'
 2. Condition 2.1: QBE Comprehensive Private Car (YOM + 9 > Current Year) -> Waiver = YES
-3. Condition 2.2: Insurers without peril -> Waiver = NO -> 'No (X%)'
-4. Condition 2.2: Tune, Sompo, AmAssurance, Etiqa with peril (YOM + 14 > Current Year)
-5. Condition 2.2: Lonpac, STMB with peril (YOM + 9 > Current Year)
+3. Condition 2.2: Insurers without peril -> Waiver = NO -> 'No' (5-10 yrs) or 'Not Applicable' (>10 yrs)
+4. Condition 2.2: Tune, Sompo, AmAssurance, Etiqa with peril (<= 10 yrs)
+5. Condition 2.2: Lonpac, STMB with peril (<= 10 yrs)
 6. Peril detector check_has_betterment_peril
-7. TPO / TPFT / MMIP bare 'No' mode, legacy display normalization, ranking, WhatsApp, and DB patch persistence
+7. TPO / TPFT / MMIP / >10 yrs / Motorcycle / Lorry 'Not Applicable', zero-percentage display, ranking, WhatsApp, and DB patch persistence
 """
 
 from datetime import datetime, timezone
@@ -55,8 +55,8 @@ def test_condition_1_zero_to_five_years():
         has_betterment_peril=False,
     )
     assert has_waiver is True
-    assert rate == 0.0
-    assert display == "Yes (0%)"
+    assert rate is None
+    assert display == "Yes"
 
     # 2024 YOM, Quote Year 2026 -> 2024 + 4 = 2028 > 2026 -> YES
     has_waiver, rate, display = evaluate_betterment_rules(
@@ -66,8 +66,8 @@ def test_condition_1_zero_to_five_years():
         has_betterment_peril=False,
     )
     assert has_waiver is True
-    assert rate == 0.0
-    assert display == "Yes (0%)"
+    assert rate is None
+    assert display == "Yes"
 
 
 def test_condition_1_older_cars_fall_through():
@@ -80,8 +80,8 @@ def test_condition_1_older_cars_fall_through():
         has_betterment_peril=False,
     )
     assert has_waiver is False
-    assert rate == 15.0
-    assert display == "No (15%)"
+    assert rate is None
+    assert display == "No"
 
 
 def test_condition_2_1_qbe_ten_year_rule():
@@ -95,10 +95,10 @@ def test_condition_2_1_qbe_ten_year_rule():
         has_betterment_peril=False,
     )
     assert has_waiver is True
-    assert rate == 0.0
-    assert display == "Yes (0%)"
+    assert rate is None
+    assert display == "Yes"
 
-    # YOM 2015 in 2026 -> 2015 + 9 = 2024 <= 2026 -> NO (tariff rate applied: 10y+ is 40%)
+    # YOM curr_y - 11 (> 10 yrs) -> Not Applicable
     has_waiver, rate, display = evaluate_betterment_rules(
         yom=curr_y - 11,
         quote_year=curr_y,
@@ -106,8 +106,8 @@ def test_condition_2_1_qbe_ten_year_rule():
         has_betterment_peril=False,
     )
     assert has_waiver is False
-    assert rate == 40.0
-    assert display == "No (40%)"
+    assert rate is None
+    assert display == "Not Applicable"
 
 
 def test_condition_2_2_other_insurers_without_peril():
@@ -121,10 +121,10 @@ def test_condition_2_2_other_insurers_without_peril():
         has_betterment_peril=False,
     )
     assert has_waiver is False
-    assert rate == 25.0
-    assert display == "No (25%)"
+    assert rate is None
+    assert display == "No"
 
-    # Berjaya Sompo YOM curr_y - 8, 8y vehicle, no peril -> Waiver = NO (30%)
+    # Berjaya Sompo YOM curr_y - 8, 8y vehicle, no peril -> Waiver = NO
     has_waiver, rate, display = evaluate_betterment_rules(
         yom=curr_y - 8,
         quote_year=curr_y,
@@ -132,8 +132,8 @@ def test_condition_2_2_other_insurers_without_peril():
         has_betterment_peril=False,
     )
     assert has_waiver is False
-    assert rate == 30.0
-    assert display == "No (30%)"
+    assert rate is None
+    assert display == "No"
 
 
 def test_condition_2_2_tune_sompo_amassurance_etiqa_with_peril():
@@ -148,10 +148,10 @@ def test_condition_2_2_tune_sompo_amassurance_etiqa_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is True, f"Failed for {company}"
-        assert rate == 0.0, f"Failed for {company}"
-        assert display == "Yes (0%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Yes", f"Failed for {company}"
 
-        # Completed age 10 (inclusive <= 10) -> Yes (0%)
+        # Completed age 10 (inclusive <= 10) -> Yes
         has_waiver, rate, display = evaluate_betterment_rules(
             yom=curr_y - 10,
             quote_year=curr_y,
@@ -159,10 +159,10 @@ def test_condition_2_2_tune_sompo_amassurance_etiqa_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is True, f"Failed for {company}"
-        assert rate == 0.0, f"Failed for {company}"
-        assert display == "Yes (0%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Yes", f"Failed for {company}"
 
-        # Completed age 11 (> 10, 11th year) -> No (40%)
+        # Completed age 11 (> 10, 11th year) -> Not Applicable
         has_waiver, rate, display = evaluate_betterment_rules(
             yom=curr_y - 11,
             quote_year=curr_y,
@@ -170,15 +170,15 @@ def test_condition_2_2_tune_sompo_amassurance_etiqa_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is False, f"Failed for {company}"
-        assert rate == 40.0, f"Failed for {company}"
-        assert display == "No (40%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Not Applicable", f"Failed for {company}"
 
 
 def test_condition_2_2_lonpac_stmb_with_peril():
     """For (LONPAC, STMB): inclusive 10-year cap when peril added."""
     curr_y = datetime.now().year
     for company in ["Lonpac Insurance", "Syarikat Takaful Malaysia Berhad (STMB)"]:
-        # Completed age 8 (<= 10) -> Yes (0%)
+        # Completed age 8 (<= 10) -> Yes
         has_waiver, rate, display = evaluate_betterment_rules(
             yom=curr_y - 8,
             quote_year=curr_y,
@@ -186,10 +186,10 @@ def test_condition_2_2_lonpac_stmb_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is True, f"Failed for {company}"
-        assert rate == 0.0, f"Failed for {company}"
-        assert display == "Yes (0%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Yes", f"Failed for {company}"
 
-        # Completed age 10 (inclusive <= 10) -> Yes (0%)
+        # Completed age 10 (inclusive <= 10) -> Yes
         has_waiver, rate, display = evaluate_betterment_rules(
             yom=curr_y - 10,
             quote_year=curr_y,
@@ -197,10 +197,10 @@ def test_condition_2_2_lonpac_stmb_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is True, f"Failed for {company}"
-        assert rate == 0.0, f"Failed for {company}"
-        assert display == "Yes (0%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Yes", f"Failed for {company}"
 
-        # Completed age 11 (> 10, 11th year) -> No (40%)
+        # Completed age 11 (> 10, 11th year) -> Not Applicable
         has_waiver, rate, display = evaluate_betterment_rules(
             yom=curr_y - 11,
             quote_year=curr_y,
@@ -208,8 +208,8 @@ def test_condition_2_2_lonpac_stmb_with_peril():
             has_betterment_peril=True,
         )
         assert has_waiver is False, f"Failed for {company}"
-        assert rate == 40.0, f"Failed for {company}"
-        assert display == "No (40%)", f"Failed for {company}"
+        assert rate is None, f"Failed for {company}"
+        assert display == "Not Applicable", f"Failed for {company}"
 
 
 def test_check_has_betterment_peril():
@@ -238,27 +238,29 @@ def test_evaluate_betterment_rules_tpo_and_tpft_return_bare_no():
             company_name="Etiqa",
             has_betterment_peril=True,
             coverage_type=cov,
-        ) == (False, None, "No")
+        ) == (False, None, "Not Applicable")
 
     assert evaluate_betterment_rules(
         yom=2024, quote_year=2026, company_name="MMIP", has_betterment_peril=False, coverage_type="Comprehensive"
-    ) == (False, None, "No")
+    ) == (False, None, "Not Applicable")
 
-    # 30-year Comprehensive car still incurs 40% co-payment
+    # 30-year Comprehensive car (> 10 yrs) -> Not Applicable
     assert evaluate_betterment_rules(
         yom=1996, quote_year=2026, company_name="Etiqa", has_betterment_peril=True, coverage_type="Comprehensive"
-    ) == (False, 40.0, "No (40%)")
+    ) == (False, None, "Not Applicable")
 
 
 def test_normalize_and_format_betterment_display():
-    assert format_betterment_waiver_display(True, 0.0) == "Yes (0%)"
+    assert format_betterment_waiver_display(True, 0.0) == "Yes"
     assert format_betterment_waiver_display(False, None) == "No"
-    assert format_betterment_waiver_display(False, 30.0) == "No (30%)"
-    assert normalize_betterment_display("No (0%)", True, 0.0) == "Yes (0%)"
-    assert normalize_betterment_display("Yes (0%)", True, 0.0) == "Yes (0%)"
-    assert normalize_betterment_display("Yes (30%)", False, 30.0) == "No (30%)"
-    assert normalize_betterment_display("No (30%)", False, 30.0) == "No (30%)"
-    assert normalize_betterment_display("N/A (Third Party)", False, 0.0) == "No"
+    assert format_betterment_waiver_display(False, 30.0) == "No"
+    assert format_betterment_waiver_display(False, None, not_applicable=True) == "Not Applicable"
+    assert normalize_betterment_display("No (0%)", True, 0.0) == "Yes"
+    assert normalize_betterment_display("Yes (0%)", True, 0.0) == "Yes"
+    assert normalize_betterment_display("Yes (30%)", False, 30.0) == "No"
+    assert normalize_betterment_display("No (30%)", False, 30.0) == "No"
+    assert normalize_betterment_display("N/A (Third Party)", False, 0.0) == "Not Applicable"
+    assert normalize_betterment_display("Not Applicable", False, None) == "Not Applicable"
     assert normalize_betterment_display("No", False, None) == "No"
     assert normalize_betterment_display(None, False, None) == "No"
 
@@ -303,8 +305,8 @@ def test_ranking_does_not_reward_bare_no_as_waiver():
         is_recommended=False,
     )
 
-    assert "Betterment Waiver (0%)" in _entry_strengths(waived)
-    assert "Betterment Waiver (0%)" not in _entry_strengths(bare_no)
+    assert "Betterment Waiver" in _entry_strengths(waived)
+    assert "Betterment Waiver" not in _entry_strengths(bare_no)
     assert "Betterment Waiver" not in build_underwriter_ranking_explanation(
         bare_no,
         [bare_no, waived],
@@ -412,24 +414,24 @@ def test_patch_comparison_entry_betterment_modes_persist():
         res_copay = patch_comparison_entry(
             tid,
             eid,
-            UpdateComparisonEntryPatch(betterment_mode="copay", waiver_betterment=False, betterment_rate=40),
+            UpdateComparisonEntryPatch(betterment_mode="not_applicable", waiver_betterment=False),
             db=db,
             user=user,
         )
         assert res_copay["waiver_betterment"] is False
-        assert res_copay["betterment_rate"] == 40.0
-        assert res_copay["betterment_display"] == "No (40%)"
+        assert res_copay["betterment_rate"] is None
+        assert res_copay["betterment_display"] == "Not Applicable"
 
         res_waived = patch_comparison_entry(
             tid,
             eid,
-            UpdateComparisonEntryPatch(betterment_mode="waived", waiver_betterment=True, betterment_rate=0),
+            UpdateComparisonEntryPatch(betterment_mode="waived", waiver_betterment=True),
             db=db,
             user=user,
         )
         assert res_waived["waiver_betterment"] is True
-        assert res_waived["betterment_rate"] == 0.0
-        assert res_waived["betterment_display"] == "Yes (0%)"
+        assert res_waived["betterment_rate"] is None
+        assert res_waived["betterment_display"] == "Yes"
 
         res_auto = patch_comparison_entry(
             tid, eid, UpdateComparisonEntryPatch(betterment_mode="auto"), db=db, user=user
@@ -439,8 +441,8 @@ def test_patch_comparison_entry_betterment_modes_persist():
     with SessionLocal() as fresh_db:
         persisted = fresh_db.get(TenureComparisonEntry, eid)
         assert persisted is not None
-        assert persisted.betterment_display == "No (30%)"
-        assert float(persisted.betterment_rate) == 30.0
+        assert persisted.betterment_display == "No"
+        assert persisted.betterment_rate is None
         assert persisted.waiver_betterment is False
 
 
@@ -814,4 +816,79 @@ def test_bidirectional_betterment_sync_preserves_box1_and_toggles_box2_paid():
         db.flush()
         db.refresh(ce_qbe)
         assert ce_qbe.waiver_betterment is True
-        assert ce_qbe.betterment_display == "Yes (0%)"
+        assert ce_qbe.betterment_display == "Yes"
+
+
+def test_motorcycle_lorry_and_design2_constant_wob_rules():
+    """Verify Motorcycle/Lorry WOB=Not Applicable, CompanyCar stays eligible, and Design 2 WOB is percentage-free constant copy."""
+    from app.domain.betterment_engine import (
+        WOB_DESIGN2_DESCRIPTION,
+        WOB_DESIGN2_TITLE,
+        resolve_draft_betterment_policy_context,
+    )
+    from app.extraction.entity_classifier import is_passenger_car_category
+    from app.rendering.render_context import resolve_benefit_cards
+    from app.domain.motor.towing_matrix import resolve_towing_entitlement
+
+    # 1. Motorcycle & Lorry -> WOB Not Applicable & Towing Not Included
+    for vt in ("Motorcycle", "CompanyMotorcycle", "EVMotorcycle", "Lorry", "EVCommercial"):
+        assert evaluate_betterment_rules(
+            yom=2024,
+            quote_year=2026,
+            company_name="Etiqa",
+            has_betterment_peril=True,
+            is_comprehensive_private=is_passenger_car_category(vehicle_type=vt),
+            coverage_type="Comprehensive",
+        ) == (False, None, "Not Applicable")
+        assert resolve_towing_entitlement("Berjaya Sompo", product_name="Comprehensive", vehicle_type=vt).formatted == "Not Included"
+
+    # 2. CompanyCar stays eligible for Passenger Car WOB & Towing rules
+    assert evaluate_betterment_rules(
+        yom=2024,
+        quote_year=2026,
+        company_name="Etiqa",
+        has_betterment_peril=False,
+        is_comprehensive_private=is_passenger_car_category(vehicle_type="CompanyCar"),
+        coverage_type="Comprehensive",
+    ) == (True, None, "Yes")
+    assert resolve_towing_entitlement("Berjaya Sompo", product_name="Comprehensive", vehicle_type="CompanyCar").formatted == "Unlimited"
+
+    # 3. Design 2 WOB card constant title/value/description (zero %)
+    etiqa_co = SimpleNamespace(id="co-etiqa", name="Etiqa", slug="etiqa", policy_rules={})
+    ctx = resolve_draft_betterment_policy_context(
+        None,
+        SimpleNamespace(
+            fields={"vehicle_year": {"value": "2024"}, "vehicle_type": {"value": "Car"}},
+            coverage_type="Comprehensive",
+            vehicle_type="Car",
+            manufacture_year=2024,
+        ),
+        company=etiqa_co,
+    )
+    assert ctx["placement"] == "box1_free"
+    assert ctx["display_value"] == ""
+    assert ctx["description"] == WOB_DESIGN2_DESCRIPTION
+    assert WOB_DESIGN2_TITLE == "Waiver of Betterment"
+    assert "%" not in ctx["description"]
+
+    bet_concept = SimpleNamespace(
+        id="c-bet",
+        concept_key="betterment-protection",
+        label="Waiver of Betterment",
+        short_description=WOB_DESIGN2_DESCRIPTION,
+        description=WOB_DESIGN2_DESCRIPTION,
+    )
+    cards = resolve_benefit_cards(
+        selections=[],
+        offerings=[],
+        concepts=[bet_concept],
+        relations=[],
+        facets=[],
+        plans=[],
+        betterment_policy_context=ctx,
+    )
+    wob_card = next((c for c in cards["current_benefits"] if c.get("concept_key") == "betterment-protection"), None)
+    assert wob_card is not None
+    assert wob_card["label"] == "Waiver of Betterment"
+    assert wob_card["value"] == ""
+    assert wob_card["description"] == "Replacement with brand-new original parts without paying extra from own pocket."

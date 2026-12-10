@@ -445,7 +445,6 @@ def sync_session_draft_from_comparison(
 
             bet_ctx = resolve_draft_betterment_policy_context(db, draft)
             bet_placement = str((bet_ctx or {}).get("placement") or "")
-            bet_disp_val = str((bet_ctx or {}).get("display_value") or "Up to 10 Years").strip()
             if bool(field_values.get("waiver_betterment")):
                 _activate_domain_selection(
                     db,
@@ -455,7 +454,7 @@ def sync_session_draft_from_comparison(
                     "betterment",
                     ("betterment", "waiver-of-betterment", "betterment-protection"),
                     "Waiver of Betterment",
-                    {"type": "text", "display_text": bet_disp_val} if bet_disp_val else None,
+                    None,
                     user_id,
                 )
                 for sel in selections:
@@ -528,6 +527,14 @@ def sync_session_draft_from_comparison(
         _set_manual_field("sum_insured", si_str)
         _set_manual_field("coverage_amount", si_str)
         _set_decision("sum_insured", si_str)
+        # Clear stale numeric market_value / agreed_value amounts without wiping boolean Yes/No flags
+        for stale_k in ("market_value", "agreed_value"):
+            stale_node = d_fields.get(stale_k)
+            stale_val = stale_node.get("value") if isinstance(stale_node, dict) else stale_node
+            if stale_val is not None and not isinstance(stale_val, bool):
+                stale_s = str(stale_val).strip()
+                if stale_s and re.fullmatch(r"(?:RM|MYR)?\s*[\d,]+(?:\.\d{1,2})?", stale_s, re.IGNORECASE):
+                    d_fields.pop(stale_k, None)
 
     if "agreed_value" in edited_set or "valuation_type" in edited_set:
         from app.extraction.validators import normalize_valuation_code
@@ -545,6 +552,11 @@ def sync_session_draft_from_comparison(
         )
         _set_manual_field("valuation_type", vt_str)
         _set_decision("valuation_type", vt_str)
+        if vt_code != "agreed_value" and "agreed_value" in d_fields:
+            cur_av = d_fields["agreed_value"]
+            raw_av = cur_av.get("value") if isinstance(cur_av, dict) else cur_av
+            if isinstance(raw_av, bool) or str(raw_av or "").strip().lower() in {"yes", "true", "1", "agreed", "agreed value"}:
+                _set_manual_field("agreed_value", "No")
 
     if "towing_limit" in edited_set or "towing_km" in edited_set:
         tow_val = str(field_values.get("towing_limit") or field_values.get("towing_km") or "")
@@ -577,7 +589,9 @@ def sync_session_draft_from_comparison(
         b_disp_sync = str(field_values.get("betterment_display") or "").strip()
         if field_values.get("waiver_betterment"):
             _set_manual_field("waiver_of_betterment", "Included")
-        elif b_mode_sync in ("no", "none", "na", "not_applicable") or (b_disp_sync == "No" and field_values.get("betterment_rate") is None):
+        elif b_mode_sync in ("na", "not_applicable", "not applicable") or b_disp_sync.lower() in ("not applicable", "n/a"):
+            _set_manual_field("waiver_of_betterment", "Not Applicable")
+        elif b_mode_sync in ("no", "none", "copay") or (b_disp_sync == "No" and field_values.get("betterment_rate") is None):
             _set_manual_field("waiver_of_betterment", "No")
         else:
             _set_manual_field("waiver_of_betterment", "Not Included")

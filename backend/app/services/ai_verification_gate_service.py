@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field as dataclass_field
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 import re
@@ -345,6 +346,142 @@ def _run_deterministic_checks(
     return findings
 
 
+def _to_decimal(raw: Any) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    txt = str(raw).strip().replace(",", "").replace("RM", "").replace("rm", "").strip()
+    if not txt:
+        return None
+    try:
+        return Decimal(txt)
+    except InvalidOperation:
+        return None
+
+
+def _is_false_dual_brn_blocking_finding(
+    item: dict[str, Any],
+    *,
+    extracted: dict[str, Any],
+    candidate_customers: list[CustomerAccount],
+    online_ssm_rejected: bool,
+) -> bool:
+    """Return True if Gemini emitted a blocking mismatch on a valid Old<->New SSM pair for the same company."""
+    if online_ssm_rejected:
+        return False
+    ctype = str(item.get("conflict_type") or "")
+    sev = str(item.get("severity") or "").lower()
+    if sev != "blocking" or ctype not in {"company_name_mismatch", "brn_owner_collision"}:
+        return False
+
+    ext_name = str(extracted.get("customer_name") or "").strip()
+    if not ext_name:
+        return False
+
+    def _looks_like_name(raw_val: Any) -> str:
+        clean = re.sub(r"\([^)]*\)", "", str(raw_val or "")).strip()
+        if len(clean.split()) >= 2 and re.search(r"[A-Za-z]{2,}", clean):
+            return clean
+        return ""
+
+    db_name_clean = _looks_like_name(item.get("db_value"))
+    pdf_name_clean = _looks_like_name(item.get("pdf_value") or item.get("extracted_value"))
+    if db_name_clean and are_distinct_companies(ext_name, db_name_clean):
+        return False
+    if pdf_name_clean and db_name_clean and are_distinct_companies(pdf_name_clean, db_name_clean):
+        return False
+
+    fld = str(item.get("field") or "").strip().lower()
+    expl_l = str(item.get("explanation") or "").lower()
+    item_ids = extract_dual_government_ids(
+        raw_id=";".join(
+            str(v)
+            for v in (item.get("pdf_value"), item.get("extracted_value"), item.get("db_value"))
+            if v
+        ),
+        customer_name=ext_name,
+    )
+    mentions_brn = (
+        fld in {"ic_or_brn", "new_brn", "old_brn", "brn", "customer_id"}
+        or "brn" in expl_l
+        or bool(item_ids["new_brn"] or item_ids["old_brn"])
+    )
+    if not mentions_brn:
+        return False
+
+    p_ids = extract_dual_government_ids(
+        raw_id=";".join(
+            str(v)
+            for v in (
+                extracted.get("ic_or_brn"),
+                item.get("pdf_value"),
+                item.get("extracted_value"),
+            )
+            if v
+        ),
+        new_brn=str(extracted.get("new_brn") or "") or None,
+        old_brn=str(extracted.get("old_brn") or "") or None,
+        customer_name=ext_name,
+    )
+    if not (p_ids["new_brn"] or p_ids["old_brn"]):
+        return False
+
+    for cand in candidate_customers:
+        if are_distinct_companies(ext_name, cand.canonical_name):
+            continue
+        c_ids = extract_dual_government_ids(
+            raw_id=";".join(
+                str(v) for v in (cand.id_number, item.get("db_value")) if v
+            ),
+            new_brn=cand.new_brn,
+            old_brn=cand.old_brn,
+            customer_name=cand.canonical_name,
+        )
+        if not (c_ids["new_brn"] or c_ids["old_brn"]):
+            continue
+        # Sister-company guard: never auto-downgrade conflicting BRNs of the same format
+        if c_ids["new_brn"] and p_ids["new_brn"] and c_ids["new_brn"] != p_ids["new_brn"]:
+            continue
+        if c_ids["old_brn"] and p_ids["old_brn"] and c_ids["old_brn"] != p_ids["old_brn"]:
+            continue
+        if is_complementary_ssm_pair(
+            cand,
+            new_brn=p_ids["new_brn"],
+            old_brn=p_ids["old_brn"],
+            raw_id=str(item.get("pdf_value") or "") or None,
+            customer_name=ext_name,
+        ):
+            return True
+        if (
+            (p_ids["new_brn"] and p_ids["new_brn"] == c_ids["new_brn"])
+            or (p_ids["old_brn"] and p_ids["old_brn"] == c_ids["old_brn"])
+            or (p_ids["old_brn"] and c_ids["new_brn"])
+            or (p_ids["new_brn"] and c_ids["old_brn"])
+        ):
+            return True
+    return False
+
+
+def _is_false_fee_adjusted_total_mismatch(
+    item: dict[str, Any],
+    *,
+    extracted: dict[str, Any],
+) -> bool:
+    """Suppress false total_amount vs PDF total_payable mismatches explained by roadtax/service fees."""
+    ctype = str(item.get("conflict_type") or "")
+    fld = str(item.get("field") or "").strip().lower()
+    if ctype != "pdf_value_mismatch" or fld not in {"total_amount", "total_payable", "premium"}:
+        return False
+    pdf_num = _to_decimal(item.get("pdf_value"))
+    motor_num = _to_decimal(extracted.get("motor_premium"))
+    tot_num = _to_decimal(extracted.get("total_amount"))
+    ext_num = _to_decimal(item.get("extracted_value") or extracted.get("total_amount"))
+    if pdf_num is None or motor_num is None or tot_num is None:
+        return False
+    if abs(pdf_num - motor_num) <= Decimal("0.05") and ext_num is not None and abs(ext_num - tot_num) <= Decimal("0.05"):
+        return True
+    return False
+
+
 def _call_gemini_verification_gate(
     *,
     pdf_bytes: bytes,
@@ -406,7 +543,7 @@ def _call_gemini_verification_gate(
     prompt_text = (
         f"Filename: {source_filename}\n"
         "Audit the attached PDF pages visually against BOTH `extracted_fields` and `database_candidates`.\n"
-        "1. Verify customer_name, new_brn (12-digit SSM), old_brn (e.g. 1085614-T / 787273-M), NRIC/Passport, vehicle plate, chassis, insurer, sum insured, NCD, gross premium, and total payable match what is printed on the PDF.\n"
+        "1. Verify customer_name, new_brn (12-digit SSM), old_brn (e.g. 1085614-T / 787273-M), NRIC/Passport, vehicle plate, chassis, insurer, sum insured, NCD, gross premium, motor_premium, roadtax, service_fee, and total_amount (`motor_premium + roadtax + service_fee`) match what is printed on the PDF. Note: insurer PDFs print `motor_premium` as `total_payable`; if `total_amount` equals `motor_premium + roadtax + service_fee` and PDF `total_payable` matches `motor_premium`, that is VALID and NOT a mismatch.\n"
         "2. Malaysian Entity & Dual-BRN Tolerance Rules (CRITICAL — do NOT raise false holds):\n"
         "   - Punctuation/connector differences (`&` vs `AND` vs omitted, `.`, `-`, `(M)` vs `M`, `SDN. BHD.` vs `SDN BHD`) on the same company name are NORMAL and NOT a conflict.\n"
         "   - Quotations omitting customer BRN (common on AmAssurance/Kurnia) when the company name matches `database_candidates` are VERIFIED, NOT a conflict.\n"
@@ -492,6 +629,7 @@ def run_multimodal_pre_ledger_verification(
     )
 
     # One-shot Google Search SSM verification when an unlinked Old<->New pair appears on the same company
+    online_ssm_rejected = False
     if allow_live_ai and not any(f.severity == "blocking" for f in det_findings):
         for df in list(det_findings):
             if df.conflict_type == "old_to_new_brn_upgrade" and isinstance(df.evidence, dict):
@@ -507,6 +645,7 @@ def run_multimodal_pre_ledger_verification(
                         upload_run_id=upload_run_id,
                     )
                     if online_check.get("confirmed") is False:
+                        online_ssm_rejected = True
                         det_findings = [
                             VerificationFindingPayload(
                                 conflict_type="brn_owner_collision",
@@ -572,6 +711,9 @@ def run_multimodal_pre_ledger_verification(
         for f in det_findings
     ) and not any(f.severity == "blocking" for f in det_findings)
 
+    ai_blocking_raw = False
+    ai_blocking_downgraded = False
+
     if ai_res:
         for item in (ai_res.get("findings") or []):
             if not isinstance(item, dict):
@@ -582,10 +724,48 @@ def run_multimodal_pre_ledger_verification(
             expl = str(item.get("explanation") or "").strip()
             if not expl:
                 continue
-            if has_safe_ssm_upgrade and sev == "blocking" and ctype in {"company_name_mismatch", "brn_owner_collision"}:
+            if _is_false_fee_adjusted_total_mismatch(item, extracted=extracted):
+                if sev == "blocking":
+                    ai_blocking_downgraded = True
+                continue
+            if _is_false_dual_brn_blocking_finding(
+                item,
+                extracted=extracted,
+                candidate_customers=candidate_customers,
+                online_ssm_rejected=online_ssm_rejected,
+            ):
+                ai_blocking_downgraded = True
+                if not any(f.conflict_type == "old_to_new_brn_upgrade" for f in merged_findings):
+                    merged_findings.append(
+                        VerificationFindingPayload(
+                            conflict_type="old_to_new_brn_upgrade",
+                            severity="info",
+                            field="ic_or_brn",
+                            pdf_value=str(item.get("pdf_value") or ""),
+                            extracted_value=str(item.get("extracted_value") or ""),
+                            db_value=str(item.get("db_value") or ""),
+                            summary=f"Auto-verified Malaysian Old<->New SSM BRN pair for same company: {expl}",
+                        )
+                    )
+                continue
+            db_name_for_guard = re.sub(r"\([^)]*\)", "", str(item.get("db_value") or "")).strip()
+            has_distinct_db_entity = (
+                len(db_name_for_guard.split()) >= 2
+                and bool(re.search(r"[A-Za-z]{2,}", db_name_for_guard))
+                and are_distinct_companies(str(extracted.get("customer_name") or ""), db_name_for_guard)
+            )
+            if (
+                has_safe_ssm_upgrade
+                and sev == "blocking"
+                and ctype in {"company_name_mismatch", "brn_owner_collision"}
+                and not has_distinct_db_entity
+            ):
+                ai_blocking_downgraded = True
                 continue
             if (ctype, fld) in seen_pairs and sev == "blocking":
                 continue
+            if sev == "blocking":
+                ai_blocking_raw = True
             seen_pairs.add((ctype, fld))
             merged_findings.append(
                 VerificationFindingPayload(
@@ -602,7 +782,7 @@ def run_multimodal_pre_ledger_verification(
     ai_blocking = (
         ai_res is not None
         and ai_res.get("verdict") == "HOLD_CONFLICT"
-        and not has_safe_ssm_upgrade
+        and (ai_blocking_raw or (not has_safe_ssm_upgrade and not ai_blocking_downgraded))
     )
     has_blocking = any(f.severity == "blocking" for f in merged_findings) or ai_blocking
     has_brn_upgrade = any(f.conflict_type == "old_to_new_brn_upgrade" for f in merged_findings) or (

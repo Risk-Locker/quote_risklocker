@@ -10,6 +10,7 @@ import {
 import { fileUrl } from "@/lib/api";
 import { formatValidityDisplayDate } from "@/lib/quotation-date";
 import { getFieldVisibility } from "@/lib/quotation-field-visibility";
+import { roundUp5Sen } from "@/lib/quotation-rounding";
 import { Design2BenefitIconSvg, FreeCoverageGiftSvg } from "./design2-icons";
 
 export interface Design2CanvasProps {
@@ -387,8 +388,9 @@ export function Design2CanvasView({
     : "0.00";
   const runnerCleared = hasExplicitEmpty(fields, ["runner_fee", "service_fee"]);
   const runner = incRf ? getVal(fields, "runner_fee", runnerCleared ? "" : "0.00") : "0.00";
+  const shouldRound5Sen = displayOptions?.round_total === true;
   const totCleared = hasExplicitEmpty(fields, ["total_amount", "total_premium_adjusted", "gross_premium"]);
-  const totalPayable = getVal(fields, "total_amount", totCleared ? "" : (useSampleDefaults ? "5447.30" : "0.00"));
+  const rawTotalPayable = getVal(fields, "total_amount", totCleared ? "" : (useSampleDefaults ? "5447.30" : "0.00"));
   const effectiveDiscountAmt = parseFloat(String(getVal(fields, "effective_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const flatDiscountAmt = parseFloat(String(getVal(fields, "quotation_discount", "0")).replace(/[^0-9.]/g, "") || "0");
   const netMotorPrem = getVal(fields, "net_motor_premium", "");
@@ -396,7 +398,20 @@ export function Design2CanvasView({
   const hasDiscount = resolvedDiscountAmt > 0;
   const premLabelWidth = hasDiscount ? "214px" : "186px";
   const discountDisplay = formatMoney(resolvedDiscountAmt.toFixed(2));
-  const displayedPremium = hasDiscount && netMotorPrem ? netMotorPrem : premium;
+  const rawDisplayedPremium = hasDiscount && netMotorPrem ? netMotorPrem : premium;
+  const displayedPremium = shouldRound5Sen && rawDisplayedPremium !== ""
+    ? roundUp5Sen(rawDisplayedPremium).toFixed(2)
+    : rawDisplayedPremium;
+  const totalFieldMeta = fields?.total_amount as { decision?: { decision?: string }; value?: string } | undefined;
+  const isManualTotal = totalFieldMeta?.decision?.decision === "edit" && Boolean(totalFieldMeta?.value);
+  const rtNumD2 = parseFloat(String(roadtax).replace(/[^0-9.]/g, "") || "0") || 0;
+  const rfNumD2 = parseFloat(String(runner).replace(/[^0-9.]/g, "") || "0") || 0;
+  const premNumD2 = parseFloat(String(displayedPremium).replace(/[^0-9.]/g, "") || "0") || 0;
+  const totalPayable = shouldRound5Sen
+    ? (!isManualTotal && premNumD2 > 0
+        ? roundUp5Sen(premNumD2 + rtNumD2 + rfNumD2).toFixed(2)
+        : (rawTotalPayable !== "" ? roundUp5Sen(rawTotalPayable).toFixed(2) : ""))
+    : rawTotalPayable;
 
   const rtCombined = useMemo(() => {
     try {
@@ -428,9 +443,23 @@ export function Design2CanvasView({
   }, [assets]);
   const [rlLogoSrc, setRlLogoSrc] = useState("/assets/brand/logo-horizontal-black.png");
 
+  const excludeBetterment = useMemo(() => {
+    const covL = covType.toLowerCase();
+    if ((covL.includes("third party") || covL.includes("tpft") || covL === "tpo") && !covL.includes("comprehensive")) {
+      return true;
+    }
+    const rawYear = getVal(fields, "vehicle_year", "") || getVal(fields, "manufacture_year", "");
+    const yomNum = parseInt(rawYear, 10);
+    if (!Number.isNaN(yomNum) && yomNum > 1900) {
+      const refYear = new Date().getFullYear();
+      if (refYear - yomNum > 10) return true;
+    }
+    return false;
+  }, [covType, fields]);
+
   const addonCards = useMemo(() => {
-    return buildUnifiedMatrixCards(currentBenefits, availableAddons, selSet, 0, 24, insurer, vehicleType, carModel, fields);
-  }, [currentBenefits, availableAddons, selSet, insurer, vehicleType, carModel, fields]);
+    return buildUnifiedMatrixCards(currentBenefits, availableAddons, selSet, 0, 24, insurer, vehicleType, carModel, fields, excludeBetterment);
+  }, [currentBenefits, availableAddons, selSet, insurer, vehicleType, carModel, fields, excludeBetterment]);
 
   const freeItems = useMemo(() => {
     return extractFreeCoverageItems(currentBenefits, insurer, 6, vehicleType, carModel, fields);

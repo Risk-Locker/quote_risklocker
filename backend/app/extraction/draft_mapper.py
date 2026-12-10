@@ -177,6 +177,10 @@ def reconcile_vehicle_capacity_and_fees(
     cand_vtype = _hint("vehicle_type")
     curr_vtype = cand_vtype or (fields.get("vehicle_type") or {}).get("value") or inferred_type or "Car"
 
+    from app.extraction.entity_classifier import is_motorcycle_vehicle_info, normalize_ownership_type
+
+    explicit_own = normalize_ownership_type(ai_type) if isinstance(fields.get("client_type"), dict) and fields["client_type"].get("status") == "manual_override" else None
+
     entity_type, resolved_vtype = classify_client_entity(
         customer_name=cust_name,
         ic_or_brn=doc_no,
@@ -188,6 +192,7 @@ def reconcile_vehicle_capacity_and_fees(
         vehicle_class=vclass_cand,
         powertrain=powertrain_cand,
         raw_text=raw_text,
+        explicit_ownership=explicit_own,
     )
 
     fields["client_type"] = {"value": entity_type, "status": "ready", "warnings": [], "message": ""}
@@ -232,7 +237,13 @@ def reconcile_vehicle_capacity_and_fees(
             fields["engine_cc"] = {"value": canon_cc, "status": "ready", "warnings": [], "message": ""}
             if parsed_cap.unit in {CapacityUnit.KG, CapacityUnit.TON}:
                 effective_cc = canon_cc
-                if not is_ev_vehicle:
+                is_explicit_moto = is_motorcycle_vehicle_info(
+                    vehicle_type=resolved_vtype,
+                    car_brand=car_brand_val,
+                    car_model=car_model_val,
+                    vehicle_class=vclass_cand,
+                )
+                if not is_ev_vehicle and not is_explicit_moto:
                     resolved_vtype = "Lorry"
                     fields["vehicle_type"]["value"] = "Lorry"
             elif parsed_cap.unit in {CapacityUnit.KW, CapacityUnit.W}:

@@ -1043,6 +1043,7 @@ export function ComparisonMatrix({
   // Edit state for Fixed Costs & Customer/Vehicle Specs
   const [editingFixedCosts, setEditingFixedCosts] = useState(false);
   const [amendPlateOpen, setAmendPlateOpen] = useState(false);
+  const [plateChangeMode, setPlateChangeMode] = useState<"correction" | "interchange">("interchange");
   const [refreshingLedger, setRefreshingLedger] = useState(false);
   const [reextractModalOpen, setReextractModalOpen] = useState(false);
   const [customerNameInput, setCustomerNameInput] = useState("");
@@ -1063,6 +1064,7 @@ export function ComparisonMatrix({
   const [chassisNoInput, setChassisNoInput] = useState("");
   const [vehicleModelInput, setVehicleModelInput] = useState("");
   const [vehicleTypeInput, setVehicleTypeInput] = useState("Car");
+  const [ownershipTypeInput, setOwnershipTypeInput] = useState<"Private" | "Company">("Private");
   const [coverageTypeInput, setCoverageTypeInput] = useState("Comprehensive");
   const [manufactureYearInput, setManufactureYearInput] = useState("");
   const [startDateInput, setStartDateInput] = useState("");
@@ -1121,7 +1123,12 @@ export function ComparisonMatrix({
   };
 
   const populateEditInputs = (tenure: TenureSpec) => {
-    setVehicleNoInput(tenure.vehicle_no && tenure.vehicle_no !== "UNPLATED" ? tenure.vehicle_no : "");
+    const cleanInitPlate =
+      tenure.vehicle_no && !["UNPLATED", "N/A", "NA"].includes(tenure.vehicle_no.toUpperCase())
+        ? tenure.vehicle_no
+        : "";
+    setVehicleNoInput(cleanInitPlate);
+    setPlateChangeMode(cleanInitPlate ? "interchange" : "correction");
     setCarBrandInput(tenure.car_brand || "");
     setCustomerNameInput(tenure.customer_name || "");
     setIcNoInput(tenure.ic_no || "");
@@ -1143,6 +1150,12 @@ export function ComparisonMatrix({
     setChassisNoInput(tenure.chassis_no || "");
     setVehicleModelInput(tenure.vehicle_model || "");
     setVehicleTypeInput(tenure.vehicle_type || "Car");
+    setOwnershipTypeInput(
+      String(tenure.ownership_type || "").toLowerCase() === "company" ||
+        ["CompanyCar", "CompanyMotorcycle", "Lorry", "EVCommercial"].includes(tenure.vehicle_type || "")
+        ? "Company"
+        : "Private"
+    );
     setCoverageTypeInput(tenure.coverage_type_code || tenure.coverage_type || "Comprehensive");
     setManufactureYearInput(tenure.manufacture_year ? String(tenure.manufacture_year) : "");
     if (tenure.coverage_start_date) {
@@ -1451,6 +1464,7 @@ export function ComparisonMatrix({
           chassis_no: tPrev.chassis_no || undefined,
           vehicle_model: tPrev.vehicle_model || undefined,
           vehicle_type: tPrev.vehicle_type || undefined,
+          ownership_type: tPrev.ownership_type || undefined,
           coverage_type: tPrev.coverage_type_code || tPrev.coverage_type || undefined,
           manufacture_year: tPrev.manufacture_year || undefined,
         }
@@ -1472,13 +1486,15 @@ export function ComparisonMatrix({
       coverage_end_date: endDateInput || undefined,
       customer_name: customerNameInput || undefined,
       ic_no: icNoInput || undefined,
-      vehicle_no: vehicleNoInput.trim() ? vehicleNoInput.trim().toUpperCase() : undefined,
+      vehicle_no: vehicleNoInput.trim() ? vehicleNoInput.trim().toUpperCase() : "N/A",
+      plate_change_mode: plateChangeMode,
       car_brand: carBrandInput.trim() || undefined,
       engine_cc: engineCcInput.trim(),
       engine_no: engineNoInput || undefined,
       chassis_no: chassisNoInput || undefined,
       vehicle_model: vehicleModelInput || undefined,
       vehicle_type: vehicleTypeInput || undefined,
+      ownership_type: ownershipTypeInput || undefined,
       coverage_type: coverageTypeInput || undefined,
       manufacture_year: parseInt(manufactureYearInput, 10) || undefined,
     };
@@ -2876,7 +2892,7 @@ export function ComparisonMatrix({
                     ? "bg-white text-[#1b1717] font-bold shadow-2xs border border-black/5"
                     : "text-[#6e6e73] hover:text-[#1b1717]"
                     }`}
-                  title="5 Cents cash rounding (.15)"
+                  title="Round up to next 5 sen (e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00)"
                 >
                   5 Cents (.15)
                 </button>
@@ -3295,6 +3311,8 @@ export function ComparisonMatrix({
               setIcNoInput={setIcNoInput}
               vehicleNoInput={vehicleNoInput}
               setVehicleNoInput={setVehicleNoInput}
+              plateChangeMode={plateChangeMode}
+              setPlateChangeMode={setPlateChangeMode}
               carBrandInput={carBrandInput}
               setCarBrandInput={setCarBrandInput}
               roadTaxInput={roadTaxInput}
@@ -3321,6 +3339,8 @@ export function ComparisonMatrix({
               setVehicleModelInput={setVehicleModelInput}
               vehicleTypeInput={vehicleTypeInput}
               setVehicleTypeInput={setVehicleTypeInput}
+              ownershipTypeInput={ownershipTypeInput}
+              setOwnershipTypeInput={setOwnershipTypeInput}
               coverageTypeInput={coverageTypeInput}
               setCoverageTypeInput={setCoverageTypeInput}
               manufactureYearInput={manufactureYearInput}
@@ -3853,6 +3873,7 @@ export function ComparisonMatrix({
         initialData={editingEntry ? { ...editingEntry, vehicle_age: editingEntry.vehicle_age ?? data?.vehicle_age } : null}
         tenureId={tenureId}
         tenureStartDate={tenure?.coverage_start_date}
+        vehicleType={tenure?.vehicle_type}
         dynamicAddonCatalog={data?.dynamic_addon_catalog}
         onUploadSuccess={() => fetchComparison()}
       />

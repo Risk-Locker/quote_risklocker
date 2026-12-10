@@ -72,7 +72,7 @@ export function LedgerModalsContainer({
             });
           }}
           onSave={async (id, updates) => {
-            await state.patchTenureField(id, updates);
+            await state.patchTenureField(id, updates, { throwOnError: true });
             state.loadTenures();
             modals.setEditingTenure(null);
           }}
@@ -172,6 +172,10 @@ export function LedgerModalsContainer({
         setNewVehCustomBrand={modals.setNewVehCustomBrand}
         newVehModel={modals.newVehModel}
         setNewVehModel={modals.setNewVehModel}
+        newVehVehicleType={modals.newVehVehicleType}
+        setNewVehVehicleType={modals.setNewVehVehicleType}
+        newVehOwnership={modals.newVehOwnership}
+        setNewVehOwnership={modals.setNewVehOwnership}
         newVehYom={modals.newVehYom}
         setNewVehYom={modals.setNewVehYom}
         newVehEngineCc={modals.newVehEngineCc}

@@ -455,7 +455,8 @@ def test_adjusted_total_text_respects_fee_exclusion_flags():
         )
         == "1,020.25"
     )
-    assert adjusted_total_text(fields, [], round_total=True, include_road_tax=False) == "1,020.00"
+    assert adjusted_total_text(fields, [], round_total=True, include_road_tax=False) == "1,020.25"
+    assert adjusted_total_text({**fields, "premium": {"value": "1000.17"}}, [], round_total=True, include_road_tax=False) == "1,020.20"
 
 
 def test_patch_car_model_does_not_fail_when_draft_ic_or_brn_owned_by_other_customer(db: OrmSession):
@@ -746,3 +747,211 @@ def test_ssm_brn_pair_and_resolve_or_create_customer_reuses_and_upgrades(db: Orm
     assert resolved.new_brn == "201401040709"
     assert resolved.old_brn == "1116859T"
     assert len(db.scalars(select(CustomerAccount)).all()) == 1
+
+
+def test_5sen_ceiling_parity_across_recompute_render_context_and_design2(db: OrmSession):
+    """5-sen ceiling rounding matches 1:1 across _recompute_total, adjusted_total_text, Template 1, and Design 2 HTML."""
+    from app.rendering.template_renderer import render_quotation_html
+    from app.rendering.template_renderer_design2 import render_design2_html
+    from app.services.workspace_patch_service import _recompute_total
+
+    staff = User(
+        id=new_id(),
+        email="round-staff@risklocker.test",
+        name="Round Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+    )
+    db.add(staff)
+    db.flush()
+
+    cases = [
+        ("100.14", "0.00", "0.00", "100.15"),
+        ("100.17", "0.00", "0.00", "100.20"),
+        ("45.97", "0.00", "0.00", "46.00"),
+        ("100.14", "90.00", "20.00", "210.15"),
+        ("100.17", "90.00", "20.00", "210.20"),
+    ]
+    for prem, rt, sf, expected_tot in cases:
+        fields = {
+            "premium": {"value": prem, "status": "ready"},
+            "roadtax": {"value": rt, "status": "ready"},
+            "service_fee": {"value": sf, "status": "ready"},
+            "include_road_tax": {"value": "true", "status": "ready"},
+            "include_runner_fee": {"value": "true", "status": "ready"},
+        }
+        decisions = {}
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=new_id(),
+            owner_id=staff.id,
+            fields=fields,
+            scalar_decisions=decisions,
+            display_options={"round_total": True, "include_road_tax": True, "include_runner_fee": True},
+        )
+        _recompute_total(fields, decisions, staff, draft=draft, db=db)
+        assert fields["total_amount"]["value"] == expected_tot
+        assert adjusted_total_text(fields, [], round_total=True) == expected_tot
+
+        d2_html = render_design2_html(
+            fields,
+            template_config={},
+            render_context={"display_options": {"round_total": True}},
+            db=db,
+        )
+        assert f"RM {expected_tot}" in d2_html
+
+        t1_html = render_quotation_html(
+            fields,
+            render_context={"display_options": {"round_total": True}},
+            template_config={
+                "canvas": {
+                    "width": 794,
+                    "height": 1123,
+                    "elements": [
+                        {
+                            "id": "premium_block",
+                            "type": "premium-info-block",
+                            "x": 20,
+                            "y": 20,
+                            "w": 500,
+                            "h": 200,
+                        }
+                    ],
+                }
+            },
+        )
+        assert f"RM {expected_tot}" in t1_html
+
+
+def test_predeploy_premium_clear_zero_qref_and_ownership_reload(db: OrmSession):
+    """Clearing or zeroing premium, customizing quotation_reference, and reloading ownership_type all persist."""
+    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+    from app.services.workspace_common import _field_summary
+    from app.services.workspace_patch_service import apply_workspace_patch
+
+    staff = User(
+        id=new_id(),
+        email="predeploy-staff@risklocker.test",
+        name="Predeploy Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+    )
+    cust = CustomerAccount(
+        id=new_id(),
+        canonical_name="Predeploy Enterprise Sdn Bhd",
+        id_number="202001001122",
+        id_type="brn_new",
+    )
+    veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VAA7788",
+        car_brand="Toyota",
+        car_model="Hilux",
+        ownership_type="Company",
+        vehicle_type="NonSaloonCar",
+        customer_id=cust.id,
+    )
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        vehicle_no="VAA7788",
+        customer_name=cust.canonical_name,
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+        stage="Quotations",
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+    )
+    batch = Batch(id=new_id(), owner_id=staff.id, name="Predeploy Batch", status="uploaded")
+    db.add_all([staff, cust, veh, tenure, batch])
+    db.flush()
+
+    sess, draft = _create_session_with_draft(
+        db,
+        owner_id=staff.id,
+        batch_id=batch.id,
+        customer_id=cust.id,
+        tracked_vehicle_id=veh.id,
+        tenure_id=tenure.id,
+        filename="predeploy.pdf",
+        fields={
+            "premium": {"value": "1200.00", "status": "ready"},
+            "coverage_premium": {"value": "1200.00", "status": "ready"},
+            "motor_premium": {"value": "1200.00", "status": "ready"},
+            "roadtax": {"value": "90.00", "status": "ready"},
+            "service_fee": {"value": "20.00", "status": "ready"},
+            "include_road_tax": {"value": "true", "status": "ready"},
+            "include_runner_fee": {"value": "true", "status": "ready"},
+            "ownership_type": {"value": "Private", "status": "ready"},
+            "client_type": {"value": "Individual", "status": "ready"},
+            "quotation_reference": {"value": "RL260601", "status": "ready"},
+        },
+        coverage_start=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end=datetime(2027, 5, 31, tzinfo=timezone.utc),
+    )
+    sess.quotation_ref = "RL260601"
+    db.commit()
+
+    # 1. Custom non-RL quotation_reference must not be overwritten back to session.quotation_ref
+    res_qref = apply_workspace_patch(
+        db,
+        staff,
+        draft.id,
+        base_revision=draft.revision,
+        operations=[
+            {"op": "scalar_decision", "field": "quotation_reference", "decision": "edit", "value": "CUSTOM-REF-99"},
+        ],
+    )
+    assert res_qref["fields"]["quotation_reference"]["value"] == "CUSTOM-REF-99"
+    summary_check = _field_summary(db.get(QuotationDraft, draft.id), "RL260601")
+    assert summary_check["quotation_reference"]["value"] == "CUSTOM-REF-99"
+
+    # 2. Clearing premium clears aliases and sets total_amount check_needed instead of reviving coverage_premium
+    db.refresh(draft)
+    res_clr = apply_workspace_patch(
+        db,
+        staff,
+        draft.id,
+        base_revision=draft.revision,
+        operations=[
+            {"op": "scalar_decision", "field": "premium", "decision": "clear"},
+            {"op": "scalar_decision", "field": "total_amount", "decision": "clear"},
+        ],
+    )
+    assert res_clr["fields"]["premium"]["value"] is None
+    assert res_clr["fields"]["coverage_premium"]["value"] is None
+    assert res_clr["fields"]["total_amount"]["value"] is None
+
+    # 3. Setting premium explicitly to 0.00 syncs all aliases to 0.00
+    db.refresh(draft)
+    res_zero = apply_workspace_patch(
+        db,
+        staff,
+        draft.id,
+        base_revision=draft.revision,
+        operations=[
+            {"op": "scalar_decision", "field": "premium", "decision": "edit", "value": "0.00"},
+        ],
+    )
+    assert res_zero["fields"]["premium"]["value"] == "0.00"
+    assert res_zero["fields"]["motor_premium"]["value"] == "0.00"
+    assert res_zero["fields"]["total_amount"]["value"] == "110.00"
+
+    # 4. Canonical ledger identity overlay updates ownership_type alongside client_type
+    hydrated = apply_canonical_ledger_identity_to_fields(
+        {"ownership_type": {"value": "Private", "status": "ready"}, "client_type": {"value": "Individual", "status": "ready"}},
+        tenure=tenure,
+        tv=veh,
+        cust=cust,
+        overwrite_existing=True,
+        respect_manual_decisions={},
+        sync_shared_terms=True,
+    )
+    assert hydrated["ownership_type"]["value"] == "Company"
+    assert hydrated["client_type"]["value"] == "Company"
+

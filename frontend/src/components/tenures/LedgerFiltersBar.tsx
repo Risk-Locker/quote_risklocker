@@ -401,12 +401,12 @@ export function LedgerFiltersBar({
         </div>
       </div>
 
-      {/* 3. ACTIVE RENEWALS VS LOST CLIENTS PANEL & SEARCH CONTROLS */}
-      <div className="bg-[#f5f5f7] py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2 transition-all">
-        <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2">
-          {/* Category Switcher: Active Renewals vs Issued vs Pending vs Lost Clients */}
+      {/* 3. ACTIVE RENEWALS VS LOST CLIENTS PANEL & SEARCH CONTROLS (2 Dedicated Rows) */}
+      <div className="bg-[#f5f5f7] py-2.5 px-3 rounded-[var(--rl-radius)] border border-[#e5e5ea] shadow-xs space-y-2.5 transition-all">
+        {/* Row 1: Category Switcher Tabs (never squeezed when interacting with search/filters) */}
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 bg-white p-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] shadow-2xs w-fit max-w-full flex-wrap">
+            <div className="flex items-center gap-1 bg-white p-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] shadow-2xs w-full sm:w-fit max-w-full flex-wrap">
               <button
                 type="button"
                 onClick={() => {
@@ -492,9 +492,10 @@ export function LedgerFiltersBar({
               deletingBulk={deletingBulk}
             />
           </div>
+        </div>
 
-          {/* Search & View Mode Switcher */}
-          <div className="flex items-center gap-2 justify-between lg:justify-end flex-wrap sm:flex-nowrap shrink-0">
+        {/* Row 2: Search & Filter Controls */}
+        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#e5e5ea]/80 w-full">
             {/* Interactive Expanding Search Capsule */}
             <LedgerSearchInput
               value={search}
@@ -691,7 +692,6 @@ export function LedgerFiltersBar({
           </button>
         </div>
       </div>
-    </div>
 
       {/* Advisory Banner for Lost Clients Panel */}
       {category === "lost" && (

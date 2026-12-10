@@ -52,8 +52,15 @@ def resolve_towing_entitlement(
     product_name: str | None = None,
     package_or_rider: str | None = None,
     raw_document_text: str = "",
+    *,
+    vehicle_type: str | None = None,
 ) -> TowingEntitlement:
     """Deterministically resolves towing limit into RM <amount>, <num> km, or Unlimited."""
+    if vehicle_type:
+        from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+        if is_motorcycle_or_lorry(vehicle_type=vehicle_type):
+            return TowingEntitlement(limit_type="RM", formatted="Not Included", sort_weight=0.0)
     comp = (company_name or "").upper().strip()
     if "MMIP" in comp or "MOTOR INSURANCE POOL" in comp:
         return TowingEntitlement(limit_type="RM", formatted="Not Included", sort_weight=0.0)

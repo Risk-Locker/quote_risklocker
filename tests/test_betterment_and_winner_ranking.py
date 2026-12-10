@@ -31,64 +31,38 @@ def test_calculate_vehicle_age():
 
 
 def test_calculate_betterment_rate_standard():
-    # < 5 years: 0% ("Yes (0%)")
+    # < 5 years: Yes (no percentage returned)
     r0, d0 = calculate_betterment_rate(4, "Etiqa")
-    assert r0 == 0.0
-    assert d0 == "Yes (0%)"
+    assert r0 is None
+    assert d0 == "Yes"
 
-    # 5 years: 15% ("No (15%)")
-    r5, d5 = calculate_betterment_rate(5, "Allianz")
-    assert r5 == 15.0
-    assert d5 == "No (15%)"
+    # 5 to 10 years without peril: No (no percentage returned)
+    for age in (5, 6, 7, 8, 9, 10):
+        r_mid, d_mid = calculate_betterment_rate(age, "Etiqa")
+        assert r_mid is None
+        assert d_mid == "No"
 
-    # 6 years: 20% ("No (20%)")
-    r6, d6 = calculate_betterment_rate(6, "Zurich")
-    assert r6 == 20.0
-    assert d6 == "No (20%)"
-
-    # 7 years: 25% ("No (25%)")
-    r7, d7 = calculate_betterment_rate(7, "Etiqa")
-    assert r7 == 25.0
-    assert d7 == "No (25%)"
-
-    # 8 years: 30% ("No (30%)")
-    r8, d8 = calculate_betterment_rate(8, "Tune")
-    assert r8 == 30.0
-    assert d8 == "No (30%)"
-
-    # 9 years: 35% ("No (35%)")
-    r9, d9 = calculate_betterment_rate(9, "Berjaya Sompo")
-    assert r9 == 35.0
-    assert d9 == "No (35%)"
-
-    # >= 10 years: 40% ("No (40%)")
-    r10, d10 = calculate_betterment_rate(10, "MPI Generali")
-    assert r10 == 40.0
-    assert d10 == "No (40%)"
+    # > 10 years: Not Applicable
+    r11, d11 = calculate_betterment_rate(11, "MPI Generali")
+    assert r11 is None
+    assert d11 == "Not Applicable"
 
     r15, d15 = calculate_betterment_rate(15, "MPI Generali")
-    assert r15 == 40.0
-    assert d15 == "No (40%)"
+    assert r15 is None
+    assert d15 == "Not Applicable"
 
 
 def test_calculate_betterment_rate_qbe():
-    # QBE rule: 0–10 years inclusive: 0% ("Yes (0%)")
-    q0, dq0 = calculate_betterment_rate(4, "QBE Insurance (Malaysia) Berhad")
-    assert q0 == 0.0
-    assert dq0 == "Yes (0%)"
+    # QBE rule: 0–10 years inclusive: Yes
+    for age in (4, 7, 10):
+        q_rate, q_disp = calculate_betterment_rate(age, "QBE")
+        assert q_rate is None
+        assert q_disp == "Yes"
 
-    q7, dq7 = calculate_betterment_rate(7, "QBE")
-    assert q7 == 0.0
-    assert dq7 == "Yes (0%)"
-
-    q10, dq10 = calculate_betterment_rate(10, "QBE")
-    assert q10 == 0.0
-    assert dq10 == "Yes (0%)"
-
-    # QBE rule: > 10 years: 40% ("No (40%)")
+    # QBE rule: > 10 years: Not Applicable
     q11, dq11 = calculate_betterment_rate(11, "QBE")
-    assert q11 == 40.0
-    assert dq11 == "No (40%)"
+    assert q11 is None
+    assert dq11 == "Not Applicable"
 
 
 def test_normalize_towing_km():
@@ -107,7 +81,8 @@ def test_rank_comparison_entries_4tier_and_single_winner():
         company_name="Company A (Higher Price)",
         total_payable=1500.0,
         excess=0.0,
-        betterment_rate=0.0,
+        waiver_betterment=True,
+        betterment_display="Yes",
         towing_km="Unlimited",
     )
     e2 = TenureComparisonEntry(
@@ -115,7 +90,8 @@ def test_rank_comparison_entries_4tier_and_single_winner():
         company_name="Company B (Best Price)",
         total_payable=1200.0,
         excess=400.0,
-        betterment_rate=25.0,
+        waiver_betterment=False,
+        betterment_display="No",
         towing_km="150 km",
     )
     e3 = TenureComparisonEntry(
@@ -123,15 +99,17 @@ def test_rank_comparison_entries_4tier_and_single_winner():
         company_name="Company C (Same Price as B, but No Excess)",
         total_payable=1200.0,
         excess=0.0,
-        betterment_rate=25.0,
+        waiver_betterment=False,
+        betterment_display="No",
         towing_km="150 km",
     )
     e4 = TenureComparisonEntry(
         id="4",
-        company_name="Company D (Same Price & Excess as C, but Betterment is 0%)",
+        company_name="Company D (Same Price & Excess as C, but Betterment is Yes)",
         total_payable=1200.0,
         excess=0.0,
-        betterment_rate=0.0,
+        waiver_betterment=True,
+        betterment_display="Yes",
         towing_km="150 km",
     )
     e5 = TenureComparisonEntry(
@@ -139,7 +117,8 @@ def test_rank_comparison_entries_4tier_and_single_winner():
         company_name="Company E (Same as D, but Unlimited Towing)",
         total_payable=1200.0,
         excess=0.0,
-        betterment_rate=0.0,
+        waiver_betterment=True,
+        betterment_display="Yes",
         towing_km="Unlimited",
     )
 

@@ -346,7 +346,8 @@ export function InlineComparisonFieldEditor({
     await handlePatchSave({
       betterment_mode: sel.mode,
       waiver_betterment: sel.waiver_betterment,
-      betterment_rate: sel.betterment_rate,
+      betterment_rate: null,
+      betterment_display: sel.betterment_display,
     });
   };
 
@@ -453,6 +454,7 @@ export function InlineComparisonFieldEditor({
             <BettermentEditorControls
               waiverBetterment={waiverBetterment ?? draftValue.trim().toLowerCase().startsWith("yes")}
               bettermentRate={bettermentRate}
+              bettermentDisplay={String(currentValue ?? draftValue)}
               isAuto={isBettermentAuto}
               companyName={companyName}
               manufactureYear={manufactureYear}

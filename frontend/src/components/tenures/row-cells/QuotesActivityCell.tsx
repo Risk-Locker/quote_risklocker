@@ -117,10 +117,14 @@ function PdfLink({ pdf, search, compact }: { pdf: NonNullable<QuoteHeadline["pdf
 }
 
 function CoverNoteKeyTerms({ policy }: { policy: NonNullable<TenureRow["covernote_policy"]> }) {
+  const rawTowing = (policy.towing || "").trim();
+  const showTowing =
+    Boolean(rawTowing) &&
+    !/^(not\s*included|not\s*covered|no\s*towing|none|no|tiada|nil|-)$/i.test(rawTowing);
   const terms = [
     policy.sum_insured ? `SI: RM ${policy.sum_insured}` : null,
     policy.windscreen ? `WS: RM ${policy.windscreen}` : null,
-    policy.towing ? `Tow: ${policy.towing}` : null,
+    showTowing ? `Tow: ${rawTowing}` : null,
   ].filter(Boolean);
   if (terms.length === 0) return null;
   return (

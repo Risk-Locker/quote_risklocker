@@ -268,8 +268,17 @@ def verify_quotation_draft_values(
     linked_tenure = db.get(InsuranceTenure, session.tenure_id) if (session and session.tenure_id) else None
     linked_veh = db.get(TrackedVehicle, session.tracked_vehicle_id) if (session and session.tracked_vehicle_id) else None
 
+    is_sealed_year_match = bool(
+        scope == "historical_audit"
+        and linked_tenure is not None
+        and linked_tenure.stage == "Close - Win"
+        and cust_name
+        and linked_tenure.customer_name
+        and not is_placeholder_customer_name(linked_tenure.customer_name)
+        and not are_distinct_companies(cust_name, linked_tenure.customer_name)
+    )
     ref_name = (linked_tenure.customer_name if linked_tenure else None) or (linked_cust.canonical_name if linked_cust else None) or ""
-    if cust_name and ref_name and are_distinct_companies(cust_name, ref_name):
+    if cust_name and ref_name and not is_sealed_year_match and are_distinct_companies(cust_name, ref_name):
         _issue(
             findings, "company_name_mismatch", "blocking",
             f"Quotation customer '{cust_name}' conflicts with linked ledger customer '{ref_name}'.",
@@ -317,11 +326,23 @@ def verify_quotation_draft_values(
     draft_plate = normalize_plate(_field_val(fields, "vehicle_no"))
     ref_plate = normalize_plate((linked_tenure.vehicle_no if linked_tenure else None) or (linked_veh.vehicle_no if linked_veh else None) or "")
     if not _is_provisional_plate(draft_plate) and not _is_provisional_plate(ref_plate) and draft_plate != ref_plate:
-        _issue(
-            findings, "plate_mismatch", "warning",
-            f"Quotation plate '{draft_plate}' does not match linked ledger plate '{ref_plate}'.",
-            field="vehicle_no", extracted_value=draft_plate, db_value=ref_plate,
+        from app.models.tables import VehiclePlateHistory
+
+        in_plate_history = bool(
+            linked_veh
+            and db.scalar(
+                select(VehiclePlateHistory.id).where(
+                    VehiclePlateHistory.tracked_vehicle_id == linked_veh.id,
+                    func.upper(VehiclePlateHistory.plate_no) == draft_plate,
+                )
+            )
         )
+        if not in_plate_history:
+            _issue(
+                findings, "plate_mismatch", "warning",
+                f"Quotation plate '{draft_plate}' does not match linked ledger plate '{ref_plate}'.",
+                field="vehicle_no", extracted_value=draft_plate, db_value=ref_plate,
+            )
 
     draft_chassis = normalize_chassis_strict(_field_val(fields, "chassis_no", "chassis_number"))
     veh_chassis = normalize_chassis_strict(linked_veh.chassis_no if linked_veh else "")
@@ -482,6 +503,8 @@ def verify_comparison_entry_values(
         )
 
     sess = db.get(QuotationSession, entry.session_id) if entry.session_id else None
+    if sess and sess.tenure_id and sess.tenure_id != tenure.id:
+        sess = None
     draft = db.get(QuotationDraft, sess.draft_id) if (sess and sess.draft_id) else None
     if draft and isinstance(draft.fields, dict):
         d_cust = _field_val(draft.fields, "customer_name", "insured_name", "policyholder_name")
@@ -542,26 +565,53 @@ def verify_tenure_ledger_values(
 
     cust = db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None
     if cust and tenure.customer_name and are_distinct_companies(tenure.customer_name, cust.canonical_name):
-        _issue(
-            findings, "company_name_mismatch", "blocking",
-            f"Ledger customer '{tenure.customer_name}' conflicts with linked CustomerAccount '{cust.canonical_name}'.",
-            field="customer_name", extracted_value=tenure.customer_name, db_value=cust.canonical_name, customer_id=cust.id,
-        )
+        skip_sealed_owner_change = False
+        if scope == "historical_audit" and tenure.stage == "Close - Win" and tenure.tracked_vehicle_id:
+            newer_owner_tenure = db.scalar(
+                select(InsuranceTenure.id).where(
+                    InsuranceTenure.tracked_vehicle_id == tenure.tracked_vehicle_id,
+                    InsuranceTenure.id != tenure.id,
+                    InsuranceTenure.customer_id == cust.id,
+                    InsuranceTenure.deleted_at.is_(None),
+                )
+            )
+            if newer_owner_tenure is not None:
+                skip_sealed_owner_change = True
+        if not skip_sealed_owner_change:
+            _issue(
+                findings, "company_name_mismatch", "blocking",
+                f"Ledger customer '{tenure.customer_name}' conflicts with linked CustomerAccount '{cust.canonical_name}'.",
+                field="customer_name", extracted_value=tenure.customer_name, db_value=cust.canonical_name, customer_id=cust.id,
+            )
 
     veh = db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
     t_plate = normalize_plate(tenure.vehicle_no or "")
     v_plate = normalize_plate((veh.vehicle_no if veh else "") or "")
     if not _is_provisional_plate(t_plate) and not _is_provisional_plate(v_plate) and t_plate != v_plate:
-        _issue(
-            findings, "plate_mismatch", "warning",
-            f"Ledger plate '{t_plate}' differs from TrackedVehicle plate '{v_plate}'.",
-            field="vehicle_no", extracted_value=t_plate, db_value=v_plate,
+        from app.models.tables import VehiclePlateHistory
+
+        in_history = bool(
+            veh
+            and db.scalar(
+                select(VehiclePlateHistory.id).where(
+                    VehiclePlateHistory.tracked_vehicle_id == veh.id,
+                    func.upper(VehiclePlateHistory.plate_no) == t_plate,
+                )
+            )
         )
+        if not in_history:
+            _issue(
+                findings, "plate_mismatch", "warning",
+                f"Ledger plate '{t_plate}' differs from TrackedVehicle plate '{v_plate}'.",
+                field="vehicle_no", extracted_value=t_plate, db_value=v_plate,
+            )
 
     linked_sessions = _scalars_all(
         db, select(QuotationSession).where(QuotationSession.tenure_id == tenure.id, QuotationSession.status == "active")
     )
     for sess in linked_sessions:
+        if sess.tenure_id and sess.tenure_id != tenure.id:
+            continue
         draft = db.get(QuotationDraft, sess.draft_id) if sess.draft_id else None
         if not draft or not isinstance(draft.fields, dict):
             continue

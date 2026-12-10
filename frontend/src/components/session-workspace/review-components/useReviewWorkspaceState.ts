@@ -10,6 +10,7 @@ import type { WorkspaceField } from "@/components/session-workspace/types";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { formatValidityDisplayDate } from "@/lib/quotation-date";
+import { roundUp5Sen } from "@/lib/quotation-rounding";
 import type { FieldVisibilityMap } from "@/lib/quotation-field-visibility";
 import {
   FORM_FIELDS,
@@ -218,6 +219,7 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
   const toggleRoundTotal = useCallback(() => {
     const nextVal = !roundTotal;
     setRoundTotal(nextVal);
+    setFormValues((prev) => ({ ...prev, total_amount: "" }));
     decideField("total_amount", "clear", "");
     queueOperation(
       { op: "update_display_options", options: { round_total: nextVal } },
@@ -225,8 +227,8 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     );
     setToastMessage(
       nextVal
-        ? "Whole-RM rounding enabled (staged). Click Save & Sync to update total."
-        : "Exact sen display enabled (staged). Click Save & Sync to update total."
+        ? "5-sen Round Off enabled (staged). Click Save & Sync to apply."
+        : "Exact sen display enabled (staged). Click Save & Sync to apply."
     );
   }, [roundTotal, decideField, queueOperation]);
 
@@ -234,14 +236,9 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     if (!workspace?.fields) return "";
     const f = workspace.fields[fieldName] as (WorkspaceField & { detected_value?: string }) | undefined;
     let det = f?.detected_value ?? f?.value ?? "";
-    if (fieldName === "sum_insured") {
-      const numDet = parseFloat(String(det || "").replace(/[^0-9.]/g, ""));
+    if (fieldName === "sum_insured" && !det) {
       const covF = workspace.fields["coverage_amount"] as (WorkspaceField & { detected_value?: string }) | undefined;
-      const covDet = covF?.detected_value ?? covF?.value ?? "";
-      const numCov = parseFloat(String(covDet || "").replace(/[^0-9.]/g, ""));
-      if ((!det || numDet < 1000) && numCov >= 1000) {
-        det = covDet;
-      }
+      det = covF?.detected_value ?? covF?.value ?? "";
     }
     const formField = FORM_FIELDS.find((item) => item.name === fieldName);
     return displayValue(formField?.kind || "text", det);
@@ -326,10 +323,6 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
         : (fields["sum_insured"] || fields["coverage_amount"] || "");
     fields["sum_insured"] = sumIns;
     fields["coverage_amount"] = sumIns;
-    if (formValues["sum_insured"] === "") {
-      fields["market_value"] = "";
-      fields["agreed_value"] = "";
-    }
 
     // Engine CC aliases
     const cc = formValues["engine_cc"] !== undefined ? String(formValues["engine_cc"]) : (fields["engine_cc"] || "");
@@ -345,23 +338,28 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     fields["ncd_percent"] = ncd;
     fields["ncd_percentage"] = ncd;
 
-    // Premium aliases
-    const prem = formValues["premium"] || fields["premium"] || formValues["coverage_premium"] || fields["coverage_premium"] || "";
-    if (prem) {
-      fields["premium"] = prem;
-      fields["coverage_premium"] = prem;
-      fields["basic_premium_vehicle"] = prem;
-    }
+    // Premium aliases (respect explicit clears/edits in formValues)
+    const prem =
+      formValues["premium"] !== undefined
+        ? String(formValues["premium"])
+        : (fields["premium"] || formValues["coverage_premium"] || fields["coverage_premium"] || "");
+    fields["premium"] = prem;
+    fields["coverage_premium"] = prem;
+    fields["basic_premium_vehicle"] = prem;
 
     // Road tax aliases
     const custName = formValues["insured_name"] || formValues["customer_name"] || fields["insured_name"] || fields["customer_name"] || "";
     const clientType = formValues["client_type"] || fields["client_type"] || "";
+    const isExplicitPrivate = String(clientType).toLowerCase().includes("individual") || String(clientType).toLowerCase().includes("private");
     const isCorpName = /(SDN\s*BHD|BHD|ENTERPRISE|TRADING|LTD|LLC|PLT|COMPANY|ENT\.|CORP|HOLDINGS|CO\.)/i.test(String(custName));
-    const isCorp = String(clientType).toLowerCase().includes("company") || String(clientType).toLowerCase().includes("corp") || isCorpName;
+    const isCorp = !isExplicitPrivate && (String(clientType).toLowerCase().includes("company") || String(clientType).toLowerCase().includes("corp") || isCorpName);
 
     const carModel = formValues["car_model"] || fields["car_model"] || "";
     const carBrand = formValues["car_brand"] || fields["car_brand"] || (workspace?.fields?.car_brand as WorkspaceField | undefined)?.value || "";
-    let rtax = formValues["roadtax"] || fields["roadtax"] || formValues["road_tax_amount"] || fields["road_tax_amount"] || "";
+    let rtax =
+      formValues["roadtax"] !== undefined
+        ? String(formValues["roadtax"])
+        : (fields["roadtax"] || formValues["road_tax_amount"] || fields["road_tax_amount"] || "");
     const ccStr = formValues["engine_cc"] || fields["engine_cc"] || "";
     let vtype = formValues["vehicle_type"] || fields["vehicle_type"] || "Car";
     const evCat = detectEVCategory(carBrand, carModel, ccStr);
@@ -387,12 +385,18 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     const rawParsed = ccStr ? parseFloat(String(ccStr).replace(/[^0-9.]/g, "")) : (isEV ? null : inferCCFromCarModel(carModel));
     const rawStoredRT = (workspace?.fields?.roadtax as WorkspaceField | undefined)?.value;
     const hasStoredRT = rawStoredRT !== undefined && rawStoredRT !== null && String(rawStoredRT).trim() !== "";
-    const hasFormRT = formValues["roadtax"] !== undefined && formValues["roadtax"] !== null && String(formValues["roadtax"]).trim() !== "";
+    const hasFormRT = formValues["roadtax"] !== undefined && formValues["roadtax"] !== null;
     if (hasStoredRT && !hasFormRT) {
       rtax = String(rawStoredRT);
     }
-    const includeRt = formValues["include_road_tax"] !== "false" && workspace?.display_options?.include_road_tax !== false;
-    const includeRf = formValues["include_runner_fee"] !== "false" && workspace?.display_options?.include_runner_fee !== false;
+    const includeRt =
+      formValues["include_road_tax"] !== undefined && formValues["include_road_tax"] !== ""
+        ? formValues["include_road_tax"] !== "false"
+        : workspace?.display_options?.include_road_tax !== false;
+    const includeRf =
+      formValues["include_runner_fee"] !== undefined && formValues["include_runner_fee"] !== ""
+        ? formValues["include_runner_fee"] !== "false"
+        : workspace?.display_options?.include_runner_fee !== false;
     const effectiveRtax = includeRt ? rtax : "0.00";
     if (effectiveRtax !== undefined && effectiveRtax !== null && String(effectiveRtax).trim() !== "") {
       fields["roadtax"] = String(effectiveRtax);
@@ -400,18 +404,58 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     }
 
     // Runner / Service fee aliases
-    const sfee = includeRf ? (formValues["service_fee"] || fields["service_fee"] || formValues["runner_fee"] || fields["runner_fee"] || "") : "0.00";
-    if (sfee) {
+    const rawFormSf =
+      formValues["service_fee"] !== undefined
+        ? formValues["service_fee"]
+        : (fields["service_fee"] || formValues["runner_fee"] || fields["runner_fee"] || "");
+    const sfee = includeRf ? String(rawFormSf) : "0.00";
+    if (sfee !== "") {
       fields["service_fee"] = sfee;
       fields["runner_fee"] = sfee;
     }
 
-    // Authoritative backend totals (zero duplicate client-side rounding or tax arithmetic)
+    // Live staged calculation (matches backend `adjusted_total_text` + 5-sen ceiling rounding)
+    const parseMoneyNum = (raw: unknown): number => {
+      const cleaned = String(raw ?? "").replace(/[^0-9.-]/g, "");
+      if (!cleaned) return 0;
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : 0;
+    };
     const totalField = workspace?.fields?.total_amount as WorkspaceField | undefined;
-    const isManualTotal = totalField?.decision?.decision === "edit" && totalField?.value;
-    const effTotal = isManualTotal && formValues["total_amount"]
-      ? formValues["total_amount"]
-      : (formValues["total_amount"] || workspace?.total_premium_adjusted || fields["total_amount"] || "");
+    const isManualTotal =
+      (totalField?.decision?.decision === "edit" && Boolean(totalField?.value)) ||
+      (formValues["total_amount"] !== undefined &&
+        formValues["total_amount"] !== "" &&
+        formValues["total_amount"] !== displayValue("money", totalField?.value ?? ""));
+
+    const rawPremNum = parseMoneyNum(fields["premium"]);
+    const extrasTotal = (workspace?.extras || []).reduce((acc, ex: any) => {
+      if (ex?.included_in_premium) {
+        return acc + Math.max(0, parseMoneyNum(ex?.unapplied_amount));
+      }
+      const amt = ex?.price?.amount ?? ex?.price?.value;
+      return acc + Math.max(0, parseMoneyNum(amt));
+    }, 0);
+    const grossPremNum = Math.max(0, Math.round((rawPremNum + extrasTotal) * 100) / 100);
+    const pctDisc = parseMoneyNum(workspace?.discount_summary?.motor_discount_pct ?? fields["motor_discount_pct"]);
+    const flatDisc = parseMoneyNum(workspace?.discount_summary?.flat_discount_amount ?? fields["quotation_discount"]);
+    const effDisc =
+      pctDisc > 0
+        ? Math.min(grossPremNum, Math.round(grossPremNum * (pctDisc / 100) * 100) / 100)
+        : Math.min(grossPremNum, Math.max(0, flatDisc));
+    const netMotorNum = Math.max(0, Math.round((grossPremNum - effDisc) * 100) / 100);
+    const dispNetMotor = roundTotal ? roundUp5Sen(netMotorNum) : netMotorNum;
+    const rtNum = includeRt ? Math.max(0, parseMoneyNum(effectiveRtax)) : 0;
+    const sfNum = includeRf ? Math.max(0, parseMoneyNum(sfee)) : 0;
+    const rawComputedTotal = Math.round((dispNetMotor + rtNum + sfNum) * 100) / 100;
+    const computedTotal = roundTotal ? roundUp5Sen(rawComputedTotal) : rawComputedTotal;
+
+    const effTotal =
+      isManualTotal && formValues["total_amount"]
+        ? (roundTotal ? formatMoney(String(roundUp5Sen(formValues["total_amount"]))) : formValues["total_amount"])
+        : rawPremNum > 0 || extrasTotal > 0
+        ? computedTotal.toFixed(2)
+        : (formValues["total_amount"] || workspace?.total_premium_adjusted || fields["total_amount"] || "");
 
     if (fields["premium"]) {
       fields["insurance_premium_total"] = fields["premium"];
@@ -441,8 +485,8 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       fields["motor_discount_pct"] = workspace.discount_summary.motor_discount_pct;
       fields["motor_discount_amount"] = workspace.discount_summary.pct_discount_amount;
       fields["quotation_discount"] = workspace.discount_summary.flat_discount_amount;
-      fields["effective_discount"] = workspace.discount_summary.effective_discount;
-      fields["net_motor_premium"] = workspace.discount_summary.net_motor_premium;
+      fields["effective_discount"] = effDisc.toFixed(2);
+      fields["net_motor_premium"] = dispNetMotor.toFixed(2);
     }
 
     fields["total_amount"] = effTotal;
@@ -461,9 +505,11 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     }
 
     if (field.name === "sum_insured") {
-      decideField("coverage_amount", "edit", current);
-      decideField("market_value", "edit", current);
-      decideField("agreed_value", "edit", current);
+      if (current.trim() === "") {
+        decideField("coverage_amount", "clear", "");
+      } else {
+        decideField("coverage_amount", "edit", current);
+      }
     }
 
     if (field.name === "insurance_company" && pinCatalog) {
@@ -503,8 +549,6 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       decideField(name, "clear", "");
       if (name === "sum_insured") {
         decideField("coverage_amount", "clear", "");
-        decideField("market_value", "clear", "");
-        decideField("agreed_value", "clear", "");
       }
       scheduleSave();
       return;
@@ -512,8 +556,6 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     decideField(name, "edit", value);
     if (name === "sum_insured") {
       decideField("coverage_amount", "edit", value);
-      decideField("market_value", "edit", value);
-      decideField("agreed_value", "edit", value);
     }
     if (name === "insurance_company" && pinCatalog) {
       const match = companies.find(
@@ -551,8 +593,6 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     commitFieldDirectly(field.name, targetVal);
     if (field.name === "sum_insured") {
       commitFieldDirectly("coverage_amount", targetVal);
-      commitFieldDirectly("market_value", targetVal);
-      commitFieldDirectly("agreed_value", targetVal);
     }
     delete previousValuesRef.current[field.name];
     stampResetActivity();
@@ -564,26 +604,31 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     for (const field of FORM_FIELDS) {
       let stored = (workspace.fields[field.name] as WorkspaceField | undefined)?.value;
       if (field.name === "sum_insured") {
-        const numStored = parseFloat(String(stored || "").replace(/[^0-9.]/g, ""));
-        const altCov = (workspace.fields["coverage_amount"] as WorkspaceField | undefined)?.value;
-        const numAlt = parseFloat(String(altCov || "").replace(/[^0-9.]/g, ""));
-        if ((!stored || numStored < 1000) && numAlt >= 1000) {
-          stored = altCov;
-        } else if (!stored) {
-          stored = (workspace.fields["market_value"] as WorkspaceField | undefined)?.value ||
+        const siField = workspace.fields["sum_insured"] as WorkspaceField | undefined;
+        const siCleared = siField?.decision?.decision === "clear";
+        if (!siCleared && (stored === null || stored === undefined || String(stored).trim() === "")) {
+          const altCov = (workspace.fields["coverage_amount"] as WorkspaceField | undefined)?.value;
+          stored = altCov ??
+            (workspace.fields["market_value"] as WorkspaceField | undefined)?.value ??
             (workspace.fields["agreed_value"] as WorkspaceField | undefined)?.value;
         }
       }
       if (field.name === "quotation_reference") {
+        const qrefField = workspace.fields["quotation_reference"] as WorkspaceField | undefined;
+        const qrefManual =
+          qrefField?.decision?.decision === "edit" ||
+          qrefField?.decision?.decision === "clear" ||
+          qrefField?.source === "manual";
         const qrefCandidate = stored || workspace.quotation_ref;
-        if (qrefCandidate && (!stored || !String(stored).startsWith("RL"))) {
+        if (!qrefManual && qrefCandidate && (!stored || !String(stored).startsWith("RL"))) {
           stored = workspace.quotation_ref || stored;
         }
       }
       values[field.name] = displayValue(field.kind, stored ?? null);
     }
 
-    if (!values.excess_amount || values.excess_amount.trim() === "" || values.excess_amount === "—") {
+    const excessCleared = (workspace.fields?.excess_amount as WorkspaceField | undefined)?.decision?.decision === "clear";
+    if (!excessCleared && (!values.excess_amount || values.excess_amount.trim() === "" || values.excess_amount === "—")) {
       values.excess_amount = "0.00";
     }
 
@@ -594,8 +639,9 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     // Auto-compute road tax if missing, 0, or corporate mismatch
     const custName = values.insured_name || values.customer_name || (workspace.fields?.insured_name as WorkspaceField | undefined)?.value || "";
     const clientType = values.client_type || (workspace.fields?.client_type as WorkspaceField | undefined)?.value || "";
+    const isExplicitPrivate = String(clientType).toLowerCase().includes("individual") || String(clientType).toLowerCase().includes("private");
     const isCorpName = /(SDN\s*BHD|BHD|ENTERPRISE|TRADING|LTD|LLC|PLT|COMPANY|ENT\.|CORP|HOLDINGS|CO\.)/i.test(String(custName));
-    const isCorp = String(clientType).toLowerCase().includes("company") || String(clientType).toLowerCase().includes("corp") || isCorpName;
+    const isCorp = !isExplicitPrivate && (String(clientType).toLowerCase().includes("company") || String(clientType).toLowerCase().includes("corp") || isCorpName);
 
     const carModel = values.car_model || (workspace.fields?.car_model as WorkspaceField | undefined)?.value || "";
     const carBrand = values.car_brand || (workspace.fields?.car_brand as WorkspaceField | undefined)?.value || "";
@@ -620,8 +666,18 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
         values.vehicle_type = "CompanyMotorcycle";
       }
     }
-    if (isCorp && !values.client_type) {
+    const nextIsLorry = (vtype || "").toLowerCase() === "lorry" || (vtype || "").toLowerCase() === "evcommercial";
+    if (!values.client_type && !isExplicitPrivate && (isCorp || nextIsLorry)) {
       values.client_type = "Company";
+    }
+    if (!values.ownership_type) {
+      const ctRaw = String(values.client_type || (workspace.fields?.client_type as WorkspaceField | undefined)?.value || "").toLowerCase();
+      const vtLow = String(vtype || "").toLowerCase();
+      if (ctRaw.includes("company") || ctRaw.includes("corp") || vtLow.includes("company") || nextIsLorry) {
+        values.ownership_type = "Company";
+      } else {
+        values.ownership_type = "Private";
+      }
     }
 
     const isEV = vtype.startsWith("EV");

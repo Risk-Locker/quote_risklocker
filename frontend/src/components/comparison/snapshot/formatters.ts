@@ -141,26 +141,35 @@ export interface SnapshotSpecRowItem {
   tabular?: boolean;
 }
 
+export function normalizeSnapshotBettermentDisplay(
+  rawDisplay?: string | null,
+  waiver?: boolean
+): "Yes" | "No" | "Not Applicable" {
+  const s = (rawDisplay || "").trim().toLowerCase();
+  if (s === "not applicable" || s === "n/a") {
+    return "Not Applicable";
+  }
+  if (Boolean(waiver) || s.startsWith("yes")) {
+    return "Yes";
+  }
+  return "No";
+}
+
 export function resolveCardBettermentCase(card: ComparisonEntry): {
   caseKey: BettermentNoteCase;
   rateText: string | null;
 } {
-  const rawDisplay = (
-    card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No")
-  ).trim();
-  if (Boolean(card.waiver_betterment) || /^yes\b/i.test(rawDisplay)) {
-    return { caseKey: "waived", rateText: "0%" };
+  const normalized = normalizeSnapshotBettermentDisplay(
+    card.betterment_display,
+    Boolean(card.waiver_betterment)
+  );
+  if (normalized === "Yes") {
+    return { caseKey: "waived", rateText: null };
   }
-  if (card.betterment_rate != null && Number(card.betterment_rate) > 0) {
-    const n = Number(card.betterment_rate);
-    const rateText = Number.isInteger(n) ? `${n}%` : `${Number(n.toFixed(2))}%`;
-    return { caseKey: "copay", rateText };
+  if (normalized === "Not Applicable") {
+    return { caseKey: "not_covered", rateText: null };
   }
-  const pctMatch = rawDisplay.match(/(\d+(?:\.\d+)?)\s*%/);
-  if (pctMatch && Number(pctMatch[1]) > 0) {
-    return { caseKey: "copay", rateText: `${pctMatch[1]}%` };
-  }
-  return { caseKey: "not_covered", rateText: null };
+  return { caseKey: "copay", rateText: null };
 }
 
 function stripBalancedOuterParens(input: string): string {
@@ -221,11 +230,15 @@ export function buildCardSpecRows(
   const rows: SnapshotSpecRowItem[] = [];
 
   if (visibility.towing) {
-    const rawTowing = formatBenefitCoverage(
-      card.towing_limit || card.towing_km || "Standard",
-      undefined,
-      card.company_name
-    );
+    const rawTowingSource = (card.towing_limit || card.towing_km || "").trim();
+    const isExplicitNotIncluded = /^(not\s*included|not\s*covered|no\s*towing|none|tiada|nil)$/i.test(rawTowingSource);
+    const rawTowing = isExplicitNotIncluded
+      ? "Not Included"
+      : formatBenefitCoverage(
+          rawTowingSource || "Standard",
+          undefined,
+          card.company_name
+        );
     const towingLabel = formatSnapshotTowing(rawTowing || "Standard");
     const isUnlimitedTowing = /^unlimited/i.test(towingLabel);
     const isNoTowing = towingLabel === "Not Included" || towingLabel === "No Towing";
@@ -283,7 +296,10 @@ export function buildCardSpecRows(
     rows.push({
       key: "betterment_waiver",
       label: "Betterment Waiver:",
-      value: card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "No"),
+      value: normalizeSnapshotBettermentDisplay(
+        card.betterment_display,
+        Boolean(card.waiver_betterment)
+      ),
       subtext,
       color: "#1B1717",
       weightClass: "font-bold",

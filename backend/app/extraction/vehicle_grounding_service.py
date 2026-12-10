@@ -17,7 +17,7 @@ from typing import Any, Callable
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.extraction.entity_classifier import is_private_passenger_class
+from app.extraction.entity_classifier import is_motorcycle_vehicle_info, is_private_passenger_class
 from app.models.tables import AccountStatus, VehicleBrand, VehicleModel
 
 logger = logging.getLogger(__name__)
@@ -73,13 +73,30 @@ def _normalize_token(value: str | None) -> str:
     return re.sub(r"\s+", " ", (value or "").strip()).upper()
 
 
-def _spec_cache_key(engine_cc: str | None, vehicle_class: str | None) -> str:
+def _spec_cache_key(
+    engine_cc: str | None,
+    vehicle_class: str | None,
+    car_brand: str | None = None,
+    car_model: str | None = None,
+) -> str:
     cc_norm = re.sub(r"[^A-Z0-9]+", "", _normalize_token(engine_cc))
-    cls_norm = "PRIVATE" if is_private_passenger_class(vehicle_class) else re.sub(r"[^A-Z0-9]+", "", _normalize_token(vehicle_class))[:16]
+    if is_motorcycle_vehicle_info(car_brand=car_brand, car_model=car_model, vehicle_class=vehicle_class, capacity_str=engine_cc):
+        cls_norm = "MOTORCYCLE"
+    elif is_private_passenger_class(vehicle_class, engine_cc, f"{car_brand or ''} {car_model or ''}".strip()):
+        cls_norm = "PRIVATE"
+    else:
+        cls_norm = re.sub(r"[^A-Z0-9]+", "", _normalize_token(vehicle_class))[:16]
     return f"{cc_norm or 'GENERIC'}::{cls_norm or 'ANY'}"
 
 
-def _normalize_vehicle_category(raw_category: str | None, vehicle_class: str | None) -> str:
+def _normalize_vehicle_category(
+    raw_category: str | None,
+    vehicle_class: str | None,
+    *,
+    car_brand: str | None = None,
+    car_model: str | None = None,
+    engine_cc: str | None = None,
+) -> str:
     cleaned = re.sub(r"[^a-z]+", "", (raw_category or "").lower())
     if cleaned in _PASSENGER_BODY_MAP:
         mapped = _PASSENGER_BODY_MAP[cleaned]
@@ -87,6 +104,14 @@ def _normalize_vehicle_category(raw_category: str | None, vehicle_class: str | N
         mapped = _COMMERCIAL_BODY_MAP[cleaned]
     else:
         mapped = "Car"
+
+    if is_motorcycle_vehicle_info(
+        car_brand=car_brand,
+        car_model=car_model,
+        vehicle_class=vehicle_class,
+        capacity_str=engine_cc,
+    ) and mapped in {"Lorry", "Van", "Bus"}:
+        return "Motorcycle"
 
     # Authoritative legal tariff class overrides body misclassification when explicit Private Car class is declared.
     if is_private_passenger_class(vehicle_class) and mapped in {"Lorry", "Van", "Bus"}:
@@ -245,6 +270,27 @@ def _try_clear_deterministic_grounding(
     is_weight = bool(re.search(r"\bKG\b|\bTON", spec_upper))
     is_cc = bool(re.search(r"\b(\d{3,4}(?:\.\d+)?)\s*CC\b", spec_upper))
 
+    # Case A0: Unambiguous Motorcycle (explicit motorcycle class/make/model + non-weight capacity)
+    if is_motorcycle_vehicle_info(
+        vehicle_type=vtype_norm,
+        car_brand=car_brand,
+        car_model=car_model,
+        vehicle_class=vehicle_class,
+        capacity_str=engine_cc,
+    ) and not is_weight:
+        vt = "EVMotorcycle" if (vtype_norm == "EVMotorcycle" or is_ev_hint) else ("CompanyMotorcycle" if vtype_norm == "CompanyMotorcycle" else "Motorcycle")
+        return {
+            "vehicle_type": vt,
+            "powertrain": "EV" if is_ev_hint else "ICE",
+            "tariff_class": "Motorcycle",
+            "product_tier_confirmed": product_name or "",
+            "confidence": 0.94,
+            "citations": [],
+            "reasoning": "Clear JPJ Motorcycle classification from vehicle_class/model & non-weight capacity.",
+            "source": "deterministic_clear",
+            "verified_at": datetime.now(timezone.utc).isoformat(),
+        }
+
     # Case A: Unambiguous Passenger Car (Private Car class + explicit CC/kW + non-commercial type)
     if (
         is_private_passenger_class(vehicle_class, engine_cc, f"{car_brand or ''} {car_model or ''}".strip())
@@ -294,7 +340,7 @@ def resolve_vehicle_level2_grounding(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Resolve Level-2 vehicle classification via DB cache first, then Gemini Google Search."""
-    spec_key = _spec_cache_key(engine_cc, vehicle_class)
+    spec_key = _spec_cache_key(engine_cc, vehicle_class, car_brand=car_brand, car_model=car_model)
     model_row = _lookup_cached_model(db, car_brand, car_model)
 
     if model_row is not None and not force_refresh:
@@ -343,7 +389,13 @@ def resolve_vehicle_level2_grounding(
             raw_response = None
 
     if isinstance(raw_response, dict) and raw_response.get("vehicle_category"):
-        vt = _normalize_vehicle_category(raw_response.get("vehicle_category"), vehicle_class)
+        vt = _normalize_vehicle_category(
+            raw_response.get("vehicle_category"),
+            vehicle_class,
+            car_brand=car_brand,
+            car_model=car_model,
+            engine_cc=engine_cc,
+        )
         tariff = "Private Car" if vt in _NON_EV_PASSENGER_CATEGORIES else str(raw_response.get("malaysian_tariff_class") or "Commercial Vehicle")
         payload = {
             "vehicle_type": vt,

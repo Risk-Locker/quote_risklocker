@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.tables import (
+    AIVerificationFinding,
     ClientRecord,
     InsuranceTenure,
     QuotationActivity,
@@ -40,9 +41,9 @@ from app.services.vehicle_tracking_service import (
 
 def _set_field_value(fields: dict[str, Any], key: str, value: str) -> None:
     if key in fields and isinstance(fields[key], dict):
-        fields[key] = {**fields[key], "value": value, "status": "ready"}
+        fields[key] = {**fields[key], "value": value, "status": "ready", "message": ""}
     else:
-        fields[key] = value
+        fields[key] = {"value": value, "status": "ready", "message": ""}
 
 
 def _serialize_plate_history(rows: list[VehiclePlateHistory]) -> list[dict[str, Any]]:
@@ -208,6 +209,43 @@ def _resolve_plate_collisions(
             _close_open_plate_history(db, other.id)
             other.vehicle_no = None
             other.is_provisional = True
+            open_other_tenures = list(
+                db.scalars(
+                    select(InsuranceTenure).where(
+                        InsuranceTenure.tracked_vehicle_id == other.id,
+                        InsuranceTenure.deleted_at.is_(None),
+                        InsuranceTenure.covernote_session_id.is_(None),
+                        or_(InsuranceTenure.stage.is_(None), InsuranceTenure.stage != "Close - Win"),
+                    )
+                ).all()
+            )
+            open_other_tids = [ot.id for ot in open_other_tenures]
+            for ot in open_other_tenures:
+                ot.vehicle_no = "N/A"
+            if open_other_tids:
+                other_sessions = list(
+                    db.scalars(
+                        select(SessionModel).where(
+                            SessionModel.tenure_id.in_(open_other_tids),
+                            SessionModel.is_test.is_(False),
+                        )
+                    ).all()
+                )
+                for os_row in other_sessions:
+                    if os_row.draft and isinstance(os_row.draft.fields, dict):
+                        f_oth = dict(os_row.draft.fields)
+                        _set_field_value(f_oth, "vehicle_no", "N/A")
+                        for alias in ("registration_no", "veh_reg_no"):
+                            if alias in f_oth:
+                                _set_field_value(f_oth, alias, "N/A")
+                        os_row.draft.fields = f_oth
+                        flag_modified(os_row.draft, "fields")
+                        if isinstance(os_row.draft.scalar_decisions, dict) and "vehicle_no" in os_row.draft.scalar_decisions:
+                            sd_oth = dict(os_row.draft.scalar_decisions)
+                            sd_oth.pop("vehicle_no", None)
+                            os_row.draft.scalar_decisions = sd_oth
+                            flag_modified(os_row.draft, "scalar_decisions")
+                        os_row.draft.revision = (os_row.draft.revision or 1) + 1
             db.flush()
             detached_vehicles.append(
                 {
@@ -293,6 +331,8 @@ def _propagate_amended_plate_to_sessions(
             s.created_at and latest_session.created_at and s.created_at > latest_session.created_at
         ):
             latest_session = s
+        if s.tracked_vehicle_id != tv.id:
+            s.tracked_vehicle_id = tv.id
         if s.draft and isinstance(s.draft.fields, dict):
             f = dict(s.draft.fields)
             _set_field_value(f, "vehicle_no", norm_plate)
@@ -305,7 +345,60 @@ def _propagate_amended_plate_to_sessions(
                     _set_field_value(f, "chassis_number", norm_chassis)
             s.draft.fields = f
             flag_modified(s.draft, "fields")
+            if isinstance(s.draft.scalar_decisions, dict) and "vehicle_no" in s.draft.scalar_decisions:
+                sd = dict(s.draft.scalar_decisions)
+                sd.pop("vehicle_no", None)
+                s.draft.scalar_decisions = sd
+                flag_modified(s.draft, "scalar_decisions")
+            if isinstance(s.draft.display_options, dict) and isinstance(
+                s.draft.display_options.get("ledger_plate_mismatch"), dict
+            ):
+                opts = dict(s.draft.display_options)
+                mm = dict(opts["ledger_plate_mismatch"])
+                ext_p = normalize_plate(mm.get("extracted_plate") or "")
+                mm_fields = list(mm.get("mismatched_fields") or [])
+                non_plate_mm = [
+                    m
+                    for m in mm_fields
+                    if isinstance(m, dict)
+                    and str(m.get("field") or "").strip().lower() not in {"plate no", "vehicle_no", "plate"}
+                ]
+                if (norm_plate != "N/A" and ext_p and ext_p == normalize_plate(norm_plate)) or (
+                    mode == "correction" and not non_plate_mm
+                ):
+                    opts.pop("ledger_plate_mismatch", None)
+                else:
+                    mm["ledger_plate"] = norm_plate
+                    if norm_plate != "N/A" and ext_p and ext_p == normalize_plate(norm_plate):
+                        mm["mismatched_fields"] = non_plate_mm
+                    opts["ledger_plate_mismatch"] = mm
+                s.draft.display_options = opts
+                flag_modified(s.draft, "display_options")
+            s.draft.revision = (s.draft.revision or 1) + 1
             updated_session_ids.append(s.id)
+
+    finding_conditions: list[Any] = []
+    if tenure_ids:
+        finding_conditions.append(AIVerificationFinding.tenure_id.in_(tenure_ids))
+    if updated_session_ids:
+        finding_conditions.append(AIVerificationFinding.session_id.in_(updated_session_ids))
+    if finding_conditions:
+        now_res = datetime.now(timezone.utc)
+        open_plate_findings = list(
+            db.scalars(
+                select(AIVerificationFinding).where(
+                    AIVerificationFinding.status == "open",
+                    AIVerificationFinding.conflict_type == "plate_mismatch",
+                    or_(*finding_conditions),
+                )
+            ).all()
+        )
+        for pf in open_plate_findings:
+            pf.status = "resolved"
+            pf.resolution_action = "plate_amended"
+            pf.resolved_at = now_res
+            if user_id:
+                pf.resolved_by_id = user_id
 
     if updated_session_ids:
         db.execute(
@@ -409,6 +502,17 @@ def amend_vehicle_plate_by_chassis(
         tv = merge_tracked_vehicles(db, tv_by_chassis, tv_ctx)
     else:
         tv = tv_by_chassis or tv_ctx
+
+    if tv is None and anchor_tenure is not None:
+        tv = TrackedVehicle(
+            id=new_id(),
+            vehicle_no=None,
+            is_provisional=True,
+            chassis_no=norm_chassis,
+            customer_id=anchor_tenure.customer_id,
+        )
+        db.add(tv)
+        db.flush()
 
     if tv is None:
         raise ValueError("Vehicle not found for the provided chassis number.")

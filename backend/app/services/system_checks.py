@@ -282,7 +282,7 @@ def get_deep_system_diagnostics(settings: Settings, db: Session) -> dict:
             coverage_start_date=date(2026, 6, 1),
             coverage_type="Comprehensive",
         )
-        ok_bet = waived_qbe is True and rate_qbe == 0.0
+        ok_bet = waived_qbe is True and rate_qbe is None and disp_qbe == "Yes"
         domain_checks.append({
             "name": "Exact Calendar Betterment & 7-Insurer Underwriting Engine",
             "status": "Ready" if ok_bet else "Check Needed",

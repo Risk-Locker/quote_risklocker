@@ -11,6 +11,7 @@ from app.domain.benefit_pricing import (
     parse_money_decimal,
     unapplied_selection_amount,
 )
+from app.domain.motor.currency_rounding import apply_5sen_ceiling_rounding
 from app.domain.motor.money import ZERO, q2, to_decimal
 from hashlib import sha256
 from typing import Any, Iterable
@@ -271,8 +272,6 @@ def adjusted_total_text(
             clean_p = re.sub(r"[^\d.]", "", str(p_val))
             if clean_p:
                 base_prem = Decimal(clean_p)
-                if round_total:
-                    base_prem = Decimal(int(base_prem.quantize(Decimal("1"), rounding="ROUND_HALF_UP")))
         except (InvalidOperation, TypeError, ValueError):
             base_prem = None
 
@@ -347,7 +346,12 @@ def adjusted_total_text(
         flat_raw = (fields or {}).get("quotation_discount")
         flat_val = flat_raw.get("value") if isinstance(flat_raw, dict) else flat_raw
         disc_bd = calculate_motor_discount(base_prem + extras_total, pct_val or 0, flat_val or 0)
-        total = disc_bd.net_total_payable(rt_num, sf_num)
+        eff_net_motor = (
+            apply_5sen_ceiling_rounding(disc_bd.net_motor_premium)
+            if round_total
+            else disc_bd.net_motor_premium
+        )
+        total = (eff_net_motor + rt_num + sf_num).quantize(Decimal("0.01"))
     else:
         tot_raw = (fields or {}).get("total_amount")
         tot_val = tot_raw.get("value") if isinstance(tot_raw, dict) else tot_raw
@@ -360,7 +364,7 @@ def adjusted_total_text(
             return ""
 
     if round_total:
-        total = Decimal(int(total.quantize(Decimal("1"), rounding="ROUND_HALF_UP")))
+        total = apply_5sen_ceiling_rounding(total)
         return f"{total:,.2f}"
 
     if total == total.to_integral_value():
@@ -1124,6 +1128,7 @@ def resolve_benefit_cards(
     visual_profile_assets: dict[str, str] | None = None,
     betterment_policy_context: dict[str, Any] | None = None,
     windscreen_meta: dict[str, Any] | None = None,
+    is_towing_excluded: bool = False,
 ) -> dict[str, list[dict]]:
     """Resolve current and available cards solely from pinned rows and decisions."""
     _global_card = globals().get("_card")
@@ -1702,8 +1707,8 @@ def resolve_benefit_cards(
             )
             if existing_bet_cur is not None:
                 if not _is_explicit_bet_card(existing_bet_cur) or not existing_bet_cur.get("has_manual_value_override"):
-                    if pol_val and not existing_bet_cur.get("has_manual_value_override"):
-                        existing_bet_cur["value"] = pol_val
+                    if not existing_bet_cur.get("has_manual_value_override"):
+                        existing_bet_cur["value"] = ""
                     if not _is_explicit_bet_card(existing_bet_cur):
                         existing_bet_cur["cost_status"] = "included"
                         existing_bet_cur["is_addon"] = False
@@ -1711,7 +1716,7 @@ def resolve_benefit_cards(
                         existing_bet_cur["is_pure_default"] = True
                         existing_bet_cur["price"] = None
                         existing_bet_cur["optional_price"] = None
-                        if pol_desc:
+                        if pol_desc and not existing_bet_cur.get("is_custom_description"):
                             existing_bet_cur["description"] = pol_desc
             elif bet_concept is not None and not bet_removed and not bet_disabled and not has_explicit_addon_move:
                 bet_offering = next(
@@ -1732,8 +1737,8 @@ def resolve_benefit_cards(
                         "offering_kind": "base",
                         "label_override": None,
                         "description_override": pol_desc or None,
-                        "typed_value": {"type": "text", "display_text": pol_val} if pol_val else None,
-                        "display_value": pol_val or None,
+                        "typed_value": None,
+                        "display_value": None,
                         "optional_price": None,
                         "sort_order": int(getattr(bet_concept, "sort_order", 40) or 40),
                         "presentation_facet_ids": [],
@@ -1743,7 +1748,7 @@ def resolve_benefit_cards(
                     selection=None,
                     offering=synth_offering,
                     concept=bet_concept,
-                    typed_value={"type": "text", "display_text": pol_val} if pol_val else None,
+                    typed_value=None,
                     visual_profile_assets=visual_profile_assets,
                 )
                 bet_card["cost_status"] = "included"
@@ -1752,8 +1757,7 @@ def resolve_benefit_cards(
                 bet_card["is_pure_default"] = True
                 bet_card["price"] = None
                 bet_card["optional_price"] = None
-                if pol_val:
-                    bet_card["value"] = pol_val
+                bet_card["value"] = ""
                 if pol_desc:
                     bet_card["description"] = pol_desc
                 current_cards.append(bet_card)
@@ -1773,18 +1777,20 @@ def resolve_benefit_cards(
                     c["is_addon"] = True
                     c["is_extra"] = True
                     c["is_pure_default"] = False
-                    if pol_val and not c.get("has_manual_value_override"):
-                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
-                            c["value"] = pol_val
+                    if not c.get("has_manual_value_override"):
+                        c["value"] = ""
+                    if pol_desc and not c.get("is_custom_description"):
+                        c["description"] = pol_desc
                     kept_current.append(c)
                 else:
                     c["cost_status"] = "paid"
                     c["is_addon"] = True
                     c["is_extra"] = False
                     c["is_pure_default"] = False
-                    if pol_val and not c.get("has_manual_value_override"):
-                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
-                            c["value"] = pol_val
+                    if not c.get("has_manual_value_override"):
+                        c["value"] = ""
+                    if pol_desc and not c.get("is_custom_description"):
+                        c["description"] = pol_desc
                     demoted_to_addon.append(c)
             current_cards = kept_current
 
@@ -1821,8 +1827,8 @@ def resolve_benefit_cards(
                             "offering_kind": "optional",
                             "label_override": None,
                             "description_override": pol_desc or None,
-                            "typed_value": {"type": "text", "display_text": pol_val} if pol_val else None,
-                            "display_value": pol_val or None,
+                            "typed_value": None,
+                            "display_value": None,
                             "optional_price": None,
                             "sort_order": int(getattr(bet_concept, "sort_order", 40) or 40),
                             "presentation_facet_ids": [],
@@ -1832,24 +1838,24 @@ def resolve_benefit_cards(
                         selection=None,
                         offering=synth_offering,
                         concept=bet_concept,
-                        typed_value={"type": "text", "display_text": pol_val} if pol_val else None,
+                        typed_value=None,
                         visual_profile_assets=visual_profile_assets,
                     )
                     bet_card["cost_status"] = "paid"
                     bet_card["is_addon"] = True
                     bet_card["is_extra"] = False
                     bet_card["is_pure_default"] = False
-                    if pol_val:
-                        bet_card["value"] = pol_val
+                    bet_card["value"] = ""
                     if pol_desc:
                         bet_card["description"] = pol_desc
                     available_cards.append(bet_card)
 
-            if pol_val:
-                for c in available_cards:
-                    if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")) and not c.get("has_manual_value_override"):
-                        if not c.get("value") or str(c.get("value")).strip() in {"Up to 15 Years", "Standard"}:
-                            c["value"] = pol_val
+            for c in available_cards:
+                if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")):
+                    if not c.get("has_manual_value_override"):
+                        c["value"] = ""
+                    if pol_desc and not c.get("is_custom_description"):
+                        c["description"] = pol_desc
 
     # Emit unchecked Box 2 preview cards for bundle effects marked show_unchecked_in_box2
     # whenever their parent bundle is currently unselected in available_cards.
@@ -1961,6 +1967,21 @@ def resolve_benefit_cards(
                         preview_card["icon_hint"] = str(eff.icon_hint)
                     available_cards.append(preview_card)
                     emitted_preview_cids.add(t_cid)
+
+    # Motorcycles & Lorries have NO towing / roadside assistance
+    effective_towing_excluded = bool(is_towing_excluded) or bool(
+        isinstance(betterment_policy_context, dict) and betterment_policy_context.get("is_commercial_or_moto")
+    )
+    if effective_towing_excluded:
+        def _is_towing_or_roadside_card(card: dict) -> bool:
+            ck = str(card.get("concept_key") or "").lower()
+            lbl = str(card.get("label") or card.get("title") or "").lower()
+            if str(card.get("card_key") or "").startswith("custom:"):
+                return False
+            return any(tok in f"{ck} {lbl}" for tok in ("towing", "roadside assistance", "battery depletion"))
+
+        current_cards = [c for c in current_cards if not _is_towing_or_roadside_card(c)]
+        available_cards = [c for c in available_cards if not _is_towing_or_roadside_card(c)]
 
     # Strictly guarantee no duplicate benefits between current_benefits and available_addons
     current_concept_ids = {str(card.get("concept_id")) for card in current_cards if card.get("concept_id")}

@@ -75,9 +75,11 @@ textarea {
   font: inherit;
 }
 
-:focus-visible {
-  outline: 3px solid rgba(237, 28, 36, 0.35);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 3px solid rgba(237, 28, 36, 0.35);
+    outline-offset: 2px;
+  }
 }
 
 ::selection {

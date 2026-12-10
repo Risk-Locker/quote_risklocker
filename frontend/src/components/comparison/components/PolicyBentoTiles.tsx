@@ -129,7 +129,7 @@ export function PolicyBentoTiles({
         </div>
         <div className="flex justify-between items-center gap-1">
           <span className="text-[#6e6e73]">Valuation</span>
-          {isCurrent && canEdit ? (
+          {canEdit ? (
             <InlineComparisonFieldEditor
               field="agreed_value"
               label="Agreed Value / Valuation"

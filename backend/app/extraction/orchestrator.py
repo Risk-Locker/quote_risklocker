@@ -283,6 +283,61 @@ class ExtractionOrchestrator:
                 if is_ref_case:
                     gemini_res = sanitize_referred_case_gemini_result(gemini_res)
 
+                # Deterministic Dual-BRN Forward-Only Post-Check (always promote 12-digit New BRN over Old BRN)
+                from app.services.identity_normalization_service import (
+                    _INSURER_OWN_BRNS as _ORCH_INSURER_BRNS,
+                    extract_dual_government_ids as _orch_extract_dual_ids,
+                )
+
+                _g_cust = str(gemini_res.get("customer_name") or "").strip()
+                _g_raw_id = str(gemini_res.get("ic_or_brn") or "").strip()
+                _g_new_brn = str(gemini_res.get("new_brn") or "").strip()
+                _g_old_brn = str(gemini_res.get("old_brn") or "").strip()
+                _parsed_g = _orch_extract_dual_ids(
+                    _g_raw_id,
+                    new_brn=_g_new_brn or None,
+                    old_brn=_g_old_brn or None,
+                    customer_name=_g_cust or None,
+                )
+                if _parsed_g["new_brn"] and _parsed_g["new_brn"] not in _ORCH_INSURER_BRNS:
+                    gemini_res["new_brn"] = _parsed_g["new_brn"]
+                    gemini_res["ic_or_brn"] = _parsed_g["new_brn"]
+                    if _parsed_g["old_brn"]:
+                        gemini_res["old_brn"] = _parsed_g["old_brn"]
+                elif _parsed_g["old_brn"] and not _parsed_g["new_brn"]:
+                    _old_compact = _parsed_g["old_brn"]
+                    _old_hyp = _g_old_brn or _g_raw_id
+                    _op_lines = [ln.strip() for ln in (operative_text or "").splitlines() if ln.strip()]
+                    _cust_toks = [
+                        tok for tok in re.findall(r"[A-Z0-9]{4,}", _g_cust.upper())
+                        if tok not in {"SDN", "BHD", "BERHAD", "ENTERPRISE", "TRADING", "HOLDINGS"}
+                    ]
+                    _found_12: str | None = None
+                    for idx_ln, ln_txt in enumerate(_op_lines):
+                        ln_up = ln_txt.upper()
+                        ln_compact = re.sub(r"[^A-Z0-9]", "", ln_up)
+                        near_old = _old_compact in ln_compact
+                        near_cust = bool(_cust_toks and any(t in ln_up for t in _cust_toks[:2]))
+                        if not (near_old or near_cust):
+                            continue
+                        window_lines = _op_lines[max(0, idx_ln - 1) : min(len(_op_lines), idx_ln + 3)]
+                        for w_ln in window_lines:
+                            if re.search(r"\b(?:tel|fax|hp|phone|hotline|call\s+centre|pol(?:icy)?\s*no|cert(?:ificate)?\s*no|invoice|receipt)\b", w_ln, re.IGNORECASE):
+                                continue
+                            for m12 in re.finditer(r"\b((?:19|20)\d{10})\b", w_ln):
+                                cand12 = m12.group(1)
+                                if cand12 not in _ORCH_INSURER_BRNS:
+                                    _found_12 = cand12
+                                    break
+                            if _found_12:
+                                break
+                        if _found_12:
+                            break
+                    if _found_12:
+                        gemini_res["new_brn"] = _found_12
+                        gemini_res["ic_or_brn"] = _found_12
+                        gemini_res["old_brn"] = _g_old_brn or _old_hyp or _old_compact
+
                 winning_call = next((t for t in reversed(gemini_telemetry) if t.get("is_success")), None)
                 used_model = winning_call.get("model") if winning_call else "gemini"
                 method_summary.append(f"Gemini AI Extraction ({used_model})")

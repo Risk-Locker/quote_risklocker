@@ -160,15 +160,15 @@ def test_snapshot_context_uses_adjusted_total_unless_manual_override_and_respect
         db.flush()
 
         ctx_included, _ = build_render_snapshot_context(db, draft, t_rev)
-        assert ctx_included["fields"]["total_premium_adjusted"]["value"] == "140,534.00"
-        assert ctx_included["fields"]["total_amount"]["value"] == "140,534.00"
+        assert ctx_included["fields"]["total_premium_adjusted"]["value"] == "140,534.20"
+        assert ctx_included["fields"]["total_amount"]["value"] == "140,534.20"
 
         draft.display_options = {"round_total": True, "include_road_tax": False, "include_runner_fee": False}
         db.flush()
         ctx_disabled, _ = build_render_snapshot_context(db, draft, t_rev)
         assert ctx_disabled["fields"]["roadtax"]["value"] == "0.00"
         assert ctx_disabled["fields"]["service_fee"]["value"] == "0.00"
-        assert ctx_disabled["fields"]["total_amount"]["value"] == "13,004.00"
+        assert ctx_disabled["fields"]["total_amount"]["value"] == "13,004.20"
 
         draft.display_options = {"round_total": True, "include_road_tax": True, "include_runner_fee": True}
         draft.fields["total_amount"] = {"value": "99,999.00"}

@@ -99,10 +99,10 @@ export function TenureRowComponent({
       {/* 0. Select Checkbox & Delete (Sticky) */}
       <td
         className={`${layout.widths.select} text-center sticky left-0 z-20 ${stickyBg} ${
-          layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"
+          layout.isCompact ? "py-1.5 px-1" : "py-2.5 px-1"
         }`}
       >
-        <div className="flex items-center justify-center gap-1">
+        <div className="flex flex-col items-center justify-center gap-1">
           <input
             type="checkbox"
             checked={isGroupSelected}
@@ -158,27 +158,16 @@ export function TenureRowComponent({
 
       {/* 4. Timeline & Stage */}
       <td className={`${layout.cellPadding} ${layout.widths.stage}`}>
-        <div className="flex items-center gap-1">
-          <TenureStageSelector
-            tenure={mainTenure}
-            compact={layout.isCompact}
-            onPatchField={onPatchField}
-            onOpenCovernoteUpload={onOpenCovernoteUpload}
-            onOpenHitModal={onOpenHitModal}
-            onOpenRevertHitModal={onOpenRevertHitModal}
-            onOpenMissModal={onOpenMissModal}
-          />
-          <span
-            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono shrink-0 ${
-              isOverdue
-                ? "bg-rose-100 text-rose-800 border border-rose-200"
-                : "bg-neutral-100 text-neutral-700"
-            }`}
-            title={`Days in stage: ${mainTenure.days_in_stage || 0}`}
-          >
-            {mainTenure.days_in_stage || 0}d
-          </span>
-        </div>
+        <TenureStageSelector
+          tenure={mainTenure}
+          compact={layout.isCompact}
+          isOverdue={isOverdue}
+          onPatchField={onPatchField}
+          onOpenCovernoteUpload={onOpenCovernoteUpload}
+          onOpenHitModal={onOpenHitModal}
+          onOpenRevertHitModal={onOpenRevertHitModal}
+          onOpenMissModal={onOpenMissModal}
+        />
       </td>
 
       {/* 5. Policy Analysis (Excess | Premium | NCD) */}

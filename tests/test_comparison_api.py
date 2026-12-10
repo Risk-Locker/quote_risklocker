@@ -1490,6 +1490,608 @@ def test_calculate_windscreen_preview_endpoint(client: TestClient, db_session: S
     assert "motorcycle" in (body_moto["reason"] or "").lower()
 
 
+def test_patch_entry_valuation_switch_agreed_to_market_and_revert(client: TestClient, db_session: Session):
+    from decimal import Decimal
+    import hashlib
+    from app.models.enums import RecordStatus
+    from app.models.tables import Batch, TenureComparisonEntry, UploadedFile
+    from app.services.marketing_comparison_service import save_comparison_entry
+
+    admin = db_session.query(User).filter(User.email == "admin@risklocker.local").first()
+    batch = Batch(id=new_id(), owner_id=admin.id, name="B-val", status=RecordStatus.READY.value)
+    db_session.add(batch)
+    db_session.flush()
+
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        original_filename="cn_val.pdf",
+        content_type="application/pdf",
+        storage_path="s/cn_val.pdf",
+        storage_status="available",
+        storage_sha256=hashlib.sha256(b"cn_val").hexdigest(),
+        security_scan={"result": "clean"},
+        size_bytes=100,
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(uf)
+    db_session.flush()
+
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin.id,
+        revision=1,
+        fields={
+            "vehicle_no": {"value": "VAL9001", "status": "ready"},
+            "agreed_value": {"value": "Yes", "status": "ready"},
+            "valuation_type": {"value": "Agreed Value", "status": "ready"},
+            "sum_insured": {"value": "85000.00", "status": "ready"},
+        },
+        scalar_decisions={},
+        warnings=[],
+        display_options={},
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(draft)
+    db_session.flush()
+
+    tv = TrackedVehicle(id=new_id(), vehicle_no="VAL9001", vehicle_type="Car")
+    db_session.add(tv)
+    db_session.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=tv.id,
+        vehicle_no="VAL9001",
+        customer_name="VALUATION TESTER",
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+    )
+    db_session.add(tenure)
+    db_session.flush()
+
+    sess = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft.id,
+        tenure_id=tenure.id,
+        document_type="covernote",
+        detected_company="Allianz",
+        status=RecordStatus.READY.value,
+    )
+    db_session.add(sess)
+    db_session.flush()
+
+    entry = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=tenure.id,
+        session_id=sess.id,
+        company_name="Allianz",
+        sum_insured=Decimal("85000.00"),
+        agreed_value=True,
+        valuation_type="agreed_value",
+        motor_premium=Decimal("1800.00"),
+        total_payable=Decimal("1800.00"),
+        towing_limit="Unlimited",
+    )
+    db_session.add(entry)
+    db_session.commit()
+
+    # 1. Switch Cover Note entry from Agreed Value -> Market Value
+    r1 = client.patch(
+        f"/api/comparison/{tenure.id}/entries/{entry.id}",
+        json={"valuation_type": "market_value", "agreed_value": False},
+    )
+    assert r1.status_code == 200, r1.text
+    db_session.expire_all()
+    entry_after = db_session.get(TenureComparisonEntry, entry.id)
+    draft_after = db_session.get(QuotationDraft, draft.id)
+    assert entry_after.valuation_type == "market_value"
+    assert entry_after.agreed_value is False
+    assert entry_after.sum_insured == Decimal("85000.00")
+    assert draft_after.fields["agreed_value"]["value"] == "No"
+    assert draft_after.fields["valuation_type"]["value"] == "Market Value"
+
+    # 2. Switch Market Value -> Not Applicable
+    r2 = client.patch(
+        f"/api/comparison/{tenure.id}/entries/{entry.id}",
+        json={"valuation_type": "not_applicable", "agreed_value": False},
+    )
+    assert r2.status_code == 200, r2.text
+    db_session.expire_all()
+    entry_na = db_session.get(TenureComparisonEntry, entry.id)
+    assert entry_na.valuation_type == "not_applicable"
+    assert entry_na.agreed_value is False
+
+    # 3. Revert back to detected baseline
+    r3 = client.patch(
+        f"/api/comparison/{tenure.id}/entries/{entry.id}",
+        json={"clear_override_field": "valuation_type"},
+    )
+    assert r3.status_code == 200, r3.text
+    db_session.expire_all()
+    entry_rev = db_session.get(TenureComparisonEntry, entry.id)
+    assert entry_rev.valuation_type == "agreed_value"
+    assert entry_rev.agreed_value is True
+    assert "valuation_type" not in (entry_rev.manual_overrides or {})
+
+    # 4. Direct save_comparison_entry preserves explicit market_value even if numeric agreed_value arg passed
+    saved_res = save_comparison_entry(
+        db_session,
+        tenure.id,
+        {
+            "company_name": "Zurich",
+            "sum_insured": 85000.0,
+            "motor_premium": 1750.0,
+            "agreed_value": 85000.0,
+            "valuation_type": "market_value",
+            "is_manual": True,
+        },
+    )
+    zurich_entry = next(e for e in saved_res["entries"] if e["company_name"] == "Zurich")
+    assert zurich_entry["valuation_type"] == "market_value"
+    assert zurich_entry["agreed_value"] is False
+
+
+def test_motorcycle_and_car_sum_insured_and_excess_manual_sovereignty_via_workspace(client: TestClient, db_session: Session):
+    """Manual Sum Insured (incl. Motorcycle < 10,000) and Excess (incl. RM 400) via Workspace win over PDF/defaults."""
+    from datetime import date
+    from decimal import Decimal
+    from app.models.tables import Batch, ExtractionRecord, InsuranceCompany, TenureComparisonEntry, UploadedFile
+    from app.services.marketing_comparison.policy_timeline import build_tenure_policy_card
+
+    admin = db_session.query(User).first()
+    assert admin is not None
+    comp = InsuranceCompany(id=new_id(), name="Allianz", slug="allianz")
+    moto_veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="JMT4500",
+        car_brand="YAMAHA",
+        car_model="YAMAHA Y15ZR",
+        vehicle_type="Motorcycle",
+        ownership_type="Private",
+    )
+    moto_tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=moto_veh.id,
+        vehicle_no="JMT4500",
+        customer_name="ALI BIN ABU",
+        coverage_start_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 4, 30, tzinfo=timezone.utc),
+        expiry_month="2027-04",
+        coverage_type="Comprehensive",
+        stage="Quotations",
+    )
+    batch = Batch(id=new_id(), owner_id=admin.id, name="Moto Batch")
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        insurance_company_id=comp.id,
+        original_filename="moto_quote.pdf",
+        content_type="application/pdf",
+        size_bytes=128,
+        storage_sha256="1" * 64,
+        storage_path="uploads/moto.pdf",
+    )
+    ext = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        method_summary=["gemini"],
+        raw_text="Sum Insured RM 12,000.00\nPersonal Accident PA RM 10,000.00\nPolicy Excess: RM 500.00",
+        ocr_text="",
+        page_text=[{"page": 1, "text": "Sum Insured RM 12,000.00\nPA RM 10,000.00\nPolicy Excess: RM 500.00"}],
+        words=[],
+        blocks=[],
+        tables=[],
+        images=[],
+        regions=[],
+        candidates={},
+        warnings=[],
+        reading_quality="ready",
+    )
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin.id,
+        company_id=comp.id,
+        revision=1,
+        fields={
+            "vehicle_no": {"value": "JMT4500", "status": "ready"},
+            "vehicle_type": {"value": "Motorcycle", "status": "ready"},
+            "car_model": {"value": "YAMAHA Y15ZR", "status": "ready"},
+            "sum_insured": {"value": "12000.00", "status": "ready"},
+            "coverage_amount": {"value": "12000.00", "status": "ready"},
+            "market_value": {"value": "12000.00", "status": "ready"},
+            "premium": {"value": "320.00", "status": "ready"},
+            "motor_premium": {"value": "320.00", "status": "ready"},
+            "excess_amount": {"value": "0.00", "status": "ready"},
+        },
+    )
+    sess = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf.id,
+        draft_id=draft.id,
+        tenure_id=moto_tenure.id,
+        tracked_vehicle_id=moto_veh.id,
+        detected_company="Allianz",
+        document_type="quotation",
+        status="active",
+    )
+    entry = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=moto_tenure.id,
+        session_id=sess.id,
+        company_id=comp.id,
+        company_name="Allianz",
+        sum_insured=Decimal("12000.00"),
+        motor_premium=Decimal("320.00"),
+        total_payable=Decimal("320.00"),
+        excess=Decimal("0.00"),
+    )
+    db_session.add_all([comp, moto_veh, moto_tenure, batch, uf, ext, draft, sess, entry])
+    db_session.commit()
+
+    rev = 1
+    for target_si in ("4500.00", "1800.00", "850.00"):
+        r_si = client.patch(
+            f"/api/drafts/{draft.id}/workspace",
+            json={
+                "base_revision": rev,
+                "operations": [
+                    {"op": "scalar_decision", "field": "sum_insured", "decision": "edit", "value": target_si},
+                    {"op": "scalar_decision", "field": "coverage_amount", "decision": "edit", "value": target_si},
+                ],
+            },
+        )
+        assert r_si.status_code == 200, r_si.text
+        rev = r_si.json()["workspace"]["revision"]
+        db_session.expire_all()
+        comp_res = client.get(f"/api/comparison/{moto_tenure.id}")
+        assert comp_res.status_code == 200
+        assert Decimal(str(comp_res.json()["entries"][0]["sum_insured"])) == Decimal(target_si)
+        card = build_tenure_policy_card(db_session, moto_tenure, role="current", step_offset=0, is_comp_private=False)
+        assert card["sum_insured"] == Decimal(target_si)
+
+    # Excess manual sovereignty (400.00 -> 250.00 -> 0.00) overrides PDF scan & RM 400 statutory filter
+    for target_ex in ("400.00", "250.00", "0.00"):
+        r_ex = client.patch(
+            f"/api/drafts/{draft.id}/workspace",
+            json={
+                "base_revision": rev,
+                "operations": [
+                    {"op": "scalar_decision", "field": "excess_amount", "decision": "edit", "value": target_ex},
+                ],
+            },
+        )
+        assert r_ex.status_code == 200, r_ex.text
+        rev = r_ex.json()["workspace"]["revision"]
+        db_session.expire_all()
+        comp_ex = client.get(f"/api/comparison/{moto_tenure.id}")
+        assert Decimal(str(comp_ex.json()["entries"][0]["excess"])) == Decimal(target_ex)
+        card_ex = build_tenure_policy_card(db_session, moto_tenure, role="current", step_offset=0, is_comp_private=False)
+        assert card_ex["excess"] == Decimal(target_ex)
+
+    # Car Sum Insured lowered from 95,000 -> 72,000 even with stale market_value = 95,000
+    car_veh = TrackedVehicle(id=new_id(), vehicle_no="VCA9500", car_brand="HONDA", car_model="HONDA CIVIC", vehicle_type="Car", ownership_type="Private")
+    car_tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=car_veh.id,
+        vehicle_no="VCA9500",
+        customer_name="TAN AH KOW",
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+        coverage_type="Comprehensive",
+        stage="Quotations",
+    )
+    car_uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        insurance_company_id=comp.id,
+        original_filename="car_quote.pdf",
+        content_type="application/pdf",
+        size_bytes=128,
+        storage_sha256="2" * 64,
+        storage_path="uploads/car.pdf",
+    )
+    car_draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=car_uf.id,
+        owner_id=admin.id,
+        company_id=comp.id,
+        revision=1,
+        fields={
+            "vehicle_no": {"value": "VCA9500", "status": "ready"},
+            "vehicle_type": {"value": "Car", "status": "ready"},
+            "sum_insured": {"value": "95000.00", "status": "ready"},
+            "coverage_amount": {"value": "95000.00", "status": "ready"},
+            "market_value": {"value": "95000.00", "status": "ready"},
+            "premium": {"value": "2400.00", "status": "ready"},
+        },
+    )
+    car_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=car_uf.id,
+        draft_id=car_draft.id,
+        tenure_id=car_tenure.id,
+        tracked_vehicle_id=car_veh.id,
+        detected_company="Allianz",
+        document_type="quotation",
+        status="active",
+    )
+    car_entry = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=car_tenure.id,
+        session_id=car_sess.id,
+        company_id=comp.id,
+        company_name="Allianz",
+        sum_insured=Decimal("95000.00"),
+        motor_premium=Decimal("2400.00"),
+        total_payable=Decimal("2400.00"),
+    )
+    db_session.add_all([car_veh, car_tenure, car_uf, car_draft, car_sess, car_entry])
+    db_session.commit()
+
+    r_car = client.patch(
+        f"/api/drafts/{car_draft.id}/workspace",
+        json={
+            "base_revision": 1,
+            "operations": [
+                {"op": "scalar_decision", "field": "sum_insured", "decision": "edit", "value": "72000.00"},
+                {"op": "scalar_decision", "field": "coverage_amount", "decision": "edit", "value": "72000.00"},
+            ],
+        },
+    )
+    assert r_car.status_code == 200, r_car.text
+    comp_car = client.get(f"/api/comparison/{car_tenure.id}")
+    assert Decimal(str(comp_car.json()["entries"][0]["sum_insured"])) == Decimal("72000.00")
+
+
+def test_covernote_workspace_and_comparison_bidirectional_sync_and_revision(client: TestClient, db_session: Session):
+    """Cover Note edits in Workspace sync to Comparison Card & Tenure; Cover Note modal edits bump draft revision."""
+    from decimal import Decimal
+    from app.models.tables import Batch, InsuranceCompany, UploadedFile
+
+    admin = db_session.query(User).first()
+    assert admin is not None
+    comp = InsuranceCompany(id=new_id(), name="Etiqa", slug="etiqa")
+    veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="WCN8811",
+        car_brand="PROTON",
+        car_model="PROTON X50",
+        vehicle_type="Car",
+        ownership_type="Private",
+    )
+    cn_tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        vehicle_no="WCN8811",
+        customer_name="SITI NURHALIZA",
+        coverage_start_date=datetime(2026, 7, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 6, 30, tzinfo=timezone.utc),
+        expiry_month="2027-06",
+        coverage_type="Comprehensive",
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+        include_road_tax=True,
+        include_runner_fee=True,
+        stage="Issue Policy",
+    )
+    batch = Batch(id=new_id(), owner_id=admin.id, name="CN Batch")
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        insurance_company_id=comp.id,
+        original_filename="covernote_etiqa.pdf",
+        content_type="application/pdf",
+        size_bytes=128,
+        storage_sha256="3" * 64,
+        storage_path="uploads/cn.pdf",
+    )
+    cn_draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=uf.id,
+        owner_id=admin.id,
+        company_id=comp.id,
+        revision=1,
+        fields={
+            "vehicle_no": {"value": "WCN8811", "status": "ready"},
+            "sum_insured": {"value": "70000.00", "status": "ready"},
+            "premium": {"value": "1500.00", "status": "ready"},
+            "valuation_type": {"value": "Market Value", "status": "ready"},
+            "excess_amount": {"value": "0.00", "status": "ready"},
+            "policy_number": {"value": "CN-001", "status": "ready"},
+        },
+    )
+    cn_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf.id,
+        draft_id=cn_draft.id,
+        tenure_id=cn_tenure.id,
+        tracked_vehicle_id=veh.id,
+        detected_company="Etiqa",
+        document_type="covernote",
+        status="active",
+    )
+    db_session.add_all([comp, veh, cn_tenure, batch, uf, cn_draft, cn_sess])
+    db_session.flush()
+    cn_tenure.covernote_session_id = cn_sess.id
+    db_session.commit()
+
+    r_ws = client.patch(
+        f"/api/drafts/{cn_draft.id}/workspace",
+        json={
+            "base_revision": 1,
+            "operations": [
+                {"op": "scalar_decision", "field": "sum_insured", "decision": "edit", "value": "82500.00"},
+                {"op": "scalar_decision", "field": "coverage_amount", "decision": "edit", "value": "82500.00"},
+                {"op": "scalar_decision", "field": "premium", "decision": "edit", "value": "1880.50"},
+                {"op": "scalar_decision", "field": "valuation_type", "decision": "edit", "value": "Agreed Value"},
+                {"op": "scalar_decision", "field": "excess_amount", "decision": "edit", "value": "400.00"},
+                {"op": "scalar_decision", "field": "windscreen_sum_insured", "decision": "edit", "value": "1500.00"},
+                {"op": "scalar_decision", "field": "special_perils", "decision": "edit", "value": "Included"},
+                {"op": "scalar_decision", "field": "policy_number", "decision": "edit", "value": "CN-2026-888"},
+                {"op": "scalar_decision", "field": "ownership_type", "decision": "edit", "value": "Company"},
+                {"op": "scalar_decision", "field": "towing_limit", "decision": "edit", "value": "Unlimited"},
+            ],
+        },
+    )
+    assert r_ws.status_code == 200, r_ws.text
+    db_session.expire_all()
+    comp_after = client.get(f"/api/comparison/{cn_tenure.id}")
+    assert comp_after.status_code == 200
+    cn_card = comp_after.json()["covernote_policy"]
+    assert Decimal(str(cn_card["sum_insured"])) == Decimal("82500.00")
+    assert Decimal(str(cn_card["motor_premium"])) == Decimal("1880.50")
+    assert cn_card["valuation_type"] == "agreed_value"
+    assert Decimal(str(cn_card["excess"])) == Decimal("400.00")
+    assert Decimal(str(cn_card["windscreen_sum_insured"])) == Decimal("1500.00")
+    assert cn_card["special_perils"] == "Included"
+    assert cn_card["policy_number"] == "CN-2026-888"
+    assert cn_card["towing_limit"] == "Unlimited"
+
+    refreshed_tenure = db_session.get(InsuranceTenure, cn_tenure.id)
+    refreshed_veh = db_session.get(TrackedVehicle, veh.id)
+    assert Decimal(str(refreshed_tenure.won_premium)) == Decimal("1990.50")
+    assert refreshed_tenure.policy_number == "CN-2026-888"
+    assert refreshed_veh.ownership_type == "Company"
+
+    rev_before_modal = db_session.get(QuotationDraft, cn_draft.id).revision
+    r_modal = client.patch(
+        f"/api/comparison/{cn_tenure.id}/covernote",
+        json={"policy_number": "CN-2026-999"},
+    )
+    assert r_modal.status_code == 200, r_modal.text
+    db_session.expire_all()
+    assert db_session.get(QuotationDraft, cn_draft.id).revision > rev_before_modal
+
+
+def test_covernote_betterment_na_auto_and_mirrored_entry_discount(client: TestClient, db_session: Session):
+    """Cover Note betterment_mode='not_applicable'/'auto' and mirrored comparison entry discount sync cleanly."""
+    from decimal import Decimal
+    from app.models.tables import Batch, InsuranceCompany, TenureComparisonEntry, UploadedFile
+
+    admin = db_session.query(User).first()
+    comp = InsuranceCompany(id=new_id(), name="Kurnia Insurans", slug="kurnia", status="active")
+    veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VBB2026",
+        car_brand="Honda",
+        car_model="City 1.5",
+        vehicle_type="Car",
+        ownership_type="Private",
+        manufacture_year=2022,
+    )
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        vehicle_no="VBB2026",
+        customer_name="TAN AH KOW",
+        coverage_start_date=datetime(2026, 4, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 3, 31, tzinfo=timezone.utc),
+        expiry_month="2027-03",
+        stage="Issue Policy",
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+        include_road_tax=True,
+        include_runner_fee=True,
+        motor_discount_pct=Decimal("10.00"),
+    )
+    batch = Batch(id=new_id(), owner_id=admin.id, name="CN Betterment Batch", status="uploaded")
+    uf = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=admin.id,
+        original_filename="cn_bet.pdf",
+        content_type="application/pdf",
+        storage_path="tmp/cn_bet.pdf",
+    )
+    cn_draft = QuotationDraft(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf.id,
+        company_id=comp.id,
+        revision=1,
+        fields={
+            "sum_insured": {"value": "60000.00", "status": "ready"},
+            "premium": {"value": "1000.00", "status": "ready"},
+        },
+        scalar_decisions={},
+    )
+    cn_sess = SessionModel(
+        id=new_id(),
+        owner_id=admin.id,
+        uploaded_file_id=uf.id,
+        draft_id=cn_draft.id,
+        tenure_id=tenure.id,
+        tracked_vehicle_id=veh.id,
+        detected_company="Kurnia",
+        document_type="covernote",
+        status="active",
+    )
+    db_session.add_all([comp, veh, tenure, batch, uf, cn_draft, cn_sess])
+    db_session.flush()
+    tenure.covernote_session_id = cn_sess.id
+    mirrored_entry = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=tenure.id,
+        session_id=cn_sess.id,
+        company_id=comp.id,
+        company_name="Kurnia Insurans",
+        sum_insured=Decimal("60000.00"),
+        motor_premium=Decimal("1000.00"),
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+        total_payable=Decimal("1010.00"),
+    )
+    db_session.add(mirrored_entry)
+    db_session.commit()
+
+    # 1. Set betterment_mode='not_applicable' + premium='2000.00': persists 'Not Applicable' and applies 10% discount to mirrored entry
+    r_na = client.patch(
+        f"/api/comparison/{tenure.id}/covernote",
+        json={
+            "motor_premium": 2000.00,
+            "betterment_mode": "not_applicable",
+            "waiver_betterment": False,
+        },
+    )
+    assert r_na.status_code == 200, r_na.text
+    cn_card = r_na.json()["covernote_policy"]
+    assert cn_card["betterment_display"] == "Not Applicable"
+    assert Decimal(str(cn_card["net_total_payable"])) == Decimal("1910.00")
+    db_session.expire_all()
+    assert Decimal(str(db_session.get(InsuranceTenure, tenure.id).won_premium)) == Decimal("1910.00")
+
+    # 2. Switch betterment_mode='auto': clears manual scalar_decisions & manual field
+    cn_draft_obj = db_session.get(QuotationDraft, cn_draft.id)
+    assert cn_draft_obj.fields["waiver_of_betterment"]["value"] == "Not Applicable"
+    cn_draft_obj.scalar_decisions = {**dict(cn_draft_obj.scalar_decisions or {}), "waiver_of_betterment": {"decision": "edit", "value": "Not Applicable"}}
+    db_session.commit()
+
+    r_auto = client.patch(
+        f"/api/comparison/{tenure.id}/covernote",
+        json={"betterment_mode": "auto"},
+    )
+    assert r_auto.status_code == 200, r_auto.text
+    db_session.expire_all()
+    cn_draft_after = db_session.get(QuotationDraft, cn_draft.id)
+    assert "waiver_of_betterment" not in (cn_draft_after.fields or {})
+    assert "waiver_of_betterment" not in (cn_draft_after.scalar_decisions or {})
+
+
+
 
 
 

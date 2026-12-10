@@ -662,3 +662,129 @@ def test_checked_stage_mark_edit_and_export_auto_advance():
 
     db.close()
 
+
+def test_patch_ledger_fields_full_parity_and_comparison_sync():
+    """
+    Verify PATCH /api/tenures/{id}/ledger-fields supports full vehicle/financial parity:
+    1. Switching vehicle_type ('Car' -> 'Lorry') + capacity unit ('3500 KG') in one request.
+    2. Respecting explicit ownership_type='Private' on Lorry (never locking to Company).
+    3. Persisting manufacture_year, coverage_type, include_road_tax, include_runner_fee,
+       windscreen_target, motor_discount_pct, quotation_discount, ncd_percentage.
+    4. Explicit empty string ('') clearing car_brand.
+    5. Recomputing non-overridden TenureComparisonEntry Towing ('Not Included'), WOB ('Not Applicable'),
+       and discounted total_payable in a fresh DB session.
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user
+    from app.api.routers import tenures as tenures_router
+    from app.db.session import get_db
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    staff = User(id=new_id(), email="ledger-parity@risklocker.local", name="Staff", password_hash="x", role="staff", status="active")
+    db.add(staff)
+    t = resolve_or_create_tenure(
+        db,
+        vehicle_no="PARITY101",
+        customer_name="Ahmad Razak",
+        start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 12, 31, tzinfo=timezone.utc),
+    )
+    tv = t.tracked_vehicle
+    tv.vehicle_type = "Car"
+    tv.ownership_type = "Private"
+    tv.car_brand = "Honda"
+    tv.car_model = "City"
+    tv.manufacture_year = 2024
+    tv.engine_cc = "1498 CC"
+
+    ce = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=t.id,
+        company_name="Etiqa",
+        sum_insured=60000.0,
+        motor_premium=1000.0,
+        road_tax=90.0,
+        runner_fee=20.0,
+        total_payable=1110.0,
+        towing_limit="200 km",
+        towing_km="200 km",
+        waiver_betterment=True,
+        betterment_display="Yes",
+        manual_overrides=[],
+    )
+    db.add(ce)
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(tenures_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_user] = lambda: staff
+
+    with TestClient(app) as client:
+        res = client.patch(
+            f"/api/tenures/{t.id}/ledger-fields",
+            json={
+                "vehicle_type": "Lorry",
+                "ownership_type": "Private",
+                "engine_cc": "3500 KG",
+                "car_brand": "",
+                "car_model": "Isuzu NPR",
+                "manufacture_year": 2020,
+                "coverage_type": "Comprehensive",
+                "road_tax": 450.0,
+                "runner_fee": 40.0,
+                "include_road_tax": False,
+                "include_runner_fee": True,
+                "windscreen_target": 1800.0,
+                "motor_discount_pct": 10.0,
+                "quotation_discount": 0.0,
+                "ncd_percentage": 25.0,
+            },
+        )
+        assert res.status_code == 200, res.text
+
+        res_list = client.get("/api/tenures?year=2026&anchor=starting")
+        assert res_list.status_code == 200, res_list.text
+        row = next(r for r in res_list.json()["items"] if r["id"] == t.id)
+        assert row["vehicle_type"] == "Lorry"
+        assert row["ownership_type"] == "Private"
+        assert row["engine_cc"] == "3500 KG"
+        assert row["car_brand"] is None
+        assert row["car_model"] == "Isuzu NPR"
+        assert row["manufacture_year"] == 2020
+        assert row["include_road_tax"] is False
+        assert row["include_runner_fee"] is True
+        assert float(row["windscreen_target"]) == pytest.approx(1800.0)
+        assert float(row["motor_discount_pct"]) == pytest.approx(10.0)
+
+    # Fresh session check for DB persistence + comparison sync
+    with SessionLocal() as fresh_db:
+        fresh_t = fresh_db.get(InsuranceTenure, t.id)
+        fresh_tv = fresh_db.get(TrackedVehicle, tv.id)
+        fresh_ce = fresh_db.get(TenureComparisonEntry, ce.id)
+        assert fresh_tv is not None and fresh_tv.vehicle_type == "Lorry"
+        assert fresh_tv.ownership_type == "Private"
+        assert fresh_tv.engine_cc == "3500 KG"
+        assert fresh_tv.car_brand is None
+        assert fresh_ce is not None
+        assert fresh_ce.towing_limit == "Not Included"
+        assert fresh_ce.towing_km == "Not Included"
+        assert fresh_ce.waiver_betterment is False
+        assert fresh_ce.betterment_rate is None
+        assert fresh_ce.betterment_display == "Not Applicable"
+        # road_tax excluded + 10% off 1000.00 + 40.00 runner fee = 940.00
+        assert float(fresh_ce.total_payable) == pytest.approx(940.0)
+        assert fresh_t is not None and fresh_t.include_road_tax is False
+
+    db.close()
+

@@ -207,10 +207,12 @@ export function PolicyBentoCard({
   const rawTowing = isCurrent ? (covernote.towing_limit || covernote.towing_km || "") : (card?.towing || card?.towing_limit || card?.towing_km || "");
   const towingDisp = rawTowing ? formatBenefitCoverage(rawTowing, undefined, companyName || undefined) : "—";
 
-  const betDisp = src.betterment_display || (src.waiver_betterment ? "Yes (0%)" : "No");
-  const isBetWaived = Boolean(src.waiver_betterment) || betDisp.startsWith("Yes");
-  const isBetBareNo = betDisp.trim().toLowerCase() === "no";
-  const betColorClass = isBetWaived ? "text-emerald-700" : isBetBareNo ? "text-[#6e6e73]" : "text-amber-700";
+  const rawBet = src.betterment_display || (src.waiver_betterment ? "Yes" : "No");
+  const betLow = rawBet.trim().toLowerCase();
+  const isBetNA = betLow === "not applicable" || betLow === "n/a";
+  const isBetWaived = !isBetNA && (Boolean(src.waiver_betterment) || betLow.startsWith("yes"));
+  const betDisp = isBetNA ? "Not Applicable" : isBetWaived ? "Yes" : "No";
+  const betColorClass = isBetWaived ? "text-emerald-700" : isBetNA ? "text-[#6e6e73]" : "text-amber-700";
 
   const canonicalPerils: string[] = Array.isArray(src.canonical_perils) ? src.canonical_perils : [];
   const extraAddonsMap: Record<string, string> = src.extra_addons || {};

@@ -24,7 +24,7 @@ import {
 import type { FieldVisibilityMap } from "@/lib/quotation-field-visibility";
 import { formatShortIssueDate } from "@/lib/quotation-date";
 
-export type FieldKind = "text" | "date" | "percent" | "money" | "total" | "vehicle_type" | "valuation_type" | "coverage_type";
+export type FieldKind = "text" | "date" | "percent" | "money" | "total" | "vehicle_type" | "ownership_type" | "valuation_type" | "coverage_type";
 
 export type FormField = { name: string; label: string; kind: FieldKind };
 
@@ -48,6 +48,7 @@ export const VEHICLE_INFO_FIELDS: FormField[] = [
 
 export const AUXILIARY_VEHICLE_FIELDS: FormField[] = [
   { name: "vehicle_type", label: "Vehicle Scope & Category", kind: "vehicle_type" },
+  { name: "ownership_type", label: "Ownership (Private / Company)", kind: "ownership_type" },
   { name: "car_brand", label: "Brand / Make", kind: "text" },
   { name: "engine_cc", label: "Engine CC / Capacity", kind: "text" },
   { name: "ic_or_brn", label: "NRIC / Business Reg. No.", kind: "text" },
@@ -302,13 +303,11 @@ export function PolicyFieldsCard({
   const renderField = (field: FormField, isPricing: boolean = false) => {
     let stored = workspace.fields[field.name] as WorkspaceField | undefined;
     if (field.name === "sum_insured") {
-      const numStored = parseFloat(String(stored?.value || "").replace(/[^0-9.]/g, ""));
-      const altCov = (workspace.fields["coverage_amount"] as WorkspaceField | undefined)?.value;
-      const numAlt = parseFloat(String(altCov || "").replace(/[^0-9.]/g, ""));
-      if ((!stored?.value || numStored < 1000) && numAlt >= 1000) {
-        stored = workspace.fields["coverage_amount"] as WorkspaceField | undefined;
-      } else if (!stored?.value) {
+      const siCleared = stored?.decision?.decision === "clear";
+      if (!siCleared && !stored?.value) {
+        const covField = workspace.fields["coverage_amount"] as WorkspaceField | undefined;
         stored =
+          (covField?.value ? covField : undefined) ||
           (workspace.fields["market_value"] as WorkspaceField | undefined) ||
           (workspace.fields["agreed_value"] as WorkspaceField | undefined);
       }
@@ -432,19 +431,15 @@ export function PolicyFieldsCard({
               <button
                 type="button"
                 onClick={toggleRoundTotal}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all shadow-2xs ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all shadow-2xs cursor-pointer ${
                   roundTotal
                     ? "bg-emerald-600 text-white border border-emerald-700"
                     : "bg-gray-100 text-gray-700 border border-gray-300 hover:bg-gray-200"
                 }`}
-                title={
-                  roundTotal
-                    ? "Round figure active: Premium & Total rounded to whole RM (0 cents). Click to toggle."
-                    : "Click to round figure premium & total to whole RM (0 cents)."
-                }
+                title="Round up to next 5 sen (e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00). Click Save & Sync to save."
               >
                 <Check size={11} weight="bold" className={roundTotal ? "opacity-100" : "opacity-0"} />
-                <span>Round Figure</span>
+                <span>Round Off (5 sen)</span>
               </button>
             ) : null}
             {fieldModified ? (
@@ -508,9 +503,13 @@ export function PolicyFieldsCard({
               ].map((usage) => {
                 const currentVtype = String(formValues[field.name] || "");
                 const currentClientType = String(formValues["client_type"] || "");
+                const isExplicitPrivate = currentClientType.toLowerCase().includes("individual") || currentClientType.toLowerCase().includes("private");
                 const isCurrentlyCompany =
-                  currentClientType.toLowerCase().includes("company") ||
-                  currentVtype.toLowerCase().includes("company");
+                  !isExplicitPrivate &&
+                  (currentClientType.toLowerCase().includes("company") ||
+                    currentVtype.toLowerCase().includes("company") ||
+                    currentVtype.toLowerCase().includes("lorry") ||
+                    currentVtype.toLowerCase().includes("commercial"));
                 const active = usage.isCommercial ? isCurrentlyCompany : !isCurrentlyCompany;
                 return (
                   <button
@@ -524,9 +523,10 @@ export function PolicyFieldsCard({
                             : currentVtype === "Motorcycle"
                             ? "CompanyMotorcycle"
                             : currentVtype;
-                        setFormValues((v) => ({ ...v, [field.name]: newVtype, client_type: "Company" }));
+                        setFormValues((v) => ({ ...v, [field.name]: newVtype, client_type: "Company", ownership_type: "Company" }));
                         commitFieldDirectly(field.name, newVtype);
                         commitFieldDirectly("client_type", "Company");
+                        commitFieldDirectly("ownership_type", "Company");
 
                         const companyProds = companyWorkspace?.products || [];
                         const commProd = companyProds.find((p: any) =>
@@ -548,9 +548,10 @@ export function PolicyFieldsCard({
                             : currentVtype === "CompanyMotorcycle"
                             ? "Motorcycle"
                             : currentVtype;
-                        setFormValues((v) => ({ ...v, [field.name]: newVtype, client_type: "Individual" }));
+                        setFormValues((v) => ({ ...v, [field.name]: newVtype, client_type: "Individual", ownership_type: "Private" }));
                         commitFieldDirectly(field.name, newVtype);
                         commitFieldDirectly("client_type", "Individual");
+                        commitFieldDirectly("ownership_type", "Private");
 
                         const companyProds = companyWorkspace?.products || [];
                         const privProd = companyProds.find(
@@ -681,16 +682,30 @@ export function PolicyFieldsCard({
               }
               onChange={(event) => {
                 const newVtype = event.target.value;
+                const prevVtype = String(formValues[field.name] || "");
+                const prevIsLorry = prevVtype.toLowerCase().includes("lorry") || prevVtype.toLowerCase().includes("commercial");
+                const nextIsLorry = newVtype.toLowerCase().includes("lorry") || newVtype.toLowerCase().includes("commercial");
                 const isCompany =
-                  newVtype.toLowerCase().includes("company") || newVtype.toLowerCase().includes("corp");
+                  newVtype.toLowerCase().includes("company") ||
+                  newVtype.toLowerCase().includes("corp") ||
+                  (nextIsLorry && !prevIsLorry);
+                const isPrivateNamed = newVtype === "Car" || newVtype === "Motorcycle";
                 setFormValues((values) => ({
                   ...values,
                   [field.name]: newVtype,
-                  ...(isCompany ? { client_type: "Company" } : {}),
+                  ...(isCompany
+                    ? { client_type: "Company", ownership_type: "Company" }
+                    : isPrivateNamed
+                    ? { client_type: "Individual", ownership_type: "Private" }
+                    : {}),
                 }));
                 commitFieldDirectly(field.name, newVtype);
                 if (isCompany) {
                   commitFieldDirectly("client_type", "Company");
+                  commitFieldDirectly("ownership_type", "Company");
+                } else if (isPrivateNamed) {
+                  commitFieldDirectly("client_type", "Individual");
+                  commitFieldDirectly("ownership_type", "Private");
                 }
 
                 const currentProd = (companyWorkspace?.products || []).find(
@@ -759,6 +774,47 @@ export function PolicyFieldsCard({
               )}
             </Select>
           </div>
+        ) : field.kind === "ownership_type" ? (
+          <Select
+            disabled={isReadOnly}
+            value={
+              String(formValues[field.name] || "").toLowerCase().includes("company")
+                ? "Company"
+                : "Private"
+            }
+            onChange={(event) => {
+              const nextOwn = event.target.value === "Company" ? "Company" : "Private";
+              const nextClient = nextOwn === "Company" ? "Company" : "Individual";
+              const curVt = String(formValues["vehicle_type"] || "Car");
+              const mappedVt =
+                nextOwn === "Company"
+                  ? curVt === "Car"
+                    ? "CompanyCar"
+                    : curVt === "Motorcycle"
+                    ? "CompanyMotorcycle"
+                    : curVt
+                  : curVt === "CompanyCar"
+                  ? "Car"
+                  : curVt === "CompanyMotorcycle"
+                  ? "Motorcycle"
+                  : curVt;
+              setFormValues((values) => ({
+                ...values,
+                ownership_type: nextOwn,
+                client_type: nextClient,
+                vehicle_type: mappedVt,
+              }));
+              commitFieldDirectly("ownership_type", nextOwn);
+              commitFieldDirectly("client_type", nextClient);
+              if (mappedVt !== curVt) {
+                commitFieldDirectly("vehicle_type", mappedVt);
+              }
+            }}
+            className="text-xs font-medium"
+          >
+            <option value="Private">Private (Individual)</option>
+            <option value="Company">Company (Corporate / Fleet)</option>
+          </Select>
         ) : field.kind === "valuation_type" ? (
           <Input
             list="valuation-type-presets"
@@ -1041,13 +1097,26 @@ export function PolicyFieldsCard({
           {/* Section 3: Premium Summary (保费) */}
           <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-gray-50/80 p-3.5 grid gap-3">
             <div className="flex flex-wrap items-center justify-between border-b border-gray-200/80 pb-2 gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-bold text-xs text-[var(--rl-text-strong)] uppercase tracking-wider">
                   Premium Summary (保费)
                 </span>
                 <span className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 font-semibold px-2 py-0.5 rounded-md">
                   Active in Quotation
                 </span>
+                <button
+                  type="button"
+                  onClick={toggleRoundTotal}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all shadow-2xs cursor-pointer ${
+                    roundTotal
+                      ? "bg-emerald-600 text-white border border-emerald-700"
+                      : "bg-white text-gray-700 border border-gray-300 hover:bg-gray-100"
+                  }`}
+                  title="Round up to next 5 sen (e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00). Click Save & Sync to save."
+                >
+                  <Check size={11} weight="bold" className={roundTotal ? "opacity-100" : "opacity-0"} />
+                  <span>Round Off (5 sen)</span>
+                </button>
               </div>
               <p className="text-[11px] text-[var(--rl-text-muted)]">
                 Net Premium + Road Tax + Runner Fee = Total Payable

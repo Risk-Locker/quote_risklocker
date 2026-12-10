@@ -414,22 +414,55 @@ export function UnderwriterQuoteCard({
 
           {/* Row 4: Valuation & Quotation Reference */}
           <div className="mt-2 pt-1 border-t border-[#e5e5ea]/80 flex items-center justify-between gap-1.5 min-h-[22px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs text-[#6e6e73] font-medium">
-                {entry.valuation_type === "agreed_value"
-                  ? "Agreed Value"
-                  : entry.valuation_type === "not_applicable"
-                    ? "Not Applicable"
-                    : "Market Value"}
-              </span>
-              <span className="font-mono text-[10px] text-[#8e8e93]">
-                {entry.valuation_type === "agreed_value"
-                  ? "[A]"
-                  : entry.valuation_type === "not_applicable"
-                    ? "[N/A]"
-                    : "[M]"}
-              </span>
-            </div>
+            {onPatchEntryField ? (
+              <InlineComparisonFieldEditor
+                field="agreed_value"
+                label="Agreed Value / Valuation"
+                currentValue={
+                  entry.valuation_type === "agreed_value" || entry.agreed_value
+                    ? "Yes"
+                    : entry.valuation_type === "not_applicable"
+                      ? "Not Applicable"
+                      : "No"
+                }
+                isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
+                onSave={(patch) => onPatchEntryField(entry, patch)}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs text-[#6e6e73] font-medium">
+                    {entry.valuation_type === "agreed_value"
+                      ? "Agreed Value"
+                      : entry.valuation_type === "not_applicable"
+                        ? "Not Applicable"
+                        : "Market Value"}
+                  </span>
+                  <span className="font-mono text-[10px] text-[#8e8e93]">
+                    {entry.valuation_type === "agreed_value"
+                      ? "[A]"
+                      : entry.valuation_type === "not_applicable"
+                        ? "[N/A]"
+                        : "[M]"}
+                  </span>
+                </div>
+              </InlineComparisonFieldEditor>
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-xs text-[#6e6e73] font-medium">
+                  {entry.valuation_type === "agreed_value"
+                    ? "Agreed Value"
+                    : entry.valuation_type === "not_applicable"
+                      ? "Not Applicable"
+                      : "Market Value"}
+                </span>
+                <span className="font-mono text-[10px] text-[#8e8e93]">
+                  {entry.valuation_type === "agreed_value"
+                    ? "[A]"
+                    : entry.valuation_type === "not_applicable"
+                      ? "[N/A]"
+                      : "[M]"}
+                </span>
+              </div>
+            )}
             <span
               className="font-mono text-[10px] text-[#6e6e73] truncate max-w-[130px] shrink-0"
               title={entry.source_quotation_no || entry.quotation_ref || undefined}
@@ -749,14 +782,18 @@ export function UnderwriterQuoteCard({
               {renderReviewFlag("waiver_betterment", "Betterment Waiver")}
             </div>
             {(() => {
-              const betDisplay = entry.betterment_display || (entry.waiver_betterment ? "Yes (0%)" : "No");
-              const isWaived = Boolean(entry.waiver_betterment) || betDisplay.startsWith("Yes");
-              const isBareNo = betDisplay.trim().toLowerCase() === "no";
+              const rawBet = entry.betterment_display || (entry.waiver_betterment ? "Yes" : "No");
+              const betLow = rawBet.trim().toLowerCase();
+              const isNA = betLow === "not applicable" || betLow === "n/a";
+              const isWaived = !isNA && (Boolean(entry.waiver_betterment) || betLow.startsWith("yes"));
+              const betDisplay = isNA ? "Not Applicable" : isWaived ? "Yes" : "No";
               const colorCls = isWaived
                 ? "text-emerald-700"
-                : isBareNo
+                : isNA
                   ? "text-[#6e6e73]"
                   : "text-amber-700";
+              const wobTitle =
+                "Yes: Covered / exempt (<5 yrs or QBE <=10 yrs or peril added); No: Not covered on vehicle 5-10 yrs; Not Applicable: Motorcycle, Lorry, 10+ yrs, or TPO/TPFT";
               return onPatchEntryField ? (
                 <InlineComparisonFieldEditor
                   field="waiver_betterment"
@@ -772,7 +809,7 @@ export function UnderwriterQuoteCard({
                 >
                   <span
                     className={`font-bold ${colorCls}`}
-                    title="Malaysian Tariff Scale: <5 yrs: Yes (0%), 5 yrs: No (15%), 6 yrs: No (20%), 7 yrs: No (25%), 8 yrs: No (30%), 9 yrs: No (35%), 10+ yrs: No (40%); TPO/TPFT: No"
+                    title={wobTitle}
                   >
                     {betDisplay}
                   </span>
@@ -780,7 +817,7 @@ export function UnderwriterQuoteCard({
               ) : (
                 <span
                   className={`font-bold cursor-help ${colorCls}`}
-                  title="Malaysian Tariff Scale: <5 yrs: Yes (0%), 5 yrs: No (15%), 6 yrs: No (20%), 7 yrs: No (25%), 8 yrs: No (30%), 9 yrs: No (35%), 10+ yrs: No (40%); TPO/TPFT: No"
+                  title={wobTitle}
                 >
                   {betDisplay}
                 </span>

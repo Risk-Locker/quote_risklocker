@@ -1,15 +1,14 @@
-"""Bank Negara Malaysia (BNM) Cash Rounding Engine.
+"""5-Sen Ceiling & Whole-Ringgit Rounding Engine.
 
-Authoritative domain engine for 5-cent cash rounding mechanism mandated by
-Bank Negara Malaysia for consumer financial transactions and cash settlement.
+Authoritative domain engine for 5-sen ceiling rounding (rounding strictly UP
+to the next multiple of RM 0.05) and whole-Ringgit ceiling rounding.
 
-Rounding Rules (applies to the 1-cent digit):
-- 1, 2 cents -> Round down to nearest 0 cents (-1¢ / -2¢)
-- 3, 4 cents -> Round up to 5 cents (+2¢ / +1¢)
-- 5 cents    -> Stays at 5 cents (0¢)
-- 6, 7 cents -> Round down to 5 cents (-1¢ / -2¢)
-- 8, 9 cents -> Round up to nearest 10 cents (+2¢ / +1¢)
-- 0 cents    -> Stays at 0 cents (0¢)
+5-Sen Ceiling Rules:
+- .00 -> .00
+- .01, .02, .03, .04 -> .05
+- .05 -> .05
+- .06, .07, .08, .09 -> .10
+- e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00
 
 All calculations are strictly performed using Python `decimal.Decimal`
 with integer arithmetic on quantized cents to eliminate IEEE 754 float drift.
@@ -50,8 +49,32 @@ def _to_decimal(val: NumericType | None) -> Decimal:
     return Decimal(str(val)).quantize(_CENT_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+def apply_5sen_ceiling_rounding(amount: NumericType | None) -> Decimal:
+    """Round monetary amount strictly UP (ceiling) to the nearest 5 sen (RM 0.05).
+
+    Examples:
+        0.00 -> 0.00
+        0.14 -> 0.15
+        0.15 -> 0.15
+        0.17 -> 0.20
+        45.97 -> 46.00
+    """
+    dec = _to_decimal(amount)
+    total_cents = int((dec * 100).to_integral_value(rounding=ROUND_HALF_UP))
+    if total_cents == 0:
+        return Decimal("0.00")
+    if total_cents < 0:
+        abs_cents = abs(total_cents)
+        rem = abs_cents % 5
+        rounded_abs = abs_cents if rem == 0 else abs_cents + (5 - rem)
+        return (Decimal(-rounded_abs) / Decimal(100)).quantize(_CENT_QUANTUM)
+    rem = total_cents % 5
+    rounded_cents = total_cents if rem == 0 else total_cents + (5 - rem)
+    return (Decimal(rounded_cents) / Decimal(100)).quantize(_CENT_QUANTUM)
+
+
 def apply_bnm_cash_rounding(amount: NumericType | None) -> Decimal:
-    """Apply Bank Negara Malaysia (BNM) 5-cent cash rounding.
+    """Round monetary amount strictly UP to the next 5 sen (RM 0.05).
 
     Args:
         amount: Monetary amount in MYR (Decimal, str, int, float, or None).
@@ -59,21 +82,7 @@ def apply_bnm_cash_rounding(amount: NumericType | None) -> Decimal:
     Returns:
         Decimal quantized to 2 decimal places ending in .x0 or .x5.
     """
-    dec = _to_decimal(amount)
-    total_cents = int((dec * 100).to_integral_value(rounding=ROUND_HALF_UP))
-
-    if total_cents == 0:
-        return Decimal("0.00")
-
-    is_negative = total_cents < 0
-    abs_cents = abs(total_cents)
-    last_digit = abs_cents % 10
-
-    delta = _BNM_DELTA_MAP[last_digit]
-    rounded_abs_cents = abs_cents + delta
-    final_cents = -rounded_abs_cents if is_negative else rounded_abs_cents
-
-    return (Decimal(final_cents) / Decimal(100)).quantize(_CENT_QUANTUM)
+    return apply_5sen_ceiling_rounding(amount)
 
 
 def apply_whole_ringgit_rounding(amount: NumericType | None) -> Decimal:

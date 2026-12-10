@@ -2,26 +2,11 @@
 
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
+import { addOnePolicyYear } from "@/lib/date-format";
+import type { OwnershipTypeValue } from "@/lib/vehicle-classification";
 import { useToast } from "@/components/ui/toast";
 import type { TenureRow } from "./types";
 import type { useLedgerState } from "./useLedgerState";
-
-/** Pure UTC leap-safe 1-year policy end date (start + 1 year - 1 day). Zero timezone drift. */
-function addOnePolicyYear(yyyyMmDd: string): string {
-  const clean = (yyyyMmDd || "").split("T")[0];
-  const parts = clean.split("-");
-  if (parts.length !== 3) return clean;
-  const y = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  const d = parseInt(parts[2], 10);
-  if (isNaN(y) || isNaN(m) || isNaN(d)) return clean;
-  if (m === 2 && d === 29) {
-    return `${y + 1}-02-28`;
-  }
-  const dt = new Date(Date.UTC(y + 1, m - 1, d));
-  dt.setUTCDate(dt.getUTCDate() - 1);
-  return dt.toISOString().split("T")[0];
-}
 
 function todayLocalYyyyMmDd(): string {
   const now = new Date();
@@ -108,6 +93,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [newVehBrand, setNewVehBrand] = useState("Perodua");
   const [newVehCustomBrand, setNewVehCustomBrand] = useState("");
   const [newVehModel, setNewVehModel] = useState("");
+  const [newVehVehicleType, setNewVehVehicleType] = useState("Car");
+  const [newVehOwnership, setNewVehOwnership] = useState<OwnershipTypeValue>("Private");
   const [newVehYom, setNewVehYom] = useState(String(new Date().getFullYear()));
   const [newVehEngineCc, setNewVehEngineCc] = useState("1496 CC");
   const [newVehStartDate, setNewVehStartDate] = useState(() => todayLocalYyyyMmDd());
@@ -338,6 +325,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
         ic_no: newVehIcNo.trim() || undefined,
         car_brand: finalBrand || undefined,
         car_model: newVehModel.trim() || undefined,
+        vehicle_type: newVehVehicleType || "Car",
+        ownership_type: newVehOwnership || "Private",
         manufacture_year: newVehYom ? parseInt(newVehYom, 10) : undefined,
         engine_cc: newVehEngineCc.trim() || undefined,
         coverage_start_date: newVehStartDate || undefined,
@@ -374,6 +363,8 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
       setNewVehChassis("");
       setNewVehCustomerName("");
       setNewVehIcNo("");
+      setNewVehVehicleType("Car");
+      setNewVehOwnership("Private");
       setNewVehSubagent("unassigned");
       toast("Vehicle added to ledger.", "success");
       setAddVehicleModalOpen(false);
@@ -584,6 +575,10 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setNewVehCustomBrand,
     newVehModel,
     setNewVehModel,
+    newVehVehicleType,
+    setNewVehVehicleType,
+    newVehOwnership,
+    setNewVehOwnership,
     newVehYom,
     setNewVehYom,
     newVehEngineCc,

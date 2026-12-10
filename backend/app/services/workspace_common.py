@@ -271,8 +271,11 @@ def _field_summary(draft: QuotationDraft, session_ref: str | None = None, *, rec
         if field.get("base_date"):
             entry["base_date"] = field.get("base_date")
         output[name] = entry
-    current_qref = output.get("quotation_reference", {}).get("value")
-    if (not current_qref or not str(current_qref).startswith("RL")) and session_ref and session_ref.startswith("RL"):
+    qref_entry = output.get("quotation_reference") or {}
+    qref_dec = ((draft.scalar_decisions or {}).get("quotation_reference") or {}).get("decision")
+    qref_manual = qref_dec in {"edit", "clear"} or str(qref_entry.get("source") or "").strip().lower() == "manual"
+    current_qref = qref_entry.get("value")
+    if not qref_manual and (not current_qref or not str(current_qref).startswith("RL")) and session_ref and session_ref.startswith("RL"):
         output["quotation_reference"] = {
             "value": session_ref,
             "detected_value": session_ref,

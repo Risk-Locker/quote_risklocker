@@ -473,7 +473,11 @@ export function useLedgerState() {
   }, [viewMode, selectedYear, selectedMonth, calendarVehicleFilter]);
 
   // Handle live inline edit patch
-  const patchTenureField = async (tenureId: string, updates: Partial<TenureRow>) => {
+  const patchTenureField = async (
+    tenureId: string,
+    updates: Partial<TenureRow>,
+    opts?: { throwOnError?: boolean }
+  ) => {
     try {
       setTenures((prev) => {
         const targetTenure = prev.find((t) => t.id === tenureId);
@@ -512,9 +516,12 @@ export function useLedgerState() {
         loadYoyStats();
       }
     } catch (err: unknown) {
+      loadTenures();
+      if (opts?.throwOnError) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       toast("Failed to update tenure: " + msg, "error");
-      loadTenures();
     }
   };
 

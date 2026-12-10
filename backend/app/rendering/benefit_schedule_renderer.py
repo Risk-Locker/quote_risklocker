@@ -360,6 +360,10 @@ def render_design2_schedule_pages(
     car_model = _extract_field(draft_fields, ("car_model",), "")
 
     if addon_cards is None:
+        cov_type_bs = _extract_field(draft_fields, ("coverage_type",), "").lower()
+        is_non_comp_bs = any(k in cov_type_bs for k in ("third party", "tpft", "tpo")) and "comprehensive" not in cov_type_bs
+        bet_ctx_bs = render_context.get("betterment_policy_context") if isinstance(render_context.get("betterment_policy_context"), dict) else None
+        exclude_bet_bs = is_non_comp_bs or bool(bet_ctx_bs and bet_ctx_bs.get("placement") == "hidden")
         addon_cards = build_unified_matrix_cards(
             active_benefits=current_benefits,
             available_addons=available_addons,
@@ -368,6 +372,7 @@ def render_design2_schedule_pages(
             vehicle_type=v_type,
             car_model=car_model,
             fields=draft_fields,
+            exclude_betterment=exclude_bet_bs,
         )
 
     overflow_cards = addon_cards[overflow_start_index:] if len(addon_cards) > overflow_start_index else []

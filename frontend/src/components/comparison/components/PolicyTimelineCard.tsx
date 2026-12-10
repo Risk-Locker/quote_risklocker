@@ -149,8 +149,15 @@ export function PolicyTimelineCard({
     (def) => cardAddonKeys.includes(def.key) && !checklistLabels.has(def.label.toLowerCase())
   );
 
-  const betDisp =
-    card.betterment_display || (card.waiver_betterment ? "Yes (0%)" : "");
+  const rawBet = card.betterment_display || (card.waiver_betterment ? "Yes" : "");
+  const rawBetLow = rawBet.trim().toLowerCase();
+  const betDisp = !rawBet
+    ? ""
+    : rawBetLow === "not applicable" || rawBetLow === "n/a"
+      ? "Not Applicable"
+      : rawBetLow.startsWith("yes") || Boolean(card.waiver_betterment)
+        ? "Yes"
+        : "No";
 
   return (
     <div

@@ -61,18 +61,18 @@ const CASE_TABS: Array<{
 }> = [
   {
     key: "waived",
-    shortLabel: "Yes (0%)",
-    hint: "Shown when Betterment Waiver is Yes (0%).",
+    shortLabel: "Yes",
+    hint: "Shown when Betterment Waiver is Yes (eligible or covered).",
   },
   {
     key: "copay",
-    shortLabel: "No (X%)",
-    hint: "Shown when a percentage co-pay applies (use {rate} for card %).",
+    shortLabel: "No",
+    hint: "Shown when Betterment Waiver is No (not waived; co-pay determined on claim).",
   },
   {
     key: "not_covered",
-    shortLabel: "No (100%)",
-    hint: "Shown when Betterment Waiver is bare No (no percentage).",
+    shortLabel: "Not Applicable",
+    hint: "Shown when Betterment Waiver is Not Applicable (Motorcycle, Lorry, 10+ yrs, TPO/TPFT).",
   },
 ];
 
@@ -92,17 +92,13 @@ export function SnapshotBettermentNotesSection({
   onUpdateVersion,
   onDeleteVersion,
 }: SnapshotBettermentNotesSectionProps) {
-  const { presentCases, sampleCopayRate } = useMemo(() => {
+  const { presentCases } = useMemo(() => {
     const present = new Set<BettermentNoteCase>();
-    let firstCopayRate: string | null = null;
     for (const card of cards) {
       const resolved = resolveCardBettermentCase(card);
       present.add(resolved.caseKey);
-      if (resolved.caseKey === "copay" && resolved.rateText && !firstCopayRate) {
-        firstCopayRate = resolved.rateText;
-      }
     }
-    return { presentCases: present, sampleCopayRate: firstCopayRate ?? "30%" };
+    return { presentCases: present };
   }, [cards]);
 
   const [expanded, setExpanded] = useState(true);
@@ -154,30 +150,7 @@ export function SnapshotBettermentNotesSection({
   }, [caseVersions, renamingId, confirmDeleteId]);
 
   const activeTabMeta = CASE_TABS.find((t) => t.key === activeCase)!;
-  const previewSubtext = formatBettermentSubtext(
-    currentText,
-    activeCase === "copay" ? sampleCopayRate : activeCase === "waived" ? "0%" : null
-  );
-
-  const handleInsertRateToken = () => {
-    const el = textareaRef.current;
-    if (!el) {
-      const next = `${currentText}${currentText.endsWith(" ") || !currentText ? "" : " "}{rate}`;
-      onChangeNoteText(activeCase, next.slice(0, MAX_BETTERMENT_NOTE_TEXT_LENGTH));
-      return;
-    }
-    const start = el.selectionStart ?? currentText.length;
-    const end = el.selectionEnd ?? currentText.length;
-    const before = currentText.slice(0, start);
-    const after = currentText.slice(end);
-    const inserted = `${before}{rate}${after}`.slice(0, MAX_BETTERMENT_NOTE_TEXT_LENGTH);
-    onChangeNoteText(activeCase, inserted);
-    requestAnimationFrame(() => {
-      el.focus();
-      const pos = Math.min(start + 6, inserted.length);
-      el.setSelectionRange(pos, pos);
-    });
-  };
+  const previewSubtext = formatBettermentSubtext(currentText, null);
 
   const handleSubmitCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -505,16 +478,6 @@ export function SnapshotBettermentNotesSection({
                 Live Message Text
               </label>
               <div className="flex items-center gap-1.5">
-                {activeCase === "copay" && (
-                  <button
-                    type="button"
-                    onClick={handleInsertRateToken}
-                    className="rounded-[4px] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--rl-text-strong)] hover:border-[var(--rl-text-strong)] cursor-pointer"
-                    title="Insert dynamic co-pay percentage placeholder"
-                  >
-                    + {"{rate}"}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => onResetCaseToFactory(activeCase)}

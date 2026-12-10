@@ -17,8 +17,8 @@ Never invent Malaysian motor rules from memory or compute them in browser TypeSc
 ## 2. Insurer Benefit & Towing Invariants (7+ Underwriters)
 
 - **STMB / Takaful Malaysia vs Etiqa vs Lonpac vs QBE vs AmAssurance vs Berjaya Sompo vs Tune Protect:**
-  - **Towing Protection:** Never parse `"4" in text` (`towing_evaluator.py` defect) and never default unknown/unmentioned towing to `"Unlimited"` (`ncd_evaluator.py` defect). Match structured tokens (`unlimited`, explicit `km`, `200km`, etc.) cleanly and preserve exact reviewed overrides (`999 km`, `1,200 km`).
-  - **Waiver of Betterment:** Private Car Comprehensive only (ICE & EV) — **excluded** from motorcycles, commercial vehicles, TPO, and TPFT. Maximum cap is **10 years** across all insurers (up to & including 10 completed years = `0%` when waived; 11th year+ = `40%`, hidden by default). QBE waives automatically free in Box 1 up to 10 years (never sold as Box 2 add-on); other insurers show Box 1 `"Up to 5 Years"` free exemption for 0–4yo cars, Box 2 `"Up to 10 Years"` optional add-on for 5–10yo cars, and hide for 11+ years (while preserving explicit 1-in-1000 manual staff overrides).
+  - **Towing Protection:** Never parse `"4" in text` (`towing_evaluator.py` defect) and never default unknown/unmentioned towing to `"Unlimited"` (`ncd_evaluator.py` defect). Match structured tokens (`unlimited`, explicit `km`, `200km`, etc.) cleanly and preserve exact reviewed overrides (`999 km`, `1,200 km`). **Motorcycle & Lorry exclusion:** Towing benefit does not exist for Motorcycles or Lorries (`Motorcycle`, `CompanyMotorcycle`, `EVMotorcycle`, `Lorry`, `EVCommercial`) — show **nothing** on Quotation Workspace / Design 2 PDF, show `"Not Included"` on Comparison Workspace / Cover Notes / WhatsApp Teaser, and ignore towing in winner ranking.
+  - **Waiver of Betterment:** Percentage-free status (`"Yes"` / `"No"` / `"Not Applicable"`, `betterment_rate = None`). Applicable to Passenger Car Comprehensive (`Car`, `CompanyCar`, `NonSaloonCar`, `EVSaloonCar`, `EVNonSaloonCar`) up to **10 completed years** — **excluded** (`"Not Applicable"` in Comparison, hidden in Design 2) from Motorcycles, Lorries/Commercial vehicles, 11+ year vehicles, TPO, TPFT, and MMIP. In Design 2 quotations, render constant title `"Waiver of Betterment"` (empty value) and constant description `"Replacement with brand-new original parts without paying extra from own pocket."` QBE waives automatically free in Box 1 up to 10 years; other insurers show Box 1 free exemption for 0–4yo cars, Box 2 optional add-on for 5–10yo cars, and hide for 11+ years (while preserving explicit 1-in-1000 manual staff overrides).
   - **Coverage Type:** `coverage_type` is informational and never forces catalog entitlements silently.
 
 ## 3. Quotations vs Cover Notes & Calendar Renewals
@@ -35,7 +35,8 @@ Never invent Malaysian motor rules from memory or compute them in browser TypeSc
 | EV input supplied in Watts (`150000`) | Normalize `>= 1000` cleanly to `150 kW` before ZEV tariff lookup |
 | East Malaysia EV `> 100 kW` | Apply statutory `50%` Sabah/Sarawak/Labuan EV road tax discount |
 | Feb 29 leap-year inception | Anniversary via `relativedelta(years=1)` minus 1 day -> leap-safe |
-| Commercial / Motorcycle policy | Exclude Private Car Betterment entitlements regardless of age |
+| Commercial / Motorcycle policy | Exclude Private Car Betterment entitlements (`"Not Applicable"`, hidden in Design 2) and Towing (`"Not Included"`, hidden in Design 2) regardless of age |
+| Two-step vehicle classification | Detect Category first (`Car`/`NonSaloonCar`/`EV*`/`Motorcycle`/`Lorry`), then Ownership (`Private`/`Company`). Lorry auto-defaults `Company` unless explicitly set `Private`; Motorcycle with policy boilerplate (`bus`/`bas`/`goods vehicle`/`trailer`) stays `Motorcycle` |
 
 See `references/road-tax-and-underwriter-matrix.md` for ICE/2026 EV slab safeguards and the 7-insurer betterment/towing decision table.
 

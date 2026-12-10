@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import type { TenureSpec } from "../types";
 import { TowingLimitSelector } from "./TowingLimitSelector";
+import { isMotorcycleOrLorryType } from "@/lib/vehicle-classification";
 
 interface FastQuoteModalProps {
   isOpen: boolean;
@@ -42,11 +43,12 @@ export function FastQuoteModal({
   tenure,
   onSuccess,
 }: FastQuoteModalProps) {
+  const isMotoOrLorry = isMotorcycleOrLorryType(tenure?.vehicle_type);
   const [selectedInsurer, setSelectedInsurer] = useState("AmAssurance");
   const [customInsurer, setCustomInsurer] = useState("");
   const [sumInsured, setSumInsured] = useState("");
   const [motorPremium, setMotorPremium] = useState("");
-  const [towingLimit, setTowingLimit] = useState("365 km");
+  const [towingLimit, setTowingLimit] = useState(isMotoOrLorry ? "Not Included" : "365 km");
   const [valuationType, setValuationType] = useState<"market_value" | "agreed_value">("agreed_value");
   const [excess, setExcess] = useState("0");
   const [quotationNo, setQuotationNo] = useState("");
@@ -58,6 +60,10 @@ export function FastQuoteModal({
 
   const handleInsurerChange = (name: string) => {
     setSelectedInsurer(name);
+    if (isMotoOrLorry) {
+      setTowingLimit("Not Included");
+      return;
+    }
     const match = COMMON_INSURERS.find((i) => i.name === name);
     if (match) {
       setTowingLimit(match.defaultTowing);
@@ -101,7 +107,7 @@ export function FastQuoteModal({
           company_name: finalInsurerName,
           sum_insured: parsedSum,
           motor_premium: parsedPrem,
-          towing_limit: towingLimit || "Unlimited",
+          towing_limit: towingLimit || (isMotoOrLorry ? "Not Included" : "Unlimited"),
           valuation_type: valuationType,
           agreed_value: valuationType === "agreed_value",
           waiver_betterment: false,

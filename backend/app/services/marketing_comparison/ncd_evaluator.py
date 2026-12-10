@@ -309,73 +309,55 @@ def calculate_vehicle_age(
 
 def format_betterment_waiver_display(
     waiver_betterment: bool,
-    betterment_rate: Decimal | float | None,
+    betterment_rate: Decimal | float | None = None,
     *,
     bare_no: bool = False,
+    not_applicable: bool = False,
 ) -> str:
-    """Format Betterment Waiver display label using customer-intuitive polarity.
+    """Format Betterment Waiver display label strictly without percentages:
 
-    - Waived / Exempt (0% co-payment): 'Yes (0%)'
-    - Co-payment applies (15%..40%): 'No (15%)' .. 'No (40%)'
-    - Not applicable / TPO / TPFT / manual bare No: 'No'
+    - 'Yes': Betterment is waived / exempt
+    - 'No': Betterment co-payment applies (percentage determined at claim)
+    - 'Not Applicable': Motorcycle, Lorry, TPO/TPFT, MMIP, or >10 years old
     """
+    if not_applicable:
+        return "Not Applicable"
     if waiver_betterment:
-        return "Yes (0%)"
-    if bare_no or betterment_rate is None:
+        return "Yes"
+    if bare_no:
         return "No"
-    r = q2(betterment_rate)
-    if r <= ZERO:
-        return "No"
-    fmt = int(r) if r == r.to_integral_value() else r.normalize()
-    return f"No ({fmt}%)"
+    return "No"
 
 
 def normalize_betterment_display(
     raw_display: str | None,
     waiver_betterment: bool,
-    betterment_rate: Decimal | float | None,
+    betterment_rate: Decimal | float | None = None,
 ) -> str:
-    """Normalize legacy DB betterment_display strings into Yes (0%) / No (X%) / No."""
+    """Normalize legacy DB betterment_display strings into Yes / No / Not Applicable."""
     txt = str(raw_display or "").strip()
     low = txt.lower()
     if not txt:
-        return format_betterment_waiver_display(waiver_betterment, betterment_rate)
-    if low in ("no (0%)", "yes (0%)"):
-        return "Yes (0%)"
-    if low in ("n/a (third party)", "n/a", "no"):
+        return format_betterment_waiver_display(waiver_betterment)
+    if low in ("not applicable", "not_applicable", "n/a (third party)", "n/a", "na"):
+        return "Not Applicable"
+    if low == "no (0%)" or low.startswith("yes"):
+        m_legacy_pct = re.match(r"^yes\s*\((\d+(?:\.\d+)?)%\)$", txt, re.IGNORECASE)
+        if m_legacy_pct and to_decimal(m_legacy_pct.group(1), ZERO) > ZERO:
+            return "No"
+        return "Yes"
+    if low.startswith("no"):
         return "No"
-    m_legacy_pct = re.match(r"^yes\s*\((\d+(?:\.\d+)?)%\)$", txt, re.IGNORECASE)
-    if m_legacy_pct and to_decimal(m_legacy_pct.group(1), ZERO) > ZERO:
-        return f"No ({m_legacy_pct.group(1)}%)"
-    if low == "yes":
-        return format_betterment_waiver_display(False, betterment_rate)
-    return txt
+    return "Yes" if waiver_betterment else "No"
 
 
-def get_standard_betterment_rate(age_in_years: int) -> tuple[Decimal, str]:
-    """Calculate Malaysian Tariff standard scale for Betterment Waiver status:
-    < 5 years: 0% ("Yes (0%)")
-    5 years: 15% ("No (15%)")
-    6 years: 20% ("No (20%)")
-    7 years: 25% ("No (25%)")
-    8 years: 30% ("No (30%)")
-    9 years: 35% ("No (35%)")
-    >= 10 years: 40% ("No (40%)")
-    """
+def get_standard_betterment_rate(age_in_years: int) -> tuple[Decimal | None, str]:
+    """Return percentage-free Betterment Waiver status for age >= 5 years (or Yes for < 5)."""
     if age_in_years < 5:
-        return ZERO, "Yes (0%)"
-    elif age_in_years == 5:
-        return Decimal("15.0"), "No (15%)"
-    elif age_in_years == 6:
-        return Decimal("20.0"), "No (20%)"
-    elif age_in_years == 7:
-        return Decimal("25.0"), "No (25%)"
-    elif age_in_years == 8:
-        return Decimal("30.0"), "No (30%)"
-    elif age_in_years == 9:
-        return Decimal("35.0"), "No (35%)"
-    else:  # >= 10
-        return Decimal("40.0"), "No (40%)"
+        return None, "Yes"
+    if age_in_years > 10:
+        return None, "Not Applicable"
+    return None, "No"
 
 
 def check_has_betterment_peril(
@@ -504,8 +486,8 @@ def evaluate_betterment_rules(
         company_name=company_name,
         company_obj=company_obj,
     )
-    if is_non_od_third_party or (max_waiver_years <= 0 and not auto_waive):
-        return False, None, "No"
+    if is_non_od_third_party or not is_comprehensive_private or (max_waiver_years <= 0 and not auto_waive):
+        return False, None, "Not Applicable"
 
     quote_y = quote_year or datetime.now().year
     veh_yom = yom if (yom and yom > 1900) else None
@@ -514,55 +496,76 @@ def evaluate_betterment_rules(
         veh_age = calculate_exact_vehicle_age(registration_date, coverage_start_date or f"{quote_y}-01-01")
         is_under_5 = veh_age < 5
         within_waiver_cap = veh_age <= max_waiver_years
+        over_cap = max_waiver_years > 0 and veh_age > max_waiver_years
     elif veh_yom:
         veh_age = max(0, quote_y - veh_yom)
         is_under_5 = veh_age < 5
         within_waiver_cap = veh_age <= max_waiver_years
+        over_cap = max_waiver_years > 0 and veh_age > max_waiver_years
     else:
         veh_age = 0
         is_under_5 = False
         within_waiver_cap = True  # Unknown age: honor insurer waiver cap if peril added
+        over_cap = False
 
-    # 1st Condition: Vehicles under 5 completed years are exempt from betterment co-payment (0%)
+    # 1st Condition: Vehicles under 5 completed years are exempt from betterment -> Yes
     if is_under_5:
-        return True, 0.0, "Yes (0%)"
+        return True, None, "Yes"
+
+    # Vehicles over the maximum waiver cap (>10 years) -> Not Applicable
+    if over_cap:
+        return False, None, "Not Applicable"
 
     # 2nd Condition: Insurers with automatic waiver (e.g. QBE Comprehensive Private up to 10 completed years)
     if auto_waive and is_comprehensive_private:
         if (registration_date or veh_yom) and within_waiver_cap:
-            return True, 0.0, "Yes (0%)"
-        rate, disp = get_standard_betterment_rate(veh_age)
-        return False, rate, disp
+            return True, None, "Yes"
+        if not (registration_date or veh_yom):
+            return True, None, "Yes"
+        return False, None, "Not Applicable"
 
-    # 3rd Condition: Non-auto-waive insurers require betterment peril/endorsement
+    # 3rd Condition: Non-auto-waive insurers require betterment peril/endorsement (5-10 years)
     if not has_betterment_peril:
-        rate, disp = get_standard_betterment_rate(veh_age)
-        return False, rate, disp
+        return False, None, "No"
 
     if within_waiver_cap:
-        return True, 0.0, "Yes (0%)"
-    rate, disp = get_standard_betterment_rate(veh_age)
-    return False, rate, disp
+        return True, None, "Yes"
+    return False, None, "Not Applicable"
 
 
 def calculate_betterment_rate(
     age_in_years: int, company_name: str | None = None, company_obj: Any = None,
-) -> tuple[float, str]:
-    """Backward-compatible helper returning standard or auto-waive insurer betterment rate."""
+) -> tuple[float | None, str]:
+    """Backward-compatible helper returning percentage-free betterment waiver label."""
     from app.services.marketing_comparison.company_rules import resolve_company_betterment_rule
 
     auto_waive, max_years, _ = resolve_company_betterment_rule(company_name=company_name, company_obj=company_obj)
+    if age_in_years < 5:
+        return None, "Yes"
+    if max_years > 0 and age_in_years > max_years:
+        return None, "Not Applicable"
     if auto_waive and age_in_years <= max_years:
-        return 0.0, "Yes (0%)"
-    return get_standard_betterment_rate(age_in_years)
+        return None, "Yes"
+    return None, "No"
 
 
 from app.domain.motor.towing_matrix import resolve_towing_entitlement
 from app.domain.motor.winner_ranking_rules import apply_towing_advantage_rule
 
 
-def normalize_towing_km(raw_towing: Any, combined_text: str = "", company_name: str | None = None) -> str:
+def normalize_towing_km(
+    raw_towing: Any,
+    combined_text: str = "",
+    company_name: str | None = None,
+    *,
+    vehicle_type: str | None = None,
+) -> str:
     """Normalize towing benefit into authoritative Malaysian towing entitlement (RM, km, or Unlimited)."""
+    if vehicle_type:
+        from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+        if is_motorcycle_or_lorry(vehicle_type=vehicle_type):
+            return "Not Included"
     val_str = str(raw_towing or "").strip()
     if re.search(
         r"(?i)(?<!\d)0(?:\.0+)?\s*km\b|\b(?:no towing|without towing|not included|tiada|nil)\b|^(?:none|no|0(?:\.0+)?|(?:rm|myr)\s*0(?:\.0+)?)$",
@@ -621,12 +624,14 @@ def rank_comparison_entries(
     explicit_winning_company_id: str | None = None,
     explicit_winning_ref: str | None = None,
     auto_recommend_rank1: bool = True,
+    *,
+    is_towing_excluded: bool = False,
 ) -> list[TenureComparisonEntry]:
     """Rank entries using the 4-tier Best Deal criteria, respecting manual_rank and is_hidden:
     1. total_payable ASC (lowest premium)
     2. excess ASC (lower excess)
-    3. betterment_rate ASC (lower co-pay)
-    4. towing distance DESC (higher towing km)
+    3. betterment waiver (Yes > No / Not Applicable)
+    4. towing distance DESC (higher towing km; ignored for Motorcycle/Lorry)
     """
     visible_entries = [e for e in entries if not getattr(e, "is_hidden", False)]
     hidden_entries = [e for e in entries if getattr(e, "is_hidden", False)]
@@ -643,16 +648,14 @@ def rank_comparison_entries(
         if tot <= ZERO:
             tot = INF
         exc = to_decimal(e.excess, ZERO) if e.excess is not None else ZERO
-        bet = ZERO if bool(getattr(e, "waiver_betterment", False)) else (
-            to_decimal(e.betterment_rate, Decimal("100.00"))
-            if e.betterment_rate is not None
-            else Decimal("100.00")
-        )
-        tow = _towing_sort_value(e.towing_km or e.towing_limit)
+        b_disp_l = str(getattr(e, "betterment_display", "") or "").strip().lower()
+        bet = ZERO if (bool(getattr(e, "waiver_betterment", False)) or b_disp_l == "yes") else Decimal("1")
+        tow = ZERO if is_towing_excluded else _towing_sort_value(e.towing_km or e.towing_limit)
         return (tot, exc, bet, tow)
 
     auto_sorted = sorted(auto_ranked, key=sort_key)
-    auto_sorted = apply_towing_advantage_rule(auto_sorted)
+    if not is_towing_excluded:
+        auto_sorted = apply_towing_advantage_rule(auto_sorted)
 
     used_ranks: set[int] = {
         e.manual_rank for e in manual_ranked if e.manual_rank is not None

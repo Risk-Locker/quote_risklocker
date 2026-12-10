@@ -21,7 +21,7 @@ from app.domain.motor.currency_rounding import (
 )
 from app.domain.motor.discount_calculator import calculate_motor_discount
 from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
-from app.domain.quote_sync_engine import resolve_session_company_id
+from app.domain.quote_sync_engine import is_manual_draft_field, resolve_session_company_id
 from app.models.tables import (
     DraftBenefitSelection,
     InsuranceCompany,
@@ -247,9 +247,10 @@ def _evaluate_session_betterment(
     )
 
     raw_rate = _extract_val(f.get("betterment_rate"))
-    rate_manual = isinstance(f.get("betterment_rate"), dict) and f["betterment_rate"].get("status") == "manual_override" and raw_rate not in (None, "")
+    sd = getattr(getattr(sess, "draft", None), "scalar_decisions", None)
+    rate_manual = is_manual_draft_field(f, "betterment_rate", scalar_decisions=sd) and raw_rate not in (None, "")
     raw_w = _extract_val(f.get("waiver_of_betterment"))
-    w_manual = isinstance(f.get("waiver_of_betterment"), dict) and f["waiver_of_betterment"].get("status") == "manual_override"
+    w_manual = is_manual_draft_field(f, "waiver_of_betterment", scalar_decisions=sd)
 
     tv = getattr(target_tenure, "tracked_vehicle", None)
     yom = getattr(tv, "manufacture_year", None) if tv else None
@@ -278,16 +279,20 @@ def _evaluate_session_betterment(
     if not rate_manual:
         if w_manual:
             raw_w_l = str(raw_w or "").strip().lower()
-            if raw_w_l == "included":
+            if raw_w_l in ("included", "yes", "true", "1"):
                 waiver_bet = True
-                bet_rate = ZERO
-                bet_disp = "Yes (0%)"
+                bet_rate = None
+                bet_disp = "Yes"
+            elif raw_w_l in ("not_applicable", "not applicable", "n/a", "na"):
+                waiver_bet = False
+                bet_rate = None
+                bet_disp = "Not Applicable"
             elif raw_w_l == "no":
                 waiver_bet = False
                 bet_rate = None
                 bet_disp = "No"
             else:
-                _, bet_rate, bet_disp = evaluate_betterment_rules(
+                _, _, bet_disp = evaluate_betterment_rules(
                     yom=yom,
                     quote_year=q_yr,
                     company_name=company_name,
@@ -300,7 +305,7 @@ def _evaluate_session_betterment(
                 )
         else:
             has_peril = True if bet_active else (False if bet_inactive else check_has_betterment_peril(f, combined_text, raw_w))
-            waiver_bet, bet_rate, bet_disp = evaluate_betterment_rules(
+            waiver_bet, _, bet_disp = evaluate_betterment_rules(
                 yom=yom,
                 quote_year=q_yr,
                 company_name=company_name,
@@ -312,8 +317,8 @@ def _evaluate_session_betterment(
                 company_obj=comp_obj,
             )
 
-    bet_disp = normalize_betterment_display(bet_disp, waiver_bet, bet_rate)
-    return waiver_bet, bet_rate, bet_disp, not (rate_manual or w_manual)
+    bet_disp = normalize_betterment_display(bet_disp, waiver_bet, None)
+    return waiver_bet, None, bet_disp, not (rate_manual or w_manual)
 
 
 def build_tenure_policy_card(
@@ -411,27 +416,32 @@ def build_tenure_policy_card(
     eff_rf = raw_rf if inc_rf else ZERO
 
     # Resolve Sum Insured, Valuation Type, Motor Premium, Excess
+    sd = getattr(getattr(active_sess, "draft", None), "scalar_decisions", None)
     if source_kind == "covernote":
         sum_insured = q2(_extract_vehicle_sum_insured(f, s_obj=active_sess))
-        motor_prem = q2(_extract_vehicle_motor_premium(f))
+        motor_prem = q2(_extract_vehicle_motor_premium(f, s_obj=active_sess))
         val_type, agreed_val = _extract_valuation_type(f, s_obj=active_sess)
         excess = _extract_excess(f, s_obj=active_sess)
     elif source_kind == "quotation" and best_entry is not None:
         be_si = q2(best_entry.sum_insured)
         be_mp = q2(best_entry.motor_premium)
         sum_insured = be_si if be_si > ZERO else q2(_extract_vehicle_sum_insured(f, s_obj=active_sess))
-        motor_prem = be_mp if be_mp > ZERO else q2(_extract_vehicle_motor_premium(f))
+        motor_prem = be_mp if be_mp > ZERO else q2(_extract_vehicle_motor_premium(f, s_obj=active_sess))
         val_type = best_entry.valuation_type or "market_value"
         agreed_val = bool(best_entry.agreed_value)
         excess = q2(best_entry.excess) if best_entry.excess is not None else _extract_excess(f, s_obj=active_sess)
     else:
         sum_insured = q2(_extract_vehicle_sum_insured(f, s_obj=active_sess)) if f else ZERO
-        motor_prem = q2(_extract_vehicle_motor_premium(f)) if f else ZERO
+        motor_prem = q2(_extract_vehicle_motor_premium(f, s_obj=active_sess)) if f else ZERO
         val_type, agreed_val = _extract_valuation_type(f, s_obj=active_sess) if f else ("market_value", False)
         excess = _extract_excess(f, s_obj=active_sess) if f else None
 
     manual_ledger_only = False
-    if motor_prem <= ZERO and target_tenure.won_premium is not None and to_decimal(target_tenure.won_premium, ZERO) > ZERO:
+    prem_manually_set = bool(f) and (
+        is_manual_draft_field(f, "premium", scalar_decisions=sd)
+        or is_manual_draft_field(f, "motor_premium", scalar_decisions=sd)
+    )
+    if not prem_manually_set and motor_prem <= ZERO and target_tenure.won_premium is not None and to_decimal(target_tenure.won_premium, ZERO) > ZERO:
         if source_kind == "manual_ledger":
             motor_prem = q2(target_tenure.won_premium)
             manual_ledger_only = True
@@ -472,28 +482,46 @@ def build_tenure_policy_card(
             prefetched=prefetched,
         )
 
+    towing_manual_set = bool(f) and (
+        is_manual_draft_field(f, "towing_limit", scalar_decisions=sd)
+        or is_manual_draft_field(f, "towing", scalar_decisions=sd)
+    )
+    bet_manual_set = bool(f) and is_manual_draft_field(f, "waiver_of_betterment", scalar_decisions=sd)
+
     if source_kind == "quotation" and best_entry is not None:
+        entry_ov = set(getattr(best_entry, "manual_overrides", None) or [])
         windscreen = q2(best_entry.windscreen_sum_insured) if best_entry.windscreen_sum_insured else b_res.get("windscreen_sum_insured")
-        towing = (best_entry.towing_km or best_entry.towing_limit) or b_res.get("towing_km")
+        towing = (
+            "Not Included"
+            if (not is_comp_private and not towing_manual_set and "towing_limit" not in entry_ov)
+            else ((best_entry.towing_km or best_entry.towing_limit) or b_res.get("towing_km"))
+        )
         special_perils = best_entry.special_perils if best_entry.special_perils is not None else b_res.get("special_perils")
         llp = best_entry.llp if best_entry.llp is not None else b_res.get("llp")
         llop = best_entry.llop if best_entry.llop is not None else b_res.get("llop")
         llp_llop = best_entry.llp_llop if best_entry.llp_llop is not None else b_res.get("llp_llop")
         extra_addons = dict(best_entry.extra_addons or {}) or dict(b_res.get("extra_addons") or {})
-        waiver_bet = bool(best_entry.waiver_betterment)
-        bet_rate = q2(best_entry.betterment_rate) if best_entry.betterment_rate is not None else None
-        bet_disp = normalize_betterment_display(best_entry.betterment_display, waiver_bet, bet_rate)
-        bet_is_auto = True
+        if not is_comp_private and not bet_manual_set and "waiver_betterment" not in entry_ov:
+            waiver_bet = False
+            bet_rate = None
+            bet_disp = "Not Applicable"
+        else:
+            waiver_bet = bool(best_entry.waiver_betterment)
+            bet_rate = None
+            bet_disp = normalize_betterment_display(best_entry.betterment_display, waiver_bet, None)
+        bet_is_auto = not (bet_manual_set or "waiver_betterment" in entry_ov)
         rate_pct = q_rate(best_entry.rate_percentage, 4) if best_entry.rate_percentage is not None else None
     else:
         windscreen = b_res.get("windscreen_sum_insured")
-        towing = b_res.get("towing_km")
+        towing = "Not Included" if (not is_comp_private and not towing_manual_set) else b_res.get("towing_km")
         special_perils = b_res.get("special_perils")
         llp = b_res.get("llp")
         llop = b_res.get("llop")
         llp_llop = b_res.get("llp_llop")
         extra_addons = dict(b_res.get("extra_addons") or {})
-        if active_sess is not None:
+        if not is_comp_private and not bet_manual_set:
+            waiver_bet, bet_rate, bet_disp, bet_is_auto = (False, None, "Not Applicable", True)
+        elif active_sess is not None:
             waiver_bet, bet_rate, bet_disp, bet_is_auto = _evaluate_session_betterment(
                 db,
                 target_tenure=target_tenure,

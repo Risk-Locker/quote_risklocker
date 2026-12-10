@@ -54,8 +54,13 @@ def normalize_date(value: str | None) -> str | None:
 def validate_vehicle_number(value: str | None) -> tuple[bool, str | None]:
     if not value:
         return False, "Vehicle number is required."
-    cleaned = re.sub(r"\s+", "", value.upper())
-    if re.fullmatch(r"[A-Z]{1,3}[0-9]{1,4}[A-Z]?", cleaned):
+    from app.services.vehicle_tracking_service import is_valid_malaysian_plate, is_valid_manual_plate, normalize_plate
+
+    cleaned = normalize_plate(value)
+    if re.fullmatch(r"[A-Z]{1,3}[0-9]{1,4}[A-Z]?", cleaned) or is_valid_malaysian_plate(cleaned):
+        return True, None
+    ok_manual, _ = is_valid_manual_plate(cleaned)
+    if ok_manual and any(ch.isdigit() for ch in cleaned):
         return True, None
     return False, "Please check this value."
 
