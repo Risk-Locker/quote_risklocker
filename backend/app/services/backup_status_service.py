@@ -52,7 +52,7 @@ def _detect_rclone_onedrive(remote_name: str = "rl_onedrive_crypt") -> bool:
 
 
 def _detect_staging_status() -> dict[str, Any]:
-    env_staging = _repo_root() / ".env.staging"
+    provisioned = Path("/etc/risklocker/staging.env").is_file() or (_repo_root() / ".env.staging").is_file()
     running = False
     if shutil.which("pm2"):
         try:
@@ -68,7 +68,7 @@ def _detect_staging_status() -> dict[str, Any]:
         except Exception:
             running = False
     return {
-        "provisioned": env_staging.is_file(),
+        "provisioned": provisioned,
         "running": running,
         "script_available": _staging_script_path().is_file(),
     }

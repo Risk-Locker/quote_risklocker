@@ -9,7 +9,7 @@ set -euo pipefail
 
 DEPLOY_DIR="${RL_DEPLOY_PATH:-/var/www/html/quote_risklocker}"
 PROD_ENV="${DEPLOY_DIR}/.env"
-STAGING_ENV="${DEPLOY_DIR}/.env.staging"
+STAGING_ENV="/etc/risklocker/staging.env"
 ISO_ENV="/etc/risklocker/db-isolation.env"
 PG_CONTAINER="${SUPABASE_DB_CONTAINER:-supabase-db}"
 PG_SUPERUSER="${SUPABASE_PG_SUPERUSER:-supabase_admin}"
@@ -102,6 +102,7 @@ SQL
       -tAc "SELECT 'STAGING_NONMOTOR_STAGE=' || schema_stage FROM public.non_motor_portal_meta WHERE id = 1;"
 
     echo "== Writing neutered ${STAGING_ENV} (DISABLE_OUTBOUND_EMAILS=true)..."
+    mkdir -p /etc/risklocker && chmod 700 /etc/risklocker
     python3 - "${PROD_ENV}" "${STAGING_ENV}" "${STAGING_DB_USER}" "${STAGING_DB_PASS}" <<'PY'
 import sys
 prod_lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
@@ -137,7 +138,7 @@ for k, v in overrides.items():
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
     chmod 600 "${STAGING_ENV}"
-    echo "== Staging DBs cloned and .env.staging written safely."
+    echo "== Staging DBs cloned and ${STAGING_ENV} written safely."
     ;;
   start)
     [ -f "${STAGING_ENV}" ] || { echo "Run 'deploy/staging-ctl.sh refresh' first." >&2; exit 1; }
