@@ -53,12 +53,15 @@ When you change one part of RiskLocker, these 7 connected chains move together l
 ### Domino Chain 4 — Quotation Workspace <-> Marketing Comparison <-> Renewal Ledger (3-Way Sync)
 - **In Plain English:** RiskLocker stores the same deal across three connected views: the **Quotation Workspace** (`quotation_drafts`), the **Marketing Comparison** (`tenure_comparison_entries`), and the **Renewal Ledger** (`insurance_tenures`). Changing a shared term (Road Tax, Runner Fee, Discount, Coverage Type, Customer Name, Plate, Model, Subagent) in any one of those three places must update the other two cleanly — while keeping each insurer's per-quote sum insured, premium, and add-ons isolated.
 - **Technical Path:**
-  - Backend sync engines: `backend/app/domain/quote_sync_engine.py`, `backend/app/services/tenure_identity_sync_service.py`, `backend/app/services/marketing_comparison_service.py`, `backend/app/services/ledger_query_service.py`, `backend/app/services/workspace_patch_service.py`, `backend/app/services/workspace_snapshot_service.py`
+- **Backend sync engines:**
+  - `backend/app/domain/quote_sync_engine.py`, `backend/app/services/tenure_identity_sync_service.py`, `backend/app/services/marketing_comparison_service.py`, `backend/app/services/marketing_comparison/ncd_evaluator.py`, `backend/app/services/ledger_query_service.py`, `backend/app/services/workspace_patch_service.py`, `backend/app/services/workspace_snapshot_service.py`
+  - **Per-Tenure NCD Isolation (`ncd_source`):** Each `InsuranceTenure` owns its own isolated `ncd_percentage` & `ncd_source` (`manual` > `covernote` > `quotation` > `NULL`, never auto-stepped or propagated across years; cover notes and quotations drive only that policy year unless the user sets `manual` or resets back to PDF via `reset_ncd_to_pdf`).
   - Real-time multi-tab broadcast: `backend/app/services/realtime_hub.py`, `realtime_pg_bridge.py`, `frontend/src/hooks/useRealtimeSync.ts`
 - **Common Domino Traps:**
   - Updating Road Tax or Discount in Comparison and forgetting to bump `QuotationDraft.revision` / sync sibling insurer quotes on the same tenure.
   - Editing a quote in Review without refreshing Comparison totals (`net_total_payable`) or Ledger `won_premium`.
   - Two open browser tabs overwriting each other's changes silently.
+  - Mutating or auto-stepping NCD across `previous_tenure_id` chains, or letting unrelated fixed-cost syncs overwrite an active quotation/cover-note draft's extracted `ncd_percent`.
 
 ### Domino Chain 5 — Super-Admin Configuration -> Live Extraction, Review, Comparison & PDF
 - **In Plain English:** When a Super Admin opens **Studio** or **Extraction Rules** and adds/edits an Insurance Company, Benefit, Benefit Condition, Bundle Tier, Alias, Road Tax rule, Vehicle Model, or Template, it immediately changes how future uploads extract, what Box 1 / Box 2 show in Review, how Comparison ranks/displays columns, and how PDFs render.

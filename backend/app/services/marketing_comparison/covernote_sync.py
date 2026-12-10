@@ -207,6 +207,23 @@ def sync_and_update_covernote(
         if yom_int > 1900:
             tv.manufacture_year = yom_int
 
+    sync_payload = dict(payload)
+
+    # 3b-bis. Per-Tenure Manual NCD Override (strictly isolated to this tenure & covernote draft)
+    if payload.get("ncd_percentage") is not None:
+        ncd_dec = _q2(payload["ncd_percentage"])
+        if ncd_dec < _ZERO or ncd_dec > Decimal("100.00"):
+            raise ValueError("NCD percentage must be between 0 and 100%.")
+        tenure.ncd_percentage = ncd_dec
+        tenure.ncd_source = "manual"
+        ncd_str = f"{ncd_dec.normalize():f}" if ncd_dec != _ZERO else "0"
+        sync_payload["ncd_percent"] = ncd_str
+        if isinstance(tenure.recommended_sum_insured_json, dict) and "current_ncd" in tenure.recommended_sum_insured_json:
+            cur_json = dict(tenure.recommended_sum_insured_json)
+            cur_json.pop("current_ncd", None)
+            tenure.recommended_sum_insured_json = cur_json
+            flag_modified(tenure, "recommended_sum_insured_json")
+
     # 3c. Fixed Costs (Road Tax & Runner Fee + Toggles)
     if payload.get("road_tax") is not None:
         tenure.road_tax = _q2(payload["road_tax"])
@@ -226,7 +243,6 @@ def sync_and_update_covernote(
 
     pct_dec = _q2(getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO)
     flat_dec = _q2(getattr(tenure, "quotation_discount", _ZERO) or _ZERO)
-    sync_payload = dict(payload)
     raw_is_net = sync_payload.get("is_net_total_payable")
     is_net_tot = True if raw_is_net is None else bool(raw_is_net)
     if sync_payload.get("total_payable") is not None:
@@ -393,6 +409,7 @@ def sync_and_update_covernote(
             "included_perils",
             "vehicle_model",
             "manufacture_year",
+            "ncd_percent",
         )
         if k in sync_payload and sync_payload[k] is not None
     ]

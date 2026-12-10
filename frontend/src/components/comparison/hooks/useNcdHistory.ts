@@ -41,8 +41,11 @@ export function useNcdHistory({
     if (!tenureId) return;
     try {
       setSavingNcd(true);
-      const currVal = editCurrentNcd.trim() !== "" ? parseFloat(editCurrentNcd) : null;
       const nextVal = editNextNcd.trim() !== "" ? parseFloat(editNextNcd) : null;
+      if (nextVal !== null && (Number.isNaN(nextVal) || nextVal < 0 || nextVal > 100)) {
+        triggerStatus("error", "Invalid NCD", "NCD percentage must be between 0% and 100%.");
+        return;
+      }
 
       await api(`/comparison/${tenureId}/fixed-costs`, {
         method: "POST",
@@ -52,19 +55,46 @@ export function useNcdHistory({
           runner_fee: runnerFee ?? 0,
           windscreen_target: windscreenTarget ?? null,
           ncd_percentage: nextVal,
-          current_ncd: currVal,
         }),
       });
 
       triggerStatus(
         "success",
         "NCD Entitlement Updated",
-        "Current NCD and Next NCD entitlement were successfully saved."
+        "This policy year's NCD was updated without altering other years."
       );
       setShowNcdModal(false);
       await onSuccess();
     } catch (err: any) {
       triggerStatus("error", "Failed to Save NCD", err.message || String(err));
+    } finally {
+      setSavingNcd(false);
+    }
+  };
+
+  const handleResetNcdToPdf = async () => {
+    if (!tenureId) return;
+    try {
+      setSavingNcd(true);
+      await api(`/comparison/${tenureId}/fixed-costs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          road_tax: roadTax ?? 0,
+          runner_fee: runnerFee ?? 0,
+          windscreen_target: windscreenTarget ?? null,
+          reset_ncd_to_pdf: true,
+        }),
+      });
+      triggerStatus(
+        "success",
+        "NCD Reset to PDF",
+        "Restored this policy year's NCD from its uploaded PDF."
+      );
+      setShowNcdModal(false);
+      await onSuccess();
+    } catch (err: any) {
+      triggerStatus("error", "Failed to Reset NCD", err.message || String(err));
     } finally {
       setSavingNcd(false);
     }
@@ -82,5 +112,6 @@ export function useNcdHistory({
     savingNcd,
     handleOpenNcdModal,
     handleSaveNcd,
+    handleResetNcdToPdf,
   };
 }

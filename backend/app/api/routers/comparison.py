@@ -115,8 +115,9 @@ class FixedCostsUpdateRequest(BaseModel):
     include_road_tax: bool | None = Field(None, description="Whether to include road tax in comparisons and quotations")
     include_runner_fee: bool | None = Field(None, description="Whether to include runner fee in comparisons and quotations")
     windscreen_target: float | None = Field(None, description="Windscreen coverage amount in MYR")
-    ncd_percentage: float | None = Field(None, description="NCD percentage (e.g. 55.0)")
-    current_ncd: float | None = Field(None, description="Current NCD percentage from previous policy term (e.g. 55.0)")
+    ncd_percentage: float | None = Field(None, description="NCD percentage (0-100%, e.g. 55.0 or 12.56)")
+    current_ncd: float | None = Field(None, description="Deprecated: ignored to preserve per-tenure NCD isolation")
+    reset_ncd_to_pdf: bool = Field(False, description="Reset this tenure's NCD back to its uploaded Cover Note / Quotation PDF value")
     coverage_start_date: str | None = Field(None, description="ISO format or YYYY-MM-DD for insurance start date")
     coverage_end_date: str | None = Field(None, description="ISO format or YYYY-MM-DD for insurance end date")
     customer_name: str | None = Field(None, description="Customer name")
@@ -780,6 +781,8 @@ def update_fixed_costs(
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
+        if payload.ncd_percentage is not None and (payload.ncd_percentage < 0 or payload.ncd_percentage > 100):
+            raise HTTPException(status_code=422, detail="NCD percentage must be between 0 and 100%.")
         res = update_tenure_fixed_costs(
             db,
             tenure_id,
@@ -790,6 +793,7 @@ def update_fixed_costs(
             windscreen_target=payload.windscreen_target,
             ncd_percentage=payload.ncd_percentage,
             current_ncd=payload.current_ncd,
+            reset_ncd_to_pdf=payload.reset_ncd_to_pdf,
             coverage_start_date=payload.coverage_start_date,
             coverage_end_date=payload.coverage_end_date,
             customer_name=payload.customer_name,
@@ -1739,12 +1743,9 @@ async def _ingest_timeline_policy_upload(
         target_tenure.is_hidden = False
         target_tenure.is_projected = False
 
-        if direction == "previous" and tenure.ncd_percentage is None and target_tenure.ncd_percentage is not None:
-            from app.services.marketing_comparison.ncd_evaluator import calculate_ncd_pair
+        from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
 
-            _, stepped_ncd = calculate_ncd_pair(float(target_tenure.ncd_percentage))
-            if stepped_ncd is not None:
-                tenure.ncd_percentage = stepped_ncd
+        sync_tenure_ncd_from_documents(db, target_tenure)
 
         db.commit()
         publish_realtime_update(
@@ -2841,6 +2842,7 @@ class CovernotePatchRequest(BaseModel):
     extra_addons: dict[str, str] | None = None
     included_perils: list[str] | None = None
     excess: float | None = None
+    ncd_percentage: float | None = Field(None, ge=0, le=100)
     waiver_betterment: bool | None = None
     betterment_rate: float | None = None
     betterment_mode: str | None = None

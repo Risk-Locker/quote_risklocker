@@ -53,6 +53,8 @@ export interface PolicyTimelineCardProps {
   ) => Promise<void>;
   onUnlinkTimelineCovernote?: (targetTenureId: string, periodLabel: string) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
+  onViewPdf?: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
+  activePdfFileId?: string | null;
   onFocusField?: (fieldKey: string | null) => void;
 }
 
@@ -69,6 +71,8 @@ export function PolicyTimelineCard({
   onUploadPolicyPdf,
   onUnlinkTimelineCovernote,
   onOpenWorkspace,
+  onViewPdf,
+  activePdfFileId = null,
   onFocusField,
 }: PolicyTimelineCardProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -569,15 +573,41 @@ export function PolicyTimelineCard({
           <div className="pt-2 border-t border-neutral-100 flex flex-wrap items-center gap-1.5 text-[10px]">
             {card.uploaded_file_id && (
               <>
-                <a
-                  href={fileUrl(`/uploaded-files/${card.uploaded_file_id}/content`)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 px-2 py-1 font-semibold text-neutral-800"
-                >
-                  <FilePdf size={11} weight="bold" className="text-[#ed1c24]" />
-                  <span>PDF</span>
-                </a>
+                {onViewPdf ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onViewPdf({
+                        sessionId: card.session_id || `file-${card.uploaded_file_id}`,
+                        companyName: `${card.insurer || card.company_name || "Policy"} (${card.year})`,
+                        uploadedFileId: card.uploaded_file_id,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-1 font-semibold cursor-pointer ${
+                      activePdfFileId === card.uploaded_file_id
+                        ? "bg-[#1b1717] text-white border-[#1b1717]"
+                        : "border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-800"
+                    }`}
+                    title="Open source PDF in side-by-side viewer"
+                  >
+                    <FilePdf
+                      size={11}
+                      weight="bold"
+                      className={activePdfFileId === card.uploaded_file_id ? "text-amber-300" : "text-[#ed1c24]"}
+                    />
+                    <span>{activePdfFileId === card.uploaded_file_id ? "Viewing PDF ★" : "PDF"}</span>
+                  </button>
+                ) : (
+                  <a
+                    href={fileUrl(`/uploaded-files/${card.uploaded_file_id}/content`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 px-2 py-1 font-semibold text-neutral-800"
+                  >
+                    <FilePdf size={11} weight="bold" className="text-[#ed1c24]" />
+                    <span>PDF</span>
+                  </a>
+                )}
                 <a
                   href={fileUrl(`/uploaded-files/${card.uploaded_file_id}/content`)}
                   download={card.uploaded_file_name || `${card.insurer || "policy"}_${card.year}.pdf`}

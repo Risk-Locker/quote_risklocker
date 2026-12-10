@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { FilePdf, SidebarSimple, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, FilePdf, SidebarSimple, X } from "@phosphor-icons/react";
+import { fileUrl } from "@/lib/api";
 
 interface SourcePdfViewerPaneProps {
   activePdfSession: {
@@ -31,6 +32,11 @@ export function SourcePdfViewerPane({
   onStartResizing,
 }: SourcePdfViewerPaneProps) {
   if (!activePdfSession) return null;
+
+  const pdfSrc = activePdfSession.uploadedFileId
+    ? fileUrl(`/uploaded-files/${activePdfSession.uploadedFileId}/content`)
+    : fileUrl(`/sessions/${activePdfSession.sessionId}/source-pdf`);
+  const iframeKey = activePdfSession.uploadedFileId || activePdfSession.sessionId;
 
   if (dockMode === "docked") {
     return (
@@ -87,6 +93,15 @@ export function SourcePdfViewerPane({
               <SidebarSimple size={13} weight="bold" />
               <span className="hidden sm:inline">Float</span>
             </button>
+            <a
+              href={pdfSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="p-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white hover:bg-neutral-100 text-[#454545] transition-colors inline-flex items-center"
+              title="Open PDF in new tab"
+            >
+              <ArrowSquareOut size={14} weight="bold" />
+            </a>
             <button
               type="button"
               onClick={onClose}
@@ -99,12 +114,8 @@ export function SourcePdfViewerPane({
         </div>
         <div className="flex-1 bg-neutral-100 p-2 overflow-hidden">
           <iframe
-            key={activePdfSession.sessionId}
-          src={
-            activePdfSession.uploadedFileId
-              ? `/api/uploaded-files/${activePdfSession.uploadedFileId}/content`
-              : `/api/sessions/${activePdfSession.sessionId}/source-pdf`
-          }
+            key={iframeKey}
+            src={pdfSrc}
             className={`w-full h-full rounded-lg border border-[#e5e5ea] bg-white ${
               isResizing ? "pointer-events-none" : ""
             }`}
@@ -151,6 +162,15 @@ export function SourcePdfViewerPane({
             <SidebarSimple size={14} weight="bold" />
             <span>Side-by-Side</span>
           </button>
+          <a
+            href={pdfSrc}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="p-1.5 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white hover:bg-neutral-100 text-[#454545] transition-colors inline-flex items-center"
+            title="Open PDF in new tab"
+          >
+            <ArrowSquareOut size={16} weight="bold" />
+          </a>
           <button
             type="button"
             onClick={onClose}
@@ -163,8 +183,8 @@ export function SourcePdfViewerPane({
       </div>
       <div className="flex-1 bg-neutral-100 p-2 overflow-hidden">
         <iframe
-          key={activePdfSession.sessionId}
-          src={`/api/sessions/${activePdfSession.sessionId}/pdf`}
+          key={iframeKey}
+          src={pdfSrc}
           className={`w-full h-full rounded-lg border border-[#e5e5ea] bg-white ${
             isResizing ? "pointer-events-none" : ""
           }`}

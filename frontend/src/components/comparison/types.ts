@@ -52,6 +52,7 @@ export interface TenureSpec {
   windscreen_auto_calc_premium?: number | null;
   windscreen_auto_calc_label?: string | null;
   ncd_percentage: number | null;
+  ncd_source?: string | null;
   engine_cc: string;
   car_brand?: string | null;
   vehicle_model: string;
@@ -220,6 +221,7 @@ export interface PolicyTimelineCardData {
   policy_number: string | null;
   document_type: string | null;
   ncd_percentage: number | null;
+  ncd_source?: string | null;
   sum_insured: number;
   valuation_type: string;
   agreed_value: boolean;

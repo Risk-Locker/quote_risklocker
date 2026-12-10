@@ -522,11 +522,21 @@ def build_tenure_policy_card(
             canonical_perils_fmt = raw_perils_fmt
     else:
         canonical_perils_fmt = raw_perils_fmt
-    ncd_pct = (
-        to_decimal(target_tenure.ncd_percentage)
-        if target_tenure.ncd_percentage is not None
-        else (_extract_ncd_from_draft(f, s_obj=active_sess) if f else None)
-    )
+    if getattr(target_tenure, "ncd_source", None) == "manual" and target_tenure.ncd_percentage is not None:
+        ncd_pct = to_decimal(target_tenure.ncd_percentage)
+    elif source_kind == "covernote" and f:
+        ext_cn_ncd = _extract_ncd_from_draft(f, s_obj=active_sess)
+        ncd_pct = (
+            to_decimal(ext_cn_ncd)
+            if ext_cn_ncd is not None
+            else (to_decimal(target_tenure.ncd_percentage) if target_tenure.ncd_percentage is not None else None)
+        )
+    else:
+        ncd_pct = (
+            to_decimal(target_tenure.ncd_percentage)
+            if target_tenure.ncd_percentage is not None
+            else (_extract_ncd_from_draft(f, s_obj=active_sess) if f else None)
+        )
 
     s_date = (active_sess.coverage_start_date if active_sess and active_sess.coverage_start_date else None) or target_tenure.coverage_start_date
     e_date = (active_sess.coverage_end_date if active_sess and active_sess.coverage_end_date else None) or target_tenure.coverage_end_date

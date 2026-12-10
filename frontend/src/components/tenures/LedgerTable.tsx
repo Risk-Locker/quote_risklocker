@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import type { LedgerDensity, LedgerSortColumn, VehicleGroup, TenureRow } from "./types";
 import { TenureRowComponent } from "./TenureRow";
@@ -132,228 +132,407 @@ export function LedgerTable({
   onResetFilters,
 }: LedgerTableProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const subHeaderRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const theadRef = useRef<HTMLTableSectionElement>(null);
+  const pinnedHeaderScrollRef = useRef<HTMLDivElement>(null);
+  const syncingHorizontalRef = useRef<"body" | "header" | null>(null);
+
+  const [isHeaderPinned, setIsHeaderPinned] = useState(false);
+  const [colMetrics, setColMetrics] = useState<{ tableWidth: number; leafWidths: number[] }>({
+    tableWidth: 0,
+    leafWidths: [],
+  });
+
   const layout = resolveLedgerColumns(density, hiddenColumns);
   const vehicleStickyLeft = stickyVehicleOffset(layout.isCompact);
   const headerRowSpan = layout.showPolicyAnalysis ? 2 : 1;
 
+  const orderedLeafKeys = useMemo(() => {
+    const keys = ["select", "vehicle", "subagent", "coverage", "stage"];
+    if (layout.showPolicyAnalysis) keys.push("excess", "premium", "ncd");
+    if (layout.showQuotes) keys.push("quotes");
+    if (layout.showCreatedAt) keys.push("created_at");
+    keys.push("actions");
+    return keys;
+  }, [layout.showPolicyAnalysis, layout.showQuotes, layout.showCreatedAt]);
+
+  const measureMetrics = useCallback(() => {
+    const tbl = tableRef.current;
+    const thd = theadRef.current;
+    if (!tbl || !thd) return;
+    const tableWidth = tbl.getBoundingClientRect().width;
+    const leafWidths = orderedLeafKeys.map((key) => {
+      const cell = thd.querySelector<HTMLElement>(`[data-col-key="${key}"]`);
+      return cell ? cell.getBoundingClientRect().width : 0;
+    });
+    if (tableWidth <= 0 || leafWidths.some((w) => w <= 0)) return;
+    setColMetrics((prev) => {
+      if (
+        Math.abs(prev.tableWidth - tableWidth) < 0.5 &&
+        prev.leafWidths.length === leafWidths.length &&
+        prev.leafWidths.every((w, idx) => Math.abs(w - leafWidths[idx]) < 0.5)
+      ) {
+        return prev;
+      }
+      return { tableWidth, leafWidths };
+    });
+  }, [orderedLeafKeys]);
+
+  const updatePinnedState = useCallback(() => {
+    const sub = subHeaderRef.current;
+    const thd = theadRef.current;
+    const tbl = tableRef.current;
+    if (!sub || !thd || !tbl) {
+      setIsHeaderPinned(false);
+      return;
+    }
+    const subBottom = sub.getBoundingClientRect().bottom;
+    const thdRect = thd.getBoundingClientRect();
+    const tblRect = tbl.getBoundingClientRect();
+    const shouldPin = thdRect.top < subBottom - 1 && tblRect.bottom > subBottom + thdRect.height + 16;
+    setIsHeaderPinned((prev) => (prev === shouldPin ? prev : shouldPin));
+  }, []);
+
+  useEffect(() => {
+    measureMetrics();
+    updatePinnedState();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        measureMetrics();
+        updatePinnedState();
+      });
+      if (tableRef.current) ro.observe(tableRef.current);
+      if (scrollContainerRef.current) ro.observe(scrollContainerRef.current);
+    }
+
+    const onViewportChange = () => {
+      updatePinnedState();
+    };
+    const onResize = () => {
+      measureMetrics();
+      updatePinnedState();
+    };
+
+    window.addEventListener("scroll", onViewportChange, { passive: true });
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("scroll", onViewportChange);
+      window.removeEventListener("resize", onResize);
+      ro?.disconnect();
+    };
+  }, [measureMetrics, updatePinnedState, density, hiddenColumns, tenures.length, loadingTenures]);
+
+  useLayoutEffect(() => {
+    const bodyEl = scrollContainerRef.current;
+    const headEl = pinnedHeaderScrollRef.current;
+    if (bodyEl && headEl && Math.abs(headEl.scrollLeft - bodyEl.scrollLeft) > 0.5) {
+      headEl.scrollLeft = bodyEl.scrollLeft;
+    }
+  }, [isHeaderPinned, colMetrics]);
+
+  const handleBodyScroll = useCallback(() => {
+    if (syncingHorizontalRef.current === "header") return;
+    const bodyEl = scrollContainerRef.current;
+    const headEl = pinnedHeaderScrollRef.current;
+    if (!bodyEl || !headEl) return;
+    syncingHorizontalRef.current = "body";
+    headEl.scrollLeft = bodyEl.scrollLeft;
+    requestAnimationFrame(() => {
+      syncingHorizontalRef.current = null;
+    });
+  }, []);
+
+  const handlePinnedHeaderScroll = useCallback(() => {
+    if (syncingHorizontalRef.current === "body") return;
+    const bodyEl = scrollContainerRef.current;
+    const headEl = pinnedHeaderScrollRef.current;
+    if (!bodyEl || !headEl) return;
+    syncingHorizontalRef.current = "header";
+    bodyEl.scrollLeft = headEl.scrollLeft;
+    requestAnimationFrame(() => {
+      syncingHorizontalRef.current = null;
+    });
+  }, []);
+
+  const renderHeaderRows = () => (
+    <>
+      <tr>
+        <th
+          data-col-key="select"
+          rowSpan={headerRowSpan}
+          className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"}`}
+        >
+          <div className="flex items-center justify-center">
+            <input
+              type="checkbox"
+              checked={tenures.length > 0 && selectedTenureIds.length === tenures.length}
+              onChange={onToggleSelectAll}
+              className="w-3.5 h-3.5 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900 cursor-pointer"
+              title="Select all policies on this page"
+              aria-label="Select all policies on this page"
+            />
+          </div>
+        </th>
+
+        <th
+          data-col-key="vehicle"
+          rowSpan={headerRowSpan}
+          className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] align-middle ${layout.cellPadding} ${layout.widths.vehicle}`}
+        >
+          <ColumnSortHeader
+            label="Customer & Vehicle"
+            options={CUSTOMER_VEHICLE_SORT_OPTIONS}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSelectSort={onSort}
+            onResetSort={onResetSort}
+            compact={layout.isCompact}
+            title="Sort by Customer Name, Plate, Brand/Model, YOM, or Staff"
+          />
+        </th>
+
+        <th
+          data-col-key="subagent"
+          rowSpan={headerRowSpan}
+          className={`align-middle ${layout.cellPadding} ${layout.widths.subagent}`}
+        >
+          <ColumnSortHeader
+            label="Subagent"
+            options={SUBAGENT_SORT_OPTIONS}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSelectSort={onSort}
+            onResetSort={onResetSort}
+            compact={layout.isCompact}
+            title="Sort by Subagent Name or Assignment Status"
+          />
+        </th>
+
+        <th
+          data-col-key="coverage"
+          rowSpan={headerRowSpan}
+          className={`align-middle ${layout.cellPadding} ${layout.widths.coverage}`}
+        >
+          <ColumnSortHeader
+            label="Period / Expiry"
+            options={COVERAGE_SORT_OPTIONS}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSelectSort={onSort}
+            onResetSort={onResetSort}
+            compact={layout.isCompact}
+            title="Sort by Expiry Date, Start Date, or Policy Status"
+          />
+        </th>
+
+        <th
+          data-col-key="stage"
+          rowSpan={headerRowSpan}
+          className={`align-middle ${layout.cellPadding} ${layout.widths.stage}`}
+        >
+          <ColumnSortHeader
+            label="Timeline & Stage"
+            options={STAGE_SORT_OPTIONS}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSelectSort={onSort}
+            onResetSort={onResetSort}
+            compact={layout.isCompact}
+            title="Sort by Pipeline Order, Days in Stage, or Stage Name"
+          />
+        </th>
+
+        {layout.showPolicyAnalysis && (
+          <th
+            colSpan={3}
+            className={`text-center border-x border-neutral-200/80 border-b border-b-neutral-200/80 bg-[#f3f3f6] text-neutral-800 ${
+              layout.isCompact ? "py-1 px-2 text-[10px]" : "py-1.5 px-2 text-[10.5px]"
+            }`}
+            title="Rank 1 quotation vs Previous Policy comparison"
+          >
+            Policy Analysis
+          </th>
+        )}
+
+        {layout.showQuotes && (
+          <th
+            data-col-key="quotes"
+            rowSpan={headerRowSpan}
+            className={`align-middle ${layout.cellPadding} ${layout.widths.quotes}`}
+          >
+            <ColumnSortHeader
+              label="Latest Quote & Link"
+              options={QUOTES_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              compact={layout.isCompact}
+              title="Sort by Latest Activity, Amount, Insurer, or Quote Count"
+            />
+          </th>
+        )}
+
+        {layout.showCreatedAt && (
+          <th
+            data-col-key="created_at"
+            rowSpan={headerRowSpan}
+            className={`align-middle ${layout.cellPadding} ${layout.widths.createdAt}`}
+          >
+            <ColumnSortHeader
+              label="Ledger Created"
+              options={CREATED_AT_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              compact={layout.isCompact}
+              title="Sort by Ledger Created Date"
+            />
+          </th>
+        )}
+
+        <th
+          data-col-key="actions"
+          rowSpan={headerRowSpan}
+          className={`text-right sticky right-0 z-30 bg-[#f9f9fb] border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] align-middle ${layout.cellPadding} ${layout.widths.actions}`}
+        >
+          Actions
+        </th>
+      </tr>
+
+      {layout.showPolicyAnalysis && (
+        <tr className="bg-[#f6f6f9] text-[10px] font-bold uppercase tracking-wider text-neutral-600">
+          <th
+            data-col-key="excess"
+            className={`text-center border-l border-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+          >
+            <ColumnSortHeader
+              label="Excess"
+              options={EXCESS_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              align="center"
+              compact
+              title="Is Rank 1 Excess >= Previous Policy? (Yes = Red, No = Green)"
+            />
+          </th>
+          <th
+            data-col-key="premium"
+            className={`text-center border-l border-neutral-200/60 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+          >
+            <ColumnSortHeader
+              label="Premium"
+              options={PREMIUM_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              align="center"
+              compact
+              title="Is Rank 1 Insurance Premium >= Previous Policy? (Yes = Red, No = Green)"
+            />
+          </th>
+          <th
+            data-col-key="ncd"
+            className={`text-center border-l border-neutral-200/60 border-r border-r-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+          >
+            <ColumnSortHeader
+              label="NCD"
+              options={NCD_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              align="center"
+              compact
+              title="Is Rank 1 NCD >= Previous Policy? (Yes = Green, No = Red)"
+            />
+          </th>
+        </tr>
+      )}
+    </>
+  );
+
+  const showPinnedColumnBar =
+    isHeaderPinned &&
+    colMetrics.tableWidth > 0 &&
+    colMetrics.leafWidths.length === orderedLeafKeys.length;
+
   return (
     <div className="bg-white border border-neutral-200/90 rounded-[var(--rl-radius)] overflow-clip shadow-2xs flex flex-col">
-      {/* Compact Table Sub-Header */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#f9f9fb] border-b border-neutral-200/80 text-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-bold text-neutral-800 text-[11px] uppercase tracking-wider">
-            {category === "lost" ? "Lost Client Records" : "Active Renewal Policies"} ({totalTenures ?? tenures.length})
-          </span>
-          {layout.isCompact && (
-            <span
-              className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-200/80 text-neutral-800 text-[10px] font-bold"
-              title="Compact layout compresses padding and hides Ledger Created. Switch to Normal for Ledger Created column."
-            >
-              Compact View · {layout.visibleGroupCount} Cols
+      {/* Sticky Table Sub-Header & Pinned Column Bar */}
+      <div
+        ref={subHeaderRef}
+        className="sticky top-0 z-40 bg-[#f9f9fb] border-b border-neutral-200/80 shadow-2xs"
+      >
+        <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-neutral-800 text-[11px] uppercase tracking-wider">
+              {category === "lost" ? "Lost Client Records" : "Active Renewal Policies"} ({totalTenures ?? tenures.length})
             </span>
-          )}
-          {hiddenColumns.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-amber-100 text-amber-900 text-[10px] font-bold">
-              {hiddenColumns.length} col{hiddenColumns.length === 1 ? "" : "s"} hidden
+            {layout.isCompact && (
+              <span
+                className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-200/80 text-neutral-800 text-[10px] font-bold"
+                title="Compact layout compresses padding and hides Ledger Created. Switch to Normal for Ledger Created column."
+              >
+                Compact View · {layout.visibleGroupCount} Cols
+              </span>
+            )}
+            {hiddenColumns.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-amber-100 text-amber-900 text-[10px] font-bold">
+                {hiddenColumns.length} col{hiddenColumns.length === 1 ? "" : "s"} hidden
+              </span>
+            )}
+          </div>
+          {layout.isCompact && (
+            <span className="text-[10.5px] text-neutral-400 hidden sm:inline">
+              Secondary metadata (Ledger Created) available in Normal mode
             </span>
           )}
         </div>
-        {layout.isCompact && (
-          <span className="text-[10.5px] text-neutral-400 hidden sm:inline">
-            Secondary metadata (Ledger Created) available in Normal mode
-          </span>
+
+        {showPinnedColumnBar && (
+          <div className="absolute top-full left-0 right-0 z-40 bg-[#f9f9fb] border-b border-neutral-300/90 shadow-sm">
+            <div
+              ref={pinnedHeaderScrollRef}
+              onScroll={handlePinnedHeaderScroll}
+              className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden relative"
+            >
+              <table
+                className="table-fixed text-left text-xs whitespace-nowrap"
+                style={{ width: `${colMetrics.tableWidth}px` }}
+              >
+                <colgroup>
+                  {colMetrics.leafWidths.map((w, idx) => (
+                    <col key={orderedLeafKeys[idx]} style={{ width: `${w}px` }} />
+                  ))}
+                </colgroup>
+                <thead className="bg-[#f9f9fb] text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                  {renderHeaderRows()}
+                </thead>
+              </table>
+            </div>
+          </div>
         )}
       </div>
 
-      <div ref={scrollContainerRef} className="overflow-x-auto scrollbar-thin relative">
-        <table className="w-full text-left text-xs whitespace-nowrap">
-          <thead className="bg-[#f9f9fb] border-b border-neutral-200/80 text-[11px] font-bold uppercase tracking-wider text-neutral-600">
-            <tr>
-              <th
-                rowSpan={headerRowSpan}
-                className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-2 px-1.5" : "py-3 px-3"}`}
-              >
-                <div className="flex items-center justify-center">
-                  <input
-                    type="checkbox"
-                    checked={tenures.length > 0 && selectedTenureIds.length === tenures.length}
-                    onChange={onToggleSelectAll}
-                    className="w-3.5 h-3.5 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900 cursor-pointer"
-                    title="Select all policies on this page"
-                    aria-label="Select all policies on this page"
-                  />
-                </div>
-              </th>
-
-              <th
-                rowSpan={headerRowSpan}
-                className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] align-middle ${layout.cellPadding} ${layout.widths.vehicle}`}
-              >
-                <ColumnSortHeader
-                  label="Customer & Vehicle"
-                  options={CUSTOMER_VEHICLE_SORT_OPTIONS}
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onSelectSort={onSort}
-                  onResetSort={onResetSort}
-                  compact={layout.isCompact}
-                  title="Sort by Customer Name, Plate, Brand/Model, YOM, or Staff"
-                />
-              </th>
-
-              <th
-                rowSpan={headerRowSpan}
-                className={`align-middle ${layout.cellPadding} ${layout.widths.subagent}`}
-              >
-                <ColumnSortHeader
-                  label="Subagent"
-                  options={SUBAGENT_SORT_OPTIONS}
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onSelectSort={onSort}
-                  onResetSort={onResetSort}
-                  compact={layout.isCompact}
-                  title="Sort by Subagent Name or Assignment Status"
-                />
-              </th>
-
-              <th
-                rowSpan={headerRowSpan}
-                className={`align-middle ${layout.cellPadding} ${layout.widths.coverage}`}
-              >
-                <ColumnSortHeader
-                  label="Period / Expiry"
-                  options={COVERAGE_SORT_OPTIONS}
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onSelectSort={onSort}
-                  onResetSort={onResetSort}
-                  compact={layout.isCompact}
-                  title="Sort by Expiry Date, Start Date, or Policy Status"
-                />
-              </th>
-
-              <th
-                rowSpan={headerRowSpan}
-                className={`align-middle ${layout.cellPadding} ${layout.widths.stage}`}
-              >
-                <ColumnSortHeader
-                  label="Timeline & Stage"
-                  options={STAGE_SORT_OPTIONS}
-                  sortBy={sortBy}
-                  sortDir={sortDir}
-                  onSelectSort={onSort}
-                  onResetSort={onResetSort}
-                  compact={layout.isCompact}
-                  title="Sort by Pipeline Order, Days in Stage, or Stage Name"
-                />
-              </th>
-
-              {layout.showPolicyAnalysis && (
-                <th
-                  colSpan={3}
-                  className={`text-center border-x border-neutral-200/80 border-b border-b-neutral-200/80 bg-[#f3f3f6] text-neutral-800 ${
-                    layout.isCompact ? "py-1 px-2 text-[10px]" : "py-1.5 px-2 text-[10.5px]"
-                  }`}
-                  title="Rank 1 quotation vs Previous Policy comparison"
-                >
-                  Policy Analysis
-                </th>
-              )}
-
-              {layout.showQuotes && (
-                <th
-                  rowSpan={headerRowSpan}
-                  className={`align-middle ${layout.cellPadding} ${layout.widths.quotes}`}
-                >
-                  <ColumnSortHeader
-                    label="Latest Quote & Link"
-                    options={QUOTES_SORT_OPTIONS}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSelectSort={onSort}
-                    onResetSort={onResetSort}
-                    compact={layout.isCompact}
-                    title="Sort by Latest Activity, Amount, Insurer, or Quote Count"
-                  />
-                </th>
-              )}
-
-              {layout.showCreatedAt && (
-                <th
-                  rowSpan={headerRowSpan}
-                  className={`align-middle ${layout.cellPadding} ${layout.widths.createdAt}`}
-                >
-                  <ColumnSortHeader
-                    label="Ledger Created"
-                    options={CREATED_AT_SORT_OPTIONS}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSelectSort={onSort}
-                    onResetSort={onResetSort}
-                    compact={layout.isCompact}
-                    title="Sort by Ledger Created Date"
-                  />
-                </th>
-              )}
-
-              <th
-                rowSpan={headerRowSpan}
-                className={`text-right sticky right-0 z-30 bg-[#f9f9fb] border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] align-middle ${layout.cellPadding} ${layout.widths.actions}`}
-              >
-                Actions
-              </th>
-            </tr>
-
-            {layout.showPolicyAnalysis && (
-              <tr className="bg-[#f6f6f9] text-[10px] font-bold uppercase tracking-wider text-neutral-600">
-                <th
-                  className={`text-center border-l border-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-                >
-                  <ColumnSortHeader
-                    label="Excess"
-                    options={EXCESS_SORT_OPTIONS}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSelectSort={onSort}
-                    onResetSort={onResetSort}
-                    align="center"
-                    compact
-                    title="Is Rank 1 Excess >= Previous Policy? (Yes = Red, No = Green)"
-                  />
-                </th>
-                <th
-                  className={`text-center border-l border-neutral-200/60 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-                >
-                  <ColumnSortHeader
-                    label="Premium"
-                    options={PREMIUM_SORT_OPTIONS}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSelectSort={onSort}
-                    onResetSort={onResetSort}
-                    align="center"
-                    compact
-                    title="Is Rank 1 Insurance Premium >= Previous Policy? (Yes = Red, No = Green)"
-                  />
-                </th>
-                <th
-                  className={`text-center border-l border-neutral-200/60 border-r border-r-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-                >
-                  <ColumnSortHeader
-                    label="NCD"
-                    options={NCD_SORT_OPTIONS}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSelectSort={onSort}
-                    onResetSort={onResetSort}
-                    align="center"
-                    compact
-                    title="Is Rank 1 NCD >= Previous Policy? (Yes = Green, No = Red)"
-                  />
-                </th>
-              </tr>
-            )}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleBodyScroll}
+        className="overflow-x-auto scrollbar-thin relative"
+      >
+        <table ref={tableRef} className="w-full text-left text-xs whitespace-nowrap">
+          <thead
+            ref={theadRef}
+            className="bg-[#f9f9fb] border-b border-neutral-200/80 text-[11px] font-bold uppercase tracking-wider text-neutral-600"
+          >
+            {renderHeaderRows()}
           </thead>
 
           <tbody className="divide-y divide-neutral-100">

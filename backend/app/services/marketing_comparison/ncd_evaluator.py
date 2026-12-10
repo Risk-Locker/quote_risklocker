@@ -13,6 +13,244 @@ from app.models.tables import TenureComparisonEntry
 # Malaysian Private Car NCD Rate Scale (ordered 1st year to 6th+ year max)
 NCD_RATE_SCALE = [Decimal("0.0"), Decimal("25.0"), Decimal("30.0"), Decimal("38.33"), Decimal("45.0"), Decimal("55.0")]
 COMMERCIAL_NCD_SCALE = [Decimal("0.0"), Decimal("15.0"), Decimal("20.0"), Decimal("25.0")]
+VALID_NCD_TIERS = (
+    Decimal("0"),
+    Decimal("15"),
+    Decimal("20"),
+    Decimal("25"),
+    Decimal("30"),
+    Decimal("38.33"),
+    Decimal("45"),
+    Decimal("55"),
+)
+
+
+def _format_ncd_key(val: Decimal) -> str:
+    q = q2(val)
+    if q == q.to_integral_value():
+        return str(int(q))
+    return format(q.normalize(), "f")
+
+
+def _extract_pdf_ncd_from_session(s_obj: Any, *, ignore_manual_override: bool = False) -> Decimal | None:
+    """Extract NCD percentage from a session's draft / extraction record (0..55%)."""
+    from app.services.marketing_comparison.benefits_extractor import _extract_ncd_from_draft
+
+    draft = getattr(s_obj, "draft", None)
+    fields = draft.fields if (draft is not None and isinstance(getattr(draft, "fields", None), dict)) else {}
+    ncd_obj = fields.get("ncd_percent")
+    is_manual_draft = isinstance(ncd_obj, dict) and ncd_obj.get("status") == "manual_override"
+
+    if ignore_manual_override and is_manual_draft:
+        det = ncd_obj.get("detected_value")
+        if det not in (None, ""):
+            d_det = to_decimal(str(det).replace("%", "").strip(), Decimal("-1"))
+            if ZERO <= d_det <= Decimal("100"):
+                return q2(d_det)
+        ext_only = _extract_ncd_from_draft({}, s_obj=s_obj)
+        if ext_only is not None:
+            return q2(to_decimal(ext_only))
+        return None
+
+    ext_val = _extract_ncd_from_draft(fields, s_obj=s_obj)
+    if ext_val is not None:
+        return q2(to_decimal(ext_val))
+    return None
+
+
+def resolve_tenure_ncd_from_sessions(
+    tenure: Any,
+    sessions: list[Any],
+    *,
+    db: Any = None,
+    ignore_manual_override_on_drafts: bool = False,
+) -> dict[str, Any]:
+    """Resolve authoritative NCD for a single tenure strictly from its own documents & manual state.
+
+    Priority for THIS tenure ONLY (never reads from or writes to previous/future tenures):
+    1. Explicit manual override on this tenure (`ncd_source == 'manual'`) unless overridden by caller.
+    2. Issued Cover Note PDF on this tenure (`ncd_source == 'covernote'`).
+    3. Active non-referred Quotation PDFs on this tenure (`ncd_source == 'quotation'`).
+    4. None (never auto-step or guess on empty shells).
+    """
+    from collections import Counter
+    from app.extraction.referred_case import is_referred_case_session
+    from app.services.marketing_comparison.covernote_classifier import is_covernote_document
+
+    tenure_id = getattr(tenure, "id", None)
+    active_sessions = [
+        s
+        for s in (sessions or [])
+        if (tenure_id is None or getattr(s, "tenure_id", None) == tenure_id)
+        and getattr(s, "status", None) != "trash"
+        and not getattr(s, "is_test", False)
+        and getattr(s, "is_tenure_active", True) is not False
+        and getattr(s, "duplicate_resolution", None) not in ("superseded", "superseded_pruned")
+        and getattr(s, "document_type", None) != "unlinked_covernote"
+        and not is_referred_case_session(s)
+    ]
+
+    def _is_cn(s: Any) -> bool:
+        if db is not None:
+            return bool(is_covernote_document(s, db))
+        return getattr(s, "document_type", None) == "covernote"
+
+    cn_session = None
+    covernote_id = getattr(tenure, "covernote_session_id", None)
+    if covernote_id:
+        cn_session = next((s for s in active_sessions if getattr(s, "id", None) == covernote_id), None)
+    if cn_session is None:
+        cn_session = next((s for s in active_sessions if _is_cn(s)), None)
+
+    quote_sessions = [
+        s
+        for s in active_sessions
+        if s is not cn_session and not _is_cn(s)
+    ]
+
+    cn_ncd = _extract_pdf_ncd_from_session(cn_session, ignore_manual_override=ignore_manual_override_on_drafts) if cn_session else None
+
+    quote_readings: list[tuple[Any, Decimal]] = []
+    for qs in quote_sessions:
+        q_val = _extract_pdf_ncd_from_session(qs, ignore_manual_override=ignore_manual_override_on_drafts)
+        if q_val is not None:
+            quote_readings.append((qs, q_val))
+
+    ncd_conflict: dict[str, Any] | None = None
+    chosen_quote_ncd: Decimal | None = None
+    if quote_readings:
+        distinct_keys = sorted({_format_ncd_key(v) for _, v in quote_readings}, key=lambda x: Decimal(x))
+        if len(distinct_keys) > 1:
+            ncd_conflict = {
+                "has_conflict": True,
+                "values": [q2(Decimal(k)) for k in distinct_keys],
+                "by_company": [
+                    {
+                        "company": getattr(qs, "detected_company", None) or "Quotation",
+                        "ncd": q2(val),
+                        "session_id": getattr(qs, "id", None),
+                    }
+                    for qs, val in quote_readings
+                ],
+                "message": f"Uploaded quotations disagree on NCD ({', '.join(f'{k}%' for k in distinct_keys)}).",
+            }
+        counts = Counter(_format_ncd_key(v) for _, v in quote_readings)
+        top_count = counts.most_common(1)[0][1]
+        tied_keys = {k for k, c in counts.items() if c == top_count}
+        # Tie-breaker: most recently created quotation session
+        sorted_readings = sorted(
+            quote_readings,
+            key=lambda pair: getattr(pair[0], "created_at", None) or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=True,
+        )
+        for _, val in sorted_readings:
+            if _format_ncd_key(val) in tied_keys:
+                chosen_quote_ncd = val
+                break
+
+    pdf_ncd = cn_ncd if cn_ncd is not None else chosen_quote_ncd
+    pdf_source = "covernote" if cn_ncd is not None else ("quotation" if chosen_quote_ncd is not None else None)
+
+    cur_source = getattr(tenure, "ncd_source", None)
+    cur_val = to_decimal(tenure.ncd_percentage) if getattr(tenure, "ncd_percentage", None) is not None else None
+
+    if cur_source == "manual" and cur_val is not None and not ignore_manual_override_on_drafts:
+        resolved_val = q2(cur_val)
+        resolved_source = "manual"
+    elif pdf_ncd is not None:
+        resolved_val = q2(pdf_ncd)
+        resolved_source = pdf_source
+    elif cur_val is not None and cur_source == "manual":
+        resolved_val = q2(cur_val)
+        resolved_source = "manual"
+    elif cur_val is not None and not ignore_manual_override_on_drafts and not active_sessions:
+        resolved_val = q2(cur_val)
+        resolved_source = cur_source
+    else:
+        resolved_val = None
+        resolved_source = None
+
+    reported_pdf_ncd = pdf_ncd
+    if cur_source == "manual" and not ignore_manual_override_on_drafts:
+        raw_cn = _extract_pdf_ncd_from_session(cn_session, ignore_manual_override=True) if cn_session else None
+        if raw_cn is not None:
+            reported_pdf_ncd = raw_cn
+        elif quote_sessions:
+            raw_qs = [
+                _extract_pdf_ncd_from_session(qs, ignore_manual_override=True)
+                for qs in quote_sessions
+            ]
+            raw_qs_valid = [v for v in raw_qs if v is not None]
+            if raw_qs_valid:
+                reported_pdf_ncd = raw_qs_valid[0]
+
+    return {
+        "ncd_percentage": resolved_val,
+        "ncd_source": resolved_source,
+        "pdf_ncd": reported_pdf_ncd,
+        "pdf_source": pdf_source,
+        "ncd_conflict": ncd_conflict,
+    }
+
+
+def sync_tenure_ncd_from_documents(
+    db: Any,
+    tenure: Any,
+    *,
+    sessions: list[Any] | None = None,
+    force_covernote: bool = False,
+    reset_manual: bool = False,
+) -> dict[str, Any]:
+    """Synchronize `tenure.ncd_percentage` and `tenure.ncd_source` strictly from this tenure's own PDFs."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from app.models.tables import Session as SessionModel, UploadedFile
+
+    if sessions is None:
+        sessions = list(
+            db.scalars(
+                select(SessionModel)
+                .options(
+                    selectinload(SessionModel.draft),
+                    selectinload(SessionModel.uploaded_file).selectinload(UploadedFile.extraction_record),
+                )
+                .where(
+                    SessionModel.tenure_id == tenure.id,
+                    SessionModel.status != "trash",
+                )
+                .order_by(SessionModel.created_at.desc())
+            ).all()
+        )
+
+    cur_source = getattr(tenure, "ncd_source", None)
+    if cur_source == "manual" and not force_covernote and not reset_manual and tenure.ncd_percentage is not None:
+        res = resolve_tenure_ncd_from_sessions(tenure, sessions, db=db)
+        return res
+
+    res = resolve_tenure_ncd_from_sessions(
+        tenure,
+        sessions,
+        db=db,
+        ignore_manual_override_on_drafts=bool(force_covernote or reset_manual),
+    )
+
+    if force_covernote and res["pdf_source"] == "covernote" and res["pdf_ncd"] is not None:
+        tenure.ncd_percentage = res["pdf_ncd"]
+        tenure.ncd_source = "covernote"
+        res["ncd_percentage"] = res["pdf_ncd"]
+        res["ncd_source"] = "covernote"
+    elif reset_manual:
+        tenure.ncd_percentage = res["pdf_ncd"]
+        tenure.ncd_source = res["pdf_source"]
+        res["ncd_percentage"] = res["pdf_ncd"]
+        res["ncd_source"] = res["pdf_source"]
+    elif res["pdf_ncd"] is not None:
+        tenure.ncd_percentage = res["pdf_ncd"]
+        tenure.ncd_source = res["pdf_source"]
+        res["ncd_percentage"] = res["pdf_ncd"]
+        res["ncd_source"] = res["pdf_source"]
+
+    return res
 
 
 def calculate_ncd_pair(

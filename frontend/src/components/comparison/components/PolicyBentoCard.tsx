@@ -62,6 +62,8 @@ export interface PolicyBentoCardProps {
   onRedetectPolicy?: (sessionId: string) => void;
   redetectingSessionId?: string | null;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
+  onViewPdf?: (session: { sessionId: string; companyName: string; uploadedFileId?: string | null }) => void;
+  activePdfFileId?: string | null;
   onFocusField?: (fieldKey: string | null) => void;
 }
 
@@ -106,6 +108,8 @@ export function PolicyBentoCard({
   onRedetectPolicy,
   redetectingSessionId = null,
   onOpenWorkspace,
+  onViewPdf,
+  activePdfFileId = null,
   onFocusField,
 }: PolicyBentoCardProps) {
   const [expanded, setExpanded] = useState(false);
@@ -516,6 +520,8 @@ export function PolicyBentoCard({
             onUnlinkCovernote={onUnlinkCovernote}
             onUnlinkTimelineCovernote={onUnlinkTimelineCovernote}
             onOpenWorkspace={onOpenWorkspace}
+            onViewPdf={onViewPdf}
+            activePdfFileId={activePdfFileId}
             canTriggerReplace={Boolean(onUploadPolicyPdf)}
           />
         </div>

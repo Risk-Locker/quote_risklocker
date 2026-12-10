@@ -1683,11 +1683,10 @@ def process_extraction_job(
                 session.coverage_end_date = tenure.coverage_end_date
             tenure.last_activity_at = datetime.now(timezone.utc)
 
-            if not is_ref_case and tenure and tenure.ncd_percentage is None and isinstance(draft.fields, dict):
-                from app.services.marketing_comparison_service import _extract_ncd_from_draft
-                ext_ncd = _extract_ncd_from_draft(draft.fields)
-                if ext_ncd is not None:
-                    tenure.ncd_percentage = ext_ncd
+            if not is_ref_case and tenure:
+                from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
+
+                sync_tenure_ncd_from_documents(db, tenure)
 
             if is_cn and not is_ref_case:
                 from app.services.insurance_tenure_service import seal_tenure_with_covernote

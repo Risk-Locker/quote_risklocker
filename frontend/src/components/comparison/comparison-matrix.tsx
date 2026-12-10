@@ -182,7 +182,27 @@ export function ComparisonMatrix({
     active_dynamic_addons?: DynamicAddonDefinition[];
     dynamic_addon_catalog?: DynamicAddonDefinition[];
     recommended_sum_insured: Record<string, number>;
-    ncd: { current: number | null; next: number | null; current_period?: string; next_period?: string; has_previous_policy?: boolean };
+    ncd: {
+      current: number | null;
+      previous?: number | null;
+      next: number | null;
+      future?: number | null;
+      source?: string | null;
+      pdf_ncd?: number | null;
+      conflict?: {
+        has_conflict: boolean;
+        values: number[];
+        by_company?: Array<{ company: string; ncd: number; session_id?: string | null }>;
+        message?: string;
+      } | null;
+      previous_tenure_id?: string | null;
+      future_tenure_id?: string | null;
+      current_period?: string;
+      previous_period?: string;
+      next_period?: string;
+      future_period?: string;
+      has_previous_policy?: boolean;
+    };
     pending_jobs_count?: number;
     vehicle_age?: number;
     upload_sessions?: Array<{
@@ -1212,8 +1232,11 @@ export function ComparisonMatrix({
     if (!data?.tenure) return;
     try {
       setSavingNcd(true);
-      const currVal = editCurrentNcd.trim() !== "" ? parseFloat(editCurrentNcd) : null;
       const nextVal = editNextNcd.trim() !== "" ? parseFloat(editNextNcd) : null;
+      if (nextVal !== null && (Number.isNaN(nextVal) || nextVal < 0 || nextVal > 100)) {
+        triggerStatus("error", "Invalid NCD", "NCD percentage must be between 0% and 100%.");
+        return;
+      }
 
       await api(`/comparison/${data.tenure.id}/fixed-costs`, {
         method: "POST",
@@ -1225,15 +1248,40 @@ export function ComparisonMatrix({
           include_runner_fee: data.tenure.include_runner_fee !== false,
           windscreen_target: data.tenure.windscreen_target,
           ncd_percentage: nextVal,
-          current_ncd: currVal,
         }),
       });
 
-      triggerStatus("success", "NCD Entitlement Updated", "Current NCD and Next NCD entitlement were successfully saved.");
+      triggerStatus("success", "NCD Entitlement Updated", "This policy year's NCD was saved without altering other years.");
       setShowNcdModal(false);
       await fetchComparison(true);
     } catch (err: any) {
       triggerStatus("error", "Failed to Save NCD", err.message || String(err));
+    } finally {
+      setSavingNcd(false);
+    }
+  };
+
+  const handleResetNcdToPdf = async () => {
+    if (!data?.tenure) return;
+    try {
+      setSavingNcd(true);
+      await api(`/comparison/${data.tenure.id}/fixed-costs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          road_tax: data.tenure.road_tax,
+          runner_fee: data.tenure.runner_fee,
+          include_road_tax: data.tenure.include_road_tax !== false,
+          include_runner_fee: data.tenure.include_runner_fee !== false,
+          windscreen_target: data.tenure.windscreen_target,
+          reset_ncd_to_pdf: true,
+        }),
+      });
+      triggerStatus("success", "NCD Reset to PDF", "Restored this policy year's NCD from its uploaded PDF.");
+      setShowNcdModal(false);
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Failed to Reset NCD", err.message || String(err));
     } finally {
       setSavingNcd(false);
     }
@@ -3286,6 +3334,8 @@ export function ComparisonMatrix({
               onPopulateEditInputs={() => populateEditInputs(tenure)}
               onOpenSubagentModal={() => openSubagentAssignModal(false)}
               onOpenAmendPlate={() => setAmendPlateOpen(true)}
+              onViewPdf={(session) => setActivePdfSession(session)}
+              activePdfFileId={activePdfSession?.uploadedFileId ?? null}
               isReadOnly={isReadOnly}
               remoteFocus={realtime.primaryEditor?.field ?? null}
             />
@@ -3446,6 +3496,8 @@ export function ComparisonMatrix({
               onRedetectPolicy={isReadOnly ? undefined : handleRedetectPolicySession}
               redetectingSessionId={redetectingPolicySessionId}
               onOpenWorkspace={handleOpenQuotationWorkspace}
+              onViewPdf={(session) => setActivePdfSession(session)}
+              activePdfFileId={activePdfSession?.uploadedFileId ?? null}
               onActiveTabChange={setSelectedTimelineTabs}
             />
           );
@@ -3825,14 +3877,25 @@ export function ComparisonMatrix({
         vehicleNo={tenure?.vehicle_no}
       />
 
-      {/* NCD Entitlement & Previous Policy Edit Modal */}
+      {/* NCD Entitlement Modal (Strictly Scoped to This Policy Year) */}
       <NcdEntitlementModal
         isOpen={showNcdModal}
         onClose={() => setShowNcdModal(false)}
         tenureId={tenureId}
         ncdData={{
+          current: data?.ncd?.current,
+          previous: data?.ncd?.previous,
+          next: data?.ncd?.next,
+          future: data?.ncd?.future,
+          source: data?.ncd?.source,
+          pdf_ncd: data?.ncd?.pdf_ncd,
+          conflict: data?.ncd?.conflict,
+          previous_tenure_id: data?.ncd?.previous_tenure_id,
+          future_tenure_id: data?.ncd?.future_tenure_id,
           current_period: data?.ncd?.current_period,
+          previous_period: data?.ncd?.previous_period,
           next_period: data?.ncd?.next_period,
+          future_period: data?.ncd?.future_period,
         }}
         editCurrentNcd={editCurrentNcd}
         setEditCurrentNcd={setEditCurrentNcd}
@@ -3841,6 +3904,7 @@ export function ComparisonMatrix({
         pastingPolicyText={pastingPolicyText}
         setPastingPolicyText={setPastingPolicyText}
         onSave={handleSaveNcd}
+        onResetToPdf={handleResetNcdToPdf}
         isSaving={savingNcd}
         onUploadPreviousPolicy={handleUploadPreviousPolicy}
         isUploadingPrevPolicy={isUploadingPrevPolicy}

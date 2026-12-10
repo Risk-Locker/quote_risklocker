@@ -382,12 +382,16 @@ def compute_policy_analysis_batch(
                         eff_rf = q2(prev_t.runner_fee or ZERO) if prev_t.include_runner_fee is not False else ZERO
                         cand_wp = q2(wp - eff_rt - eff_rf)
                         prev_premium = cand_wp if cand_wp > ZERO else q2(wp)
-                if prev_t.ncd_percentage is not None:
+                if getattr(prev_t, "ncd_source", None) == "manual" and prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_cn:
                     ext_p_ncd = _extract_ncd_from_draft(f_cn)
                     if ext_p_ncd is not None:
                         prev_ncd = to_decimal(ext_p_ncd)
+                    elif prev_t.ncd_percentage is not None:
+                        prev_ncd = to_decimal(prev_t.ncd_percentage)
+                elif prev_t.ncd_percentage is not None:
+                    prev_ncd = to_decimal(prev_t.ncd_percentage)
                 has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None
 
             elif prev_best_entry is not None:

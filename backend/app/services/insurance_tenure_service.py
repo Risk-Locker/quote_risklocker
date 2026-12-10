@@ -1466,6 +1466,10 @@ def seal_tenure_with_covernote(
     record_stage_timestamp(tenure, "Close - Win")
     tenure.last_activity_at = datetime.now(timezone.utc)
 
+    from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
+
+    sync_tenure_ncd_from_documents(db, tenure, force_covernote=True)
+
     effective_uid = (
         user_id
         or getattr(session, "owner_id", None)
@@ -1533,6 +1537,10 @@ def unseal_tenure_covernote(
             tenure.stage_updated_at = datetime.now(timezone.utc)
         if tenure.status == "hit":
             tenure.status = "draft"
+        if getattr(tenure, "ncd_source", None) == "covernote":
+            from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
+
+            sync_tenure_ncd_from_documents(db, tenure, reset_manual=True)
 
     removed = remove_auto_created_next_year_tenure(db=db, tenure=tenure)
     db.flush()
