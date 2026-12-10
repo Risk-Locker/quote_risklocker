@@ -610,6 +610,13 @@ def _build_marketing_comparison_payload(
         else:
             fallback_vtype = "EVSaloonCar"
 
+    from app.extraction.entity_classifier import (
+        default_fee_inclusions,
+        is_commercial_heavy_vehicle,
+        is_passenger_car_category,
+    )
+
+    explicit_own = getattr(tenure.tracked_vehicle, "ownership_type", None) if tenure.tracked_vehicle else None
     entity_type, resolved_vtype = classify_client_entity(
         customer_name=cand_cust,
         ic_or_brn=cand_ic,
@@ -618,9 +625,9 @@ def _build_marketing_comparison_payload(
         car_model=detected_model,
         car_brand=detected_brand,
         capacity_str=raw_capacity_token,
+        explicit_ownership=explicit_own,
     )
 
-    from app.extraction.entity_classifier import default_fee_inclusions, is_commercial_heavy_vehicle
     is_comm_heavy = is_commercial_heavy_vehicle(
         vehicle_type=resolved_vtype,
         car_model=f"{detected_brand or ''} {detected_model or ''}".strip(),
@@ -648,14 +655,19 @@ def _build_marketing_comparison_payload(
     eff_inc_rt = inc_rt_state if inc_rt_state is not None else True
     eff_inc_rf = inc_rf_state if inc_rf_state is not None else True
 
-    is_comp_private = (resolved_vtype in ("Car", "NonSaloonCar", "EVSaloonCar", "EVNonSaloonCar") and entity_type == "Private")
+    # Passenger cars (Private or Company Car / NonSaloon / EV Car) are eligible for Towing & WOB; Motorcycles & Lorries are NOT.
+    is_comp_private = is_passenger_car_category(
+        vehicle_type=resolved_vtype,
+        car_model=f"{detected_brand or ''} {detected_model or ''}".strip(),
+        capacity_str=raw_capacity_token,
+    )
 
     calculated_jpj_road_tax = ZERO
     if final_cc and not is_comm_heavy:
         calculated_jpj_road_tax = q2(calculate_road_tax(
             cc=f"{final_cc} kW" if is_detected_ev else final_cc,
             vehicle_type=resolved_vtype,
-            owner_type=entity_type,
+            owner_type="Company" if entity_type == "Company" else "Individual",
             jurisdiction="West Malaysia",
         ))
 
@@ -704,6 +716,7 @@ def _build_marketing_comparison_payload(
                     needs_commit = True
                     break
     veh_age = calculate_vehicle_age(veh_yom, tenure.coverage_start_date)
+    is_no_towing_veh = not is_comp_private
 
     # 4. If no entries exist yet, auto-hydrate from quotation sessions under this tenure
     if not entries:
@@ -712,7 +725,7 @@ def _build_marketing_comparison_payload(
             f = s.draft.fields if s.draft and s.draft.fields else {}
 
             sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
-            motor_prem = _extract_vehicle_motor_premium(f)
+            motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
             val_type, agreed = _extract_valuation_type(f, s_obj=s)
             excess_val = _extract_excess(f, s_obj=s)
             rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
@@ -810,7 +823,7 @@ def _build_marketing_comparison_payload(
                 f = s.draft.fields if s.draft and s.draft.fields else {}
 
                 sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
-                motor_prem = _extract_vehicle_motor_premium(f)
+                motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
                 val_type, agreed = _extract_valuation_type(f, s_obj=s)
                 excess_val = _extract_excess(f, s_obj=s)
                 rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
@@ -966,7 +979,7 @@ def _build_marketing_comparison_payload(
         eff_tenure_rt = road_tax_val if eff_inc_rt else ZERO
         eff_tenure_rf = runner_fee_val if eff_inc_rf else ZERO
 
-        # Parity check: synchronize fixed costs (road tax, runner fee) and fallback betterment rates without clobbering user edits
+        # Parity check: synchronize fixed costs (road tax, runner fee), WOB, and towing without clobbering user edits
         for e in entries:
             # Sync road tax & runner fee from tenure if changed
             if abs(q2(e.road_tax) - eff_tenure_rt) > Decimal("0.01") or abs(q2(e.runner_fee) - eff_tenure_rf) > Decimal("0.01"):
@@ -978,20 +991,40 @@ def _build_marketing_comparison_payload(
                 needs_commit = True
 
             quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
-            e_cov_type = getattr(e, "coverage_type", None)
+            e_cov_type = getattr(e, "coverage_type", None) or getattr(tenure, "coverage_type", None)
             if not e_cov_type and e.session and e.session.draft and isinstance(e.session.draft.fields, dict):
                 e_cov_type = _extract_val(e.session.draft.fields.get("coverage_type"))
-            has_waiver_fallback, fallback_bet_rate, fallback_bet_disp = evaluate_betterment_rules(
-                yom=veh_yom,
-                quote_year=quote_year,
-                company_name=e.company_name,
-                has_betterment_peril=e.waiver_betterment,
-                is_comprehensive_private=is_comp_private,
-                coverage_type=e_cov_type,
-            )
-            if not is_field_overridden(e, "waiver_betterment") and e.betterment_display is None:
-                e.betterment_rate = fallback_bet_rate
-                e.betterment_display = fallback_bet_disp
+            if not is_field_overridden(e, "waiver_betterment"):
+                if is_no_towing_veh:
+                    if e.waiver_betterment or e.betterment_rate is not None or e.betterment_display != "Not Applicable":
+                        e.waiver_betterment = False
+                        e.betterment_rate = None
+                        e.betterment_display = "Not Applicable"
+                        needs_commit = True
+                elif (
+                    e.betterment_display is None
+                    or "%" in str(e.betterment_display)
+                    or e.betterment_rate is not None
+                ):
+                    s_bet_fields = e.session.draft.fields if (e.session and e.session.draft and isinstance(e.session.draft.fields, dict)) else {}
+                    reg_d = _extract_val(s_bet_fields.get("registration_date")) or _extract_val(s_bet_fields.get("reg_date"))
+                    has_waiver_fallback, _, fallback_bet_disp = evaluate_betterment_rules(
+                        yom=veh_yom,
+                        quote_year=quote_year,
+                        company_name=e.company_name,
+                        has_betterment_peril=bool(e.waiver_betterment),
+                        is_comprehensive_private=is_comp_private,
+                        registration_date=reg_d,
+                        coverage_start_date=tenure.coverage_start_date,
+                        coverage_type=e_cov_type,
+                    )
+                    e.waiver_betterment = has_waiver_fallback
+                    e.betterment_rate = None
+                    e.betterment_display = fallback_bet_disp
+                    needs_commit = True
+            elif e.betterment_display and "%" in str(e.betterment_display):
+                e.betterment_display = normalize_betterment_display(e.betterment_display, bool(e.waiver_betterment), None)
+                e.betterment_rate = None
                 needs_commit = True
 
             # Auto-heal towing limit for RM-based vs KM-based underwriter rules (never overwrite manual_overrides)
@@ -1005,7 +1038,12 @@ def _build_marketing_comparison_payload(
             )
 
             if not is_field_overridden(e, "towing_limit"):
-                if tow_is_corrupt and e.session_id:
+                if is_no_towing_veh:
+                    if e.towing_km != "Not Included" or e.towing_limit != "Not Included":
+                        e.towing_km = "Not Included"
+                        e.towing_limit = "Not Included"
+                        needs_commit = True
+                elif tow_is_corrupt and e.session_id:
                     s_cand = session_map.get(e.session_id)
                     if s_cand:
                         s_cand_fields = s_cand.draft.fields if s_cand.draft and isinstance(s_cand.draft.fields, dict) else {}
@@ -1035,8 +1073,8 @@ def _build_marketing_comparison_payload(
                     e.towing_limit = fallback_tow
                     needs_commit = True
                 elif not e.towing_km and not e.towing_limit:
-                    e.towing_km = "Unlimited"
-                    e.towing_limit = "Unlimited"
+                    e.towing_km = "Not Included"
+                    e.towing_limit = "Not Included"
                     needs_commit = True
 
             # Self-heal legacy false Special Perils ('Basic Contribution' -> 'ribut' false positive) on non-overridden rows
@@ -1062,7 +1100,7 @@ def _build_marketing_comparison_payload(
                 if s and s.draft and s.draft.fields:
                     f = s.draft.fields
                     h_sum = _extract_vehicle_sum_insured(f, s_obj=s)
-                    h_prem = _extract_vehicle_motor_premium(f)
+                    h_prem = _extract_vehicle_motor_premium(f, s_obj=s)
                     val_type, is_agr = _extract_valuation_type(f, s_obj=s)
                     excess_val = _extract_excess(f, s_obj=s)
 
@@ -1111,6 +1149,7 @@ def _build_marketing_comparison_payload(
         explicit_winning_company_id=tenure.winning_company_id,
         explicit_winning_ref=tenure.winning_quotation_ref,
         auto_recommend_rank1=False,
+        is_towing_excluded=is_no_towing_veh,
     )
 
     # 6. Preserve persisted entry version (never drift in-memory on GET)
@@ -1259,7 +1298,7 @@ def _build_marketing_comparison_payload(
                     and not is_provisional_plate_value(clean_p)
                     and not clean_p.startswith(("RM", "CHASSIS", "ENGINE"))
                     and not re.fullmatch(r"20\d{2}|19\d{2}", clean_p)
-                    and is_valid_malaysian_plate(clean_p)
+                    and (is_valid_malaysian_plate(clean_p) or is_valid_manual_plate(clean_p)[0])
                 ):
                     waterfall_plate = clean_p
             if not waterfall_model:
@@ -1576,7 +1615,27 @@ def _build_marketing_comparison_payload(
             needs_commit = True
         tv_clean = re.sub(r"\s+", "", (tenure.tracked_vehicle.vehicle_no or "").upper())
         target_tv_clean = re.sub(r"\s+", "", final_plate_display.upper())
-        if final_plate_display != "N/A" and tv_clean != target_tv_clean:
+        is_closed_or_historical_tenure = bool(
+            tenure.stage == "Close - Win"
+            or getattr(tenure, "covernote_session_id", None)
+        )
+        is_known_historical_plate = False
+        if target_tv_clean and target_tv_clean != "N/A" and tenure.tracked_vehicle_id:
+            from app.models.tables import VehiclePlateHistory
+
+            hist_hit = db.scalar(
+                select(VehiclePlateHistory.id).where(
+                    VehiclePlateHistory.tracked_vehicle_id == tenure.tracked_vehicle_id,
+                    func.upper(VehiclePlateHistory.plate_no) == target_tv_clean,
+                )
+            )
+            is_known_historical_plate = hist_hit is not None
+        if (
+            final_plate_display != "N/A"
+            and tv_clean != target_tv_clean
+            and not is_closed_or_historical_tenure
+            and not is_known_historical_plate
+        ):
             if allow_commit:
                 existing_other_veh = db.scalar(
                     select(TrackedVehicle).where(
@@ -1587,14 +1646,21 @@ def _build_marketing_comparison_payload(
                         TrackedVehicle.id != tenure.tracked_vehicle.id,
                     )
                 )
-                if existing_other_veh:
+                cur_chassis_norm = normalize_chassis(tenure.tracked_vehicle.chassis_no)
+                oth_chassis_norm = normalize_chassis(existing_other_veh.chassis_no) if existing_other_veh else None
+                distinct_chassis_conflict = bool(cur_chassis_norm and oth_chassis_norm and cur_chassis_norm != oth_chassis_norm)
+                if existing_other_veh and not distinct_chassis_conflict:
                     tenure.tracked_vehicle = existing_other_veh
                     tenure.tracked_vehicle_id = existing_other_veh.id
-                else:
+                elif not existing_other_veh:
                     tenure.tracked_vehicle.vehicle_no = final_plate_display
                     tenure.tracked_vehicle.is_provisional = False
             needs_commit = True
-        elif final_plate_display == "N/A" and tenure.tracked_vehicle.vehicle_no is not None:
+        elif (
+            final_plate_display == "N/A"
+            and tenure.tracked_vehicle.vehicle_no is not None
+            and not is_closed_or_historical_tenure
+        ):
             if allow_commit:
                 tenure.tracked_vehicle.vehicle_no = None
                 tenure.tracked_vehicle.is_provisional = True
@@ -2259,6 +2325,7 @@ def _build_marketing_comparison_payload(
             "car_brand": (tenure.tracked_vehicle.car_brand if tenure.tracked_vehicle else None) or veh_brand,
             "vehicle_model": veh_model or "Motor Vehicle",
             "vehicle_type": resolved_vtype,
+            "ownership_type": entity_type,
             **(lambda cov_pair: {"coverage_type": cov_pair[0], "coverage_type_code": cov_pair[1]})(
                 _resolve_tenure_coverage_label_and_code(
                     entry_dicts,
@@ -2354,6 +2421,7 @@ def _build_marketing_comparison_payload(
                 ),
                 "propulsion": "Electric Vehicle (ZEV)" if is_detected_ev else "Petrol Vehicle",
                 "vehicle_type": resolved_vtype,
+                "ownership_type": entity_type,
                 "entity_type": entity_type,
                 "region": "Peninsular (West Malaysia)",
                 "calculated_road_tax": f"RM {road_tax_val:,.2f}",
@@ -2597,10 +2665,13 @@ def update_tenure_fixed_costs(
     chassis_no: str | None = None,
     vehicle_model: str | None = None,
     vehicle_type: str | None = None,
+    ownership_type: str | None = None,
     coverage_type: str | None = None,
     manufacture_year: int | None = None,
     quotation_discount: float | None = None,
     motor_discount_pct: float | None = None,
+    plate_change_mode: str = "correction",
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Update fixed tenure expenses, coverage dates, vehicle specs, and recalculate total payables for all columns."""
     from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
@@ -2627,10 +2698,13 @@ def update_tenure_fixed_costs(
         engine_no=engine_no,
         chassis_no=chassis_no,
         vehicle_type=vehicle_type,
+        ownership_type=ownership_type,
         coverage_type=coverage_type,
         manufacture_year=manufacture_year,
         quotation_discount=quotation_discount,
         motor_discount_pct=motor_discount_pct,
+        plate_change_mode=plate_change_mode,
+        user_id=user_id,
     )
     db.commit()
     return get_marketing_comparison(db, tenure_id, allow_commit=True)
@@ -2808,24 +2882,30 @@ def save_comparison_entry(
             clean_tow = "Not Included"
         entry.towing_limit = clean_tow
         entry.towing_km = clean_tow  # Overwrite cached towing_km too
-    if "agreed_value" in payload:
-        entry.agreed_value = bool(payload["agreed_value"])
-        if entry.agreed_value:
-            entry.valuation_type = "agreed_value"
     b_mode = str(payload.get("betterment_mode") or "").strip().lower()
+    tv_auto = getattr(tenure, "tracked_vehicle", None)
     if b_mode == "auto":
-        veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
+        from app.extraction.entity_classifier import is_passenger_car_category
+
+        veh_yom = getattr(tv_auto, "manufacture_year", None) if tv_auto else None
         quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
         s_auto = db.get(SessionModel, entry.session_id) if entry.session_id else None
         f_auto = (s_auto.draft.fields if s_auto and s_auto.draft and isinstance(s_auto.draft.fields, dict) else {})
         has_p_auto = check_has_betterment_peril(f_auto)
         comp_obj_auto = db.get(InsuranceCompany, entry.company_id) if entry.company_id else None
+        is_car_auto = is_passenger_car_category(
+            vehicle_type=getattr(tv_auto, "vehicle_type", None) if tv_auto else None,
+            car_model=getattr(tv_auto, "car_model", None) if tv_auto else None,
+            capacity_str=getattr(tv_auto, "engine_cc", None) if tv_auto else None,
+        )
         w_auto, r_auto, d_auto = evaluate_betterment_rules(
             yom=veh_yom,
             quote_year=quote_year,
             company_name=entry.company_name,
             has_betterment_peril=has_p_auto,
+            is_comprehensive_private=is_car_auto,
             coverage_start_date=tenure.coverage_start_date,
+            coverage_type=getattr(tenure, "coverage_type", None),
             company_obj=comp_obj_auto,
         )
         entry.waiver_betterment = w_auto
@@ -2833,33 +2913,30 @@ def save_comparison_entry(
         entry.betterment_display = d_auto
         record_manual_overrides(entry, clear_field="waiver_betterment")
         record_manual_overrides(entry, clear_field="betterment_rate")
-    elif b_mode in ("no", "none", "na", "not_applicable"):
+    elif b_mode in ("na", "not_applicable", "not applicable"):
+        entry.waiver_betterment = False
+        entry.betterment_rate = None
+        entry.betterment_display = "Not Applicable"
+        record_manual_overrides(entry, edited_fields=["waiver_betterment", "betterment_rate"])
+    elif b_mode in ("no", "none", "copay"):
         entry.waiver_betterment = False
         entry.betterment_rate = None
         entry.betterment_display = "No"
         record_manual_overrides(entry, edited_fields=["waiver_betterment", "betterment_rate"])
-    elif b_mode == "waived":
+    elif b_mode in ("waived", "yes"):
         entry.waiver_betterment = True
-        entry.betterment_rate = ZERO
-        entry.betterment_display = "Yes (0%)"
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes"
         record_manual_overrides(entry, edited_fields=["waiver_betterment", "betterment_rate"])
     elif "betterment_rate" in payload and payload["betterment_rate"] is not None:
         b_rate_val = q2(payload["betterment_rate"])
         entry.waiver_betterment = b_rate_val == ZERO
-        entry.betterment_rate = b_rate_val
-        entry.betterment_display = format_betterment_waiver_display(entry.waiver_betterment, b_rate_val)
-    elif "waiver_betterment" in payload or b_mode == "copay":
-        entry.waiver_betterment = False if b_mode == "copay" else bool(payload["waiver_betterment"])
-        if entry.waiver_betterment:
-            entry.betterment_rate = ZERO
-            entry.betterment_display = "Yes (0%)"
-        else:
-            veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if tenure.tracked_vehicle else None
-            quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
-            veh_age = max(0, quote_year - (veh_yom or quote_year))
-            rate, disp = get_standard_betterment_rate(veh_age)
-            entry.betterment_rate = rate
-            entry.betterment_display = disp
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes" if entry.waiver_betterment else "No"
+    elif "waiver_betterment" in payload:
+        entry.waiver_betterment = bool(payload["waiver_betterment"])
+        entry.betterment_rate = None
+        entry.betterment_display = "Yes" if entry.waiver_betterment else "No"
     if "excess" in payload:
         entry.excess = _to_float(payload["excess"])
     if "windscreen_sum_insured" in payload:
@@ -3646,7 +3723,7 @@ def rescan_comparison_tenure(
                 if s_cid:
                     entry.company_id = s_cid
             sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
-            motor_prem = _extract_vehicle_motor_premium(f)
+            motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
             val_type, agreed = _extract_valuation_type(f, s_obj=s)
             if sum_ins > 0 and not is_field_overridden(entry, "sum_insured"):
                 entry.sum_insured = sum_ins

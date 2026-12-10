@@ -7,12 +7,13 @@ from collections import defaultdict
 from decimal import Decimal
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
@@ -83,6 +84,8 @@ class CreateTenureRequest(BaseModel):
     engine_cc: str | None = Field(None, description="Engine capacity")
     car_brand: str | None = Field(None, description="Car brand / make (e.g. Honda, Toyota, Proton)")
     car_model: str | None = Field(None, description="Car model")
+    vehicle_type: str | None = Field(None, description="Vehicle category")
+    ownership_type: str | None = Field(None, description="Vehicle ownership (Private or Company)")
     manufacture_year: int | None = Field(None, description="Year of make (YOM)")
     ic_no: str | None = Field(None, description="Customer IC or Passport")
     phone: str | None = Field(None, description="Customer phone")
@@ -169,13 +172,32 @@ class UpdateTenureLedgerRequest(BaseModel):
     car_model: str | None = None
     engine_cc: str | None = None
     vehicle_type: str | None = None
+    ownership_type: str | None = None
     coverage_type: str | None = None
+    manufacture_year: int | None = None
+    powertrain: str | None = None
     road_tax: Decimal | None = None
     runner_fee: Decimal | None = None
+    include_road_tax: bool | None = None
+    include_runner_fee: bool | None = None
+    windscreen_target: Decimal | None = None
+    motor_discount_pct: Decimal | None = None
+    quotation_discount: Decimal | None = None
+    ncd_percentage: Decimal | None = None
+    plate_change_mode: Literal["correction", "interchange"] = "correction"
     is_main: bool | None = None
     is_discarded: bool | None = None
 
-    @field_validator("won_premium", "road_tax", "runner_fee", mode="before")
+    @field_validator(
+        "won_premium",
+        "road_tax",
+        "runner_fee",
+        "windscreen_target",
+        "motor_discount_pct",
+        "quotation_discount",
+        "ncd_percentage",
+        mode="before",
+    )
     def parse_floats(cls, v):
         return _parse_flexible_decimal(v)
     status: str | None = None
@@ -280,6 +302,23 @@ def create_tenure(
     if tenure.tracked_vehicle:
         from app.services.vehicle_tracking_service import sanitize_manual_vehicle_identifier
 
+        if payload.vehicle_type or payload.ownership_type:
+            from app.extraction.entity_classifier import (
+                combine_vehicle_category_and_ownership,
+                normalize_ownership_type,
+                split_vehicle_type_and_ownership,
+            )
+
+            raw_vt_in = payload.vehicle_type or tenure.tracked_vehicle.vehicle_type
+            raw_own_in = normalize_ownership_type(payload.ownership_type)
+            base_cat, implied_own = split_vehicle_type_and_ownership(raw_vt_in, raw_own_in)
+            eff_vt, eff_own = combine_vehicle_category_and_ownership(
+                base_cat,
+                raw_own_in or implied_own,
+            )
+            tenure.tracked_vehicle.vehicle_type = eff_vt
+            if hasattr(tenure.tracked_vehicle, "ownership_type"):
+                tenure.tracked_vehicle.ownership_type = eff_own
         if payload.car_brand:
             tenure.tracked_vehicle.car_brand = payload.car_brand.strip()
         if payload.car_model:
@@ -619,7 +658,7 @@ def amend_vehicle_plate_route(
         resource_id=payload.tenure_id or "all",
         actor=user,
         summary=f"Plate amended to {res['new_plate']}",
-        extra_scopes=("comparison",),
+        extra_scopes=("comparison", "workspace", "sessions"),
         targets=targets,
         origin_tab_id=origin_tab,
     )
@@ -1336,6 +1375,9 @@ def list_tenures(
             "car_brand": t.tracked_vehicle.car_brand if t.tracked_vehicle else None,
             "car_model": t.tracked_vehicle.car_model if t.tracked_vehicle else None,
             "engine_cc": t.tracked_vehicle.engine_cc if t.tracked_vehicle else None,
+            "vehicle_type": t.tracked_vehicle.vehicle_type if t.tracked_vehicle else None,
+            "ownership_type": getattr(t.tracked_vehicle, "ownership_type", None) if t.tracked_vehicle else None,
+            "coverage_type": t.coverage_type,
             "coverage_start_date": out_cov_start,
             "coverage_end_date": out_cov_end,
             "expiry_month": out_exp_month,
@@ -1387,6 +1429,11 @@ def list_tenures(
             "runner_fee": q2(t.runner_fee),
             "include_road_tax": t.include_road_tax if t.include_road_tax is not None else True,
             "include_runner_fee": t.include_runner_fee if t.include_runner_fee is not None else True,
+            "windscreen_target": q2(t.windscreen_target) if getattr(t, "windscreen_target", None) is not None else None,
+            "motor_discount_pct": q2(t.motor_discount_pct) if getattr(t, "motor_discount_pct", None) is not None else Decimal("0.00"),
+            "quotation_discount": q2(t.quotation_discount) if getattr(t, "quotation_discount", None) is not None else Decimal("0.00"),
+            "ncd_percentage": q2(t.ncd_percentage) if getattr(t, "ncd_percentage", None) is not None else None,
+            "ncd_source": getattr(t, "ncd_source", None),
             "sourced_quotes": sourced,
             "generated_quotations": gen_quotes,
             "is_projected": t.is_projected,
@@ -1584,6 +1631,28 @@ def update_tenure_ledger_fields(
         tenure.road_tax = payload.road_tax
     if payload.runner_fee is not None:
         tenure.runner_fee = payload.runner_fee
+    if payload.include_road_tax is not None:
+        tenure.include_road_tax = payload.include_road_tax
+    if payload.include_runner_fee is not None:
+        tenure.include_runner_fee = payload.include_runner_fee
+    if payload.windscreen_target is not None:
+        tenure.windscreen_target = max(ZERO, q2(payload.windscreen_target))
+    if payload.motor_discount_pct is not None:
+        tenure.motor_discount_pct = min(Decimal("100.00"), max(ZERO, q2(payload.motor_discount_pct)))
+    if payload.quotation_discount is not None:
+        tenure.quotation_discount = max(ZERO, q2(payload.quotation_discount))
+    if payload.ncd_percentage is not None:
+        ncd_val = q2(payload.ncd_percentage)
+        if ncd_val < ZERO or ncd_val > Decimal("100.00"):
+            raise HTTPException(status_code=422, detail="NCD percentage must be between 0 and 100.")
+        tenure.ncd_percentage = ncd_val
+        tenure.ncd_source = "manual"
+    if payload.coverage_type is not None and payload.coverage_type.strip():
+        tenure.coverage_type = payload.coverage_type.strip()
+    if payload.manufacture_year is not None:
+        if payload.manufacture_year < 1950 or payload.manufacture_year > 2050:
+            raise HTTPException(status_code=422, detail="Year of Make must be between 1950 and 2050.")
+
     if tenure.tracked_vehicle:
         from app.services.vehicle_tracking_service import sanitize_manual_vehicle_identifier
 
@@ -1617,6 +1686,31 @@ def update_tenure_ledger_fields(
                 if e_clash:
                     raise HTTPException(status_code=409, detail="Engine number is already assigned to another vehicle.")
             tenure.tracked_vehicle.engine_no = norm_e
+        if (payload.vehicle_type is not None and payload.vehicle_type.strip()) or (
+            payload.ownership_type is not None and payload.ownership_type.strip()
+        ):
+            from app.extraction.entity_classifier import (
+                combine_vehicle_category_and_ownership,
+                normalize_ownership_type,
+                split_vehicle_type_and_ownership,
+            )
+
+            raw_vt_in = (
+                payload.vehicle_type.strip()
+                if (payload.vehicle_type and payload.vehicle_type.strip())
+                else tenure.tracked_vehicle.vehicle_type
+            )
+            raw_own_in = normalize_ownership_type(payload.ownership_type)
+            base_cat, implied_own = split_vehicle_type_and_ownership(raw_vt_in, raw_own_in)
+            eff_vt, eff_own = combine_vehicle_category_and_ownership(
+                base_cat,
+                raw_own_in or implied_own,
+            )
+            tenure.tracked_vehicle.vehicle_type = eff_vt
+            if hasattr(tenure.tracked_vehicle, "ownership_type"):
+                tenure.tracked_vehicle.ownership_type = eff_own
+        if payload.manufacture_year is not None:
+            tenure.tracked_vehicle.manufacture_year = payload.manufacture_year
         if payload.car_brand is not None:
             tenure.tracked_vehicle.car_brand = payload.car_brand.strip() or None
         if payload.car_model is not None:
@@ -1665,7 +1759,7 @@ def update_tenure_ledger_fields(
                     chassis_no=anchor_chassis,
                     tracked_vehicle_id=tenure.tracked_vehicle_id,
                     tenure_id=tenure.id,
-                    mode="correction",
+                    mode=payload.plate_change_mode,
                     user_id=user.id,
                 )
             except ValueError as e:
@@ -1712,6 +1806,29 @@ def update_tenure_ledger_fields(
                 .values(customer_name=cust.canonical_name)
             )
 
+    # Even when distinct-company rename protects sibling CustomerAccount tenures,
+    # ensure THIS tenure's own linked session drafts reflect the updated policyholder name.
+    if is_distinct_company_rename and clean_name:
+        own_sessions = list(
+            db.scalars(
+                select(SessionModel)
+                .options(joinedload(SessionModel.draft))
+                .where(SessionModel.tenure_id == tenure.id)
+            ).all()
+        )
+        for own_s in own_sessions:
+            if own_s.draft and isinstance(own_s.draft.fields, dict):
+                df_copy = dict(own_s.draft.fields)
+                for k_name in ("customer_name", "insured_name", "policyholder_name", "client_name"):
+                    if k_name == "customer_name" or k_name in df_copy:
+                        cur_v = df_copy.get(k_name)
+                        if isinstance(cur_v, dict):
+                            df_copy[k_name] = {**cur_v, "value": clean_name, "status": "ready"}
+                        else:
+                            df_copy[k_name] = {"value": clean_name, "status": "ready", "message": ""}
+                own_s.draft.fields = df_copy
+                flag_modified(own_s.draft, "fields")
+
     sync_cust_name = None if is_distinct_company_rename else clean_name
     has_shared_sync_fields = any(
         val is not None
@@ -1725,9 +1842,18 @@ def update_tenure_ledger_fields(
             payload.car_model,
             payload.engine_cc,
             payload.vehicle_type,
+            payload.ownership_type,
+            payload.manufacture_year,
+            payload.powertrain,
             payload.coverage_type,
             payload.road_tax,
             payload.runner_fee,
+            payload.include_road_tax,
+            payload.include_runner_fee,
+            payload.windscreen_target,
+            payload.motor_discount_pct,
+            payload.quotation_discount,
+            payload.ncd_percentage,
             payload.coverage_start_date if (payload.coverage_start_date and payload.coverage_start_date.strip()) else None,
             payload.coverage_end_date if (payload.coverage_end_date and payload.coverage_end_date.strip()) else None,
         )
@@ -1745,7 +1871,10 @@ def update_tenure_ledger_fields(
             car_brand=payload.car_brand,
             car_model=payload.car_model,
             engine_cc=payload.engine_cc,
+            manufacture_year=payload.manufacture_year,
             vehicle_type=payload.vehicle_type,
+            ownership_type=payload.ownership_type,
+            powertrain=payload.powertrain,
             coverage_type=payload.coverage_type,
             chassis_no=payload.chassis_no,
             engine_no=payload.engine_no,
@@ -1753,6 +1882,12 @@ def update_tenure_ledger_fields(
             coverage_end_date=(payload.coverage_end_date if (payload.coverage_end_date and payload.coverage_end_date.strip()) else None),
             road_tax=payload.road_tax,
             runner_fee=payload.runner_fee,
+            include_road_tax=payload.include_road_tax,
+            include_runner_fee=payload.include_runner_fee,
+            windscreen_target=payload.windscreen_target,
+            motor_discount_pct=payload.motor_discount_pct,
+            quotation_discount=payload.quotation_discount,
+            ncd_percentage=payload.ncd_percentage,
         )
 
     if payload.is_discarded is not None:

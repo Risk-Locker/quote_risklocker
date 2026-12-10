@@ -97,6 +97,8 @@ def sync_and_update_covernote(
     if cn_session and tenure.covernote_session_id != cn_session.id:
         tenure.covernote_session_id = cn_session.id
 
+    draft_mutated_directly = False
+
     # 1. Policy Number
     if payload.get("policy_number") is not None:
         clean_pno = str(payload["policy_number"]).strip()
@@ -109,6 +111,7 @@ def sync_and_update_covernote(
                 d_f["covernote_no"] = {"value": clean_pno, "status": "manual_override"}
                 cn_session.draft.fields = d_f
                 flag_modified(cn_session.draft, "fields")
+                draft_mutated_directly = True
 
     # 2. Insurer / Winning Company resolution
     comp_id = str(payload.get("company_id") or "").strip() or None
@@ -130,6 +133,7 @@ def sync_and_update_covernote(
             comp_name = comp_name or matched_comp.name
             if cn_session and cn_session.draft:
                 cn_session.draft.company_id = matched_comp.id
+                draft_mutated_directly = True
         if cn_session and comp_name:
             cn_session.detected_company = comp_name
 
@@ -174,6 +178,7 @@ def sync_and_update_covernote(
             }
         cn_session.draft.fields = d_f
         flag_modified(cn_session.draft, "fields")
+        draft_mutated_directly = True
 
     if dt_end:
         child_tenures = list(
@@ -268,7 +273,7 @@ def sync_and_update_covernote(
                 sync_payload["motor_premium"] = gross_mp
                 tenure.won_premium = calculate_motor_discount(gross_mp, pct_dec, flat_dec).net_total_payable(eff_rt, eff_rf)
 
-    # Normalize Betterment mode ('auto' | 'waived' | 'copay') & explicit betterment_rate
+    # Normalize Betterment mode ('auto' | 'waived' | 'yes' | 'no' | 'not_applicable') — zero percentages
     b_mode = str(sync_payload.get("betterment_mode") or "").strip().lower()
     if b_mode == "auto":
         sync_payload.pop("waiver_betterment", None)
@@ -279,34 +284,33 @@ def sync_and_update_covernote(
             df_auto.pop("betterment_rate", None)
             cn_session.draft.fields = df_auto
             flag_modified(cn_session.draft, "fields")
-    elif b_mode in ("no", "none", "na", "not_applicable"):
+            if isinstance(cn_session.draft.scalar_decisions, dict):
+                sd_auto = dict(cn_session.draft.scalar_decisions)
+                sd_auto.pop("waiver_of_betterment", None)
+                sd_auto.pop("betterment_rate", None)
+                cn_session.draft.scalar_decisions = sd_auto
+                flag_modified(cn_session.draft, "scalar_decisions")
+            draft_mutated_directly = True
+    elif b_mode in ("na", "not_applicable", "not applicable"):
+        sync_payload["waiver_betterment"] = False
+        sync_payload["betterment_rate"] = None
+        sync_payload["betterment_mode"] = "not_applicable"
+        sync_payload["betterment_display"] = "Not Applicable"
+    elif b_mode in ("no", "none", "copay"):
         sync_payload["waiver_betterment"] = False
         sync_payload["betterment_rate"] = None
         sync_payload["betterment_mode"] = "no"
         sync_payload["betterment_display"] = "No"
+    elif b_mode in ("waived", "yes"):
+        sync_payload["waiver_betterment"] = True
+        sync_payload["betterment_rate"] = None
+        sync_payload["betterment_mode"] = "waived"
+        sync_payload["betterment_display"] = "Yes"
     elif sync_payload.get("betterment_rate") is not None:
         br_val = _q2(sync_payload["betterment_rate"])
         sync_payload["waiver_betterment"] = br_val == _ZERO
-    elif b_mode == "waived":
-        sync_payload["waiver_betterment"] = True
-        sync_payload["betterment_rate"] = _ZERO
-    elif b_mode == "copay":
-        sync_payload["waiver_betterment"] = False
-        veh_yom_cur = getattr(tv, "manufacture_year", None) if tv else None
-        q_yr_cur = (tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year)
-        reg_dt = None
-        if cn_session and cn_session.draft and isinstance(cn_session.draft.fields, dict):
-            reg_raw = cn_session.draft.fields.get("registration_date") or cn_session.draft.fields.get("date_of_registration")
-            reg_dt = reg_raw.get("value") if isinstance(reg_raw, dict) else reg_raw
-        if reg_dt:
-            from app.domain.betterment_engine import calculate_exact_vehicle_age
-
-            veh_age_copay = calculate_exact_vehicle_age(reg_dt, tenure.coverage_start_date or f"{q_yr_cur}-01-01")
-        else:
-            veh_age_copay = max(0, q_yr_cur - (veh_yom_cur or q_yr_cur))
-        calc_rate, _ = get_standard_betterment_rate(veh_age_copay)
-        if sync_payload.get("betterment_rate") is None:
-            sync_payload["betterment_rate"] = calc_rate
+        sync_payload["betterment_rate"] = None
+        sync_payload["betterment_display"] = "Yes" if sync_payload["waiver_betterment"] else "No"
 
     # Normalize dynamic add-on map if passed
     if isinstance(sync_payload.get("extra_addons"), dict):
@@ -427,6 +431,11 @@ def sync_and_update_covernote(
             explicit_motor_premium=(sync_payload.get("motor_premium") is not None),
             user_id=user_id,
         )
+    elif cn_session and cn_session.draft and draft_mutated_directly:
+        cn_session.draft.revision = (cn_session.draft.revision or 1) + 1
+        cn_session.draft.reviewed_at = datetime.now(timezone.utc)
+        if user_id:
+            cn_session.draft.reviewed_by = user_id
 
     # 5. Recompute tenure.won_premium = discounted motor_premium + eff_rt + eff_rf (unless explicit total_payable took precedence cleanly)
     from app.domain.motor.discount_calculator import calculate_motor_discount
@@ -483,11 +492,20 @@ def sync_and_update_covernote(
             if sync_payload.get("excess") is not None:
                 ce.excess = _q2(sync_payload["excess"])
             if sync_payload.get("towing_limit") is not None:
+                from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+                is_no_tow_cn = is_motorcycle_or_lorry(
+                    vehicle_type=getattr(tv, "vehicle_type", None) if tv else None,
+                    car_model=getattr(tv, "car_model", None) if tv else None,
+                    capacity_str=getattr(tv, "engine_cc", None) if tv else None,
+                )
                 raw_tow_cn = str(sync_payload["towing_limit"]).strip()
-                if raw_tow_cn.lower() in {"0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
+                if raw_tow_cn.lower() in {"", "0", "0.0", "0 km", "rm 0", "no towing", "without towing", "not included", "none", "tiada", "nil"}:
                     ce.towing_limit = "Not Included"
+                elif raw_tow_cn:
+                    ce.towing_limit = raw_tow_cn
                 else:
-                    ce.towing_limit = raw_tow_cn or "Unlimited"
+                    ce.towing_limit = "Not Included" if is_no_tow_cn else "Not Included"
                 ce.towing_km = ce.towing_limit
             if sync_payload.get("windscreen_sum_insured") is not None:
                 ws_dec = _q2(sync_payload["windscreen_sum_insured"])
@@ -508,6 +526,13 @@ def sync_and_update_covernote(
                 ce.llp_llop = None if llp_s.lower() in {"not included", "no", "none", "excluded", "-", ""} else llp_s
             if isinstance(sync_payload.get("extra_addons"), dict):
                 ce.extra_addons = {**dict(getattr(ce, "extra_addons", None) or {}), **sync_payload["extra_addons"]}
+            from app.extraction.entity_classifier import is_passenger_car_category
+
+            is_car_bet_cn = is_passenger_car_category(
+                vehicle_type=getattr(tv, "vehicle_type", None) if tv else None,
+                car_model=getattr(tv, "car_model", None) if tv else None,
+                capacity_str=getattr(tv, "engine_cc", None) if tv else None,
+            )
             if b_mode == "auto":
                 from app.models.tables import BenefitConcept, DraftBenefitSelection
 
@@ -524,51 +549,56 @@ def sync_and_update_covernote(
                 comp_obj_cn = db.get(InsuranceCompany, tenure.winning_company_id) if tenure.winning_company_id else None
                 reg_raw_auto = cn_f_now.get("registration_date") or cn_f_now.get("date_of_registration")
                 reg_dt_auto = reg_raw_auto.get("value") if isinstance(reg_raw_auto, dict) else reg_raw_auto
+                cov_cn_auto = (
+                    (cn_f_now.get("coverage_type").get("value") if isinstance(cn_f_now.get("coverage_type"), dict) else cn_f_now.get("coverage_type"))
+                    or getattr(tenure, "coverage_type", None)
+                )
                 w_auto, r_auto, d_auto = evaluate_betterment_rules(
                     yom=veh_yom,
                     quote_year=q_year,
                     company_name=ce.company_name,
                     has_betterment_peril=has_p,
+                    is_comprehensive_private=is_car_bet_cn,
                     registration_date=reg_dt_auto,
                     coverage_start_date=tenure.coverage_start_date,
+                    coverage_type=cov_cn_auto,
                     company_obj=comp_obj_cn,
                 )
                 ce.waiver_betterment = w_auto
                 ce.betterment_rate = r_auto
                 ce.betterment_display = d_auto
-            elif b_mode in ("no", "none", "na", "not_applicable"):
+            elif b_mode in ("na", "not_applicable", "not applicable"):
+                ce.waiver_betterment = False
+                ce.betterment_rate = None
+                ce.betterment_display = "Not Applicable"
+            elif b_mode in ("no", "none", "copay"):
                 ce.waiver_betterment = False
                 ce.betterment_rate = None
                 ce.betterment_display = "No"
+            elif b_mode in ("waived", "yes"):
+                ce.waiver_betterment = True
+                ce.betterment_rate = None
+                ce.betterment_display = "Yes"
             elif sync_payload.get("betterment_rate") is not None:
                 b_r = _q2(sync_payload["betterment_rate"])
                 ce.waiver_betterment = b_r == _ZERO
-                ce.betterment_rate = b_r
-                ce.betterment_display = format_betterment_waiver_display(ce.waiver_betterment, b_r)
+                ce.betterment_rate = None
+                ce.betterment_display = "Yes" if ce.waiver_betterment else "No"
             elif sync_payload.get("waiver_betterment") is not None:
                 ce.waiver_betterment = bool(sync_payload["waiver_betterment"])
+                ce.betterment_rate = None
                 if ce.waiver_betterment:
-                    ce.betterment_rate = _ZERO
-                    ce.betterment_display = "Yes (0%)"
+                    ce.betterment_display = "Yes"
                 else:
-                    veh_yom = getattr(tv, "manufacture_year", None) if tv else None
-                    q_year = (tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year)
-                    _, b_rate, b_disp = evaluate_betterment_rules(
-                        yom=veh_yom,
-                        quote_year=q_year,
-                        company_name=ce.company_name,
-                        has_betterment_peril=False,
-                        coverage_start_date=tenure.coverage_start_date,
-                    )
-                    ce.betterment_rate = b_rate
-                    ce.betterment_display = b_disp
+                    ce.betterment_display = "Not Applicable" if not is_car_bet_cn else "No"
             mp_dec = _q2(ce.motor_premium)
             si_dec = _q2(ce.sum_insured)
             ce.road_tax = eff_rt
             ce.runner_fee = eff_rf
             ce.include_road_tax = (tenure.include_road_tax is not False)
             ce.include_runner_fee = (tenure.include_runner_fee is not False)
-            ce.total_payable = (mp_dec + eff_rt + eff_rf).quantize(_CENT, rounding=ROUND_HALF_UP)
+            ce_flat = ce.discount if ce.discount is not None else flat_val
+            ce.total_payable = calculate_motor_discount(mp_dec, pct_val, ce_flat).net_total_payable(eff_rt, eff_rf)
             if si_dec > _ZERO and mp_dec > _ZERO:
                 ce.rate_percentage = ((mp_dec / si_dec) * _HUNDRED).quantize(_RATE_QUANT, rounding=ROUND_HALF_UP)
 

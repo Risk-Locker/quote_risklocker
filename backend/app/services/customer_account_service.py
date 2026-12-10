@@ -5,6 +5,7 @@ and non-destructive profile enrichment with discrepancy reporting.
 
 from __future__ import annotations
 
+from datetime import datetime
 import re
 from typing import Any
 from sqlalchemy import func, or_, select, update
@@ -244,6 +245,23 @@ def merge_customer_accounts(
     return keeper
 
 
+def _customer_brn_rank(row: CustomerAccount) -> tuple[int, Any, str]:
+    """Rank CustomerAccount rows so 12-digit New BRN rows always take precedence over Old BRN or PENDING rows."""
+    id_num = str(getattr(row, "id_number", "") or "").strip()
+    new_b = str(getattr(row, "new_brn", "") or "").strip()
+    id_type = str(getattr(row, "id_type", "") or "").strip()
+    if bool(new_b) or id_type == "brn_new" or re.fullmatch(r"\d{12}", id_num):
+        tier = 0
+    elif not id_num.upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
+        tier = 1
+    else:
+        tier = 2
+    created = getattr(row, "created_at", None)
+    if created is not None and getattr(created, "tzinfo", None) is not None:
+        created = created.replace(tzinfo=None)
+    return (tier, created or datetime.min, str(getattr(row, "id", "") or ""))
+
+
 def find_customer_by_government_ids(
     db: Session,
     *,
@@ -251,7 +269,7 @@ def find_customer_by_government_ids(
     new_brn: str | None = None,
     old_brn: str | None = None,
 ) -> CustomerAccount | None:
-    """Locate a CustomerAccount matching id_number, new_brn, or old_brn."""
+    """Locate a CustomerAccount matching id_number, new_brn, or old_brn, preferring 12-digit New BRN rows."""
     candidates = [
         re.sub(r"[^A-Za-z0-9]", "", str(val).strip().upper())
         for val in (new_brn, primary_id, old_brn)
@@ -263,15 +281,21 @@ def find_customer_by_government_ids(
             seen.append(tok)
     if not seen:
         return None
-    return db.scalar(
-        select(CustomerAccount).where(
-            or_(
-                func.upper(CustomerAccount.id_number).in_(seen),
-                func.upper(CustomerAccount.new_brn).in_(seen),
-                func.upper(CustomerAccount.old_brn).in_(seen),
+    matches = list(
+        db.scalars(
+            select(CustomerAccount).where(
+                or_(
+                    func.upper(CustomerAccount.id_number).in_(seen),
+                    func.upper(CustomerAccount.new_brn).in_(seen),
+                    func.upper(CustomerAccount.old_brn).in_(seen),
+                )
             )
-        )
+        ).all()
     )
+    if not matches:
+        return None
+    matches.sort(key=_customer_brn_rank)
+    return matches[0]
 
 
 def resolve_or_create_customer(
@@ -347,7 +371,7 @@ def resolve_or_create_customer(
 
     # 3. Secondary lookup by resilient company match key (handles '&', '.', truncated 'SDN' & Old<->New SSM pairs):
     if not customer and match_key:
-        name_candidates = find_customers_by_match_key(db, raw_name)
+        name_candidates = sorted(find_customers_by_match_key(db, raw_name), key=_customer_brn_rank)
         if not id_number:
             customer = name_candidates[0] if name_candidates else None
         else:
@@ -369,20 +393,32 @@ def resolve_or_create_customer(
 
     # 4. Existing Customer Found -> Non-destructive enrichment, dual-BRN upgrade, & discrepancy check
     if customer:
-        if id_number and match_key and not str(customer.id_number or "").upper().startswith(("PENDING-", "AUTO-", "TEMP-")):
-            pending_duplicate = next(
-                (
-                    row
-                    for row in find_customers_by_match_key(db, raw_name)
-                    if row.id != customer.id and str(row.id_number or "").upper().startswith("PENDING-")
-                ),
-                None,
-            )
-            if pending_duplicate and not are_distinct_companies(customer.canonical_name, pending_duplicate.canonical_name):
-                try:
-                    customer = merge_customer_accounts(db, keeper=customer, duplicate=pending_duplicate)
-                except Exception:
-                    pass
+        if match_key:
+            peer_candidates = [
+                row
+                for row in find_customers_by_match_key(db, raw_name or customer.canonical_name)
+                if row.id != customer.id and not are_distinct_companies(customer.canonical_name, row.canonical_name)
+            ]
+            for peer in sorted(peer_candidates, key=_customer_brn_rank):
+                peer_id = str(peer.id_number or "").strip().upper()
+                cur_id = str(customer.id_number or "").strip().upper()
+                is_peer_pending = peer_id.startswith(("PENDING-", "AUTO-", "TEMP-"))
+                is_cur_pending = cur_id.startswith(("PENDING-", "AUTO-", "TEMP-"))
+                peer_new = str(peer.new_brn or (peer_id if re.fullmatch(r"\d{12}", peer_id) else "")).strip()
+                cur_new = str(customer.new_brn or (cur_id if re.fullmatch(r"\d{12}", cur_id) else "")).strip()
+                peer_old = str(peer.old_brn or (peer_id if re.fullmatch(r"\d{5,9}[A-Z]", peer_id) else "")).strip()
+                cur_old = str(customer.old_brn or (cur_id if re.fullmatch(r"\d{5,9}[A-Z]", cur_id) else "")).strip()
+                if peer_new and cur_new and peer_new != cur_new:
+                    continue
+                if peer_old and cur_old and peer_old != cur_old:
+                    continue
+                if is_peer_pending or is_cur_pending or (peer_new and cur_old) or (cur_new and peer_old):
+                    ordered = sorted([customer, peer], key=_customer_brn_rank)
+                    keeper_cand, dup_cand = ordered[0], ordered[1]
+                    try:
+                        customer = merge_customer_accounts(db, keeper=keeper_cand, duplicate=dup_cand)
+                    except Exception:
+                        pass
 
         raw_name_clean = (raw_name or "").strip()
         if raw_name_clean and raw_name_clean not in customer.name_aliases:

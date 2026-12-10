@@ -178,6 +178,16 @@ def _apply_scalar_decision(db, draft: QuotationDraft, user, operation: dict) -> 
         field["value"] = None
         field["status"] = "ready"
         field["message"] = ""
+        field["source"] = "manual"
+        if field_name == "premium":
+            for p_alias in ("coverage_premium", "basic_premium_vehicle", "motor_premium", "total_payable", "premium_due"):
+                if p_alias in fields:
+                    alias_entry = deepcopy(fields[p_alias] if isinstance(fields[p_alias], dict) else {"value": fields[p_alias]})
+                    alias_entry["value"] = None
+                    alias_entry["status"] = "ready"
+                    alias_entry["message"] = ""
+                    alias_entry["source"] = "manual"
+                    fields[p_alias] = alias_entry
     elif decision == "confirm":
         if "value" in operation and operation.get("value") not in {None, ""}:
             field["value"] = _normalize_edited_value(field_name, operation.get("value"))
@@ -285,7 +295,12 @@ def _is_fee_included(fields: dict, draft: QuotationDraft | None, key: str) -> bo
 
 
 def _recompute_total(fields: dict, decisions: dict, user, draft: QuotationDraft | None = None, db=None) -> None:
-    base_prem = _extract_decimal_field(fields, "premium", "coverage_premium", "basic_premium_vehicle")
+    from app.domain.quote_sync_engine import is_manual_cleared_field, sync_draft_motor_premium_aliases
+
+    if is_manual_cleared_field(fields, "premium", scalar_decisions=decisions):
+        base_prem = None
+    else:
+        base_prem = _extract_decimal_field(fields, "premium", "coverage_premium", "basic_premium_vehicle")
     if base_prem is None:
         manual_tot = _extract_decimal_field(fields, "total_amount")
         if manual_tot is not None:
@@ -309,9 +324,7 @@ def _recompute_total(fields: dict, decisions: dict, user, draft: QuotationDraft 
         }
         return
 
-    from app.domain.quote_sync_engine import sync_draft_motor_premium_aliases
-
-    sync_draft_motor_premium_aliases(fields, base_prem)
+    sync_draft_motor_premium_aliases(fields, base_prem, allow_zero=True)
     rt_val = (
         (_extract_decimal_field(fields, "roadtax", "road_tax_amount") or Decimal("0.00"))
         if _is_fee_included(fields, draft, "include_road_tax")
@@ -323,17 +336,25 @@ def _recompute_total(fields: dict, decisions: dict, user, draft: QuotationDraft 
         else Decimal("0.00")
     )
 
+    from app.domain.motor.currency_rounding import apply_5sen_ceiling_rounding
     from app.domain.motor.discount_calculator import calculate_motor_discount
 
+    round_tot = bool((draft.display_options or {}).get("round_total", False)) if draft else False
     pct_val = _extract_decimal_field(fields, "motor_discount_pct") or Decimal("0.00")
     flat_val = _extract_decimal_field(fields, "quotation_discount") or Decimal("0.00")
     disc_bd = calculate_motor_discount(base_prem, pct_val, flat_val)
-    fields["motor_discount_pct"] = {"value": f"{disc_bd.motor_discount_pct:.2f}", "status": "ready", "message": ""}
+    prev_pct_node = fields.get("motor_discount_pct") if isinstance(fields.get("motor_discount_pct"), dict) else {}
+    prev_flat_node = fields.get("quotation_discount") if isinstance(fields.get("quotation_discount"), dict) else {}
+    fields["motor_discount_pct"] = {**prev_pct_node, "value": f"{disc_bd.motor_discount_pct:.2f}", "status": "ready", "message": ""}
     fields["motor_discount_amount"] = {"value": f"{disc_bd.pct_discount_amount:.2f}", "status": "ready", "message": ""}
-    fields["quotation_discount"] = {"value": f"{disc_bd.flat_discount_amount:.2f}", "status": "ready", "message": ""}
+    fields["quotation_discount"] = {**prev_flat_node, "value": f"{disc_bd.flat_discount_amount:.2f}", "status": "ready", "message": ""}
     fields["effective_discount"] = {"value": f"{disc_bd.effective_discount:.2f}", "status": "ready", "message": ""}
     fields["net_motor_premium"] = {"value": f"{disc_bd.net_motor_premium:.2f}", "status": "ready", "message": ""}
-    total = disc_bd.net_total_payable(rt_val, sf_val)
+    if round_tot:
+        rounded_net = apply_5sen_ceiling_rounding(disc_bd.net_motor_premium)
+        total = apply_5sen_ceiling_rounding(rounded_net + rt_val + sf_val)
+    else:
+        total = disc_bd.net_total_payable(rt_val, sf_val)
     fields["total_amount"] = {"value": f"{total:.2f}", "status": "ready", "message": ""}
     decisions["total_amount"] = {
         "decision": "confirm",
@@ -1960,6 +1981,8 @@ def apply_workspace_patch(
                     "fields.vehicle_year",
                     "fields.manufacture_year",
                     "fields.vehicle_type",
+                    "fields.ownership_type",
+                    "fields.client_type",
                     "fields.powertrain",
                     "fields.chassis_no",
                     "fields.engine_no",
@@ -1974,6 +1997,8 @@ def apply_workspace_patch(
                     "fields.coverage_type",
                     "fields.insurance_company",
                     "fields.insurer_name",
+                    "fields.policy_number",
+                    "fields.quotation_reference",
                 }
                 if (sync_field_paths & changed_set) or changed_display_fee_keys:
                     def _get_v(field_k: str) -> Any:
@@ -1982,31 +2007,39 @@ def apply_workspace_patch(
 
                     raw_rt = _get_v("roadtax") if "fields.roadtax" in changed_set else _get_v("road_tax_amount")
                     rt_edited = bool({"fields.roadtax", "fields.road_tax_amount"} & changed_set)
-                    val_rt = (
-                        float(str(raw_rt).replace(",", ""))
-                        if (rt_edited and raw_rt is not None and str(raw_rt).strip() != "")
-                        else None
-                    )
+                    val_rt: float | None = None
+                    if rt_edited:
+                        val_rt = (
+                            float(str(raw_rt).replace(",", ""))
+                            if (raw_rt is not None and str(raw_rt).strip() != "")
+                            else 0.0
+                        )
                     raw_sf = _get_v("service_fee") if "fields.service_fee" in changed_set else _get_v("runner_fee")
                     sf_edited = bool({"fields.service_fee", "fields.runner_fee"} & changed_set)
-                    val_sf = (
-                        float(str(raw_sf).replace(",", ""))
-                        if (sf_edited and raw_sf is not None and str(raw_sf).strip() != "")
-                        else None
-                    )
+                    val_sf: float | None = None
+                    if sf_edited:
+                        val_sf = (
+                            float(str(raw_sf).replace(",", ""))
+                            if (raw_sf is not None and str(raw_sf).strip() != "")
+                            else 0.0
+                        )
 
-                    raw_disc_pct = _get_v("motor_discount_pct")
-                    val_disc_pct = (
-                        float(str(raw_disc_pct).replace(",", ""))
-                        if ("fields.motor_discount_pct" in changed_set and raw_disc_pct is not None and str(raw_disc_pct).strip() != "")
-                        else None
-                    )
-                    raw_flat_disc = _get_v("quotation_discount")
-                    val_flat_disc = (
-                        float(str(raw_flat_disc).replace(",", ""))
-                        if ("fields.quotation_discount" in changed_set and raw_flat_disc is not None and str(raw_flat_disc).strip() != "")
-                        else None
-                    )
+                    val_disc_pct: float | None = None
+                    if "fields.motor_discount_pct" in changed_set:
+                        raw_disc_pct = _get_v("motor_discount_pct")
+                        val_disc_pct = (
+                            float(str(raw_disc_pct).replace(",", ""))
+                            if (raw_disc_pct is not None and str(raw_disc_pct).strip() != "")
+                            else 0.0
+                        )
+                    val_flat_disc: float | None = None
+                    if "fields.quotation_discount" in changed_set:
+                        raw_flat_disc = _get_v("quotation_discount")
+                        val_flat_disc = (
+                            float(str(raw_flat_disc).replace(",", ""))
+                            if (raw_flat_disc is not None and str(raw_flat_disc).strip() != "")
+                            else 0.0
+                        )
 
                     inc_rt: bool | None = None
                     if "fields.include_road_tax" in changed_set or "include_road_tax" in changed_display_fee_keys:
@@ -2035,13 +2068,16 @@ def apply_workspace_patch(
                         else None
                     )
                     from app.services.vehicle_tracking_service import (
+                        is_unplated_or_provisional,
                         is_valid_malaysian_plate,
                         is_valid_manual_plate,
                         normalize_plate,
                     )
+                    from app.models.tables import TrackedVehicle
 
                     raw_v_no = str(_get_v("vehicle_no") or "").strip() if "fields.vehicle_no" in changed_set else None
                     v_no: str | None = None
+                    plate_mode = "correction"
                     if raw_v_no is not None:
                         upper_v = raw_v_no.upper()
                         if upper_v in {"N/A", "NA", "UNPLATED"}:
@@ -2051,6 +2087,10 @@ def apply_workspace_patch(
                             or is_valid_manual_plate(raw_v_no)[0]
                         ):
                             v_no = normalize_plate(raw_v_no)
+                            tv_cur = db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
+                            prev_plate = (tv_cur.vehicle_no if tv_cur else None) or tenure.vehicle_no
+                            if prev_plate and not is_unplated_or_provisional(prev_plate) and normalize_plate(prev_plate) != v_no:
+                                plate_mode = "interchange"
                         else:
                             # Blank "" or free custom text (e.g. "TBA") stays only on this quotation draft
                             v_no = None
@@ -2073,6 +2113,19 @@ def apply_workspace_patch(
                     )
                     v_year = int(v_year_raw) if (v_year_raw and str(v_year_raw).isdigit()) else None
                     v_type = _get_v("vehicle_type") if "fields.vehicle_type" in changed_set else None
+                    v_ownership: str | None = None
+                    if "fields.ownership_type" in changed_set:
+                        raw_own = str(_get_v("ownership_type") or "").strip().lower()
+                        if raw_own in {"company", "corporate", "business"}:
+                            v_ownership = "Company"
+                        elif raw_own in {"private", "individual", "personal"}:
+                            v_ownership = "Private"
+                    elif "fields.client_type" in changed_set:
+                        raw_ct = str(_get_v("client_type") or "").strip().lower()
+                        if raw_ct in {"company", "corporate", "business"}:
+                            v_ownership = "Company"
+                        elif raw_ct in {"private", "individual", "personal"}:
+                            v_ownership = "Private"
                     v_pt = _get_v("powertrain") if "fields.powertrain" in changed_set else None
                     v_chassis = _get_v("chassis_no") if "fields.chassis_no" in changed_set else None
                     v_engine = _get_v("engine_no") if "fields.engine_no" in changed_set else None
@@ -2093,6 +2146,13 @@ def apply_workspace_patch(
                                 val_ncd_pct = float(ncd_digits)
                             except ValueError:
                                 val_ncd_pct = None
+                        else:
+                            tenure.ncd_percentage = None
+                            tenure.ncd_source = "manual"
+                            for ce_ncd in db.scalars(
+                                select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)
+                            ).all():
+                                ce_ncd.ncd_percent = None
                     val_cov_type: str | None = None
                     if "fields.coverage_type" in changed_set:
                         ct_val = str(_get_v("coverage_type") or "").strip()
@@ -2104,6 +2164,22 @@ def apply_workspace_patch(
                         comp_new = str(_get_v("insurance_company") or _get_v("insurer_name") or "").strip()
                         if comp_new:
                             session.detected_company = comp_new[:255]
+                    if {"fields.policy_number", "fields.quotation_reference"} & changed_set:
+                        is_cn_sess = (
+                            (tenure.covernote_session_id and session.id == tenure.covernote_session_id)
+                            or getattr(session, "document_type", None) == "covernote"
+                        )
+                        if is_cn_sess:
+                            ref_val = str(
+                                _get_v("policy_number")
+                                if "fields.policy_number" in changed_set
+                                else (_get_v("quotation_reference") or "")
+                            ).strip()
+                            tenure.policy_number = ref_val or None
+                            session.policy_number = ref_val or None
+                        elif "fields.quotation_reference" in changed_set:
+                            qref_val = str(_get_v("quotation_reference") or "").strip()
+                            session.quotation_ref = qref_val or None
 
                     from app.extraction.referred_case import is_referred_case_session
                     from app.services.tenure_identity_sync_service import sync_tenure_identity_transaction
@@ -2123,6 +2199,7 @@ def apply_workspace_patch(
                                     engine_cc=(str(v_cc).strip() if v_cc is not None else "") if cc_patched else None,
                                     manufacture_year=v_year,
                                     vehicle_type=str(v_type).strip() if v_type else None,
+                                    ownership_type=v_ownership,
                                     powertrain=str(v_pt).strip() if v_pt else None,
                                     chassis_no=str(v_chassis).strip() if v_chassis else None,
                                     engine_no=str(v_engine).strip() if v_engine else None,
@@ -2137,6 +2214,8 @@ def apply_workspace_patch(
                                     quotation_discount=val_flat_disc,
                                     coverage_type=val_cov_type,
                                     source_draft_id=draft.id,
+                                    plate_change_mode=plate_mode,
+                                    user_id=getattr(user, "id", None),
                                 )
                         except (IntegrityError, ValueError):
                             sync_warnings.append(

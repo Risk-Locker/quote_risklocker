@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
+from app.domain.quote_sync_engine import is_manual_cleared_field, is_manual_draft_field
 from app.models.tables import (
     BenefitConcept,
     CatalogOffering,
@@ -231,11 +232,20 @@ def extract_tenure_review_flags(
     return flags
 
 
-def _extract_ncd_from_draft(f: dict[str, Any], s_obj: Any = None) -> float | None:
+def _extract_ncd_from_draft(
+    f: dict[str, Any],
+    s_obj: Any = None,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> float | None:
     """Extract numeric NCD percentage from draft fields and session extraction records.
     
     Supports NCD, NCB (No Claim Bonus), DTT (Diskaun Tanpa Tuntutan), and Malaysian rate scale bounds (0..55%).
     """
+    sd = scalar_decisions if scalar_decisions is not None else getattr(getattr(s_obj, "draft", None), "scalar_decisions", None)
+    for manual_nk in ("ncd_percent", "ncd_percentage", "ncd"):
+        if is_manual_cleared_field(f, manual_nk, scalar_decisions=sd):
+            return None
+
     for k in (
         "ncd_percent",
         "ncd_percentage",
@@ -669,12 +679,38 @@ def _extract_vehicle_basic_premium(f: dict[str, Any], company_name: str = "", s_
     return ZERO
 
 
-def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> Decimal:
+def _extract_vehicle_sum_insured(
+    f: dict[str, Any],
+    s_obj: Any = None,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> Decimal:
     """Disambiguate vehicle sum insured from accessory endorsement limits (e.g. windscreen RM 4,000, PA RM 25,000)."""
+    sd = scalar_decisions if scalar_decisions is not None else getattr(getattr(s_obj, "draft", None), "scalar_decisions", None)
+
+    # 0. Universal User Edit Sovereignty: manual sum_insured/coverage_amount always wins (incl. Motorcycle < 10,000 & TPO)
+    for manual_si_key in ("sum_insured", "coverage_amount"):
+        if is_manual_draft_field(f, manual_si_key, scalar_decisions=sd):
+            if is_manual_cleared_field(f, manual_si_key, scalar_decisions=sd):
+                return ZERO
+            return max(ZERO, _to_float(f.get(manual_si_key)))
+
     # 1. Malaysian Motor Tariff Invariant: Third Party / TPO policies have ZERO vehicle sum insured
     cov_val = str(_extract_val(f.get("coverage_type")) or "").strip().lower()
     if any(k in cov_val for k in ("third party", "third_party", "tpo")) and not any(k in cov_val for k in ("fire", "tpft")):
         return ZERO
+
+    vtype_s = str(_extract_val(f.get("vehicle_type")) or "").strip().lower()
+    if not vtype_s and s_obj is not None:
+        tv_si = getattr(s_obj, "tracked_vehicle", None) or getattr(getattr(s_obj, "tenure", None), "tracked_vehicle", None)
+        if tv_si is not None:
+            vtype_s = str(getattr(tv_si, "vehicle_type", "") or "").strip().lower()
+    cmodel_s = str(_extract_val(f.get("car_model")) or "").strip().lower()
+    prod_s = str(_extract_val(f.get("product_name")) or "").strip().lower()
+    is_moto_si = any(
+        tok in f"{vtype_s} {cmodel_s} {prod_s}"
+        for tok in ("motorcycle", "motor cycle", "motosikal", "evmotorcycle", "companymotorcycle", "scooter", "kapcai")
+    )
+    min_si_threshold = Decimal("500") if is_moto_si else Decimal("10000")
 
     c_cov = _to_float(f.get("coverage_amount"))
     c_sum = _to_float(f.get("sum_insured"))
@@ -692,10 +728,13 @@ def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> Decima
             return True
         return False
 
-    major_candidates = [c for c in [c_cov, c_mkt, c_agr, c_sum] if c >= Decimal("10000") and not _is_suspicious_chassis_or_engine(c)]
+    if c_sum >= min_si_threshold and not _is_suspicious_chassis_or_engine(c_sum):
+        return c_sum
+    if c_cov >= min_si_threshold and not _is_suspicious_chassis_or_engine(c_cov):
+        return c_cov
+
+    major_candidates = [c for c in [c_mkt, c_agr] if c >= min_si_threshold and not _is_suspicious_chassis_or_engine(c)]
     if major_candidates:
-        if c_cov >= Decimal("10000") and not _is_suspicious_chassis_or_engine(c_cov):
-            return c_cov
         return max(major_candidates)
 
     # Ground-truth fallback: scan PDF text blocks or OCR text for vehicle agreed value or sum insured
@@ -711,16 +750,16 @@ def _extract_vehicle_sum_insured(f: dict[str, Any], s_obj: Any = None) -> Decima
                     continue
                 b_text = b.get("text", "") if isinstance(b, dict) else str(b)
                 if any(k in b_text.lower() for k in ("agreed value", "sum insured", "sum covered", "nilai yang dipersetujui")):
-                    m_b = re.findall(r"(?:RM|MYR)?\s*([\d,]{5,}(?:\.\d{2})?)", b_text, re.IGNORECASE)
+                    m_b = re.findall(r"(?:RM|MYR)?\s*([\d,]{3,}(?:\.\d{2})?)", b_text, re.IGNORECASE)
                     if m_b:
-                        nums = [_to_float(x) for x in m_b if _to_float(x) >= Decimal("10000") and not _is_suspicious_chassis_or_engine(_to_float(x))]
+                        nums = [_to_float(x) for x in m_b if _to_float(x) >= min_si_threshold and not _is_suspicious_chassis_or_engine(_to_float(x))]
                         if nums:
                             return max(nums)
             combined_txt = operative_txt
             # Strict regex: must immediately follow the label with colon/dash, avoiding cross-label jumping into chassis number
-            m_txt = re.findall(r"(?i)(?:vehicle\s*agreed\s*value|vehicle\s*sum\s*insured|sum\s*insured\s*\(agreed\s*value\)|sum\s*covered)\s*[:=\-]?\s*(?:RM|MYR)?\s*([\d,]{4,}(?:\.\d{2})?)", combined_txt)
+            m_txt = re.findall(r"(?i)(?:vehicle\s*agreed\s*value|vehicle\s*sum\s*insured|sum\s*insured\s*\(agreed\s*value\)|sum\s*covered)\s*[:=\-]?\s*(?:RM|MYR)?\s*([\d,]{3,}(?:\.\d{2})?)", combined_txt)
             if m_txt:
-                nums = [_to_float(x) for x in m_txt if _to_float(x) >= Decimal("10000") and not _is_suspicious_chassis_or_engine(_to_float(x))]
+                nums = [_to_float(x) for x in m_txt if _to_float(x) >= min_si_threshold and not _is_suspicious_chassis_or_engine(_to_float(x))]
                 if nums:
                     return max(nums)
 
@@ -733,17 +772,22 @@ def _is_truthy_field(raw: Any) -> bool:
     return str(_extract_val(raw) or "").strip().lower() in ("1", "true", "yes")
 
 
-def _extract_vehicle_motor_premium(f: dict[str, Any]) -> Decimal:
+def _extract_vehicle_motor_premium(
+    f: dict[str, Any],
+    s_obj: Any = None,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> Decimal:
     """Extract motor insurance premium payable to underwriter (including SST and stamp duty)."""
     from app.domain.quote_sync_engine import resolve_canonical_motor_premium_decimal
 
-    prem_node = f.get("premium")
-    if isinstance(prem_node, dict) and prem_node.get("status") == "manual_override":
-        manual_prem = _to_float(prem_node)
-        if manual_prem > ZERO:
-            return q2(manual_prem)
+    sd = scalar_decisions if scalar_decisions is not None else getattr(getattr(s_obj, "draft", None), "scalar_decisions", None)
+    for manual_pk in ("premium", "motor_premium"):
+        if is_manual_draft_field(f, manual_pk, scalar_decisions=sd):
+            if is_manual_cleared_field(f, manual_pk, scalar_decisions=sd):
+                return ZERO
+            return q2(max(ZERO, _to_float(f.get(manual_pk))))
 
-    canonical = resolve_canonical_motor_premium_decimal(f)
+    canonical = resolve_canonical_motor_premium_decimal(f, scalar_decisions=sd)
     if canonical > ZERO and any(f.get(k) not in (None, "", {}) for k in ("motor_premium", "premium", "premium_due")):
         return q2(canonical)
 
@@ -785,13 +829,28 @@ def _extract_vehicle_motor_premium(f: dict[str, Any]) -> Decimal:
     )
 
 
-def _extract_valuation_type(f: dict[str, Any], s_obj: Any = None) -> tuple[str, bool]:
+def _extract_valuation_type(
+    f: dict[str, Any],
+    s_obj: Any = None,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> tuple[str, bool]:
     """Determine agreed value, market value, or not applicable with ground-truth verification."""
-    val_type_str = _safe_str(f.get("valuation_type")).lower()
-    agr_val = _extract_val(f.get("agreed_value"))
+    sd = scalar_decisions if scalar_decisions is not None else getattr(getattr(s_obj, "draft", None), "scalar_decisions", None)
+    vt_node = f.get("valuation_type")
+    val_type_str = _safe_str(vt_node).lower()
+    vt_is_manual = is_manual_draft_field(f, "valuation_type", scalar_decisions=sd)
+
     if "not applicable" in val_type_str or val_type_str in {"not_applicable", "n/a", "na", "tidak berkenaan", "[n/a]"}:
         return "not_applicable", False
-    if "agreed" in val_type_str or agr_val in [True, "Yes", "yes", "true", "True", "1"]:
+    if "market" in val_type_str or "pasaran" in val_type_str or val_type_str in {"market_value", "mv"}:
+        return "market_value", False
+    if "agreed" in val_type_str or "dipersetujui" in val_type_str or val_type_str in {"agreed_value", "av"}:
+        return "agreed_value", True
+    if vt_is_manual:
+        return "market_value", False
+
+    agr_val = _extract_val(f.get("agreed_value"))
+    if agr_val in [True, "Yes", "yes", "true", "True", "1"]:
         return "agreed_value", True
 
     if s_obj:
@@ -842,12 +901,25 @@ def extract_strict_schedule_excess(text: str) -> float | None:
     return None
 
 
-def _extract_excess(f: dict[str, Any], s_obj: Any = None) -> Decimal:
+def _extract_excess(
+    f: dict[str, Any],
+    s_obj: Any = None,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> Decimal:
     """Extract voluntary / policy excess strictly from the policy schedule.
     
     Invariant: Compulsory excess (e.g. RM 400 statutory conditional excess for under 21 / provisional drivers)
-    must NEVER be reported as the policy excess. If excess_amount is 0.0 or nil, return 0.0.
+    must NEVER be reported as the policy excess for auto-extraction.
+    Manual user edits always take priority over PDF scans and the RM 400 statutory filter.
     """
+    sd = scalar_decisions if scalar_decisions is not None else getattr(getattr(s_obj, "draft", None), "scalar_decisions", None)
+    # 0. Universal User Edit Sovereignty: manual excess wins before raw PDF scan & RM 400 statutory zeroing
+    for manual_ex_key in ("excess_amount", "excess", "policy_excess"):
+        if is_manual_draft_field(f, manual_ex_key, scalar_decisions=sd):
+            if is_manual_cleared_field(f, manual_ex_key, scalar_decisions=sd):
+                return ZERO
+            return max(ZERO, _to_float(f.get(manual_ex_key)))
+
     # 1. Fallback to raw text scan on session extraction record if available
     if s_obj:
         up_file = getattr(s_obj, "uploaded_file", None)
@@ -1436,10 +1508,17 @@ def _resolve_comparison_benefits(
         has_special_perils_evidence,
         is_special_perils_value_included,
     )
+    sd = getattr(getattr(session, "draft", None), "scalar_decisions", None)
     sp_field_raw = f.get("special_perils")
-    sp_manual_override = isinstance(sp_field_raw, dict) and sp_field_raw.get("status") == "manual_override"
+    sp_manual_override = is_manual_draft_field(f, "special_perils", scalar_decisions=sd)
     if "special-perils" in disabled_domains and not sp_manual_override:
         has_special_perils = False
+    elif sp_manual_override:
+        has_special_perils = (
+            False
+            if is_manual_cleared_field(f, "special_perils", scalar_decisions=sd)
+            else is_special_perils_value_included(_extract_val(sp_field_raw))
+        )
     else:
         has_special_perils = has_special_perils_evidence(
             text=peril_combined_text_lines,
@@ -1451,11 +1530,17 @@ def _resolve_comparison_benefits(
 
     # --- WINDSCREEN ---
     windscreen_amount: float | None = None
-    ws_field_raw = f.get("windscreen_sum_insured") or f.get("windscreen")
-    ws_manual_override = isinstance(ws_field_raw, dict) and ws_field_raw.get("status") == "manual_override"
+    ws_key = "windscreen_sum_insured" if is_manual_draft_field(f, "windscreen_sum_insured", scalar_decisions=sd) else (
+        "windscreen" if is_manual_draft_field(f, "windscreen", scalar_decisions=sd) else None
+    )
+    ws_field_raw = f.get(ws_key) if ws_key else (f.get("windscreen_sum_insured") or f.get("windscreen"))
+    ws_manual_override = ws_key is not None
     ws_explicitly_removed = (
         ("windscreen" in disabled_domains and not ws_manual_override)
-        or (ws_manual_override and not _is_valid_windscreen_amt(_to_float(ws_field_raw.get("value"))))
+        or (ws_manual_override and (
+            is_manual_cleared_field(f, ws_key, scalar_decisions=sd)
+            or not _is_valid_windscreen_amt(_to_float(ws_field_raw))
+        ))
     )
 
     if not ws_explicitly_removed:
@@ -1582,16 +1667,20 @@ def _resolve_comparison_benefits(
     )
 
     llp_only_raw = f.get("llp")
-    llp_only_manual = isinstance(llp_only_raw, dict) and llp_only_raw.get("status") == "manual_override"
+    llp_only_manual = is_manual_draft_field(f, "llp", scalar_decisions=sd)
     llop_only_raw = f.get("llop")
-    llop_only_manual = isinstance(llop_only_raw, dict) and llop_only_raw.get("status") == "manual_override"
+    llop_only_manual = is_manual_draft_field(f, "llop", scalar_decisions=sd)
     llp_comb_raw = f.get("llp_llop")
-    llp_comb_manual = isinstance(llp_comb_raw, dict) and llp_comb_raw.get("status") == "manual_override"
+    llp_comb_manual = is_manual_draft_field(f, "llp_llop", scalar_decisions=sd)
 
     if "llp" in disabled_domains and not llp_only_manual:
         has_llp = False
     elif llp_only_manual:
-        has_llp = is_special_perils_value_included(llp_only_raw.get("value"))
+        has_llp = (
+            False
+            if is_manual_cleared_field(f, "llp", scalar_decisions=sd)
+            else is_special_perils_value_included(_extract_val(llp_only_raw))
+        )
     elif "llp" in active_domains or "100" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*100\b", peril_combined_text)):
         has_llp = True
     else:
@@ -1606,7 +1695,11 @@ def _resolve_comparison_benefits(
     if "llop" in disabled_domains and not llop_only_manual:
         has_llop = False
     elif llop_only_manual:
-        has_llop = is_special_perils_value_included(llop_only_raw.get("value"))
+        has_llop = (
+            False
+            if is_manual_cleared_field(f, "llop", scalar_decisions=sd)
+            else is_special_perils_value_included(_extract_val(llop_only_raw))
+        )
     elif "llop" in active_domains or "72" in end_tokens or bool(re.search(r"\b(?:endorsement|endt?\.?)\s*72\b", peril_combined_text)):
         has_llop = True
     else:
@@ -1620,7 +1713,11 @@ def _resolve_comparison_benefits(
     llp_val = "Included" if has_llp else None
     llop_val = "Included" if has_llop else None
     if not llp_only_manual and not llop_only_manual and llp_comb_manual:
-        llp_llop_val = "Included" if is_special_perils_value_included(llp_comb_raw.get("value")) else None
+        llp_llop_val = (
+            None
+            if is_manual_cleared_field(f, "llp_llop", scalar_decisions=sd)
+            else ("Included" if is_special_perils_value_included(_extract_val(llp_comb_raw)) else None)
+        )
     else:
         llp_llop_val = "Included" if (has_llp or has_llop) else None
 
@@ -1664,12 +1761,33 @@ def _resolve_comparison_benefits(
                 or f"Plan level uncertain on {sel.label_override or getattr(sel_c, 'label', 'benefit')} — please verify.",
             )
 
+    from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+    vtype_ctx = _safe_str(f.get("vehicle_type"))
+    if not vtype_ctx and session is not None:
+        tv_ctx = getattr(session, "tracked_vehicle", None)
+        if tv_ctx is None and getattr(session, "tenure", None) is not None:
+            tv_ctx = getattr(session.tenure, "tracked_vehicle", None)
+        if tv_ctx is not None:
+            vtype_ctx = str(getattr(tv_ctx, "vehicle_type", "") or "").strip()
+    cmodel_ctx = _safe_str(f.get("car_model"))
+    towing_excluded_vehicle = is_motorcycle_or_lorry(
+        vehicle_type=vtype_ctx,
+        car_model=cmodel_ctx,
+        capacity_str=_safe_str(f.get("engine_cc")),
+    )
+
     # Resolve authoritative active DB CompanyBenefitBundle towing upgrade before legacy fallback
-    towing_field_raw = f.get("towing") or f.get("towing_limit")
-    towing_manual_override = isinstance(towing_field_raw, dict) and towing_field_raw.get("status") == "manual_override"
+    towing_manual_key = (
+        "towing_limit"
+        if is_manual_draft_field(f, "towing_limit", scalar_decisions=sd)
+        else ("towing" if is_manual_draft_field(f, "towing", scalar_decisions=sd) else None)
+    )
+    towing_field_raw = f.get(towing_manual_key) if towing_manual_key else (f.get("towing") or f.get("towing_limit"))
+    towing_manual_override = towing_manual_key is not None
     disabled_bundle_aliases: list[str] = []
     disabled_bundle_ids: set[str] = set()
-    if not towing_manual_override and "towing" not in disabled_domains and target_comp_id:
+    if not towing_excluded_vehicle and not towing_manual_override and "towing" not in disabled_domains and target_comp_id:
         from app.models.tables import BenefitCatalog, BenefitCatalogRevision
         from app.services.bundle_plan_matcher import match_bundle_for_selection, match_bundle_for_text, resolve_bundle_tier
         from app.services.company_benefit_bundle_service import load_active_company_bundles
@@ -1800,12 +1918,20 @@ def _resolve_comparison_benefits(
                 else:
                     towing_limit_val = t_val
 
-    towing_field_raw = f.get("towing_limit") if f.get("towing_limit") is not None else f.get("towing")
-    towing_manual_override = isinstance(towing_field_raw, dict) and towing_field_raw.get("status") == "manual_override"
+    towing_field_raw = (
+        f.get(towing_manual_key)
+        if towing_manual_key
+        else (f.get("towing_limit") if f.get("towing_limit") is not None else f.get("towing"))
+    )
     raw_towing = _safe_str(towing_field_raw)
 
-    if towing_manual_override and raw_towing:
-        clean_towing = normalize_towing_km(raw_towing, combined_text="", company_name=comp_name_str)
+    if towing_manual_override:
+        if not raw_towing or (towing_manual_key and is_manual_cleared_field(f, towing_manual_key, scalar_decisions=sd)):
+            clean_towing = "Not Included"
+        else:
+            clean_towing = normalize_towing_km(raw_towing, combined_text="", company_name=comp_name_str)
+    elif towing_excluded_vehicle:
+        clean_towing = "Not Included"
     elif "towing" in disabled_domains and not towing_manual_override:
         clean_towing = "Not Included"
     elif (
@@ -1834,6 +1960,8 @@ def _resolve_comparison_benefits(
             catalog_display_value=towing_limit_val,
             company_obj=comp_obj,
             disabled_bundle_aliases=disabled_bundle_aliases,
+            vehicle_type=vtype_ctx,
+            is_towing_excluded=towing_excluded_vehicle,
         )
         if clean_towing == "-":
             clean_towing = None
@@ -2018,40 +2146,49 @@ def _resolve_comparison_benefits(
         })
 
     # Bypass normalization for manual overrides
-    t_f = f.get("towing_limit") if (isinstance(f.get("towing_limit"), dict) and f["towing_limit"].get("status") == "manual_override") else f.get("towing", {})
-    if isinstance(t_f, dict) and t_f.get("status") == "manual_override":
-        clean_towing = str(t_f.get("value") or "").strip() or None
-    sp_f = f.get("special_perils", {})
-    if isinstance(sp_f, dict) and sp_f.get("status") == "manual_override":
-        raw_sp_ov = str(sp_f.get("value") or "").strip()
-        special_perils_val = raw_sp_ov if is_special_perils_value_included(raw_sp_ov) else None
-    llp_f = f.get("llp", {})
-    if isinstance(llp_f, dict) and llp_f.get("status") == "manual_override":
-        raw_llp_ov = str(llp_f.get("value") or "").strip()
-        llp_val = raw_llp_ov if is_special_perils_value_included(raw_llp_ov) else None
-    llop_f = f.get("llop", {})
-    if isinstance(llop_f, dict) and llop_f.get("status") == "manual_override":
-        raw_llop_ov = str(llop_f.get("value") or "").strip()
-        llop_val = raw_llop_ov if is_special_perils_value_included(raw_llop_ov) else None
-    llp_comb_f = f.get("llp_llop", {})
-    if (
-        isinstance(llp_comb_f, dict)
-        and llp_comb_f.get("status") == "manual_override"
-        and not (isinstance(llp_f, dict) and llp_f.get("status") == "manual_override")
-        and not (isinstance(llop_f, dict) and llop_f.get("status") == "manual_override")
-    ):
-        raw_comb_ov = str(llp_comb_f.get("value") or "").strip()
-        llp_llop_val = raw_comb_ov if is_special_perils_value_included(raw_comb_ov) else None
+    if towing_manual_override:
+        clean_towing = (
+            "Not Included"
+            if (not raw_towing or (towing_manual_key and is_manual_cleared_field(f, towing_manual_key, scalar_decisions=sd)))
+            else raw_towing
+        )
+    if sp_manual_override:
+        raw_sp_ov = _safe_str(sp_field_raw)
+        special_perils_val = (
+            None
+            if is_manual_cleared_field(f, "special_perils", scalar_decisions=sd)
+            else (raw_sp_ov if is_special_perils_value_included(raw_sp_ov) else None)
+        )
+    if llp_only_manual:
+        raw_llp_ov = _safe_str(llp_only_raw)
+        llp_val = (
+            None
+            if is_manual_cleared_field(f, "llp", scalar_decisions=sd)
+            else (raw_llp_ov if is_special_perils_value_included(raw_llp_ov) else None)
+        )
+    if llop_only_manual:
+        raw_llop_ov = _safe_str(llop_only_raw)
+        llop_val = (
+            None
+            if is_manual_cleared_field(f, "llop", scalar_decisions=sd)
+            else (raw_llop_ov if is_special_perils_value_included(raw_llop_ov) else None)
+        )
+    if llp_comb_manual and not llp_only_manual and not llop_only_manual:
+        raw_comb_ov = _safe_str(llp_comb_raw)
+        llp_llop_val = (
+            None
+            if is_manual_cleared_field(f, "llp_llop", scalar_decisions=sd)
+            else (raw_comb_ov if is_special_perils_value_included(raw_comb_ov) else None)
+        )
     else:
         llp_llop_val = (
             "Included"
             if (is_special_perils_value_included(llp_val) or is_special_perils_value_included(llop_val))
             else None
         )
-    ws_f = f.get("windscreen_sum_insured") if (isinstance(f.get("windscreen_sum_insured"), dict) and f["windscreen_sum_insured"].get("status") == "manual_override") else f.get("windscreen", {})
-    if isinstance(ws_f, dict) and ws_f.get("status") == "manual_override":
-        ws_v = _to_float(ws_f)
-        windscreen_amount = ws_v if _is_valid_windscreen_amt(ws_v) else None
+    if ws_manual_override:
+        ws_v = _to_float(ws_field_raw)
+        windscreen_amount = None if ws_explicitly_removed else (ws_v if _is_valid_windscreen_amt(ws_v) else None)
 
     # --- 3. Unified Benefit Evaluation Engine ---
     plan_name = str(f.get("plan_name") or f.get("product_name") or f.get("product_tier") or combined_text)
@@ -2101,57 +2238,56 @@ def _resolve_comparison_benefits(
         # Apply the evaluated results back to scalars
         eval_map = {b.concept_id: b for b in evaluated if not b.is_hidden}
         
-        if "windscreen" not in eval_map:
+        if "windscreen" not in eval_map and not ws_manual_override:
             windscreen_amount = None
         
-        if "special_perils" not in eval_map:
+        if "special_perils" not in eval_map and not sp_manual_override:
             special_perils_val = None
-        else:
-            if eval_map["special_perils"].is_modified:
-                special_perils_val = eval_map["special_perils"].display_description
+        elif "special_perils" in eval_map and eval_map["special_perils"].is_modified and not sp_manual_override:
+            special_perils_val = eval_map["special_perils"].display_description
                 
-        if "llp" not in eval_map and not (isinstance(llp_f, dict) and llp_f.get("status") == "manual_override"):
+        if "llp" not in eval_map and not llp_only_manual:
             llp_val = None
-        elif "llp" in eval_map and eval_map["llp"].is_modified and not (isinstance(llp_f, dict) and llp_f.get("status") == "manual_override"):
+        elif "llp" in eval_map and eval_map["llp"].is_modified and not llp_only_manual:
             llp_val = eval_map["llp"].display_description
 
-        if "llop" not in eval_map and not (isinstance(llop_f, dict) and llop_f.get("status") == "manual_override"):
+        if "llop" not in eval_map and not llop_only_manual:
             llop_val = None
-        elif "llop" in eval_map and eval_map["llop"].is_modified and not (isinstance(llop_f, dict) and llop_f.get("status") == "manual_override"):
+        elif "llop" in eval_map and eval_map["llop"].is_modified and not llop_only_manual:
             llop_val = eval_map["llop"].display_description
 
-        if not (isinstance(llp_comb_f, dict) and llp_comb_f.get("status") == "manual_override"):
+        if not llp_comb_manual:
             llp_llop_val = "Included" if (is_special_perils_value_included(llp_val) or is_special_perils_value_included(llop_val)) else None
                 
-        if "towing" not in eval_map and not (isinstance(t_f, dict) and t_f.get("status") == "manual_override"):
+        if "towing" not in eval_map and not towing_manual_override:
             clean_towing = None
         else:
-            if "towing" in eval_map and eval_map["towing"].is_modified and not (isinstance(t_f, dict) and t_f.get("status") == "manual_override"):
+            if "towing" in eval_map and eval_map["towing"].is_modified and not towing_manual_override:
                 clean_towing = getattr(eval_map["towing"], "display_value", None) or eval_map["towing"].display_description
                 
         # Update detailed_perils based on engine overrides
         for dp in detailed_perils:
             n_lower = dp["name"].lower()
             if "towing" in n_lower:
-                if "towing" not in eval_map and not (isinstance(t_f, dict) and t_f.get("status") == "manual_override"):
+                if "towing" not in eval_map and not towing_manual_override:
                     dp["name"] = "HIDDEN"
                 elif "towing" in eval_map and eval_map["towing"].is_modified:
                     dp["name"] = eval_map["towing"].display_title if eval_map["towing"].display_title != "Roadside Towing" else dp["name"]
                     dp["coverage_limit"] = getattr(eval_map["towing"], "display_value", None) or eval_map["towing"].display_description
             elif "special peril" in n_lower or "flood" in n_lower:
-                if "special_perils" not in eval_map:
+                if "special_perils" not in eval_map and not sp_manual_override:
                     dp["name"] = "HIDDEN"
-                elif eval_map["special_perils"].is_modified:
+                elif "special_perils" in eval_map and eval_map["special_perils"].is_modified:
                     dp["name"] = eval_map["special_perils"].display_title if eval_map["special_perils"].display_title != "Special Perils (Flood & Storm)" else dp["name"]
                     dp["coverage_limit"] = eval_map["special_perils"].display_description
             elif "llop" in n_lower or "liability of passenger" in n_lower:
-                if "llop" not in eval_map and not (isinstance(llop_f, dict) and llop_f.get("status") == "manual_override"):
+                if "llop" not in eval_map and not llop_only_manual:
                     dp["name"] = "HIDDEN"
                 elif "llop" in eval_map and eval_map["llop"].is_modified:
                     dp["name"] = eval_map["llop"].display_title if eval_map["llop"].display_title != "Legal Liability of Passengers (LLOP)" else dp["name"]
                     dp["coverage_limit"] = eval_map["llop"].display_description
             elif "llp" in n_lower or "liability to passenger" in n_lower:
-                if "llp" not in eval_map and not (isinstance(llp_f, dict) and llp_f.get("status") == "manual_override"):
+                if "llp" not in eval_map and not llp_only_manual:
                     dp["name"] = "HIDDEN"
                 elif "llp" in eval_map and eval_map["llp"].is_modified:
                     dp["name"] = eval_map["llp"].display_title if eval_map["llp"].display_title != "Legal Liability to Passengers (LLP)" else dp["name"]
@@ -2196,20 +2332,18 @@ def _resolve_comparison_benefits(
     ) and "towing" not in disabled_domains
     has_ws_resolved = bool(not ws_explicitly_removed and windscreen_amount is not None and windscreen_amount > 0)
     bet_wb_node = f.get("waiver_of_betterment")
-    bet_explicitly_no = (
-        isinstance(bet_wb_node, dict)
-        and bet_wb_node.get("status") == "manual_override"
-        and str(bet_wb_node.get("value") or "").strip().lower() not in {"included", "yes", "true", "1"}
+    bet_wb_manual = is_manual_draft_field(f, "waiver_of_betterment", scalar_decisions=sd)
+    bet_wb_val = _safe_str(bet_wb_node).lower()
+    bet_explicitly_no = bet_wb_manual and (
+        is_manual_cleared_field(f, "waiver_of_betterment", scalar_decisions=sd)
+        or bet_wb_val not in {"included", "yes", "true", "1", "waived"}
     )
-    bet_explicitly_yes = (
-        isinstance(bet_wb_node, dict)
-        and bet_wb_node.get("status") == "manual_override"
-        and str(bet_wb_node.get("value") or "").strip().lower() in {"included", "yes", "true", "1"}
-    )
+    bet_explicitly_yes = bet_wb_manual and bet_wb_val in {"included", "yes", "true", "1", "waived"}
 
     ip_override = f.get("included_perils")
-    if isinstance(ip_override, dict) and ip_override.get("status") == "manual_override" and isinstance(ip_override.get("value"), list):
-        base_tags = list(dict.fromkeys(str(p).strip().upper() for p in ip_override["value"] if str(p).strip()))
+    ip_manual = is_manual_draft_field(f, "included_perils", scalar_decisions=sd)
+    if ip_manual and isinstance(_extract_val(ip_override), list):
+        base_tags = list(dict.fromkeys(str(p).strip().upper() for p in _extract_val(ip_override) if str(p).strip()))
         # Keep scalar/dynamic-addon tags synchronized with authoritative field states
         managed_state: dict[str, bool] = {
             "WINDSCREEN": has_ws_resolved,

@@ -5,6 +5,8 @@ import Link from "next/link";
 import type { Route } from "next";
 import { Car, XCircle, FilePdf, ArrowRight, ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
 import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
+import { VehicleClassificationFields } from "@/components/ui/vehicle-classification-fields";
+import { type OwnershipTypeValue } from "@/lib/vehicle-classification";
 import type { SubagentItem } from "@/components/subagents/types";
 import { POPULAR_BRANDS } from "../types";
 
@@ -25,6 +27,10 @@ export interface AddCustomVehicleModalProps {
   setNewVehCustomBrand: (val: string) => void;
   newVehModel: string;
   setNewVehModel: (val: string) => void;
+  newVehVehicleType?: string;
+  setNewVehVehicleType?: (val: string) => void;
+  newVehOwnership?: OwnershipTypeValue;
+  setNewVehOwnership?: (val: OwnershipTypeValue) => void;
   newVehYom: string;
   setNewVehYom: (val: string) => void;
   newVehEngineCc: string;
@@ -59,6 +65,10 @@ export function AddCustomVehicleModal({
   setNewVehCustomBrand,
   newVehModel,
   setNewVehModel,
+  newVehVehicleType = "Car",
+  setNewVehVehicleType,
+  newVehOwnership = "Private",
+  setNewVehOwnership,
   newVehYom,
   setNewVehYom,
   newVehEngineCc,
@@ -202,6 +212,27 @@ export function AddCustomVehicleModal({
               />
             </div>
           </div>
+
+          {setNewVehVehicleType && setNewVehOwnership && (
+            <div className="p-3 rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50/70">
+              <VehicleClassificationFields
+                vehicleType={newVehVehicleType}
+                ownershipType={newVehOwnership}
+                onChange={(nextVt, nextOwn, _prevCat, nextCat) => {
+                  setNewVehVehicleType(nextVt);
+                  setNewVehOwnership(nextOwn);
+                  if ((nextCat === "Lorry" || nextCat === "EVCommercial") && !/kg|ton/i.test(newVehEngineCc)) {
+                    setNewVehEngineCc("5000 KG");
+                  } else if ((nextCat === "EVSaloonCar" || nextCat === "EVNonSaloonCar" || nextCat === "EVMotorcycle") && !/k?w\b/i.test(newVehEngineCc)) {
+                    setNewVehEngineCc("150 kW");
+                  } else if (!nextCat.startsWith("EV") && nextCat !== "Lorry" && /kg|ton|k?w\b/i.test(newVehEngineCc)) {
+                    setNewVehEngineCc("1496 CC");
+                  }
+                }}
+                inputClassName="w-full px-3 py-2 text-xs rounded-[var(--rl-radius-sm)] border border-neutral-300 bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:border-neutral-900"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

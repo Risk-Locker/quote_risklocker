@@ -10,6 +10,7 @@ import {
   BettermentEditorControls,
   type BettermentModeSelection,
 } from "./BettermentEditorControls";
+import { isMotorcycleOrLorryType } from "@/lib/vehicle-classification";
 import { DEFAULT_DYNAMIC_ADDON_CATALOG } from "./DynamicAddonsControl";
 import { PerilsChecklistEditor } from "./PerilsChecklistEditor";
 import { TowingLimitSelector } from "./TowingLimitSelector";
@@ -94,7 +95,8 @@ export function EditCoverNoteModal({
   const [llop, setLlop] = useState<"Included" | "Not Included">("Not Included");
   const [waiverBetterment, setWaiverBetterment] = useState(false);
   const [bettermentRate, setBettermentRate] = useState<number | null>(null);
-  const [bettermentMode, setBettermentMode] = useState<"auto" | "waived" | "no" | "copay">("auto");
+  const [bettermentMode, setBettermentMode] = useState<"auto" | "waived" | "no" | "not_applicable">("auto");
+  const [bettermentDisplay, setBettermentDisplay] = useState<string>("");
   const [includedPerils, setIncludedPerils] = useState<string[]>([]);
   const [extraAddons, setExtraAddons] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -135,7 +137,8 @@ export function EditCoverNoteModal({
     setNcdInput(covernotePolicy.ncd_percentage != null ? String(covernotePolicy.ncd_percentage) : "");
     setWindscreen(covernotePolicy.windscreen_sum_insured != null ? String(covernotePolicy.windscreen_sum_insured) : "0");
     setWsCalcStatus({ info: null, error: null });
-    setTowingLimit(String(covernotePolicy.towing_limit || covernotePolicy.towing_km || "Unlimited"));
+    const isMotoOrLorry = isMotorcycleOrLorryType(vehicleType);
+    setTowingLimit(String(covernotePolicy.towing_limit || covernotePolicy.towing_km || (isMotoOrLorry ? "Not Included" : "Unlimited")));
     setSpecialPerils(
       covernotePolicy.special_perils && !String(covernotePolicy.special_perils).toLowerCase().includes("not")
         ? "Included"
@@ -152,11 +155,13 @@ export function EditCoverNoteModal({
         : "Not Included"
     );
     const wb = Boolean(covernotePolicy.waiver_betterment);
-    const bRateNum = covernotePolicy.betterment_rate != null ? Number(covernotePolicy.betterment_rate) : null;
+    const disp = String(covernotePolicy.betterment_display || (wb ? "Yes" : isMotoOrLorry ? "Not Applicable" : "No"));
+    const isNA = disp.trim().toLowerCase() === "not applicable" || disp.trim().toLowerCase() === "n/a";
     setWaiverBetterment(wb);
-    setBettermentRate(bRateNum);
+    setBettermentRate(null);
+    setBettermentDisplay(disp);
     setBettermentMode(
-      covernotePolicy.betterment_is_auto ? "auto" : wb ? "waived" : bRateNum != null && bRateNum > 0 ? "copay" : "no"
+      covernotePolicy.betterment_is_auto ? "auto" : wb ? "waived" : isNA ? "not_applicable" : "no"
     );
     setIncludedPerils(Array.isArray(covernotePolicy.canonical_perils) ? [...covernotePolicy.canonical_perils] : []);
     setExtraAddons(
@@ -193,20 +198,21 @@ export function EditCoverNoteModal({
 
   const handleBettermentSelect = (sel: BettermentModeSelection) => {
     setBettermentMode(sel.mode);
+    setBettermentRate(null);
     if (sel.mode === "waived") {
       setWaiverBetterment(true);
-      setBettermentRate(0);
+      setBettermentDisplay("Yes");
       setIncludedPerils((prev) => Array.from(new Set([...prev, "BETTERMENT"])));
+    } else if (sel.mode === "not_applicable") {
+      setWaiverBetterment(false);
+      setBettermentDisplay("Not Applicable");
+      setIncludedPerils((prev) => prev.filter((p) => p !== "BETTERMENT"));
     } else if (sel.mode === "no") {
       setWaiverBetterment(false);
-      setBettermentRate(null);
-      setIncludedPerils((prev) => prev.filter((p) => p !== "BETTERMENT"));
-    } else if (sel.mode === "copay") {
-      setWaiverBetterment(false);
-      setBettermentRate(sel.betterment_rate ?? 20);
+      setBettermentDisplay("No");
       setIncludedPerils((prev) => prev.filter((p) => p !== "BETTERMENT"));
     } else {
-      setBettermentRate(null);
+      setBettermentDisplay("");
     }
   };
 
@@ -296,7 +302,7 @@ export function EditCoverNoteModal({
       excess: parsedEx,
       ...(parsedNcd !== null && parsedNcd !== Number(covernotePolicy.ncd_percentage ?? NaN) ? { ncd_percentage: parsedNcd } : {}),
       windscreen_sum_insured: parsedWs,
-      towing_limit: towingLimit.trim() || "Unlimited",
+      towing_limit: towingLimit.trim() || (isMotorcycleOrLorryType(vehicleType) ? "Not Included" : "Unlimited"),
       special_perils: specialPerils,
       llp: llp,
       llop: llop,
@@ -315,7 +321,8 @@ export function EditCoverNoteModal({
 
     if (bettermentMode !== "auto") {
       patchPayload.waiver_betterment = waiverBetterment;
-      patchPayload.betterment_rate = bettermentRate;
+      patchPayload.betterment_rate = null;
+      patchPayload.betterment_display = bettermentDisplay || undefined;
     }
 
     try {
@@ -727,6 +734,7 @@ export function EditCoverNoteModal({
             <BettermentEditorControls
               waiverBetterment={waiverBetterment}
               bettermentRate={bettermentRate}
+              bettermentDisplay={bettermentDisplay}
               isAuto={bettermentMode === "auto"}
               companyName={companyName}
               manufactureYear={yomInput ? parseInt(yomInput, 10) : manufactureYear}

@@ -35,32 +35,32 @@ export interface LedgerColumnLayout {
 }
 
 const COMPACT_WIDTHS: LedgerColumnLayout["widths"] = {
-  select: "w-11 min-w-[44px] max-w-[44px]",
+  select: "w-9 min-w-[36px] max-w-[36px]",
   vehicle: "min-w-[168px] max-w-[168px]",
   subagent: "min-w-[136px] max-w-[168px]",
   coverage: "min-w-[114px]",
-  stage: "min-w-[190px]",
-  analysisSub: "min-w-[54px] w-[58px]",
+  stage: "min-w-[185px]",
+  analysisSub: "min-w-[50px] w-[54px]",
   quotes: "min-w-[160px] max-w-[160px]",
   createdAt: "min-w-[130px]",
-  actions: "min-w-[92px]",
+  actions: "w-[78px] min-w-[78px] max-w-[78px]",
 };
 
 const COMFORTABLE_WIDTHS: LedgerColumnLayout["widths"] = {
-  select: "w-14 min-w-[56px] max-w-[56px]",
-  vehicle: "min-w-[210px]",
+  select: "w-10 min-w-[40px] max-w-[40px]",
+  vehicle: "min-w-[205px]",
   subagent: "min-w-[155px] max-w-[195px]",
-  coverage: "min-w-[160px]",
-  stage: "min-w-[270px]",
-  analysisSub: "min-w-[66px] w-[72px]",
-  quotes: "min-w-[220px]",
+  coverage: "min-w-[155px]",
+  stage: "min-w-[235px]",
+  analysisSub: "min-w-[54px] w-[58px]",
+  quotes: "min-w-[215px]",
   createdAt: "min-w-[140px]",
-  actions: "min-w-[150px]",
+  actions: "w-[88px] min-w-[88px] max-w-[88px]",
 };
 
 /** Left offset of the sticky Customer & Vehicle column; must equal the select column width. */
 export function stickyVehicleOffset(isCompact: boolean): string {
-  return isCompact ? "left-[44px]" : "left-[56px]";
+  return isCompact ? "left-[36px]" : "left-[40px]";
 }
 
 export function resolveLedgerColumns(

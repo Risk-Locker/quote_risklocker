@@ -1661,10 +1661,10 @@ def test_marketing_comparison_rounds_motor_premium_and_total_payable(db_session)
     # Rounded total payable is rounded motor premium + fixed costs: 510.0 + 100.0 = 610.0
     assert e["rounded_total_payable"] == Decimal("610.00")
 
-    # BNM 5-cent cash rounding: 510.47 ending in 7 rounds down to 510.45; 610.47 -> 610.45
-    assert e["bnm_5cent_motor_premium"] == Decimal("510.45")
-    assert e["bnm_5cent_total_payable"] == Decimal("610.45")
-    assert e["bnm_5cent_net_total_payable"] == Decimal("610.45")
+    # 5-sen ceiling rounding: 510.47 -> 510.50; 610.47 -> 610.50
+    assert e["bnm_5cent_motor_premium"] == Decimal("510.50")
+    assert e["bnm_5cent_total_payable"] == Decimal("610.50")
+    assert e["bnm_5cent_net_total_payable"] == Decimal("610.50")
 
 
 @pytest.fixture

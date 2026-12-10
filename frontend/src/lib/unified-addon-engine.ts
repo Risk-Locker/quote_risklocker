@@ -86,8 +86,8 @@ export const CANONICAL_24_CATALOG: Array<{
     {
       id: "betterment",
       title: "Waiver of Betterment",
-      description: "Waives betterment deduction on new parts for vehicles up to 10 years.",
-      default_value: "Up to 10 Years",
+      description: "Replacement with brand-new original parts without paying extra from own pocket.",
+      default_value: "",
       icon_hint: "betterment",
     },
     {
@@ -394,13 +394,9 @@ export function formatAddonValue(rawVal: unknown): string {
   const low = s.toLowerCase().replace(/[ .]+$/, "");
   if (SUPPRESSED_VALUES.has(low)) return "";
 
-  // 0. Betterment: Never display an RM monetary amount. Normalize to vehicle age limit or "Betterment Waived".
+  // 0. Betterment: Constant wording only — never display percentages, RM amounts, or "Up to X Years"
   if (low.includes("betterment")) {
-    const mBet = s.match(/(?:up to\s+)?(\d+\s*(?:years?|yrs?))/i);
-    if (mBet) {
-      return `Up to ${mBet[1].replace(/\b\w/g, (ch) => ch.toUpperCase())}`;
-    }
-    return "Betterment Waived";
+    return "";
   }
 
   // 1. Exact RM amount formatting: "RM 1000", "RM 1,000.00" -> "RM 1,000.00"
@@ -425,14 +421,11 @@ export function formatAddonValue(rawVal: unknown): string {
     return s;
   }
 
-  // 3. Betterment: Keep super short (e.g. "Up to 10 Years", "Betterment Waived")
-  if (low.includes("betterment") || low.includes("up to ")) {
+  // 3. Other "up to X years" strings (non-betterment): keep short without Betterment leakage
+  if (low.includes("up to ")) {
     const m = s.match(/up to\s+(\d+\s*(?:years?|yrs?))/i);
     if (m) {
       return `Up to ${m[1].replace(/\b\w/g, (ch) => ch.toUpperCase())}`;
-    }
-    if (low.includes("waiv")) {
-      return "Betterment Waived";
     }
   }
 
@@ -731,6 +724,7 @@ export function isBenefitSelected(
 export const COMMERCIAL_EXCLUDED_MATRIX_IDS = new Set([
   "towing",
   "international_towing",
+  "betterment",
   "ev_wall_charger",
   "ev_out_of_charge",
   "ev_charger_liability",
@@ -769,6 +763,9 @@ export const ICE_EXCLUDED_MATRIX_IDS = new Set([
 ]);
 
 export const MOTORCYCLE_EXCLUDED_MATRIX_IDS = new Set([
+  "towing",
+  "international_towing",
+  "betterment",
   "windscreen",
   "child_seat",
   "ehailing",
@@ -782,7 +779,8 @@ export const MOTORCYCLE_EXCLUDED_MATRIX_IDS = new Set([
 ]);
 
 export const MOTORCYCLE_KEYWORDS = [
-  "motorcycle", "motorbike", "moped", "kapcai", "scooter", "superbike",
+  "motorcycle", "motor cycle", "motorbike", "motosikal", "moped", "kapcai",
+  "scooter", "superbike", "companymotorcycle", "evmotorcycle",
 ];
 
 function fieldScalar(fields: Record<string, any> | undefined, key: string): string {
@@ -889,6 +887,7 @@ export function extractFreeCoverageItems(
   const seen = new Set<string>();
   const items: FreeCoverageItem[] = [];
   const isComm = isCommercialVehicle(vehicleType, carModel, fields);
+  const isMoto = isMotorcycleVehicle(vehicleType, carModel, fields) && !isComm;
 
   const covRaw = fields && typeof fields === "object" ? (fields as any).coverage_type : null;
   const covVal = String(covRaw && typeof covRaw === "object" ? covRaw.value ?? "" : covRaw ?? "").trim().toLowerCase();
@@ -972,6 +971,7 @@ export function extractFreeCoverageItems(
     const hasManualValOvr = hasManualValueOverride(raw);
 
     if (isBaseTowingCard(raw)) {
+      if (isComm || isMoto) continue;
       let cTitle = String(raw.label || raw.title || "Emergency Towing Assistance").trim();
       const cVal = isHideCov ? "" : String(raw.value || raw.display_value || raw.coverage_limit || "").trim();
       if (isHideCov || hasManualValOvr) {
@@ -993,7 +993,23 @@ export function extractFreeCoverageItems(
 
     let title = String(raw?.title || raw?.label || "").trim();
     if (!title) continue;
-    if (isHideCov) {
+    const ckeyLow = String(raw?.concept_key || "").trim().toLowerCase();
+    const titleLowChk = title.toLowerCase();
+    if (
+      (isComm || isMoto) &&
+      (ckeyLow.includes("towing") ||
+        ckeyLow.includes("roadside") ||
+        ckeyLow.includes("betterment") ||
+        titleLowChk.includes("towing") ||
+        titleLowChk.includes("roadside assistance") ||
+        titleLowChk.includes("betterment"))
+    ) {
+      continue;
+    }
+    const isBetFree = ckeyLow.includes("betterment") || titleLowChk.includes("betterment");
+    if (isBetFree) {
+      title = "Waiver of Betterment";
+    } else if (isHideCov) {
       title = stripTrailingMetricParens(title);
     } else if (hasManualValOvr) {
       const cVal = String(raw?.value || "").trim();
@@ -1008,7 +1024,10 @@ export function extractFreeCoverageItems(
     if (seen.has(norm)) continue;
     seen.add(norm);
     // Box 1 standard cards render Title + Description only unless manually overridden
-    const desc = String(raw?.description || raw?.short_description || "").trim();
+    const desc =
+      isBetFree && !raw?.is_custom_description
+        ? "Replacement with brand-new original parts without paying extra from own pocket."
+        : String(raw?.description || raw?.short_description || "").trim();
     items.push({ title, description: desc });
     if (items.length >= finalLimit) break;
   }
@@ -1064,7 +1083,8 @@ export function buildUnifiedMatrixCards(
   insurerName: string = "",
   vehicleType: string = "",
   carModel: string = "",
-  fields?: Record<string, any>
+  fields?: Record<string, any>,
+  excludeBetterment: boolean = false
 ): UnifiedAddonCard[] {
   const insLow = (insurerName || "").trim().toLowerCase();
   if (insLow.includes("mmip") || insLow.includes("motor insurance pool")) {
@@ -1084,6 +1104,9 @@ export function buildUnifiedMatrixCards(
           ? [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS, ...ICE_EXCLUDED_MATRIX_IDS]
           : [...PRIVATE_CAR_EXCLUDED_MATRIX_IDS]
   );
+  if (excludeBetterment) {
+    excludedIds.add("betterment");
+  }
 
   const selSet =
     selectedIds instanceof Set
@@ -1110,19 +1133,11 @@ export function buildUnifiedMatrixCards(
       }
     }
 
-    // Betterment protection: Never display an RM monetary amount for Waiver of Betterment
+    // Betterment protection: Constant Design 2 wording — never display percentages, RM amounts, or "Up to X Years"
     const isBetterment = catId === "betterment" || (matched && matched.id === "betterment");
     let formattedVal = "";
     if (isBetterment) {
-      if (typeof rawVal === "string" && /^\s*rm\b/i.test(rawVal.trim())) {
-        rawVal = "";
-      }
-      const defaultYears = "Up to 10 Years";
-      if (!rawVal || rawVal === "Up to 10 Years" || rawVal === "Up to 15 Years" || rawVal === "Standard") {
-        formattedVal = defaultYears;
-      } else {
-        formattedVal = formatAddonValue(rawVal) || defaultYears;
-      }
+      formattedVal = "";
     } else {
       formattedVal = formatAddonValue(rawVal);
       if (!formattedVal && matched?.default_value && !item.promoted_to_addon && !item.is_bundle) {
@@ -1130,7 +1145,7 @@ export function buildUnifiedMatrixCards(
       }
     }
 
-    const titleStr = String(item.title || item.label || matched?.title || catId);
+    const titleStr = isBetterment ? "Waiver of Betterment" : String(item.title || item.label || matched?.title || catId);
 
     if (Boolean(item?.is_bundle) && !Boolean(item?.is_bundle_effect) && formattedVal) {
       const fvL = formattedVal.trim().toLowerCase();
@@ -1193,7 +1208,10 @@ export function buildUnifiedMatrixCards(
       id: catId,
       code: catId,
       title: titleStr,
-      description: String(item.description || item.short_description || matched?.description || ""),
+      description:
+        isBetterment && !item.is_custom_description
+          ? "Replacement with brand-new original parts without paying extra from own pocket."
+          : String(item.description || item.short_description || matched?.description || ""),
       value: formattedVal,
       icon_hint: inferIconHint(item, matched),
       is_selected: sel,
@@ -1272,14 +1290,12 @@ export function buildUnifiedMatrixCards(
 
   // 1. Add provided canonical overrides (in canonical catalog sequence)
   for (const cat of CANONICAL_24_CATALOG) {
-    if ((isComm || isMoto) && excludedIds.has(cat.id) && !canonicalOverrides[cat.id]?.is_selected) {
-      continue;
+    if ((isComm || isMoto) && excludedIds.has(cat.id)) {
+      if (cat.id === "towing" || cat.id === "international_towing" || cat.id === "betterment" || !canonicalOverrides[cat.id]?.is_selected) {
+        continue;
+      }
     }
-    if (
-      cat.id === "towing" &&
-      isComm &&
-      !canonicalOverrides[cat.id]?.is_selected
-    ) {
+    if (excludeBetterment && cat.id === "betterment" && !canonicalOverrides[cat.id]?.is_selected) {
       continue;
     }
     if (canonicalOverrides[cat.id]) {
@@ -1292,7 +1308,12 @@ export function buildUnifiedMatrixCards(
   // 2. Add active draft benefits matching other canonical slots
   for (const cid of orderedActiveIds) {
     if (!seenInOutput.has(cid) && canonicalOverrides[cid]) {
-      if ((isComm || isMoto) && excludedIds.has(cid) && !canonicalOverrides[cid]?.is_selected) {
+      if ((isComm || isMoto) && excludedIds.has(cid)) {
+        if (cid === "towing" || cid === "international_towing" || cid === "betterment" || !canonicalOverrides[cid]?.is_selected) {
+          continue;
+        }
+      }
+      if (excludeBetterment && cid === "betterment" && !canonicalOverrides[cid]?.is_selected) {
         continue;
       }
       if (isEngineMismatched(canonicalOverrides[cid])) continue;
@@ -1305,7 +1326,8 @@ export function buildUnifiedMatrixCards(
   for (const custom of customCards) {
     const cId = custom.id || custom.concept_key;
     if (cId && !seenInOutput.has(cId)) {
-      if (isComm && (String(cId).toLowerCase().includes("towing") || String(cId).toLowerCase().includes("roadside"))) {
+      const cLow = String(cId).toLowerCase();
+      if ((isComm || isMoto) && (cLow.includes("towing") || cLow.includes("roadside") || cLow.includes("betterment"))) {
         continue;
       }
       if (isEngineMismatched(custom)) continue;

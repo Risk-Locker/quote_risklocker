@@ -237,8 +237,10 @@ def render_design2_html(
     total_payable = ctx_adjusted_total or _get_val(draft_fields, "total_amount", "RM 5,447.30" if is_sample else "RM 0.00")
 
     from decimal import Decimal
+    from app.domain.motor.currency_rounding import apply_5sen_ceiling_rounding
     from app.domain.motor.discount_calculator import calculate_motor_discount
 
+    round_tot = bool(disp_opts.get("round_total", False))
     disc_pct_raw = _get_val(draft_fields, "motor_discount_pct", "")
     disc_flat_raw = _get_val(draft_fields, "quotation_discount", "")
     disc_bd = calculate_motor_discount(premium, disc_pct_raw or 0, disc_flat_raw or 0)
@@ -259,6 +261,35 @@ def render_design2_html(
     rt_num = q2(re.sub(r"[^0-9.]", "", roadtax or "0") or "0") if inc_rt else ZERO
     rf_num = q2(re.sub(r"[^0-9.]", "", runner or "0") or "0") if inc_rf else ZERO
     rt_combined = f"RM {rt_num + rf_num:,.2f}"
+
+    if round_tot:
+        clean_disp_prem = re.sub(r"[^0-9.-]", "", str(displayed_premium or ""))
+        if clean_disp_prem:
+            rounded_prem_dec = apply_5sen_ceiling_rounding(clean_disp_prem)
+            displayed_premium = f"{rounded_prem_dec:.2f}"
+        else:
+            rounded_prem_dec = ZERO
+
+        draft_meta = render_context.get("draft") or {}
+        scalar_decisions = (
+            draft_meta.get("scalar_decisions")
+            if isinstance(draft_meta, dict)
+            else getattr(draft_meta, "scalar_decisions", None)
+        ) or {}
+        is_manual_tot = (
+            isinstance(scalar_decisions.get("total_amount"), dict)
+            and scalar_decisions["total_amount"].get("decision") == "edit"
+        )
+        if ctx_adjusted_total:
+            clean_ctx_tot = re.sub(r"[^0-9.-]", "", ctx_adjusted_total)
+            if clean_ctx_tot:
+                total_payable = f"{apply_5sen_ceiling_rounding(clean_ctx_tot):.2f}"
+        elif not is_manual_tot and rounded_prem_dec > ZERO:
+            total_payable = f"{apply_5sen_ceiling_rounding(rounded_prem_dec + rt_num + rf_num):.2f}"
+        else:
+            clean_raw_tot = re.sub(r"[^0-9.-]", "", str(total_payable or ""))
+            if clean_raw_tot:
+                total_payable = f"{apply_5sen_ceiling_rounding(clean_raw_tot):.2f}"
 
     assets = get_design2_asset_uris(insurer, template_config, resolved_assets, db)
     rl_logo_uri = assets["rl_logo_uri"]
@@ -310,6 +341,10 @@ def render_design2_html(
         or (render_context.get("display_options") or {}).get("fill_to_slots")
         or 0
     )
+    cov_type_d2 = _get_val(draft_fields, "coverage_type", "").lower()
+    is_non_comp_d2 = any(k in cov_type_d2 for k in ("third party", "tpft", "tpo")) and "comprehensive" not in cov_type_d2
+    bet_ctx_d2 = render_context.get("betterment_policy_context") if isinstance(render_context.get("betterment_policy_context"), dict) else None
+    exclude_bet_d2 = is_non_comp_d2 or bool(bet_ctx_d2 and bet_ctx_d2.get("placement") == "hidden")
     addon_cards = build_unified_matrix_cards(
         active_benefits=current_benefits,
         available_addons=available_addons,
@@ -319,6 +354,7 @@ def render_design2_html(
         vehicle_type=v_type,
         car_model=car_model,
         fields=draft_fields,
+        exclude_betterment=exclude_bet_d2,
     )
 
     page1_cards = addon_cards[:24]

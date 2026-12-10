@@ -118,7 +118,7 @@ def test_format_addon_value_and_rm0_suppression():
     assert format_addon_value("FOC") == ""
     assert format_addon_value("1000.0") == "RM 1,000.00"
     assert format_addon_value("RM 8,000") == "RM 8,000.00"
-    assert format_addon_value("Waiver of betterment for up to 10 years of age") == "Up to 10 Years"
+    assert format_addon_value("Waiver of betterment for up to 10 years of age") == ""
     assert format_addon_value("Unlimited") == "Unlimited"
 
 
@@ -179,3 +179,52 @@ def test_more_than_24_addons_caps_at_24_and_dismisses_extras():
 def test_canonical_catalog_contains_24_items():
     assert len(CANONICAL_24_CATALOG) == 24
     assert CANONICAL_24_CATALOG[0]["id"] == "windscreen"
+
+
+def test_motorcycle_and_lorry_exclude_towing_and_betterment_in_quotation_and_matrix():
+    """Motorcycle and Lorry must hide/exclude Towing and Waiver of Betterment everywhere in Design 2 / Quotation."""
+    sample_benefits = [
+        {"id": "b1", "label": "Emergency Towing Assistance", "value": "Unlimited", "is_extra": False},
+        {"id": "b2", "label": "24-Hour Roadside Assistance", "value": "Free", "is_extra": False},
+        {"id": "b3", "label": "Legal Defense Costs", "value": "RM 2,000", "is_extra": False, "cost_status": "included"},
+    ]
+    sample_addons = [
+        {"id": "towing", "label": "Towing Unlimited", "value": "Unlimited", "cost_status": "optional"},
+        {"id": "betterment", "label": "Waiver of Betterment", "value": "Yes", "cost_status": "optional"},
+        {"id": "windscreen", "label": "Windscreen", "value": "RM 1,000.00", "cost_status": "optional"},
+        {"id": "srcc", "label": "Strike, Riot & Civil Commotion", "value": "Included", "cost_status": "optional"},
+    ]
+
+    for vt in ("Motorcycle", "Lorry", "EVCommercial"):
+        free_items = extract_free_coverage_items(sample_benefits, vehicle_type=vt)
+        free_titles = [f["title"].upper() for f in free_items]
+        assert not any("TOWING" in t for t in free_titles)
+        assert not any("ROADSIDE" in t for t in free_titles)
+        assert "LEGAL DEFENSE COSTS" in free_titles
+
+        cards = build_unified_matrix_cards(
+            active_benefits=sample_benefits,
+            available_addons=sample_addons,
+            vehicle_type=vt,
+            exclude_betterment=True,
+            fill_to_slots=24,
+        )
+        card_ids = {c["id"] for c in cards}
+        assert "towing" not in card_ids
+        assert "betterment" not in card_ids
+        assert "srcc" in card_ids
+        if vt != "Motorcycle":
+            assert "windscreen" in card_ids
+
+    # Design 2 WOB card value is empty and title/desc never include percentages
+    car_cards = build_unified_matrix_cards(
+        active_benefits=[],
+        available_addons=sample_addons,
+        vehicle_type="Car",
+        exclude_betterment=False,
+        fill_to_slots=24,
+    )
+    wob = next(c for c in car_cards if c["id"] == "betterment")
+    assert wob["title"] == "Waiver of Betterment"
+    assert wob["value"] == ""
+    assert "%" not in (wob.get("description") or "")

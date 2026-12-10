@@ -450,3 +450,93 @@ def test_realtime_hub_multi_target_and_origin_tab_id():
 
     asyncio.run(_run())
 
+
+def test_workspace_patch_and_covernote_patch_broadcast_all_target_scopes(monkeypatch):
+    """draft_workspace_patch broadcasts to ledger and patch_tenure_covernote broadcasts to workspace & sessions."""
+    from datetime import datetime, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.api import routes
+    from app.api.deps import current_user, get_db
+    from app.api.routers import comparison as comp_router, sessions as sess_router
+    from app.models.tables import Base, Batch, InsuranceTenure, QuotationDraft, Session as SessionModel, TrackedVehicle, UploadedFile, User, new_id
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    try:
+        admin = User(id=new_id(), email="rt-admin@risklocker.test", name="RT Admin", password_hash="x", role="admin", status="active")
+        veh = TrackedVehicle(id=new_id(), vehicle_no="VRT1122", vehicle_type="Car")
+        ten = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            vehicle_no="VRT1122",
+            customer_name="RT CLIENT",
+            coverage_start_date=datetime(2026, 8, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 7, 31, tzinfo=timezone.utc),
+            expiry_month="2027-07",
+            stage="Issue Policy",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="RT Batch")
+        uf = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=admin.id,
+            original_filename="rt_cn.pdf",
+            content_type="application/pdf",
+            size_bytes=64,
+            storage_sha256="a" * 64,
+            storage_path="uploads/rt.pdf",
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uf.id,
+            owner_id=admin.id,
+            revision=1,
+            fields={"vehicle_no": {"value": "VRT1122", "status": "ready"}, "premium": {"value": "1200.00", "status": "ready"}},
+        )
+        sess = SessionModel(
+            id=new_id(),
+            owner_id=admin.id,
+            uploaded_file_id=uf.id,
+            draft_id=draft.id,
+            tenure_id=ten.id,
+            tracked_vehicle_id=veh.id,
+            document_type="covernote",
+            status="active",
+        )
+        db.add_all([admin, veh, ten, batch, uf, draft, sess])
+        db.flush()
+        ten.covernote_session_id = sess.id
+        db.commit()
+
+        published = []
+        monkeypatch.setattr(sess_router, "publish_realtime_update", lambda **kw: published.append(kw))
+        monkeypatch.setattr(comp_router, "publish_realtime_update", lambda **kw: published.append(kw))
+
+        app = FastAPI()
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: admin
+        client = TestClient(app)
+
+        r1 = client.patch(
+            f"/api/drafts/{draft.id}/workspace",
+            json={"base_revision": 1, "operations": [{"op": "scalar_decision", "field": "premium", "decision": "edit", "value": "1350.00"}]},
+        )
+        assert r1.status_code == 200, r1.text
+        assert any("ledger" in (ev.get("extra_scopes") or ()) for ev in published)
+
+        published.clear()
+        r2 = client.patch(
+            f"/api/comparison/{ten.id}/covernote",
+            json={"policy_number": "CN-RT-99"},
+        )
+        assert r2.status_code == 200, r2.text
+        assert any("workspace" in (ev.get("extra_scopes") or ()) and "sessions" in (ev.get("extra_scopes") or ()) for ev in published)
+    finally:
+        db.close()
+

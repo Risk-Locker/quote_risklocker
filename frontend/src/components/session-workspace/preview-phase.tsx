@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ChatCircleDots,
+  Check,
   CheckCircle,
   DownloadSimple,
   Flask,
@@ -26,7 +27,9 @@ import { buildUnifiedMatrixCards } from "@/lib/unified-addon-engine";
 import {
   useWorkspaceActions,
   useWorkspaceData,
+  useWorkspaceMutation,
 } from "@/components/session-workspace/provider";
+import { roundUp5Sen } from "@/lib/quotation-rounding";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,7 +82,8 @@ function formatMoney(amount: string | number | null | undefined): string {
 
 export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void }) {
   const { workspace, loading: workspaceLoading, loadError } = useWorkspaceData();
-  const { reload, save } = useWorkspaceActions();
+  const { reload, save, queueOperation, decideField } = useWorkspaceActions();
+  const { dirty, saving } = useWorkspaceMutation();
 
   const [template, setTemplate] = useState<TemplatePayload | null>(null);
   const [templateLoading, setTemplateLoading] = useState(true);
@@ -94,6 +98,34 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
   const leftPanelRef = useRef<PanelImperativeHandle>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [whatsappTeaserOpen, setWhatsappTeaserOpen] = useState(false);
+  const [roundTotal, setRoundTotal] = useState<boolean>(
+    () => (workspace?.display_options as Record<string, unknown> | undefined)?.round_total === true
+  );
+
+  useEffect(() => {
+    if (workspace?.display_options && "round_total" in workspace.display_options) {
+      setRoundTotal((workspace.display_options as Record<string, unknown>).round_total === true);
+    }
+  }, [workspace?.display_options, workspace?.revision]);
+
+  const togglePreviewRoundTotal = useCallback(() => {
+    const nextVal = !roundTotal;
+    setRoundTotal(nextVal);
+    decideField("total_amount", "clear", "");
+    queueOperation(
+      { op: "update_display_options", options: { round_total: nextVal } },
+      "display_options"
+    );
+  }, [roundTotal, decideField, queueOperation]);
+
+  const handleSaveStaged = useCallback(async () => {
+    setActionError(null);
+    try {
+      await save();
+    } catch (error) {
+      setActionError(apiErrorMessage(error));
+    }
+  }, [save]);
 
   const canvasWidth = Number(template?.config?.canvas?.width || 794);
   const baseCanvasHeight = Number(template?.config?.canvas?.height || 1123);
@@ -252,13 +284,34 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
   const coverPeriod = values.cover_period || "";
   const valuationType = values.valuation_type || "";
   const sumInsured = formatMoney(values.coverage_amount || values.sum_insured || "0.00");
-  const dispOpts = workspace.display_options as Record<string, unknown> | undefined;
+  const dispOpts: Record<string, unknown> = {
+    ...((workspace.display_options as Record<string, unknown> | undefined) || {}),
+    round_total: roundTotal,
+  };
+  const incRt = dispOpts.include_road_tax !== false && String(values.include_road_tax || "true").toLowerCase() !== "false";
+  const incRf = dispOpts.include_runner_fee !== false && String(values.include_runner_fee || "true").toLowerCase() !== "false";
   const effPremStr = values.premium || "0.00";
-  const sfRaw = values.service_fee || values.runner_fee || "";
-  const effTotalStr = values.total_amount || values.total_premium_adjusted || values.gross_premium || "0.00";
+  const netPremRaw = workspace.discount_summary?.net_motor_premium || effPremStr;
+  const rtRaw = incRt ? (values.roadtax || "0.00") : "0.00";
+  const sfRaw = incRf ? (values.service_fee || values.runner_fee || "0.00") : "0.00";
+  const parseMoneyNum = (raw: string) => {
+    const n = parseFloat(String(raw || "").replace(/[^0-9.-]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  const dispPremNum = roundTotal ? roundUp5Sen(netPremRaw) : parseMoneyNum(netPremRaw);
+  const rtNum = parseMoneyNum(rtRaw);
+  const sfNum = parseMoneyNum(sfRaw);
+  const isManualTot = workspace.fields?.total_amount?.decision?.decision === "edit" && Boolean(values.total_amount);
+  const rawStoredTot = values.total_amount || values.total_premium_adjusted || values.gross_premium || "0.00";
+  const effTotalNum = isManualTot
+    ? (roundTotal ? roundUp5Sen(rawStoredTot) : parseMoneyNum(rawStoredTot))
+    : dispPremNum > 0
+    ? (roundTotal ? roundUp5Sen(dispPremNum + rtNum + sfNum) : dispPremNum + rtNum + sfNum)
+    : (roundTotal ? roundUp5Sen(rawStoredTot) : parseMoneyNum(rawStoredTot));
+  const effTotalStr = effTotalNum.toFixed(2);
 
-  const premium = formatMoney(effPremStr || "0.00");
-  const roadtax = formatMoney(values.roadtax || "0.00");
+  const premium = formatMoney(dispPremNum.toFixed(2));
+  const roadtax = formatMoney(rtRaw || "0.00");
   const runnerFee = formatMoney(sfRaw || "0.00");
   const totalPayable = formatMoney(effTotalStr);
 
@@ -348,6 +401,33 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
             <Button variant="secondary" size="sm" icon={<ArrowLeft weight="bold" />} onClick={onBack}>
               Check Values
             </Button>
+
+            <button
+              type="button"
+              onClick={togglePreviewRoundTotal}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 text-xs font-bold transition-all cursor-pointer ${
+                roundTotal
+                  ? "border-emerald-700 bg-emerald-600 text-white shadow-2xs"
+                  : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:bg-gray-50"
+              }`}
+              title="Round up to next 5 sen (e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00). Click Save or Generate PDF to commit."
+            >
+              <Check size={13} weight="bold" className={roundTotal ? "opacity-100" : "opacity-35"} />
+              <span>5-Sen Round Off: {roundTotal ? "ON" : "OFF"}</span>
+            </button>
+
+            {dirty ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={saving}
+                onClick={handleSaveStaged}
+                className="border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 font-bold"
+                title="Save staged Preview changes to Quotation & Comparison"
+              >
+                {saving ? "Saving..." : "Save Changes"}
+              </Button>
+            ) : null}
             
             {workspace?.tenure_id && !workspace?.is_test ? (
               <Button
@@ -478,6 +558,24 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
 
             {/* Premium Calculation Breakdown Box */}
             <div className="mt-2 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-gray-50/80 p-3 grid gap-1.5 text-xs">
+              <div className="flex items-center justify-between pb-1 mb-0.5 border-b border-gray-200/70">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--rl-text-muted)]">
+                  Premium Breakdown
+                </span>
+                <button
+                  type="button"
+                  onClick={togglePreviewRoundTotal}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all cursor-pointer ${
+                    roundTotal
+                      ? "bg-emerald-600 text-white border border-emerald-700"
+                      : "bg-white text-gray-700 border border-gray-300 hover:bg-gray-100"
+                  }`}
+                  title="Round up to next 5 sen (e.g. 0.14 -> 0.15, 0.17 -> 0.20, 45.97 -> 46.00)"
+                >
+                  <Check size={11} weight="bold" className={roundTotal ? "opacity-100" : "opacity-35"} />
+                  <span>Round Off (5 sen)</span>
+                </button>
+              </div>
               <div className="flex justify-between text-[var(--rl-text)] font-medium">
                 <span>Insurance Premium:</span>
                 <span className="font-mono font-semibold">{premium}</span>
@@ -494,6 +592,11 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
                 <span>Total Payable:</span>
                 <span className="font-mono text-[var(--rl-red)] text-base">{totalPayable}</span>
               </div>
+              {dirty ? (
+                <p className="text-[10px] font-semibold text-amber-800 pt-0.5">
+                  Staged — click Save Changes or Generate PDF to commit.
+                </p>
+              ) : null}
             </div>
           </Card>
 

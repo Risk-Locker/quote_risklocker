@@ -64,8 +64,8 @@ CANONICAL_24_CATALOG: list[dict[str, Any]] = [
     {
         "id": "betterment",
         "title": "Waiver of Betterment",
-        "description": "Waives betterment deduction on new parts for vehicles up to 10 years.",
-        "default_value": "Up to 10 Years",
+        "description": "Replacement with brand-new original parts without paying extra from own pocket.",
+        "default_value": "",
         "icon_hint": "betterment",
     },
     {
@@ -371,23 +371,21 @@ def format_addon_value(raw_val: Any, val_override: Any = None) -> str:
     else:
         actual_val = raw_val
 
+    # 0. Betterment: Never display percentages, RM amounts, or "Up to X Years" — constant label/copy only
+    if is_betterment_ctx:
+        return ""
+
     if actual_val is None:
-        return "Up to 10 Years" if is_betterment_ctx else ""
+        return ""
     s = re.sub(r"\s+", " ", str(actual_val)).strip()
     if not s:
-        return "Up to 10 Years" if is_betterment_ctx else ""
+        return ""
     low = s.lower().rstrip(" .")
     if low in _SUPPRESSED_VALUES:
-        return "Up to 10 Years" if is_betterment_ctx else ""
+        return ""
 
-    # 0. Betterment: Never display an RM monetary amount. Normalize to vehicle age limit or "Betterment Waived".
-    if is_betterment_ctx or "betterment" in low:
-        if re.match(r"(?i)^\s*rm\b", s):
-            return "Up to 10 Years"
-        m_bet = re.search(r"(?:up to\s+)?(\d+\s*(?:years?|yrs?))", s, re.IGNORECASE)
-        if m_bet:
-            return f"Up to {m_bet.group(1).title()}"
-        return "Betterment Waived"
+    if "betterment" in low:
+        return ""
 
     # 1. Exact RM amount formatting: "RM 1000", "RM 1,000.00" -> "RM 1,000.00"
     rm_match = re.fullmatch(r"(?i)rm\s*([0-9][0-9,]*(?:\.[0-9]+)?)", s)
@@ -412,13 +410,11 @@ def format_addon_value(raw_val: Any, val_override: Any = None) -> str:
         except Exception:
             return s
 
-    # 3. Betterment: Keep super short (e.g. "Up to 10 Years", "Betterment Waived")
-    if "betterment" in low or "up to " in low:
+    # 3. Other "up to X years" strings (non-betterment): keep short without Betterment leakage
+    if "up to " in low:
         m = re.search(r"up to\s+(\d+\s*(?:years?|yrs?))", s, re.IGNORECASE)
         if m:
             return f"Up to {m.group(1).title()}"
-        if "waiv" in low:
-            return "Betterment Waived"
 
     # 4. Excess Waiver: e.g. "Compulsory RM400 excess waived" -> "RM 400.00 Waived"
     if "excess" in low:
@@ -749,6 +745,7 @@ def is_item_selected(
 COMMERCIAL_EXCLUDED_MATRIX_IDS = frozenset({
     "towing",
     "international_towing",
+    "betterment",
     "ev_wall_charger",
     "ev_out_of_charge",
     "ev_charger_liability",
@@ -787,6 +784,9 @@ ICE_EXCLUDED_MATRIX_IDS = frozenset({
 })
 
 MOTORCYCLE_EXCLUDED_MATRIX_IDS = frozenset({
+    "towing",
+    "international_towing",
+    "betterment",
     "windscreen",
     "child_seat",
     "ehailing",
@@ -800,7 +800,8 @@ MOTORCYCLE_EXCLUDED_MATRIX_IDS = frozenset({
 })
 
 MOTORCYCLE_KEYWORDS = (
-    "motorcycle", "motorbike", "moped", "kapcai", "scooter", "superbike",
+    "motorcycle", "motor cycle", "motorbike", "motosikal", "moped", "kapcai",
+    "scooter", "superbike", "companymotorcycle", "evmotorcycle",
 )
 
 COMMERCIAL_KEYWORDS = (
@@ -924,6 +925,7 @@ def extract_free_coverage_items(
         ][:limit]
 
     is_comm = is_commercial_vehicle(vehicle_type, car_model, fields)
+    is_moto = is_motorcycle_vehicle(vehicle_type, car_model, fields) and not is_comm
     cov_raw = fields.get("coverage_type") if isinstance(fields, dict) else None
     cov_val = str(cov_raw.get("value") if isinstance(cov_raw, dict) else cov_raw or "").strip().lower()
     is_non_comp = (
@@ -1019,6 +1021,8 @@ def extract_free_coverage_items(
         has_manual_val_ovr = _has_manual_value_override(raw)
 
         if _is_base_towing_card(raw):
+            if is_comm or is_moto:
+                continue
             c_title = str(raw.get("label") or raw.get("title") or "Emergency Towing Assistance").strip()
             c_val = "" if is_hide_cov else str(raw.get("value") or raw.get("display_value") or raw.get("coverage_limit") or "").strip()
             if is_hide_cov or has_manual_val_ovr:
@@ -1040,7 +1044,21 @@ def extract_free_coverage_items(
         title = str(raw.get("title") or raw.get("label") or "").strip()
         if not title:
             continue
-        if is_hide_cov:
+        ckey_low = str(raw.get("concept_key") or "").strip().lower()
+        title_low_chk = title.lower()
+        if (is_comm or is_moto) and (
+            "towing" in ckey_low
+            or "roadside" in ckey_low
+            or "betterment" in ckey_low
+            or "towing" in title_low_chk
+            or "roadside assistance" in title_low_chk
+            or "betterment" in title_low_chk
+        ):
+            continue
+        is_bet_free = "betterment" in ckey_low or "betterment" in title_low_chk
+        if is_bet_free:
+            title = "Waiver of Betterment"
+        elif is_hide_cov:
             title = _strip_trailing_metric_parens(title)
         elif has_manual_val_ovr:
             c_val = str(raw.get("value") or "").strip()
@@ -1053,7 +1071,10 @@ def extract_free_coverage_items(
         if norm_title in seen_titles:
             continue
         seen_titles.add(norm_title)
-        desc = str(raw.get("description") or raw.get("short_description") or "").strip()
+        if is_bet_free and not raw.get("is_custom_description"):
+            desc = "Replacement with brand-new original parts without paying extra from own pocket."
+        else:
+            desc = str(raw.get("description") or raw.get("short_description") or "").strip()
         items.append({"title": title, "description": desc})
         if len(items) >= limit:
             break
@@ -1104,6 +1125,7 @@ def build_unified_matrix_cards(
     vehicle_type: str = "",
     car_model: str = "",
     fields: dict[str, Any] | None = None,
+    exclude_betterment: bool = False,
 ) -> list[dict[str, Any]]:
     """Builds the unified Add-On Upgrades ++ card matrix for Design 2.
 
@@ -1131,6 +1153,8 @@ def build_unified_matrix_cards(
         excluded_ids = set(PRIVATE_CAR_EXCLUDED_MATRIX_IDS | ICE_EXCLUDED_MATRIX_IDS)
     else:
         excluded_ids = set(PRIVATE_CAR_EXCLUDED_MATRIX_IDS)
+    if exclude_betterment:
+        excluded_ids.add("betterment")
 
     canonical_overrides: dict[str, dict[str, Any]] = {}
     custom_cards: list[dict[str, Any]] = []
@@ -1149,27 +1173,16 @@ def build_unified_matrix_cards(
             if raw_val in (None, "") and isinstance(item.get("typed_value_override"), dict):
                 raw_val = item["typed_value_override"].get("display_text")
 
-        # Betterment protection: Never display an RM monetary amount for Waiver of Betterment
+        # Betterment protection: Constant Design 2 wording — never show percentages, RM amounts, or "Up to X Years"
         is_betterment = cat_id == "betterment" or (matched_cat and matched_cat.get("id") == "betterment")
         if is_betterment:
-            if re.match(r"(?i)^\s*rm\b", str(raw_val or "").strip()):
-                raw_val = ""
-            try:
-                from app.services.marketing_comparison.company_rules import resolve_company_betterment_rule
-
-                _, _, default_years = resolve_company_betterment_rule(company_name=insurer_name)
-            except Exception:
-                default_years = "Up to 10 Years"
-            if not raw_val or raw_val in ("Up to 10 Years", "Up to 15 Years", "Standard"):
-                formatted_val = default_years
-            else:
-                formatted_val = format_addon_value("betterment", raw_val) or default_years
+            formatted_val = ""
         else:
             formatted_val = format_addon_value(raw_val)
             if not formatted_val and matched_cat and not item.get("promoted_to_addon") and not item.get("is_bundle"):
                 formatted_val = format_addon_value(matched_cat.get("default_value"))
 
-        title_str = str(item.get("title") or item.get("label") or (matched_cat["title"] if matched_cat else cat_id.replace("_", " ").title()))
+        title_str = "Waiver of Betterment" if is_betterment else str(item.get("title") or item.get("label") or (matched_cat["title"] if matched_cat else cat_id.replace("_", " ").title()))
 
         if bool(item.get("is_bundle")) and not bool(item.get("is_bundle_effect")) and formatted_val:
             fv_l = formatted_val.strip().lower()
@@ -1233,7 +1246,11 @@ def build_unified_matrix_cards(
             "id": cat_id,
             "code": cat_id,
             "title": title_str,
-            "description": str(item.get("description") or item.get("short_description") or (matched_cat["description"] if matched_cat else "")),
+            "description": (
+                "Replacement with brand-new original parts without paying extra from own pocket."
+                if (is_betterment and not item.get("is_custom_description"))
+                else str(item.get("description") or item.get("short_description") or (matched_cat["description"] if matched_cat else ""))
+            ),
             "value": formatted_val,
             "icon_hint": _infer_icon_hint(item, matched_cat),
             "is_selected": sel,
@@ -1321,13 +1338,10 @@ def build_unified_matrix_cards(
     # 1. Add provided canonical overrides (in canonical catalog sequence)
     for cat in CANONICAL_24_CATALOG:
         cat_id = cat["id"]
-        if (is_comm or is_moto) and cat_id in excluded_ids and not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected")):
-            continue
-        if (
-            cat_id == "towing"
-            and is_comm
-            and not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected"))
-        ):
+        if (is_comm or is_moto) and cat_id in excluded_ids:
+            if cat_id in {"towing", "international_towing", "betterment"} or not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected")):
+                continue
+        if exclude_betterment and cat_id == "betterment" and not (cat_id in canonical_overrides and canonical_overrides[cat_id].get("is_selected")):
             continue
         if cat_id in canonical_overrides:
             if _is_engine_mismatched(canonical_overrides[cat_id]):
@@ -1338,7 +1352,10 @@ def build_unified_matrix_cards(
     # 2. Add active draft benefits matching other canonical slots
     for cat_id in ordered_active_ids:
         if cat_id not in seen_in_output and cat_id in canonical_overrides:
-            if (is_comm or is_moto) and cat_id in excluded_ids and not canonical_overrides[cat_id].get("is_selected"):
+            if (is_comm or is_moto) and cat_id in excluded_ids:
+                if cat_id in {"towing", "international_towing", "betterment"} or not canonical_overrides[cat_id].get("is_selected"):
+                    continue
+            if exclude_betterment and cat_id == "betterment" and not canonical_overrides[cat_id].get("is_selected"):
                 continue
             if _is_engine_mismatched(canonical_overrides[cat_id]):
                 continue
@@ -1349,7 +1366,7 @@ def build_unified_matrix_cards(
     for custom in custom_cards:
         c_id = custom.get("id") or custom.get("concept_key")
         if c_id and c_id not in seen_in_output:
-            if is_comm and any(k in str(c_id).lower() for k in ("towing", "roadside")):
+            if (is_comm or is_moto) and any(k in str(c_id).lower() for k in ("towing", "roadside", "betterment")):
                 continue
             if _is_engine_mismatched(custom):
                 continue

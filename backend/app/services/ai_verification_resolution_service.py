@@ -31,6 +31,7 @@ from app.services.customer_account_service import (
     resolve_or_create_customer,
 )
 from app.services.identity_normalization_service import (
+    are_distinct_companies,
     extract_dual_government_ids,
     normalize_canonical_name,
     normalize_display_name,
@@ -44,12 +45,61 @@ ALLOWED_ACTIONS_BY_CONFLICT_TYPE: dict[str, tuple[str, ...]] = {
 }
 
 
-def allowed_resolution_actions(conflict_type: str, *, has_candidate: bool = False) -> list[str]:
+def _looks_like_entity_name(raw: str) -> bool:
+    cleaned = re.sub(r"\([^)]*\)", "", str(raw or "")).strip()
+    return len(cleaned.split()) >= 2 and bool(re.search(r"[A-Za-z]{2,}", cleaned))
+
+
+def allowed_resolution_actions(
+    conflict_type: str,
+    *,
+    has_candidate: bool = False,
+    evidence: dict[str, Any] | None = None,
+) -> list[str]:
     """Return strictly permitted resolution actions for a verification finding conflict type."""
-    base = ALLOWED_ACTIONS_BY_CONFLICT_TYPE.get(conflict_type, ("dismiss",))
+    base = list(ALLOWED_ACTIONS_BY_CONFLICT_TYPE.get(conflict_type, ("dismiss",)))
     if conflict_type == "duplicate_company_candidate" and not has_candidate:
         return ["dismiss"]
-    return list(base)
+    if conflict_type == "company_name_mismatch" and isinstance(evidence, dict):
+        p_raw = str(evidence.get("pdf_value") or evidence.get("extracted_value") or "").strip()
+        d_raw = str(evidence.get("db_value") or "").strip()
+        p_name = re.sub(r"\([^)]*\)", "", p_raw).strip()
+        d_name = re.sub(r"\([^)]*\)", "", d_raw).strip()
+        if _looks_like_entity_name(p_name) and _looks_like_entity_name(d_name) and are_distinct_companies(p_name, d_name):
+            base = [a for a in base if a != "link_same_company_proceed"]
+    return base
+
+
+def _resolve_obsolete_duplicate_findings(
+    db: DbSession,
+    *,
+    keeper: CustomerAccount,
+    merged_ids: list[str],
+    actor_id: str | None,
+    now: datetime,
+    action: str,
+) -> None:
+    """Auto-resolve open duplicate_company_candidate findings once the underlying accounts are merged."""
+    peers = find_customers_by_match_key(db, keeper.canonical_name)
+    if len(peers) > 1:
+        return
+    affected_ids = tuple(dict.fromkeys([keeper.id, *merged_ids]))
+    stmt = select(AIVerificationFinding).where(
+        AIVerificationFinding.status == "open",
+        AIVerificationFinding.conflict_type == "duplicate_company_candidate",
+        (
+            AIVerificationFinding.customer_id.in_(affected_ids)
+            | AIVerificationFinding.candidate_customer_id.in_(affected_ids)
+        ),
+    )
+    for dup_finding in db.execute(stmt).scalars().all():
+        dup_finding.status = "resolved"
+        dup_finding.resolution_action = action
+        dup_finding.resolution_note = "Auto-resolved after duplicate CustomerAccount merge."
+        dup_finding.resolved_by_id = actor_id
+        dup_finding.resolved_at = now
+        db.flush()
+        _clear_session_hold_if_clean(db, dup_finding.session_id)
 
 
 def persist_verification_findings(
@@ -265,9 +315,9 @@ def resolve_verification_finding(
     ev = dict(finding.evidence_json or {})
     snap = ev.get("verified_snapshot") if isinstance(ev.get("verified_snapshot"), dict) else {}
 
-    pdf_name = str(snap.get("verified_customer_name") or ev.get("pdf_value") or "").strip()
-    pdf_new_brn = str(snap.get("verified_new_brn") or "").strip() or None
-    pdf_old_brn = str(snap.get("verified_old_brn") or "").strip() or None
+    pdf_name = str(snap.get("verified_customer_name") or ev.get("pdf_value") or ev.get("pdf_customer_name") or "").strip()
+    pdf_new_brn = str(snap.get("verified_new_brn") or ev.get("pdf_new_brn") or "").strip() or None
+    pdf_old_brn = str(snap.get("verified_old_brn") or ev.get("pdf_old_brn") or "").strip() or None
 
     if action == "link_same_company_proceed":
         cust = db.get(
@@ -288,28 +338,60 @@ def resolve_verification_finding(
         if cust is None:
             raise AppError("Customer account could not be resolved for linking.", 422)
 
+        cand_peer = (
+            db.get(CustomerAccount, finding.candidate_customer_id)
+            if (finding.candidate_customer_id and finding.candidate_customer_id != cust.id)
+            else None
+        )
+        cand_same_company = bool(
+            cand_peer is not None
+            and not are_distinct_companies(cust.canonical_name, cand_peer.canonical_name)
+        )
+
         draft_fields = dict(draft.fields or {}) if (draft is not None and isinstance(draft.fields, dict)) else {}
         def _df(k: str) -> str:
             node = draft_fields.get(k)
             return str(node.get("value") or "").strip() if isinstance(node, dict) else str(node or "").strip()
 
+        raw_id_parts = [
+            cust.id_number,
+            _df("ic_or_brn"),
+            ev.get("pdf_value"),
+            ev.get("pdf_id_number"),
+            ev.get("db_value"),
+            ev.get("db_id_number"),
+            cand_peer.id_number if cand_same_company and cand_peer is not None else None,
+        ]
         parsed_all = extract_dual_government_ids(
-            raw_id=";".join(x for x in (cust.id_number, _df("ic_or_brn"), ev.get("pdf_value"), ev.get("db_value")) if x),
-            new_brn=pdf_new_brn or _df("new_brn") or cust.new_brn,
-            old_brn=pdf_old_brn or _df("old_brn") or cust.old_brn,
+            raw_id=";".join(str(x) for x in raw_id_parts if x),
+            new_brn=pdf_new_brn or _df("new_brn") or cust.new_brn or (cand_peer.new_brn if cand_same_company and cand_peer is not None else None),
+            old_brn=pdf_old_brn or _df("old_brn") or cust.old_brn or (cand_peer.old_brn if cand_same_company and cand_peer is not None else None),
             customer_name=pdf_name or cust.canonical_name,
         )
         final_new = parsed_all["new_brn"]
         final_old = parsed_all["old_brn"]
 
+        merged_dup_ids: list[str] = []
+        if cand_same_company and cand_peer is not None:
+            merged_dup_ids.append(cand_peer.id)
+            cust = merge_customer_accounts(db, keeper=cust, duplicate=cand_peer)
+            db.flush()
         if final_new:
             owner_new = find_customer_by_government_ids(db, new_brn=final_new)
             if owner_new and owner_new.id != cust.id:
-                raise AppError(f"New BRN '{final_new}' already belongs to '{owner_new.canonical_name}'.", 409)
+                if are_distinct_companies(cust.canonical_name, owner_new.canonical_name):
+                    raise AppError(f"New BRN '{final_new}' already belongs to '{owner_new.canonical_name}'.", 409)
+                merged_dup_ids.append(owner_new.id)
+                cust = merge_customer_accounts(db, keeper=cust, duplicate=owner_new)
+                db.flush()
         if final_old:
             owner_old = find_customer_by_government_ids(db, old_brn=final_old)
             if owner_old and owner_old.id != cust.id:
-                raise AppError(f"Old BRN '{final_old}' already belongs to '{owner_old.canonical_name}'.", 409)
+                if are_distinct_companies(cust.canonical_name, owner_old.canonical_name):
+                    raise AppError(f"Old BRN '{final_old}' already belongs to '{owner_old.canonical_name}'.", 409)
+                merged_dup_ids.append(owner_old.id)
+                cust = merge_customer_accounts(db, keeper=cust, duplicate=owner_old)
+                db.flush()
 
         if final_new:
             cust.new_brn = final_new
@@ -359,6 +441,14 @@ def resolve_verification_finding(
         finding.resolved_by_id = getattr(actor, "id", None)
         finding.resolved_at = now
         db.flush()
+        _resolve_obsolete_duplicate_findings(
+            db,
+            keeper=cust,
+            merged_ids=merged_dup_ids,
+            actor_id=getattr(actor, "id", None),
+            now=now,
+            action=action,
+        )
         _clear_session_hold_if_clean(db, finding.session_id)
         tenure_hint = db.get(InsuranceTenure, finding.tenure_id or (sess.tenure_id if sess else "")) if (finding.tenure_id or (sess and sess.tenure_id)) else None
         resume_session_ledger_and_seal(
@@ -466,6 +556,14 @@ def resolve_verification_finding(
         finding.resolved_by_id = getattr(actor, "id", None)
         finding.resolved_at = now
         db.flush()
+        _resolve_obsolete_duplicate_findings(
+            db,
+            keeper=cust,
+            merged_ids=merged_dup_ids,
+            actor_id=getattr(actor, "id", None),
+            now=now,
+            action=action,
+        )
         _clear_session_hold_if_clean(db, finding.session_id)
         resume_session_ledger_and_seal(
             db,
@@ -507,6 +605,14 @@ def resolve_verification_finding(
         finding.resolved_by_id = getattr(actor, "id", None)
         finding.resolved_at = now
         db.flush()
+        _resolve_obsolete_duplicate_findings(
+            db,
+            keeper=cust,
+            merged_ids=merged_dup_ids,
+            actor_id=getattr(actor, "id", None),
+            now=now,
+            action=action,
+        )
         _clear_session_hold_if_clean(db, finding.session_id)
         resume_session_ledger_and_seal(
             db,
@@ -524,10 +630,21 @@ def resolve_verification_finding(
         other_id = finding.candidate_customer_id
         keeper = db.get(CustomerAccount, keeper_id) if keeper_id else None
         duplicate = db.get(CustomerAccount, other_id) if (other_id and other_id != keeper_id) else None
+        merged_ids: list[str] = []
         if keeper and duplicate:
+            merged_ids.append(duplicate.id)
             merge_customer_accounts(db, keeper=keeper, duplicate=duplicate)
+            db.flush()
             if sess is not None:
                 sess.customer_id = keeper.id
+            _resolve_obsolete_duplicate_findings(
+                db,
+                keeper=keeper,
+                merged_ids=merged_ids,
+                actor_id=getattr(actor, "id", None),
+                now=now,
+                action=action,
+            )
         finding.status = "resolved"
 
     elif action == "dismiss":

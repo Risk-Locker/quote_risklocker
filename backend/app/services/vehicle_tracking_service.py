@@ -353,7 +353,7 @@ def _ensure_open_plate_history(
     plate: str,
     source_tenure_id: str | None = None,
 ) -> None:
-    if not is_valid_malaysian_plate(plate):
+    if not (is_valid_malaysian_plate(plate) or is_valid_manual_plate(plate, chassis_no=vehicle.chassis_no)[0]):
         return
     norm_new = normalize_plate(plate)
     if not norm_new:
@@ -527,7 +527,13 @@ def resolve_or_create_vehicle_record(
     raw_plate_valid = bool(
         vehicle_no
         and not is_blocked_vehicle_field_value(vehicle_no)
-        and is_valid_malaysian_plate(vehicle_no)
+        and (
+            is_valid_malaysian_plate(vehicle_no)
+            or (
+                any(ch.isdigit() for ch in normalize_plate(vehicle_no))
+                and is_valid_manual_plate(vehicle_no, chassis_no=chassis_no)[0]
+            )
+        )
     )
     norm_plate = normalize_plate(vehicle_no) if raw_plate_valid else ""
     norm_chassis = normalize_chassis_strict(chassis_no)

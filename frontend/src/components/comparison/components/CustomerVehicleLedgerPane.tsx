@@ -37,6 +37,8 @@ interface CustomerVehicleLedgerPaneProps {
   setIcNoInput: (v: string) => void;
   vehicleNoInput: string;
   setVehicleNoInput: (v: string) => void;
+  plateChangeMode?: "correction" | "interchange";
+  setPlateChangeMode?: (v: "correction" | "interchange") => void;
   carBrandInput: string;
   setCarBrandInput: (v: string) => void;
   roadTaxInput: string;
@@ -60,6 +62,8 @@ interface CustomerVehicleLedgerPaneProps {
   setVehicleModelInput: (v: string) => void;
   vehicleTypeInput: string;
   setVehicleTypeInput: (v: string) => void;
+  ownershipTypeInput?: "Private" | "Company";
+  setOwnershipTypeInput?: (v: "Private" | "Company") => void;
   coverageTypeInput: string;
   setCoverageTypeInput: (v: string) => void;
   manufactureYearInput: string;
@@ -98,6 +102,8 @@ export function CustomerVehicleLedgerPane({
   setIcNoInput,
   vehicleNoInput,
   setVehicleNoInput,
+  plateChangeMode,
+  setPlateChangeMode,
   carBrandInput,
   setCarBrandInput,
   roadTaxInput,
@@ -121,6 +127,8 @@ export function CustomerVehicleLedgerPane({
   setVehicleModelInput,
   vehicleTypeInput,
   setVehicleTypeInput,
+  ownershipTypeInput,
+  setOwnershipTypeInput,
   coverageTypeInput,
   setCoverageTypeInput,
   manufactureYearInput,
@@ -697,12 +705,17 @@ export function CustomerVehicleLedgerPane({
         onEndDateChange={onEndDateChange}
         vehicleNoInput={vehicleNoInput}
         setVehicleNoInput={setVehicleNoInput}
+        initialVehicleNo={tenure.vehicle_no || ""}
+        plateChangeMode={plateChangeMode}
+        setPlateChangeMode={setPlateChangeMode}
         carBrandInput={carBrandInput}
         setCarBrandInput={setCarBrandInput}
         vehicleModelInput={vehicleModelInput}
         setVehicleModelInput={setVehicleModelInput}
         vehicleTypeInput={vehicleTypeInput}
         setVehicleTypeInput={setVehicleTypeInput}
+        ownershipTypeInput={ownershipTypeInput}
+        setOwnershipTypeInput={setOwnershipTypeInput}
         coverageTypeInput={coverageTypeInput}
         setCoverageTypeInput={setCoverageTypeInput}
         manufactureYearInput={manufactureYearInput}

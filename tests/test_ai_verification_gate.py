@@ -1371,3 +1371,521 @@ def test_link_same_company_proceed_and_company_merge_and_purity_customer_checks(
         assert linked_t.covernote_session_id == sess.id
     finally:
         db.close()
+
+
+def test_verification_gate_dual_brn_downgrade_fee_filter_and_resolution_fixes(monkeypatch):
+    import app.services.ai_verification_gate_service as vgate
+    from app.services.ai_verification_resolution_service import (
+        allowed_resolution_actions,
+        resolve_verification_finding,
+    )
+
+    # 1. allowed_resolution_actions hides link_same_company_proceed for distinct company/person names
+    actions_distinct = allowed_resolution_actions(
+        "company_name_mismatch",
+        has_candidate=True,
+        evidence={
+            "pdf_value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            "db_value": "A L DAKSHNAMOORTHY",
+        },
+    )
+    assert "link_same_company_proceed" not in actions_distinct
+    assert "use_pdf_identity" in actions_distinct
+    assert "keep_existing_ledger" in actions_distinct
+
+    actions_brn_pair = allowed_resolution_actions(
+        "company_name_mismatch",
+        has_candidate=True,
+        evidence={
+            "extracted_value": "1415950-X",
+            "db_value": "202101015650",
+        },
+    )
+    assert "link_same_company_proceed" in actions_brn_pair
+
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        admin = User(
+            id=new_id(), email="admin-gate2@risklocker.com", password_hash="x",
+            role=Role.ADMIN.value, status="active", created_at=now, updated_at=now,
+        )
+        ram_keep = CustomerAccount(
+            id=new_id(), entity_type="corporate", id_type="brn_new",
+            id_number="200701029249", new_brn="200701029249",
+            canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD", is_fleet=True,
+        )
+        ram_dup = CustomerAccount(
+            id=new_id(), entity_type="corporate", id_type="brn_old",
+            id_number="787273M", old_brn="787273M",
+            canonical_name="RAMACON ENGINEERING CONSTRUCTION SDN BHD", is_fleet=True,
+        )
+        kejaya = CustomerAccount(
+            id=new_id(), entity_type="corporate", id_type="brn_new",
+            id_number="202101015650", new_brn="202101015650",
+            canonical_name="KEJAYA TUNNEL SDN BHD", is_fleet=True,
+        )
+        daksh = CustomerAccount(
+            id=new_id(), entity_type="individual", id_type="nric",
+            id_number="800101145555", canonical_name="A L DAKSHNAMOORTHY",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="B-gate2", status=RecordStatus.READY.value)
+        db.add_all([admin, ram_keep, ram_dup, kejaya, daksh, batch])
+        db.flush()
+
+        # 2. Gemini false HOLD_CONFLICT on KEJAYA TUNNEL 1415950-X vs 202101015650 is downgraded to AUTO_UPGRADE_BRN
+        monkeypatch.setattr(vgate, "verify_ssm_brn_pair_online", lambda **kwargs: {"confirmed": None, "official_name": "", "reason": ""})
+        monkeypatch.setattr(
+            vgate,
+            "_call_gemini_verification_gate",
+            lambda **kwargs: {
+                "verdict": "HOLD_CONFLICT",
+                "pdf_matches_extracted": False,
+                "pdf_matches_db_entity": False,
+                "findings": [
+                    {
+                        "conflict_type": "company_name_mismatch",
+                        "severity": "blocking",
+                        "field": "ic_or_brn",
+                        "pdf_value": "1415950-X",
+                        "extracted_value": "1415950-X",
+                        "db_value": "202101015650",
+                        "explanation": "Old BRN 1415950-X differs from New BRN 202101015650.",
+                    },
+                    {
+                        "conflict_type": "pdf_value_mismatch",
+                        "severity": "warning",
+                        "field": "total_amount",
+                        "pdf_value": "288.75",
+                        "extracted_value": "388.75",
+                        "db_value": "388.75",
+                        "explanation": "Extracted total_amount (388.75) differs from PDF total_payable (288.75).",
+                    },
+                ],
+                "reasoning": "BRN format difference and total payable difference.",
+            },
+        )
+        gate_kejaya = run_multimodal_pre_ledger_verification(
+            pdf_bytes=b"%PDF-1.4 dummy",
+            source_filename="kejaya.pdf",
+            extracted={
+                "customer_name": "KEJAYA TUNNEL SDN BHD",
+                "ic_or_brn": "1415950-X",
+                "old_brn": "1415950-X",
+                "motor_premium": "288.75",
+                "roadtax": "90.00",
+                "service_fee": "10.00",
+                "total_amount": "388.75",
+            },
+            candidate_customers=[kejaya],
+            allow_live_ai=True,
+        )
+        assert gate_kejaya.verdict != "HOLD_CONFLICT"
+        assert [f for f in gate_kejaya.findings if f.severity == "blocking"] == []
+        assert [f for f in gate_kejaya.findings if f.conflict_type == "pdf_value_mismatch"] == []
+
+        # 3. Genuine distinct entity mismatch (RAMACON vs A L DAKSHNAMOORTHY) MUST STILL BLOCK
+        monkeypatch.setattr(
+            vgate,
+            "_call_gemini_verification_gate",
+            lambda **kwargs: {
+                "verdict": "HOLD_CONFLICT",
+                "pdf_matches_extracted": True,
+                "pdf_matches_db_entity": False,
+                "findings": [
+                    {
+                        "conflict_type": "company_name_mismatch",
+                        "severity": "blocking",
+                        "field": "customer_name",
+                        "pdf_value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+                        "extracted_value": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+                        "db_value": "A L DAKSHNAMOORTHY",
+                        "explanation": "PDF customer RAMACON conflicts with existing ledger owner A L DAKSHNAMOORTHY.",
+                    }
+                ],
+                "reasoning": "Distinct customer entity on ledger.",
+            },
+        )
+        gate_distinct = run_multimodal_pre_ledger_verification(
+            pdf_bytes=b"%PDF-1.4 dummy",
+            source_filename="ramacon_conflict.pdf",
+            extracted={
+                "customer_name": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+                "ic_or_brn": "787273-M",
+                "old_brn": "787273-M",
+            },
+            candidate_customers=[ram_keep, daksh],
+            allow_live_ai=True,
+        )
+        assert gate_distinct.verdict == "HOLD_CONFLICT"
+        assert any(f.severity == "blocking" and f.conflict_type == "company_name_mismatch" for f in gate_distinct.findings)
+
+        # 4. link_same_company_proceed merges duplicate RAMACON account instead of raising 409 & closes duplicate findings
+        dup_finding = AIVerificationFinding(
+            id=new_id(),
+            scope="historical_audit",
+            status="open",
+            severity="warning",
+            conflict_type="duplicate_company_candidate",
+            customer_id=ram_dup.id,
+            candidate_customer_id=ram_keep.id,
+            summary="Duplicate RAMACON rows.",
+        )
+        collision_finding = AIVerificationFinding(
+            id=new_id(),
+            scope="upload_gate",
+            status="open",
+            severity="blocking",
+            conflict_type="brn_owner_collision",
+            customer_id=ram_dup.id,
+            candidate_customer_id=ram_keep.id,
+            summary="RAMACON 787273-M vs 200701029249",
+            evidence_json={
+                "pdf_customer_name": "RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+                "pdf_old_brn": "787273-M",
+                "db_id_number": "200701029249",
+            },
+        )
+        db.add_all([dup_finding, collision_finding])
+        db.commit()
+
+        res_coll = resolve_verification_finding(
+            db,
+            finding=collision_finding,
+            action="link_same_company_proceed",
+            actor=admin,
+        )
+        db.commit()
+        assert res_coll.status == "resolved"
+        db.expire_all()
+        assert db.get(CustomerAccount, ram_keep.id) is None
+        kept = db.get(CustomerAccount, ram_dup.id)
+        assert kept is not None
+        assert kept.new_brn == "200701029249"
+        assert kept.old_brn == "787273M"
+        assert db.get(AIVerificationFinding, dup_finding.id).status == "resolved"
+    finally:
+        db.close()
+
+
+def test_stmb_dual_brn_forward_only_promotion_and_merge():
+    """Forward-only Dual-BRN extraction/linking promotes 12-digit New BRN and merges complementary duplicate rows."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        ram_old = CustomerAccount(
+            id=new_id(),
+            canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            id_number="787273M",
+            id_type="brn_old",
+            old_brn="787273M",
+            entity_type="corporate",
+            is_fleet=True,
+        )
+        ram_new = CustomerAccount(
+            id=new_id(),
+            canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN. BHD.",
+            id_number="200701029249",
+            id_type="brn_new",
+            new_brn="200701029249",
+            entity_type="corporate",
+            is_fleet=True,
+        )
+        db.add_all([ram_old, ram_new])
+        db.commit()
+
+        # When STMB PDF provides Old + New BRN together, resolve_or_create_customer selects & merges into brn_new keeper
+        resolved, _disc = resolve_or_create_customer(
+            db,
+            raw_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            raw_id="200701029249 (787273-M)",
+            new_brn="200701029249",
+            old_brn="787273-M",
+        )
+        db.commit()
+        assert resolved is not None
+        assert resolved.id == ram_new.id
+        assert resolved.id_number == "200701029249"
+        assert resolved.new_brn == "200701029249"
+        assert resolved.old_brn == "787273M"
+        assert db.get(CustomerAccount, ram_old.id) is None
+    finally:
+        db.close()
+
+
+def test_assign_ledger_closes_prior_findings_and_backfills_valued_client_child():
+    """POST /api/sessions/{id}/assign-ledger resolves stale findings for prior tenures and backfills child tenures."""
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        admin = User(
+            id=new_id(),
+            email="assign-admin@risklocker.test",
+            name="Assign Admin",
+            password_hash="x",
+            role="admin",
+            status="active",
+        )
+        cust_a = CustomerAccount(
+            id=new_id(),
+            canonical_name="A L DAKSHNAMOORTHY",
+            id_number="650101015555",
+            id_type="nric",
+        )
+        cust_b = CustomerAccount(
+            id=new_id(),
+            canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            id_number="200701029249",
+            id_type="brn_new",
+            new_brn="200701029249",
+        )
+        veh_a = TrackedVehicle(id=new_id(), vehicle_no="JPR6818", customer_id=cust_a.id)
+        veh_b = TrackedVehicle(id=new_id(), vehicle_no="BKJ3772", customer_id=cust_b.id)
+        ten_a = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh_a.id,
+            customer_id=cust_a.id,
+            vehicle_no="JPR6818",
+            customer_name=cust_a.canonical_name,
+            coverage_start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2026, 12, 31, tzinfo=timezone.utc),
+            expiry_month="2026-12",
+            stage="Quotations",
+        )
+        ten_b = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh_b.id,
+            customer_id=cust_b.id,
+            vehicle_no="BKJ3772",
+            customer_name=cust_b.canonical_name,
+            coverage_start_date=datetime(2026, 1, 23, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 1, 22, tzinfo=timezone.utc),
+            expiry_month="2027-01",
+            stage="Quotations",
+        )
+        child_b = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh_b.id,
+            previous_tenure_id=ten_b.id,
+            customer_id=None,
+            vehicle_no="BKJ3772",
+            customer_name="Valued Client",
+            coverage_start_date=datetime(2027, 1, 23, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2028, 1, 22, tzinfo=timezone.utc),
+            expiry_month="2028-01",
+            stage="Prospecting",
+        )
+        batch = Batch(id=new_id(), owner_id=admin.id, name="Assign Batch")
+        uf = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=admin.id,
+            original_filename="20260123_BKJ3772_Covernote_STMB.pdf",
+            content_type="application/pdf",
+            size_bytes=100,
+            storage_sha256="9" * 64,
+            storage_path="uploads/bkj.pdf",
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=uf.id,
+            owner_id=admin.id,
+            fields={"vehicle_no": {"value": "BKJ3772", "status": "ready"}, "customer_name": {"value": cust_b.canonical_name, "status": "ready"}},
+            display_options={"ledger_plate_mismatch": {"extracted_plate": "BKJ3772", "ledger_plate": "JPR6818"}, "ai_verification_status": "hold"},
+        )
+        sess = QuotationSession(
+            id=new_id(),
+            owner_id=admin.id,
+            uploaded_file_id=uf.id,
+            draft_id=draft.id,
+            tenure_id=ten_a.id,
+            tracked_vehicle_id=veh_a.id,
+            customer_id=cust_a.id,
+            document_type="covernote",
+            status="active",
+        )
+        stale_f = AIVerificationFinding(
+            id=new_id(),
+            scope="upload_gate",
+            status="open",
+            severity="blocking",
+            conflict_type="company_name_mismatch",
+            session_id=sess.id,
+            tenure_id=ten_a.id,
+            summary="BKJ3772 mismatch on JPR6818",
+        )
+        db.add_all([admin, cust_a, cust_b, veh_a, veh_b, ten_a, ten_b, child_b, batch, uf, draft, sess, stale_f])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: admin
+        client = TestClient(app)
+
+        resp = client.post(
+            f"/api/sessions/{sess.id}/assign-ledger",
+            json={"mode": "existing", "tenure_id": ten_b.id},
+        )
+        assert resp.status_code == 200, resp.text
+        db.expire_all()
+
+        resolved_f = db.get(AIVerificationFinding, stale_f.id)
+        assert resolved_f.status == "resolved"
+        assert resolved_f.resolution_action == "reassigned_ledger"
+
+        updated_draft = db.get(QuotationDraft, draft.id)
+        assert "ledger_plate_mismatch" not in (updated_draft.display_options or {})
+        assert "ai_verification_status" not in (updated_draft.display_options or {})
+
+        updated_child = db.get(InsuranceTenure, child_b.id)
+        assert updated_child.customer_id == cust_b.id
+        assert updated_child.customer_name == cust_b.canonical_name
+    finally:
+        db.close()
+
+
+def test_historical_audit_ignores_sealed_year_over_year_owner_change():
+    """Sealed Close - Win prior year (RAMACON) is not flagged when next-year renewal on same vehicle changed owner."""
+    from app.services.workspace_value_verifier import verify_quotation_draft_values, verify_tenure_ledger_values
+
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        ramacon = CustomerAccount(
+            id=new_id(),
+            canonical_name="RAMACON ENGINEERING & CONSTRUCTION SDN BHD",
+            id_number="200701029249",
+            id_type="brn_new",
+        )
+        top_ocean = CustomerAccount(
+            id=new_id(),
+            canonical_name="TOP OCEAN MARITIME SDN BHD",
+            id_number="201401040709",
+            id_type="brn_new",
+        )
+        veh = TrackedVehicle(id=new_id(), vehicle_no="BNQ1379", customer_id=top_ocean.id)
+        ten_2026 = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=top_ocean.id,
+            vehicle_no="BNQ1379",
+            customer_name=ramacon.canonical_name,
+            coverage_start_date=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 2, 28, tzinfo=timezone.utc),
+            expiry_month="2027-02",
+            stage="Close - Win",
+        )
+        ten_2027 = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            previous_tenure_id=ten_2026.id,
+            customer_id=top_ocean.id,
+            vehicle_no="BNQ1379",
+            customer_name=top_ocean.canonical_name,
+            coverage_start_date=datetime(2027, 3, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2028, 2, 29, tzinfo=timezone.utc),
+            expiry_month="2028-02",
+            stage="Quotations",
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=new_id(),
+            owner_id=new_id(),
+            fields={"customer_name": {"value": ramacon.canonical_name, "status": "ready"}},
+        )
+        sess = QuotationSession(
+            id=new_id(),
+            owner_id=draft.owner_id,
+            uploaded_file_id=draft.uploaded_file_id,
+            draft_id=draft.id,
+            tenure_id=ten_2026.id,
+            tracked_vehicle_id=veh.id,
+            customer_id=top_ocean.id,
+            document_type="covernote",
+            status="active",
+        )
+        db.add_all([ramacon, top_ocean, veh, ten_2026, ten_2027, draft, sess])
+        db.commit()
+
+        d_res = verify_quotation_draft_values(
+            db, draft=draft, session=sess, persist_findings=False, scope="historical_audit"
+        )
+        t_res = verify_tenure_ledger_values(
+            db, tenure=ten_2026, persist_findings=False, scope="historical_audit"
+        )
+        assert not any(i["conflict_type"] == "company_name_mismatch" for i in d_res["issues"])
+        assert not any(i["conflict_type"] == "company_name_mismatch" for i in t_res["issues"])
+    finally:
+        db.close()
+
+
+def test_historical_audit_ignores_plate_in_vehicle_plate_history_and_migration_127_sql():
+    """Drafts carrying an older plate recorded in VehiclePlateHistory skip plate_mismatch, and Migration 127 obeys subagent CHECK constraints."""
+    from app.models.tables import VehiclePlateHistory
+    from app.services.workspace_value_verifier import verify_quotation_draft_values
+
+    SessionLocal = _make_sqlite_session()
+    db = SessionLocal()
+    try:
+        cust = CustomerAccount(
+            id=new_id(),
+            canonical_name="PLATE HISTORY TRADING SDN BHD",
+            id_number="201901009999",
+            id_type="brn_new",
+        )
+        veh = TrackedVehicle(id=new_id(), vehicle_no="MALAYSIA2026", customer_id=cust.id)
+        ten = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+            vehicle_no="MALAYSIA2026",
+            customer_name=cust.canonical_name,
+            coverage_start_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2027, 4, 30, tzinfo=timezone.utc),
+            expiry_month="2027-04",
+            stage="Quotations",
+        )
+        hist = VehiclePlateHistory(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            plate_no="CT9",
+            source_tenure_id=ten.id,
+        )
+        draft = QuotationDraft(
+            id=new_id(),
+            uploaded_file_id=new_id(),
+            owner_id=new_id(),
+            fields={
+                "customer_name": {"value": cust.canonical_name, "status": "ready"},
+                "vehicle_no": {"value": "CT 9", "status": "ready"},
+            },
+        )
+        sess = QuotationSession(
+            id=new_id(),
+            owner_id=draft.owner_id,
+            uploaded_file_id=draft.uploaded_file_id,
+            draft_id=draft.id,
+            tenure_id=ten.id,
+            tracked_vehicle_id=veh.id,
+            customer_id=cust.id,
+            status="active",
+        )
+        db.add_all([cust, veh, ten, hist, draft, sess])
+        db.commit()
+
+        res = verify_quotation_draft_values(
+            db, draft=draft, session=sess, persist_findings=False, scope="historical_audit"
+        )
+        assert not any(i["conflict_type"] == "plate_mismatch" for i in res["issues"])
+    finally:
+        db.close()
+
+    mig127 = Path("migrations/127_merge_duplicate_dual_brn_and_audit_cleanup.sql").read_text(encoding="utf-8")
+    assert "'assigned'" not in mig127
+    assert "WHEN v_dup.subagent_mode IN ('unassigned', 'subagent', 'individual')" in mig127
+    assert "f.tenure_id IS NULL OR f.tenure_id <> s.tenure_id" in mig127
+    assert "-- 6a." in mig127 and "-- 6b." in mig127
+

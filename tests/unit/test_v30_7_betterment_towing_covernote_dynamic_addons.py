@@ -108,24 +108,24 @@ def test_db_driven_betterment_cutoffs_and_ev_guard(db: Session):
             }
         },
     )
-    # Completed age 4 (<5): always waived Yes (0%) even without peril
-    assert evaluate_betterment_rules(2022, 2026, "Takaful Malaysia", False, True, company_obj=takaful) == (True, 0.0, "Yes (0%)")
-    # Completed age 5 without peril on non-auto company: No (15%)
-    assert evaluate_betterment_rules(2021, 2026, "Takaful Malaysia", False, True, company_obj=takaful) == (False, 15.0, "No (15%)")
-    # Completed age 9 (<=10) WITH peril on Takaful (10-yr cap): Waived Yes (0%)
-    assert evaluate_betterment_rules(2017, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (True, 0.0, "Yes (0%)")
-    # Completed age 10 (inclusive <=10) WITH peril on Takaful (10-yr cap): Waived Yes (0%)
-    assert evaluate_betterment_rules(2016, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (True, 0.0, "Yes (0%)")
-    # Completed age 11 (>10) WITH peril on Takaful (10-yr cap): Co-pay No (40%)
-    assert evaluate_betterment_rules(2015, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (False, 40.0, "No (40%)")
-    # Completed age 14 (<=15) WITH peril on Kurnia (15-yr custom DB cap): Waived Yes (0%)
-    assert evaluate_betterment_rules(2012, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (True, 0.0, "Yes (0%)")
-    # Completed age 15 (inclusive <=15) WITH peril on Kurnia (15-yr custom DB cap): Waived Yes (0%)
-    assert evaluate_betterment_rules(2011, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (True, 0.0, "Yes (0%)")
-    # Completed age 16 (>15) WITH peril on Kurnia: Co-pay No (40%)
-    assert evaluate_betterment_rules(2010, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (False, 40.0, "No (40%)")
+    # Completed age 4 (<5): always Yes (rate None) even without peril
+    assert evaluate_betterment_rules(2022, 2026, "Takaful Malaysia", False, True, company_obj=takaful) == (True, None, "Yes")
+    # Completed age 5 without peril on non-auto company: No
+    assert evaluate_betterment_rules(2021, 2026, "Takaful Malaysia", False, True, company_obj=takaful) == (False, None, "No")
+    # Completed age 9 (<=10) WITH peril on Takaful (10-yr cap): Yes
+    assert evaluate_betterment_rules(2017, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (True, None, "Yes")
+    # Completed age 10 (inclusive <=10) WITH peril on Takaful (10-yr cap): Yes
+    assert evaluate_betterment_rules(2016, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (True, None, "Yes")
+    # Completed age 11 (>10) WITH peril on Takaful (10-yr cap): Not Applicable
+    assert evaluate_betterment_rules(2015, 2026, "Takaful Malaysia", True, True, company_obj=takaful) == (False, None, "Not Applicable")
+    # Completed age 14 (<=15) WITH peril on Kurnia (15-yr custom DB cap): Yes
+    assert evaluate_betterment_rules(2012, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (True, None, "Yes")
+    # Completed age 15 (inclusive <=15) WITH peril on Kurnia (15-yr custom DB cap): Yes
+    assert evaluate_betterment_rules(2011, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (True, None, "Yes")
+    # Completed age 16 (>15) WITH peril on Kurnia: Not Applicable
+    assert evaluate_betterment_rules(2010, 2026, "Kurnia Insurans", True, True, company_obj=kurnia) == (False, None, "Not Applicable")
     # QBE auto-waives Comprehensive Private without needing explicit peril inside 10 years
-    assert evaluate_betterment_rules(2018, 2026, "QBE Insurance", False, True, company_obj=qbe) == (True, 0.0, "Yes (0%)")
+    assert evaluate_betterment_rules(2018, 2026, "QBE Insurance", False, True, company_obj=qbe) == (True, None, "Yes")
 
     # EV/ICE catalog guard: Proton Saga ICE draft must unpin stale EV product and select ICE product
     user = User(id=new_id(), email="u@test.com", password_hash="x", role="staff", status="active")
@@ -356,7 +356,8 @@ def test_covernote_strict_isolation_full_edit_and_422_guard(db: Session):
     assert cn_out["vehicle_model"] == "Proton Saga Premium AT"
     assert cn_out["manufacture_year"] == 2022
     assert cn_out["waiver_betterment"] is False
-    assert cn_out["betterment_rate"] == pytest.approx(25.0)
+    assert cn_out["betterment_rate"] is None
+    assert cn_out["betterment_display"] == "No"
     assert cn_out["extra_addons"]["ehailing"] == "Yes"
     assert any(a["key"] == "ehailing" for a in payload["active_dynamic_addons"])
 
@@ -587,17 +588,18 @@ def test_towing_evaluator_honors_db_company_policy_rules_and_covernote_reg_date(
     app.dependency_overrides[current_user] = lambda: staff
     client = TestClient(app)
 
-    # 2021-06-15 -> 2026-03-01 = 4 completed years (<5 -> 0%), NOT 2026-2020 = 6 years (20%)!
-    # Wait: copay mode applies tariff even if <5? Wait: 4 completed years -> get_standard_betterment_rate(4) = 0.0%, whereas 6 -> 20.0%.
-    res_copay = client.patch(f"/api/comparison/{tenure.id}/covernote", json={"betterment_mode": "copay"})
+    # Zero-percentage mode: betterment_rate is always None and betterment_display is Yes/No/Not Applicable
+    res_copay = client.patch(f"/api/comparison/{tenure.id}/covernote", json={"betterment_mode": "no"})
     assert res_copay.status_code == 200
-    assert res_copay.json()["covernote_policy"]["betterment_rate"] == 0.0
+    assert res_copay.json()["covernote_policy"]["betterment_rate"] is None
+    assert res_copay.json()["covernote_policy"]["betterment_display"] == "No"
 
     # Auto mode uses custom_co.policy_rules (auto_waive_without_peril=True, max_waiver_years=20)
     res_auto = client.patch(f"/api/comparison/{tenure.id}/covernote", json={"betterment_mode": "auto"})
     assert res_auto.status_code == 200
     assert res_auto.json()["covernote_policy"]["waiver_betterment"] is True
-    assert res_auto.json()["covernote_policy"]["betterment_rate"] == 0.0
+    assert res_auto.json()["covernote_policy"]["betterment_rate"] is None
+    assert res_auto.json()["covernote_policy"]["betterment_display"] == "Yes"
 
 
 def test_v32_two_way_bundle_betterment_readonly_get_and_covernote_single_discount(db: Session):
@@ -724,7 +726,8 @@ def test_v32_two_way_bundle_betterment_readonly_get_and_covernote_single_discoun
     db.refresh(entry)
     assert entry.towing_limit == "50 km"
     assert entry.waiver_betterment is True
-    assert float(entry.betterment_rate) == 0.0
+    assert entry.betterment_rate is None
+    assert entry.betterment_display == "Yes"
 
     # 4. Cover Note single-discount parity (total_payable=970 -> net_motor=950 -> gross=1000 with 5% discount, NOT double-discounted!)
     cn_draft = QuotationDraft(

@@ -19,6 +19,7 @@ import {
   BettermentEditorControls,
   type BettermentModeSelection,
 } from "./components/BettermentEditorControls";
+import { isMotorcycleOrLorryType } from "@/lib/vehicle-classification";
 import { DEFAULT_DYNAMIC_ADDON_CATALOG } from "./components/DynamicAddonsControl";
 import { TowingLimitSelector } from "./components/TowingLimitSelector";
 import type { DynamicAddonDefinition } from "./types";
@@ -30,6 +31,7 @@ interface ManualQuoteModalProps {
   initialData?: any;
   tenureId?: string;
   tenureStartDate?: string;
+  vehicleType?: string | null;
   dynamicAddonCatalog?: DynamicAddonDefinition[];
   onUploadSuccess?: () => void;
 }
@@ -55,9 +57,11 @@ export function ManualQuoteModal({
   initialData,
   tenureId,
   tenureStartDate,
+  vehicleType,
   dynamicAddonCatalog = DEFAULT_DYNAMIC_ADDON_CATALOG,
   onUploadSuccess,
 }: ManualQuoteModalProps) {
+  const isMotoOrLorry = isMotorcycleOrLorryType(vehicleType);
   const [activeTab, setActiveTab] = useState<"upload" | "manual">("upload");
 
   // Manual Form States
@@ -66,11 +70,12 @@ export function ManualQuoteModal({
   const [sumInsured, setSumInsured] = useState("");
   const [valuationType, setValuationType] = useState("agreed_value");
   const [motorPremium, setMotorPremium] = useState("");
-  const [towingLimit, setTowingLimit] = useState("Unlimited");
+  const [towingLimit, setTowingLimit] = useState(isMotoOrLorry ? "Not Included" : "Unlimited");
   const [agreedValue, setAgreedValue] = useState(true);
-  const [waiverBetterment, setWaiverBetterment] = useState(true);
+  const [waiverBetterment, setWaiverBetterment] = useState(!isMotoOrLorry);
   const [bettermentRate, setBettermentRate] = useState<number | null>(null);
-  const [bettermentMode, setBettermentMode] = useState<"auto" | "waived" | "no" | "copay">("auto");
+  const [bettermentMode, setBettermentMode] = useState<"auto" | "waived" | "no" | "not_applicable">("auto");
+  const [bettermentDisplay, setBettermentDisplay] = useState<string>("");
   const [extraAddons, setExtraAddons] = useState<Record<string, string>>({});
   const [excess, setExcess] = useState("0");
   const [windscreen, setWindscreen] = useState("");
@@ -108,16 +113,19 @@ export function ManualQuoteModal({
       setCompanyName(initialData.company_name || "AmAssurance");
       const siStr = initialData.sum_insured !== undefined && initialData.sum_insured !== null ? String(initialData.sum_insured) : "0";
       setSumInsured(siStr);
-      setValuationType(initialData.valuation_type || "agreed_value");
+      const initVt = initialData.valuation_type || (initialData.agreed_value ? "agreed_value" : "market_value");
+      setValuationType(initVt);
       setMotorPremium(initialData.motor_premium !== undefined && initialData.motor_premium !== null ? String(initialData.motor_premium) : "0");
-      setTowingLimit(initialData.towing_limit || "Unlimited");
-      setAgreedValue(initialData.agreed_value ?? true);
-      const wb = Boolean(initialData.waiver_betterment ?? true);
-      const bRateNum = initialData.betterment_rate != null ? Number(initialData.betterment_rate) : null;
+      setTowingLimit(initialData.towing_limit || (isMotoOrLorry ? "Not Included" : "Unlimited"));
+      setAgreedValue(initVt === "agreed_value");
+      const wb = Boolean(initialData.waiver_betterment ?? !isMotoOrLorry);
+      const disp = String(initialData.betterment_display || (wb ? "Yes" : isMotoOrLorry ? "Not Applicable" : "No"));
+      const isNA = disp.trim().toLowerCase() === "not applicable" || disp.trim().toLowerCase() === "n/a";
       setWaiverBetterment(wb);
-      setBettermentRate(bRateNum);
+      setBettermentRate(null);
+      setBettermentDisplay(disp);
       setBettermentMode(
-        initialData.betterment_is_auto ? "auto" : wb ? "waived" : bRateNum != null && bRateNum > 0 ? "copay" : "no"
+        initialData.betterment_is_auto ? "auto" : wb ? "waived" : isNA ? "not_applicable" : "no"
       );
       setExtraAddons(
         initialData.extra_addons && typeof initialData.extra_addons === "object"
@@ -152,11 +160,12 @@ export function ManualQuoteModal({
       setSumInsured("");
       setValuationType("agreed_value");
       setMotorPremium("");
-      setTowingLimit("Unlimited");
+      setTowingLimit(isMotoOrLorry ? "Not Included" : "Unlimited");
       setAgreedValue(true);
-      setWaiverBetterment(true);
+      setWaiverBetterment(!isMotoOrLorry);
       setBettermentRate(null);
-      setBettermentMode("auto");
+      setBettermentDisplay(isMotoOrLorry ? "Not Applicable" : "");
+      setBettermentMode(isMotoOrLorry ? "not_applicable" : "auto");
       setExtraAddons({});
       setFormError(null);
       setWsCalcStatus({ info: null, error: null });
@@ -225,17 +234,18 @@ export function ManualQuoteModal({
 
   const handleBettermentSelect = (sel: BettermentModeSelection) => {
     setBettermentMode(sel.mode);
+    setBettermentRate(null);
     if (sel.mode === "waived") {
       setWaiverBetterment(true);
-      setBettermentRate(0);
+      setBettermentDisplay("Yes");
+    } else if (sel.mode === "not_applicable") {
+      setWaiverBetterment(false);
+      setBettermentDisplay("Not Applicable");
     } else if (sel.mode === "no") {
       setWaiverBetterment(false);
-      setBettermentRate(null);
-    } else if (sel.mode === "copay") {
-      setWaiverBetterment(false);
-      setBettermentRate(sel.betterment_rate ?? 20);
+      setBettermentDisplay("No");
     } else {
-      setBettermentRate(null);
+      setBettermentDisplay("");
     }
   };
 
@@ -255,7 +265,7 @@ export function ManualQuoteModal({
         agreed_value: agreedValue,
         waiver_betterment: waiverBetterment,
         betterment_mode: bettermentMode,
-        ...(bettermentMode !== "auto" ? { betterment_rate: bettermentRate } : {}),
+        ...(bettermentMode !== "auto" ? { betterment_rate: null, betterment_display: bettermentDisplay || undefined } : {}),
         ...(Object.keys(extraAddons).length > 0 ? { extra_addons: extraAddons } : {}),
         excess: parseFloat(excess) || 0,
         windscreen_sum_insured: windscreen ? parseFloat(windscreen) : null,
@@ -915,6 +925,7 @@ export function ManualQuoteModal({
                 <BettermentEditorControls
                   waiverBetterment={waiverBetterment}
                   bettermentRate={bettermentRate}
+                  bettermentDisplay={bettermentDisplay}
                   isAuto={bettermentMode === "auto"}
                   companyName={companyName === "Other" ? customCompany : companyName}
                   onSelect={handleBettermentSelect}
@@ -1057,16 +1068,16 @@ export function ManualQuoteModal({
                       </div>
 
                       <div className="p-2 rounded-lg bg-white border border-[#e5e5ea]">
-                        <span className="text-[10px] text-[#6e6e73] block">Betterment Scale</span>
+                        <span className="text-[10px] text-[#6e6e73] block">Betterment Waiver</span>
                         <span className="font-bold text-[#1b1717]">
-                          {initialData?.betterment_rate != null ? `${initialData.betterment_rate}%` : (initialData?.betterment_display || "No")}
+                          {bettermentDisplay || initialData?.betterment_display || (waiverBetterment ? "Yes" : "No")}
                         </span>
                       </div>
 
                       <div className="p-2 rounded-lg bg-white border border-[#e5e5ea]">
                         <span className="text-[10px] text-[#6e6e73] block">Waiver Status</span>
-                        <span className={`font-bold ${waiverBetterment ? "text-emerald-700" : bettermentRate != null && bettermentRate > 0 ? "text-amber-700" : "text-neutral-600"}`}>
-                          {waiverBetterment ? "Waived — Yes (0%)" : bettermentRate != null && bettermentRate > 0 ? `No (${bettermentRate}% Co-pay)` : "No (Not Applicable)"}
+                        <span className={`font-bold ${waiverBetterment ? "text-emerald-700" : bettermentMode === "not_applicable" ? "text-neutral-600" : "text-amber-700"}`}>
+                          {waiverBetterment ? "Yes" : bettermentMode === "not_applicable" ? "Not Applicable" : "No"}
                         </span>
                       </div>
                     </div>

@@ -698,7 +698,16 @@ def process_extraction_job(
                     if "manufacture_year" in draft.fields:
                         _pre_fill("manufacture_year", pre_tv.manufacture_year)
                 if pre_tv.vehicle_type:
-                    _pre_fill("vehicle_type", pre_tv.vehicle_type)
+                    cur_draft_vt = str((draft.fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(draft.fields.get("vehicle_type"), dict) else ""
+                    cur_draft_model = str((draft.fields.get("car_model") or {}).get("value") or "").strip() if isinstance(draft.fields.get("car_model"), dict) else ""
+                    from app.extraction.entity_classifier import is_motorcycle_vehicle_info
+
+                    pre_is_lorry = pre_tv.vehicle_type in {"Lorry", "Truck", "Commercial", "EVCommercial"}
+                    new_is_moto = is_motorcycle_vehicle_info(vehicle_type=cur_draft_vt, car_model=cur_draft_model)
+                    if not (pre_is_lorry and new_is_moto):
+                        _pre_fill("vehicle_type", pre_tv.vehicle_type)
+                if getattr(pre_tv, "ownership_type", None):
+                    _pre_fill("client_type", pre_tv.ownership_type)
                 if pre_tv.car_brand:
                     _pre_fill("car_brand", pre_tv.car_brand)
                 if pre_tv.car_model:
@@ -1086,6 +1095,9 @@ def process_extraction_job(
             "basic_premium": _fval("basic_premium"),
             "ncd_percent": _fval("ncd_percent"),
             "gross_premium": _fval("gross_premium"),
+            "motor_premium": _fval("premium") or _fval("motor_premium") or _fval("premium_due"),
+            "roadtax": _fval("roadtax"),
+            "service_fee": _fval("service_fee"),
             "total_amount": _fval("total_amount"),
         }
 
@@ -1268,9 +1280,11 @@ def process_extraction_job(
                     curr_opts["ai_verified_at"] = datetime.now(timezone.utc).isoformat()
                     curr_opts["ai_verification_summary"] = gate_res.reasoning[:300]
                     curr_opts.pop("ai_verification_finding_ids", None)
+                    _snap_new_brn = (gate_res.verified_snapshot or {}).get("verified_new_brn") if gate_res else None
+                    _snap_old_brn = (gate_res.verified_snapshot or {}).get("verified_old_brn") if gate_res else None
                     _needs_cust_upgrade = bool(
                         cust_account is not None
-                        and (raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport)
+                        and (raw_id or raw_new_brn or raw_old_brn or _snap_new_brn or raw_nric_or_passport)
                         and (
                             str(getattr(cust_account, "id_number", None) or "").strip().upper().startswith(("PENDING-", "AUTO-", "TEMP-"))
                             or not getattr(cust_account, "new_brn", None)
@@ -1278,13 +1292,13 @@ def process_extraction_job(
                             or (getattr(cust_account, "id_type", None) == "brn_old" and re.fullmatch(r"\d{12}", str(getattr(cust_account, "id_number", "") or "").strip()))
                         )
                     )
-                    if (cust_account is None and (customer or raw_id or raw_new_brn or raw_old_brn or raw_nric_or_passport)) or _needs_cust_upgrade:
+                    if (cust_account is None and (customer or raw_id or raw_new_brn or raw_old_brn or _snap_new_brn or raw_nric_or_passport)) or _needs_cust_upgrade:
                         upgraded_cust, _ = resolve_or_create_customer(
                             db=db,
                             raw_name=customer or (cust_account.canonical_name if cust_account else None),
                             raw_id=raw_id or None,
-                            new_brn=raw_new_brn or (gate_res.verified_snapshot.get("verified_new_brn") if gate_res else None) or None,
-                            old_brn=raw_old_brn or (gate_res.verified_snapshot.get("verified_old_brn") if gate_res else None) or None,
+                            new_brn=raw_new_brn or _snap_new_brn or None,
+                            old_brn=raw_old_brn or _snap_old_brn or None,
                             nric_or_passport=raw_nric_or_passport or None,
                             auto_upgrade_brn=True,
                         )
@@ -1295,6 +1309,32 @@ def process_extraction_job(
                                 anchored_tenure.customer_name = cust_account.canonical_name
                             if not veh.customer_id or veh.customer_id != cust_account.id:
                                 veh.customer_id = cust_account.id
+                    _prom_new_brn = str(
+                        raw_new_brn
+                        or _snap_new_brn
+                        or (getattr(cust_account, "new_brn", None) if cust_account else "")
+                        or ""
+                    ).strip()
+                    if re.fullmatch(r"(?:19|20)\d{10}", _prom_new_brn):
+                        _f_prom = dict(draft.fields or {})
+                        _cur_ic = str((_f_prom.get("ic_or_brn") or {}).get("value") if isinstance(_f_prom.get("ic_or_brn"), dict) else (_f_prom.get("ic_or_brn") or "")).strip()
+                        _cur_ic_compact = re.sub(r"[^A-Za-z0-9]", "", _cur_ic.upper())
+                        _old_preserve = str(
+                            raw_old_brn
+                            or _snap_old_brn
+                            or (getattr(cust_account, "old_brn", None) if cust_account else "")
+                            or (_cur_ic if re.fullmatch(r"\d{5,9}[A-Z]", _cur_ic_compact) else "")
+                        ).strip()
+                        if _cur_ic_compact != _prom_new_brn:
+                            _f_prom["ic_or_brn"] = {"value": _prom_new_brn, "status": "ready", "message": ""}
+                            _f_prom["new_brn"] = {"value": _prom_new_brn, "status": "ready", "message": ""}
+                            if _old_preserve:
+                                _f_prom["old_brn"] = {"value": _old_preserve, "status": "ready", "message": ""}
+                            draft.fields = _f_prom
+                            fields = _f_prom
+                            flag_modified(draft, "fields")
+                        raw_id = _prom_new_brn
+                        raw_new_brn = _prom_new_brn
                     if gate_res.findings:
                         ai_hold_findings_pending = gate_res.findings
                         ai_hold_snapshot = gate_res.verified_snapshot
@@ -1432,6 +1472,32 @@ def process_extraction_job(
                         cust_account = None
                     elif cust_account:
                         session.customer_id = cust_account.id
+                        _prom_sa_new = str(
+                            raw_new_brn
+                            or snap_new
+                            or getattr(cust_account, "new_brn", None)
+                            or ""
+                        ).strip()
+                        if re.fullmatch(r"(?:19|20)\d{10}", _prom_sa_new):
+                            _f_sa = dict(draft.fields or {})
+                            _cur_sa_ic = str((_f_sa.get("ic_or_brn") or {}).get("value") if isinstance(_f_sa.get("ic_or_brn"), dict) else (_f_sa.get("ic_or_brn") or "")).strip()
+                            _cur_sa_compact = re.sub(r"[^A-Za-z0-9]", "", _cur_sa_ic.upper())
+                            _old_sa_preserve = str(
+                                raw_old_brn
+                                or snap_old
+                                or getattr(cust_account, "old_brn", None)
+                                or (_cur_sa_ic if re.fullmatch(r"\d{5,9}[A-Z]", _cur_sa_compact) else "")
+                            ).strip()
+                            if _cur_sa_compact != _prom_sa_new:
+                                _f_sa["ic_or_brn"] = {"value": _prom_sa_new, "status": "ready", "message": ""}
+                                _f_sa["new_brn"] = {"value": _prom_sa_new, "status": "ready", "message": ""}
+                                if _old_sa_preserve:
+                                    _f_sa["old_brn"] = {"value": _old_sa_preserve, "status": "ready", "message": ""}
+                                draft.fields = _f_sa
+                                fields = _f_sa
+                                flag_modified(draft, "fields")
+                            raw_id = _prom_sa_new
+                            raw_new_brn = _prom_sa_new
                         non_blocking_disc = [d for d in discrepancies if d.get("severity") not in ("blocking", "info")]
                         if non_blocking_disc:
                             curr_opts = draft.display_options or {}
@@ -1543,6 +1609,9 @@ def process_extraction_job(
                 if veh.vehicle_type:
                     if _autofill_draft_field("vehicle_type", veh.vehicle_type):
                         autofill_mutated = True
+                if getattr(veh, "ownership_type", None):
+                    if _autofill_draft_field("client_type", veh.ownership_type):
+                        autofill_mutated = True
 
             if autofill_mutated:
                 flag_modified(draft, "fields")
@@ -1576,6 +1645,12 @@ def process_extraction_job(
                 raw_vt = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
                 if raw_vt and "综合" not in raw_vt and not veh.vehicle_type:
                     veh.vehicle_type = raw_vt
+                raw_ct = str((fields.get("client_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
+                if raw_ct and not getattr(veh, "ownership_type", None):
+                    from app.extraction.entity_classifier import normalize_ownership_type
+                    norm_own = normalize_ownership_type(raw_ct)
+                    if norm_own:
+                        veh.ownership_type = norm_own
             if owner_alert:
                 curr_opts = draft.display_options or {}
                 curr_opts["owner_change_alert"] = owner_alert

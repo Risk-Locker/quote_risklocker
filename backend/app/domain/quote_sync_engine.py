@@ -57,6 +57,48 @@ def _extract_field_raw(fields: dict[str, Any] | None, key: str) -> Any:
     return raw.get("value") if isinstance(raw, dict) else raw
 
 
+_CLEAR_TEXT_TOKENS = frozenset({"", "n/a", "na", "nil", "none", "-"})
+
+
+def is_manual_draft_field(
+    fields: dict[str, Any] | None,
+    key: str,
+    *,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when `key` was manually edited or cleared on either Workspace or Comparison."""
+    if isinstance(fields, dict):
+        node = fields.get(key)
+        if isinstance(node, dict):
+            if node.get("status") == "manual_override":
+                return True
+            if str(node.get("source") or "").strip().lower() == "manual":
+                return True
+    if isinstance(scalar_decisions, dict):
+        dec_node = scalar_decisions.get(key)
+        if isinstance(dec_node, dict) and dec_node.get("decision") in {"edit", "clear"}:
+            return True
+    return False
+
+
+def is_manual_cleared_field(
+    fields: dict[str, Any] | None,
+    key: str,
+    *,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when `key` was explicitly cleared by a user."""
+    if isinstance(scalar_decisions, dict):
+        dec_node = scalar_decisions.get(key)
+        if isinstance(dec_node, dict) and dec_node.get("decision") == "clear":
+            return True
+    if is_manual_draft_field(fields, key, scalar_decisions=scalar_decisions):
+        raw_val = _extract_field_raw(fields, key)
+        if raw_val is None or str(raw_val).strip().lower() in _CLEAR_TEXT_TOKENS:
+            return True
+    return False
+
+
 def resolve_session_company_id(session: Any, entry: Any = None) -> str | None:
     """Resolve canonical InsuranceCompany ID safely across Session, Draft, UploadedFile, and Entry.
 
@@ -82,16 +124,22 @@ def resolve_session_company_id(session: Any, entry: Any = None) -> str | None:
     return None
 
 
-def resolve_canonical_motor_premium_decimal(fields: dict[str, Any] | None) -> Decimal:
+def resolve_canonical_motor_premium_decimal(
+    fields: dict[str, Any] | None,
+    *,
+    scalar_decisions: dict[str, Any] | None = None,
+) -> Decimal:
     """Extract Underwriter Gross Motor Premium Payable (incl. SST + stamp, pre-discount) in Decimal."""
     if not isinstance(fields, dict):
         return _ZERO
 
-    prem_node = fields.get("premium")
-    if isinstance(prem_node, dict) and prem_node.get("status") == "manual_override":
-        manual_prem = _q2(prem_node)
-        if manual_prem > _ZERO:
-            return manual_prem
+    for manual_key in ("premium", "motor_premium"):
+        if is_manual_draft_field(fields, manual_key, scalar_decisions=scalar_decisions):
+            if is_manual_cleared_field(fields, manual_key, scalar_decisions=scalar_decisions):
+                return _ZERO
+            manual_prem = _q2(fields.get(manual_key))
+            if manual_prem >= _ZERO:
+                return manual_prem
 
     for key in ("motor_premium", "premium", "premium_due", "total_payable"):
         val = _q2(fields.get(key))
@@ -100,23 +148,32 @@ def resolve_canonical_motor_premium_decimal(fields: dict[str, Any] | None) -> De
     return _ZERO
 
 
-def sync_draft_motor_premium_aliases(fields: dict[str, Any], uw_motor_dec: Decimal | None = None) -> bool:
+def sync_draft_motor_premium_aliases(
+    fields: dict[str, Any],
+    uw_motor_dec: Decimal | None = None,
+    *,
+    allow_zero: bool = False,
+) -> bool:
     """Keep `motor_premium`, `total_payable`, and `premium_due` aligned with `premium`."""
     if not isinstance(fields, dict):
         return False
     target_dec = uw_motor_dec if uw_motor_dec is not None else _q2(fields.get("premium"))
-    if target_dec <= _ZERO:
+    if target_dec < _ZERO or (target_dec == _ZERO and not allow_zero):
         return False
     target_str = f"{target_dec:.2f}"
     changed = False
     prem_node = fields.get("premium")
     prem_status = prem_node.get("status") if isinstance(prem_node, dict) else "ready"
+    prem_source = prem_node.get("source") if isinstance(prem_node, dict) else None
     for alias in ("premium", "motor_premium", "total_payable", "premium_due"):
         cur = fields.get(alias)
         cur_val = cur.get("value") if isinstance(cur, dict) else cur
         if str(cur_val or "") != target_str or not isinstance(cur, dict):
             prev = dict(cur) if isinstance(cur, dict) else {}
-            fields[alias] = {**prev, "value": target_str, "status": prem_status or "ready"}
+            next_node = {**prev, "value": target_str, "status": prem_status or "ready"}
+            if prem_source and "source" not in next_node:
+                next_node["source"] = prem_source
+            fields[alias] = next_node
             changed = True
     return changed
 
@@ -512,11 +569,21 @@ def sync_comparison_from_workspace(
     from app.services.marketing_comparison_service import rank_comparison_entries
 
     f = dict(draft.fields or {})
+    sd = dict(getattr(draft, "scalar_decisions", None) or {})
     has_benefit_mutation = any(op in benefit_mutation_ops for op in operation_names)
+    prem_explicitly_changed = any(
+        p in changed_paths for p in ("fields.premium", "fields.motor_premium")
+    )
 
     # Keep motor_premium / total_payable / premium_due aliases synced with fields["premium"]
-    if has_benefit_mutation or any("fields.premium" in p for p in changed_paths):
-        if sync_draft_motor_premium_aliases(f):
+    prem_cleared = is_manual_cleared_field(f, "premium", scalar_decisions=sd)
+    if (has_benefit_mutation or prem_explicitly_changed) and not prem_cleared:
+        explicit_prem_dec = (
+            resolve_canonical_motor_premium_decimal(f, scalar_decisions=sd)
+            if prem_explicitly_changed
+            else None
+        )
+        if sync_draft_motor_premium_aliases(f, explicit_prem_dec, allow_zero=prem_explicitly_changed):
             draft.fields = f
             flag_modified(draft, "fields")
 
@@ -535,33 +602,87 @@ def sync_comparison_from_workspace(
         if not any("fields.included_perils" in p for p in changed_paths):
             stale_keys.append("included_perils")
         stale_changed = False
+        stale_sd_changed = False
         for sk in stale_keys:
             node = f.get(sk)
-            if isinstance(node, dict) and node.get("status") == "manual_override":
+            if isinstance(node, dict) and (
+                node.get("status") == "manual_override"
+                or str(node.get("source") or "").strip().lower() == "manual"
+            ):
                 f.pop(sk, None)
                 stale_changed = True
+            if sk in sd:
+                sd.pop(sk, None)
+                stale_sd_changed = True
         if stale_changed:
             draft.fields = f
             flag_modified(draft, "fields")
+        if stale_sd_changed:
+            draft.scalar_decisions = sd
+            flag_modified(draft, "scalar_decisions")
 
-    def _sync_covernote_won_premium() -> None:
-        if tenure.covernote_session_id and session and session.id == tenure.covernote_session_id:
-            cn_mp = resolve_canonical_motor_premium_decimal(f)
-            if cn_mp > _ZERO:
-                from app.domain.motor.discount_calculator import calculate_motor_discount
+    def _sync_covernote_tenure_meta() -> None:
+        is_covernote_sess = bool(
+            session
+            and (
+                (tenure.covernote_session_id and session.id == tenure.covernote_session_id)
+                or getattr(session, "document_type", None) == "covernote"
+            )
+        )
+        if not is_covernote_sess:
+            return
+        if any(p in changed_paths for p in ("fields.policy_number", "fields.quotation_reference")):
+            ref_val = (
+                _extract_field_raw(f, "policy_number")
+                or _extract_field_raw(f, "quotation_reference")
+                or ""
+            )
+            clean_pno = str(ref_val).strip() or None
+            tenure.policy_number = clean_pno
+            session.policy_number = clean_pno
+        if any(p in changed_paths for p in ("fields.insurance_company", "fields.insurer_name")):
+            new_comp = str(_extract_field_raw(f, "insurance_company") or _extract_field_raw(f, "insurer_name") or "").strip()
+            if new_comp:
+                session.detected_company = new_comp[:255]
+                matched_cid = getattr(draft, "company_id", None)
+                if not matched_cid:
+                    all_comps = list(db.scalars(select(InsuranceCompany)).all())
+                    low_c = new_comp.lower()
+                    comp_row = next(
+                        (c for c in all_comps if (c.name or "").lower() == low_c or (c.slug or "").lower() == low_c),
+                        None,
+                    ) or next(
+                        (c for c in all_comps if low_c in (c.name or "").lower() or (c.name or "").lower() in low_c),
+                        None,
+                    )
+                    matched_cid = comp_row.id if comp_row else None
+                if matched_cid:
+                    tenure.winning_company_id = matched_cid
+                    if draft.company_id != matched_cid:
+                        draft.company_id = matched_cid
+        if any(p in changed_paths for p in ("fields.cover_period", "fields.coverage_start_date", "fields.coverage_end_date")):
+            if tenure.coverage_start_date:
+                session.coverage_start_date = tenure.coverage_start_date
+            if tenure.coverage_end_date:
+                session.coverage_end_date = tenure.coverage_end_date
 
-                cn_disc_bd = calculate_motor_discount(
-                    cn_mp,
-                    getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO,
-                    getattr(tenure, "quotation_discount", _ZERO) or _ZERO,
-                )
-                tenure.won_premium = float(cn_disc_bd.net_total_payable(eff_rt, eff_rf))
+        cn_mp = resolve_canonical_motor_premium_decimal(f, scalar_decisions=sd)
+        if cn_mp > _ZERO or prem_explicitly_changed:
+            from app.domain.motor.discount_calculator import calculate_motor_discount
+
+            cn_disc_bd = calculate_motor_discount(
+                cn_mp,
+                getattr(tenure, "motor_discount_pct", _ZERO) or _ZERO,
+                getattr(tenure, "quotation_discount", _ZERO) or _ZERO,
+            )
+            tenure.won_premium = cn_disc_bd.net_total_payable(eff_rt, eff_rf)
+        tenure.last_activity_at = datetime.now(timezone.utc)
 
     all_tenure_entries = list(
         db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)).all()
     )
     if not all_tenure_entries:
-        _sync_covernote_won_premium()
+        _sync_covernote_tenure_meta()
         return
 
     cids = {s.concept_id for s in selections if getattr(s, "concept_id", None)}
@@ -585,14 +706,22 @@ def sync_comparison_from_workspace(
                 if new_comp and str(new_comp).strip():
                     ce.company_name = str(new_comp).strip()[:255]
 
-            mp_dec = resolve_canonical_motor_premium_decimal(f)
-            if mp_dec > _ZERO:
+            mp_dec = resolve_canonical_motor_premium_decimal(f, scalar_decisions=sd)
+            if mp_dec > _ZERO or prem_explicitly_changed:
                 ce.motor_premium = mp_dec
 
+            si_changed = any(
+                p in changed_paths for p in ("fields.sum_insured", "fields.coverage_amount")
+            )
+            si_cleared = is_manual_cleared_field(f, "sum_insured", scalar_decisions=sd) or is_manual_cleared_field(
+                f, "coverage_amount", scalar_decisions=sd
+            )
             si_raw = _extract_field_raw(f, "sum_insured") or _extract_field_raw(f, "coverage_amount")
             si_dec = _q2(si_raw)
-            if si_dec > _ZERO:
-                ce.sum_insured = si_dec
+            if si_cleared:
+                ce.sum_insured = _ZERO
+            elif si_dec > _ZERO or si_changed:
+                ce.sum_insured = max(_ZERO, si_dec)
 
             raw_vt = _extract_field_raw(f, "valuation_type")
             if raw_vt:
@@ -602,21 +731,28 @@ def sync_comparison_from_workspace(
                 ce.valuation_type = vt_code
                 ce.agreed_value = is_agreed
 
+            ex_changed = any("fields.excess" in p for p in changed_paths)
             raw_ex = _extract_field_raw(f, "excess_amount")
             if raw_ex is None or str(raw_ex).strip() == "":
                 raw_ex = _extract_field_raw(f, "excess")
             if raw_ex is not None and str(raw_ex).strip() != "":
-                ce.excess = _q2(raw_ex)
+                ex_str_clean = str(raw_ex).strip().lower()
+                ce.excess = _ZERO if ex_str_clean in _CLEAR_TEXT_TOKENS else _q2(raw_ex)
+            elif ex_changed:
+                ce.excess = _ZERO
 
             raw_tow = _extract_field_raw(f, "towing") or _extract_field_raw(f, "towing_limit")
-            if raw_tow and str(raw_tow).strip() and towing_explicitly_edited:
-                ce.towing_limit = str(raw_tow).strip()
+            if towing_explicitly_edited:
+                ce.towing_limit = str(raw_tow).strip() if (raw_tow and str(raw_tow).strip()) else "Not Included"
                 ce.towing_km = ce.towing_limit
 
+            ws_changed = any("fields.windscreen" in p for p in changed_paths)
             raw_ws = _extract_field_raw(f, "windscreen_sum_insured") or _extract_field_raw(f, "windscreen")
             if raw_ws is not None and str(raw_ws).strip() != "":
                 ws_dec = _q2(raw_ws)
                 ce.windscreen_sum_insured = ws_dec if ws_dec > _ZERO else None
+            elif ws_changed:
+                ce.windscreen_sum_insured = None
 
             if has_benefit_mutation:
                 b_sync = _resolve_comparison_benefits(
@@ -697,10 +833,10 @@ def sync_comparison_from_workspace(
 
                 if placement_sync == "box1_free" and not has_bet_removed:
                     ce.waiver_betterment = True
-                    ce.betterment_rate = _ZERO
-                    ce.betterment_display = "Yes (0%)"
+                    ce.betterment_rate = None
+                    ce.betterment_display = "Yes"
                 elif placement_sync == "hidden" and not has_bet_manual_active:
-                    w_hid, b_rate, b_disp = evaluate_betterment_rules(
+                    w_hid, _, b_disp = evaluate_betterment_rules(
                         yom=veh_yom,
                         quote_year=quote_year,
                         company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
@@ -712,10 +848,10 @@ def sync_comparison_from_workspace(
                         company_obj=comp_obj,
                     )
                     ce.waiver_betterment = w_hid
-                    ce.betterment_rate = to_decimal_clean(b_rate) if b_rate is not None else None
+                    ce.betterment_rate = None
                     ce.betterment_display = b_disp
                 elif bet_sels or placement_sync == "box2_optional":
-                    _, b_rate, b_disp = evaluate_betterment_rules(
+                    _, _, b_disp = evaluate_betterment_rules(
                         yom=veh_yom,
                         quote_year=quote_year,
                         company_name=getattr(comp_obj, "name", None) if comp_obj else ce.company_name,
@@ -727,8 +863,8 @@ def sync_comparison_from_workspace(
                         company_obj=comp_obj,
                     )
                     ce.waiver_betterment = has_bet_active
-                    ce.betterment_rate = _ZERO if has_bet_active else (to_decimal_clean(b_rate) if b_rate is not None else None)
-                    ce.betterment_display = "Yes (0%)" if has_bet_active else b_disp
+                    ce.betterment_rate = None
+                    ce.betterment_display = "Yes" if has_bet_active else b_disp
 
                 for clr_key in ("windscreen_sum_insured", "special_perils", "llp", "llop", "llp_llop", "towing_limit", "motor_premium"):
                     record_manual_overrides(ce, clear_field=clr_key)
@@ -753,6 +889,8 @@ def sync_comparison_from_workspace(
             cur_mp_dec = _q2(ce.motor_premium)
             if cur_si_dec > _ZERO and cur_mp_dec > _ZERO:
                 ce.rate_percentage = ((cur_mp_dec / cur_si_dec) * _HUNDRED).quantize(_RATE_QUANT, rounding=ROUND_HALF_UP)
+            else:
+                ce.rate_percentage = None
 
             ce.version = (ce.version or 1) + 1
 
@@ -764,7 +902,7 @@ def sync_comparison_from_workspace(
         if tenure.covernote_session_id and ce.session_id == tenure.covernote_session_id:
             tenure.won_premium = ce.total_payable
 
-    _sync_covernote_won_premium()
+    _sync_covernote_tenure_meta()
 
     rank_comparison_entries(
         all_tenure_entries,

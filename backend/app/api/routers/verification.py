@@ -69,6 +69,7 @@ def _serialize_finding(row: AIVerificationFinding) -> dict[str, Any]:
         "allowed_actions": allowed_resolution_actions(
             row.conflict_type,
             has_candidate=bool(row.candidate_customer_id),
+            evidence=row.evidence_json if isinstance(row.evidence_json, dict) else None,
         ),
         "session_id": row.session_id,
         "tenure_id": row.tenure_id,

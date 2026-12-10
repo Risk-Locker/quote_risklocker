@@ -122,8 +122,8 @@ def test_include_road_tax_and_runner_fee_toggles(db_session: Session):
     assert entry_data["road_tax"] == Decimal("90.00")
     assert entry_data["runner_fee"] == Decimal("50.00")
     assert entry_data["exact_total_payable"] == pytest.approx(Decimal("1340.12"), rel=Decimal("1e-3"))
-    # BNM 5-cent rounding on 1340.12 (ends in 2 cents -> round down to 1340.10)
-    assert entry_data["bnm_5cent_total_payable"] == Decimal("1340.10")
+    # 5-sen ceiling rounding on 1340.12 (ends in 2 cents -> round up to 1340.15)
+    assert entry_data["bnm_5cent_total_payable"] == Decimal("1340.15")
 
     # 2. Exclude Road Tax (e.g. self-renewing client or lorry road tax handled separately)
     update_tenure_fixed_costs(
@@ -142,7 +142,7 @@ def test_include_road_tax_and_runner_fee_toggles(db_session: Session):
     assert entry_data["road_tax"] == Decimal("0.00")
     assert entry_data["runner_fee"] == Decimal("50.00")
     assert entry_data["exact_total_payable"] == pytest.approx(Decimal("1250.12"), rel=Decimal("1e-3"))
-    assert entry_data["bnm_5cent_total_payable"] == Decimal("1250.10")
+    assert entry_data["bnm_5cent_total_payable"] == Decimal("1250.15")
 
     # 3. Exclude Both Road Tax and Runner Fee
     update_tenure_fixed_costs(
@@ -162,7 +162,7 @@ def test_include_road_tax_and_runner_fee_toggles(db_session: Session):
     assert entry_data["runner_fee"] == Decimal("0.00")
     # Total payable is strictly motor premium only
     assert entry_data["exact_total_payable"] == pytest.approx(Decimal("1200.12"), rel=Decimal("1e-3"))
-    assert entry_data["bnm_5cent_total_payable"] == Decimal("1200.10")
+    assert entry_data["bnm_5cent_total_payable"] == Decimal("1200.15")
 
     # 4. Re-enable both
     update_tenure_fixed_costs(
@@ -189,12 +189,12 @@ def test_bnm_5cent_cash_rounding_comparison_parity(db_session: Session):
     # With road_tax=90.00 and runner_fee=50.00 (sum=140.00)
     test_cases = [
         (Decimal("4530.15"), Decimal("4670.15"), Decimal("4670.15")),  # Ends in 5 -> stays 5
-        (Decimal("4530.11"), Decimal("4670.11"), Decimal("4670.10")),  # Ends in 1 -> round down to 0
-        (Decimal("4530.12"), Decimal("4670.12"), Decimal("4670.10")),  # Ends in 2 -> round down to 0
+        (Decimal("4530.11"), Decimal("4670.11"), Decimal("4670.15")),  # Ends in 1 -> round up to 5
+        (Decimal("4530.12"), Decimal("4670.12"), Decimal("4670.15")),  # Ends in 2 -> round up to 5
         (Decimal("4530.13"), Decimal("4670.13"), Decimal("4670.15")),  # Ends in 3 -> round up to 5
         (Decimal("4530.14"), Decimal("4670.14"), Decimal("4670.15")),  # Ends in 4 -> round up to 5
-        (Decimal("4530.16"), Decimal("4670.16"), Decimal("4670.15")),  # Ends in 6 -> round down to 5
-        (Decimal("4530.17"), Decimal("4670.17"), Decimal("4670.15")),  # Ends in 7 -> round down to 5
+        (Decimal("4530.16"), Decimal("4670.16"), Decimal("4670.20")),  # Ends in 6 -> round up to 10
+        (Decimal("4530.17"), Decimal("4670.17"), Decimal("4670.20")),  # Ends in 7 -> round up to 10
         (Decimal("4530.18"), Decimal("4670.18"), Decimal("4670.20")),  # Ends in 8 -> round up to 10
         (Decimal("4530.19"), Decimal("4670.19"), Decimal("4670.20")),  # Ends in 9 -> round up to 10
     ]

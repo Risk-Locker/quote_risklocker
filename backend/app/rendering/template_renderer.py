@@ -421,16 +421,20 @@ def _premium_info_block(element: dict[str, Any], fields: dict, render_context: d
     if total and round_tot:
         cleaned_tot = re.sub(r"[^\d.]", "", str(total))
         if cleaned_tot:
+            from app.domain.motor.currency_rounding import apply_5sen_ceiling_rounding
+
             clean_num = to_decimal(cleaned_tot, ZERO)
-            rounded_tot = q2(clean_num.to_integral_value(rounding=ROUND_HALF_UP))
+            rounded_tot = apply_5sen_ceiling_rounding(clean_num)
             total = f"{rounded_tot:,.2f}"
 
     def _round_prem_str(val_str: str) -> str:
         if val_str and round_tot:
             cleaned_v = re.sub(r"[^\d.]", "", val_str)
             if cleaned_v:
+                from app.domain.motor.currency_rounding import apply_5sen_ceiling_rounding
+
                 num = to_decimal(cleaned_v, ZERO)
-                rounded_num = q2(num.to_integral_value(rounding=ROUND_HALF_UP))
+                rounded_num = apply_5sen_ceiling_rounding(num)
                 return f"{rounded_num:,.2f}"
         return val_str
 

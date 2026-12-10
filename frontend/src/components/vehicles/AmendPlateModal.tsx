@@ -178,7 +178,7 @@ export function AmendPlateModal({
           curPlate.startsWith("UNPLATED") ||
           curPlate === ch ||
           curPlate === "N/A";
-        setMode(isProvisionalOrChassis ? "correction" : "correction");
+        setMode(isProvisionalOrChassis ? "correction" : "interchange");
       } catch (err) {
         setErrorMsg(extractApiError(err));
       } finally {

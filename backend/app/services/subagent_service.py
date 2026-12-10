@@ -59,6 +59,11 @@ def is_commercial_tracked_vehicle(vehicle: TrackedVehicle | None) -> bool:
     """Return True when a TrackedVehicle is classified as a commercial / company / lorry vehicle."""
     if vehicle is None:
         return False
+    explicit_own = (getattr(vehicle, "ownership_type", None) or "").strip().lower()
+    if explicit_own == "private":
+        return False
+    if explicit_own == "company":
+        return True
     vtype = (getattr(vehicle, "vehicle_type", None) or "").strip()
     if vtype in {"Lorry", "Truck", "Commercial", "CompanyCar", "CompanyMotorcycle", "EVCommercial"}:
         return True

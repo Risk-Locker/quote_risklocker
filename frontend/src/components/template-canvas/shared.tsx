@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { fileUrl } from "@/lib/api";
 import { packFixedGrid } from "./grid-layout";
 import { getOfficialInsurerName, getInsurerShortName } from "@/lib/company-names";
+import { roundUp5Sen } from "@/lib/quotation-rounding";
 import { formatVehicleCapacityForPdf } from "@/lib/vehicle-capacity";
 
 export type CanvasStyle = {
@@ -1597,7 +1598,7 @@ export function CanvasElementView({
           const shouldRoundTotal = dispOpts?.round_total === true;
 
           const rawPNum = parseFloat(String(premium).replace(/[^0-9.]/g, "")) || 0;
-          const pNum = (shouldRoundTotal && rawPNum > 0) ? Math.round(rawPNum) : rawPNum;
+          const pNum = (shouldRoundTotal && rawPNum > 0) ? roundUp5Sen(rawPNum) : rawPNum;
           const rtNum = parseFloat(String(roadtax).replace(/[^0-9.]/g, "")) || 0;
           const sfNum = parseFloat(String(runner).replace(/[^0-9.]/g, "")) || 0;
             const extrasTotal = extras.reduce((acc, ex: any) => {
@@ -1614,14 +1615,14 @@ export function CanvasElementView({
             let total = "";
             if (pNum > 0) {
               const rawSum = pNum + rtNum + sfNum + extrasTotal;
-              const finalSum = shouldRoundTotal ? Math.round(rawSum) : rawSum;
+              const finalSum = shouldRoundTotal ? roundUp5Sen(rawSum) : rawSum;
               total = finalSum.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             } else {
               const rawTot = variableValues?.total_premium_adjusted || variableValues?.total_amount || "";
               if (rawTot && shouldRoundTotal) {
                 const cleanTot = parseFloat(String(rawTot).replace(/[^0-9.]/g, ""));
                 if (Number.isFinite(cleanTot)) {
-                  total = Math.round(cleanTot).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                  total = roundUp5Sen(cleanTot).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                 } else {
                   total = rawTot;
                 }

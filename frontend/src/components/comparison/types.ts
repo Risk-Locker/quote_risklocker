@@ -57,6 +57,7 @@ export interface TenureSpec {
   car_brand?: string | null;
   vehicle_model: string;
   vehicle_type: string;
+  ownership_type?: string | null;
   coverage_type?: string | null;
   coverage_type_code?: string | null;
   winning_file_id?: string | null;

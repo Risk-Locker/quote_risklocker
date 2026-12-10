@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { ArrowsClockwise, FloppyDisk, PencilSimple, X } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { WindscreenCalcButton } from "@/components/ui/windscreen-calc-button";
+import { VehicleClassificationFields } from "@/components/ui/vehicle-classification-fields";
+import type { OwnershipTypeValue } from "@/lib/vehicle-classification";
 import {
   formatCapacityInput,
   getCapacityConversionHint,
@@ -27,12 +29,17 @@ interface EditCustomerVehicleModalProps {
   onEndDateChange: (v: string) => void;
   vehicleNoInput: string;
   setVehicleNoInput: (v: string) => void;
+  initialVehicleNo?: string;
+  plateChangeMode?: "correction" | "interchange";
+  setPlateChangeMode?: (v: "correction" | "interchange") => void;
   carBrandInput: string;
   setCarBrandInput: (v: string) => void;
   vehicleModelInput: string;
   setVehicleModelInput: (v: string) => void;
   vehicleTypeInput: string;
   setVehicleTypeInput: (v: string) => void;
+  ownershipTypeInput?: OwnershipTypeValue;
+  setOwnershipTypeInput?: (v: OwnershipTypeValue) => void;
   coverageTypeInput: string;
   setCoverageTypeInput: (v: string) => void;
   manufactureYearInput: string;
@@ -85,12 +92,17 @@ export function EditCustomerVehicleModal({
   onEndDateChange,
   vehicleNoInput,
   setVehicleNoInput,
+  initialVehicleNo = "",
+  plateChangeMode = "interchange",
+  setPlateChangeMode,
   carBrandInput,
   setCarBrandInput,
   vehicleModelInput,
   setVehicleModelInput,
   vehicleTypeInput,
   setVehicleTypeInput,
+  ownershipTypeInput,
+  setOwnershipTypeInput,
   coverageTypeInput,
   setCoverageTypeInput,
   manufactureYearInput,
@@ -231,6 +243,11 @@ export function EditCustomerVehicleModal({
   const confirmUnitPrompt = () => {
     if (!unitPrompt) return;
     setVehicleTypeInput(unitPrompt.targetVehicleType);
+    if (unitPrompt.targetVehicleType === "Lorry") {
+      setOwnershipTypeInput?.("Company");
+    } else if (unitPrompt.targetVehicleType === "Car") {
+      setOwnershipTypeInput?.("Private");
+    }
     if (cleanCapNum) {
       void handleRecalculateRoadTax(cleanCapNum, unitPrompt.targetUnit, unitPrompt.targetVehicleType);
     }
@@ -349,19 +366,67 @@ export function EditCustomerVehicleModal({
                     placeholder="e.g. JYH8773 or N/A"
                     className={`${INPUT_CLS} font-mono font-bold`}
                   />
+                  {(() => {
+                    const normInit = initialVehicleNo.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+                    const normCur = vehicleNoInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+                    const hadRealPlate = Boolean(normInit && !["NA", "UNPLATED", "UNKNOWN", "NONE"].includes(normInit));
+                    const hasNewRealPlate = Boolean(normCur && !["NA", "UNPLATED", "UNKNOWN", "NONE"].includes(normCur));
+                    if (!hadRealPlate || !hasNewRealPlate || normInit === normCur || !setPlateChangeMode) {
+                      return null;
+                    }
+                    return (
+                      <div className="mt-1.5 rounded-md border border-amber-200 bg-amber-50/70 p-2 space-y-1">
+                        <span className="block text-[10px] font-bold text-amber-950">
+                          Plate Change Mode ({normInit} → {normCur})
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPlateChangeMode("interchange")}
+                            className={`rounded border px-2 py-1 text-left text-[10px] cursor-pointer transition-colors ${
+                              plateChangeMode === "interchange"
+                                ? "bg-[#1b1717] text-white border-[#1b1717]"
+                                : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-neutral-50"
+                            }`}
+                          >
+                            <div className="font-bold">JPJ Interchange</div>
+                            <div className={plateChangeMode === "interchange" ? "text-white/80" : "text-[#6e6e73]"}>
+                              Keep past Cover Notes on old plate
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPlateChangeMode("correction")}
+                            className={`rounded border px-2 py-1 text-left text-[10px] cursor-pointer transition-colors ${
+                              plateChangeMode === "correction"
+                                ? "bg-[#1b1717] text-white border-[#1b1717]"
+                                : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-neutral-50"
+                            }`}
+                          >
+                            <div className="font-bold">Fix Typo</div>
+                            <div className={plateChangeMode === "correction" ? "text-white/80" : "text-[#6e6e73]"}>
+                              Update all past &amp; current records
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-[#454545] block mb-1">Vehicle Type</label>
-                  <select value={vehicleTypeInput} onChange={(e) => handleVehicleTypeChange(e.target.value)} className={INPUT_CLS}>
-                    <option value="Car">Private Car (Saloon / Sedan)</option>
-                    <option value="NonSaloonCar">Non-Saloon (SUV / MPV / Van)</option>
-                    <option value="CompanyCar">Company Registered Car</option>
-                    <option value="Motorcycle">Private Motorcycle</option>
-                    <option value="CompanyMotorcycle">Company Motorcycle</option>
-                    <option value="Lorry">Lorry / Commercial Goods Vehicle</option>
-                    <option value="EVSaloonCar">Electric Vehicle (EV Saloon)</option>
-                    <option value="EVNonSaloonCar">Electric Vehicle (EV SUV / MPV)</option>
-                  </select>
+                <div className="sm:col-span-2">
+                  <VehicleClassificationFields
+                    vehicleType={vehicleTypeInput}
+                    ownershipType={ownershipTypeInput}
+                    onChange={(nextVt, nextOwn, prevCat, nextCat) => {
+                      setOwnershipTypeInput?.(nextOwn);
+                      if (prevCat !== nextCat) {
+                        handleVehicleTypeChange(nextVt);
+                      } else {
+                        setVehicleTypeInput(nextVt);
+                      }
+                    }}
+                    inputClassName={`${INPUT_CLS} cursor-pointer`}
+                  />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold text-[#454545] block mb-1">Coverage Type (Shared Ledger)</label>

@@ -21,6 +21,11 @@ import re
 from typing import Any
 from dateutil.relativedelta import relativedelta
 
+from app.extraction.entity_classifier import is_motorcycle_or_lorry
+
+WOB_DESIGN2_TITLE = "Waiver of Betterment"
+WOB_DESIGN2_DESCRIPTION = "Replacement with brand-new original parts without paying extra from own pocket."
+
 
 def _to_date(val: date | datetime | str | None) -> date | None:
     if val is None:
@@ -197,6 +202,7 @@ def evaluate_betterment_catalog_eligibility(
         "allow_addon_purchase": allow_purchase,
         "free_exemption_years": free_years,
         "max_waiver_years": max_years,
+        "is_commercial_or_moto": is_commercial_or_moto,
     }
 
     if is_non_comp or is_commercial_or_moto or max_years <= 0:
@@ -210,8 +216,8 @@ def evaluate_betterment_catalog_eligibility(
             **base,
             "placement": "box1_free",
             "eligible": True,
-            "display_value": default_disp,
-            "description": f"0% betterment deduction on new original replacement parts for vehicles up to {max_years} years old.",
+            "display_value": "",
+            "description": WOB_DESIGN2_DESCRIPTION,
         }
 
     if veh_age is not None and free_years > 0 and veh_age < free_years:
@@ -219,8 +225,8 @@ def evaluate_betterment_catalog_eligibility(
             **base,
             "placement": "box1_free",
             "eligible": True,
-            "display_value": free_disp,
-            "description": f"Automatic betterment exemption for vehicles under {free_years} years old under standard Malaysian motor tariff.",
+            "display_value": "",
+            "description": WOB_DESIGN2_DESCRIPTION,
         }
 
     if allow_purchase:
@@ -228,8 +234,8 @@ def evaluate_betterment_catalog_eligibility(
             **base,
             "placement": "box2_optional",
             "eligible": True,
-            "display_value": default_disp,
-            "description": f"Waives betterment contribution on new original replacement parts for vehicles up to {max_years} years old.",
+            "display_value": "",
+            "description": WOB_DESIGN2_DESCRIPTION,
         }
 
     return {**base, "placement": "hidden", "eligible": False, "display_value": None, "description": None}
@@ -296,14 +302,17 @@ def resolve_draft_betterment_policy_context(
         cov_type = prod_name
 
     # Never suppress Private Cars owned by companies (CompanyCar / corporate Car) — only Commercial/Lorry/Motorcycle
-    combined_scope = f"{prod_name} {vtype_str}".strip()
-    is_commercial_or_moto = any(
-        tok in combined_scope
+    is_commercial_or_moto = is_motorcycle_or_lorry(
+        vehicle_type=vtype_str or None,
+        car_model=_draft_field_str(fields, "car_model") or None,
+        vehicle_class=_draft_field_str(fields, "vehicle_class") or None,
+        capacity_str=_draft_field_str(fields, "engine_cc") or None,
+    ) or any(
+        tok in prod_name
         for tok in (
             "motorcycle",
             "motor cycle",
             "motosikal",
-            "bike",
             "lorry",
             "truck",
             "commercial",
@@ -315,9 +324,6 @@ def resolve_draft_betterment_policy_context(
             "bus",
             "c permit",
             "a permit",
-            "evcommercial",
-            "evmotorcycle",
-            "companymotorcycle",
         )
     )
 

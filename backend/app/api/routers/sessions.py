@@ -13,7 +13,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, File, Form, Header, Query, Request, Response as FastAPIResponse, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
@@ -1835,6 +1835,74 @@ def assign_session_ledger(
     session.duplicate_of_session_id = None
     session.duplicate_resolution = None
     target_tenure.last_activity_at = datetime.now(timezone.utc)
+
+    # Auto-resolve stale upload_gate findings pointing to a prior/null tenure & clear stale mismatch flags
+    from app.models.tables import AIVerificationFinding
+
+    stale_findings = list(
+        db.scalars(
+            select(AIVerificationFinding).where(
+                AIVerificationFinding.session_id == session.id,
+                AIVerificationFinding.scope == "upload_gate",
+                AIVerificationFinding.status == "open",
+                AIVerificationFinding.conflict_type.in_(["company_name_mismatch", "plate_mismatch"]),
+                or_(
+                    AIVerificationFinding.tenure_id.is_(None),
+                    AIVerificationFinding.tenure_id != target_tenure.id,
+                ),
+            )
+        ).all()
+    )
+    now_utc = datetime.now(timezone.utc)
+    for sf in stale_findings:
+        sf.status = "resolved"
+        sf.resolution_action = "reassigned_ledger"
+        sf.resolution_note = "Auto-resolved on Assign Ledger."
+        sf.resolved_at = now_utc
+        sf.resolved_by_id = getattr(user, "id", None)
+    db.flush()
+
+    if draft is not None:
+        remaining_blocking = db.scalar(
+            select(AIVerificationFinding.id).where(
+                AIVerificationFinding.session_id == session.id,
+                AIVerificationFinding.status == "open",
+                AIVerificationFinding.severity == "blocking",
+            )
+        )
+        if not remaining_blocking:
+            opts_clean = dict(draft.display_options or {})
+            cleared_any = False
+            for opt_k in ("ledger_plate_mismatch", "ai_verification_status", "ai_verification_finding_ids", "ai_verification_summary"):
+                if opt_k in opts_clean:
+                    opts_clean.pop(opt_k, None)
+                    cleared_any = True
+            if cleared_any:
+                draft.display_options = opts_clean
+                flag_modified(draft, "display_options")
+
+    # Backfill projected next-year child tenures stuck as blank / "Valued Client"
+    if target_tenure.customer_id or (
+        target_tenure.customer_name
+        and str(target_tenure.customer_name).strip().lower() not in {"", "valued client"}
+    ):
+        child_tenures = list(
+            db.scalars(
+                select(InsuranceTenure).where(
+                    InsuranceTenure.previous_tenure_id == target_tenure.id,
+                    InsuranceTenure.is_discarded.is_(False),
+                    InsuranceTenure.deleted_at.is_(None),
+                )
+            ).all()
+        )
+        for child_t in child_tenures:
+            child_cname = str(child_t.customer_name or "").strip().lower()
+            if child_t.customer_id is None and child_cname in {"", "valued client"}:
+                if target_tenure.customer_id:
+                    child_t.customer_id = target_tenure.customer_id
+                if target_tenure.customer_name and str(target_tenure.customer_name).strip().lower() not in {"", "valued client"}:
+                    child_t.customer_name = target_tenure.customer_name
+
     db.flush()
     materialize_comparison_entries(db, str(target_tenure.id))
     db.commit()
@@ -1950,7 +2018,7 @@ def draft_workspace_patch(
         resource_id=draft_id,
         actor=user,
         summary="Workspace saved",
-        extra_scopes=("sessions", "comparison"),
+        extra_scopes=("sessions", "comparison", "ledger"),
         targets=build_session_sync_targets(sess_rt, db=db),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         changed_fields=changed_field_keys,

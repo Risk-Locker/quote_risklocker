@@ -249,23 +249,24 @@ def test_adjusted_total_text_round_total():
     }
     # Unrounded:
     assert adjusted_total_text(fields, [], round_total=False) == "2,150.12"
-    # Rounded: rounds premium 2060.12 to 2060.00, so 2060.00 + 90.00 = 2150.00
-    assert adjusted_total_text(fields, [], round_total=True) == "2,150.00"
+    # 5-sen ceiling: rounds premium 2060.12 to 2060.15, so 2060.15 + 90.00 = 2150.15
+    assert adjusted_total_text(fields, [], round_total=True) == "2,150.15"
 
-    # Test with premium ending in .60 (rounds up to 2061.00 + 90.00 = 2151.00):
+    # Test with premium ending in .60 (already multiple of 0.05 -> 2060.60 + 90.00 + 50.00 = 2,200.60):
     fields_round_up = {
         "premium": {"value": "2060.60"},
         "roadtax": {"value": "90.00"},
         "service_fee": {"value": "50.00"},
     }
-    assert adjusted_total_text(fields_round_up, [], round_total=True) == "2,201.00"
+    assert adjusted_total_text(fields_round_up, [], round_total=True) == "2,200.60"
     assert adjusted_total_text(fields_round_up, [], round_total=False) == "2,200.60"
 
-    # Test with .50 exactly (no premium, falls back to total_amount):
+    # Test with .50 exactly and 45.97 -> 46.00 (no premium, falls back to total_amount):
     fields_half = {
         "total_amount": {"value": "800.50"},
     }
-    assert adjusted_total_text(fields_half, [], round_total=True) == "801.00"
+    assert adjusted_total_text(fields_half, [], round_total=True) == "800.50"
+    assert adjusted_total_text({"total_amount": {"value": "45.97"}}, [], round_total=True) == "46.00"
 
 
 def test_plan_tier_token_suppression_in_coverage_limit():

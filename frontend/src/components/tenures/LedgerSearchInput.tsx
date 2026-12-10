@@ -48,7 +48,7 @@ export function LedgerSearchInput({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const isExpanded = isFocused || Boolean(value.trim());
+  const isActive = isFocused || Boolean(value.trim());
 
   const handleClear = () => {
     onChange("");
@@ -58,11 +58,11 @@ export function LedgerSearchInput({
   return (
     <div
       role="search"
-      className={`relative flex items-center transition-[width,box-shadow,border-color] duration-300 ease-out shrink-0 ${
-        isExpanded
-          ? "w-64 sm:w-80 md:w-96 ring-2 ring-neutral-900/10 border-neutral-900 bg-white shadow-xs"
-          : "w-44 sm:w-56 md:w-64 border-neutral-200/90 hover:border-neutral-400 bg-white shadow-2xs"
-      } h-9 rounded-[var(--rl-radius-sm)] border ${className}`}
+      className={`relative flex items-center w-64 sm:w-72 md:w-80 h-9 rounded-[var(--rl-radius-sm)] border transition-[background-color,border-color,box-shadow] duration-200 ease-out shrink-0 ${
+        isActive
+          ? "bg-white border-[#1b1717] ring-2 ring-[#1b1717]/12 shadow-xs"
+          : "bg-[#f8f8fa] border-[#e5e5ea] hover:bg-white hover:border-[#c7c7cc]"
+      } ${className}`}
     >
       {/* Search Icon */}
       <label
@@ -72,8 +72,8 @@ export function LedgerSearchInput({
       >
         <MagnifyingGlass
           size={15}
-          weight={isExpanded ? "bold" : "regular"}
-          className={`transition-colors ${isExpanded ? "text-neutral-900" : "text-neutral-400"}`}
+          weight={isActive ? "bold" : "regular"}
+          className={`transition-colors ${isActive ? "text-[#1b1717]" : "text-neutral-400"}`}
         />
       </label>
 
@@ -95,8 +95,8 @@ export function LedgerSearchInput({
             }
           }
         }}
-        placeholder={isExpanded ? placeholder : "Search plate, client..."}
-        className="w-full h-full bg-transparent text-xs font-medium text-neutral-900 placeholder:text-neutral-400 outline-none pr-1.5"
+        placeholder={placeholder}
+        className="w-full h-full bg-transparent text-xs font-medium text-[#1b1717] placeholder:text-[#8e8e93] outline-none focus:outline-none focus-visible:outline-none pr-1.5"
         autoComplete="off"
         spellCheck="false"
       />

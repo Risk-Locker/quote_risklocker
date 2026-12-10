@@ -97,14 +97,15 @@ def apply_towing_advantage_rule(entries: Sequence[Any]) -> list[Any]:
 
 
 def _has_betterment_waiver(entry: Any) -> bool:
-    """Return True strictly when Betterment Waiver (0% co-pay) applies, never for bare 'No' / TPO."""
+    """Return True strictly when Betterment Waiver applies ('Yes'), never for 'No' or 'Not Applicable'."""
     if bool(getattr(entry, "waiver_betterment", False)):
         return True
     disp = str(getattr(entry, "betterment_display", "") or "").strip().lower()
-    if disp in ("no", "n/a", "n/a (third party)"):
+    if disp in ("no", "n/a", "n/a (third party)", "not applicable", "not_applicable"):
         return False
-    raw_rate = getattr(entry, "betterment_rate", None)
-    return raw_rate is not None and float(raw_rate) <= 0.0
+    if disp.startswith("yes"):
+        return True
+    return False
 
 
 def _entry_strengths(entry: Any) -> list[str]:
@@ -122,7 +123,7 @@ def _entry_strengths(entry: Any) -> list[str]:
     if exc <= 0.0:
         strengths.append("RM 0 Excess")
     if _has_betterment_waiver(entry):
-        strengths.append("Betterment Waiver (0%)")
+        strengths.append("Betterment Waiver")
     sp = str(getattr(entry, "special_perils", "") or "").strip()
     if sp and sp.lower() not in ("", "-", "—", "none", "not included"):
         strengths.append("Flood / Special Perils")

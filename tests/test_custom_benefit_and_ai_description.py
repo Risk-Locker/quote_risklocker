@@ -155,7 +155,8 @@ def test_custom_benefit_preserves_description_limit_and_design2_parity(db_sessio
         },
         db=db_session,
     )
-    assert "waiver of betterment (5 years)" in html
+    assert "Waiver of Betterment" in html
+    assert "waiver of betterment (5 years)" not in html
     assert "Upto 5 years of betterment for your parts." in html
 
 

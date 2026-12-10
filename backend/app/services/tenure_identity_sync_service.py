@@ -69,6 +69,8 @@ _SHARED_LEDGER_DECISION_KEYS = (
     "car_model",
     "vehicle_model",
     "vehicle_type",
+    "ownership_type",
+    "client_type",
     "coverage_type",
     "vehicle_year",
     "manufacture_year",
@@ -393,6 +395,7 @@ def _sync_tenure_vehicle(
     engine_no: str | None,
     powertrain: str | None,
     vehicle_type: str | None = None,
+    ownership_type: str | None = None,
 ) -> TrackedVehicle | None:
     """Resolve or update TrackedVehicle specifications for this tenure (chassis-first + plate history)."""
     from app.services.insurance_tenure_service import (
@@ -480,8 +483,52 @@ def _sync_tenure_vehicle(
     tenure.tracked_vehicle = tv
     tenure.tracked_vehicle_id = tv.id
 
-    if car_brand and car_brand.strip():
-        tv.car_brand = car_brand.strip()
+    # Apply vehicle category & ownership BEFORE parsing engine_cc so unit defaults follow the new category
+    if (vehicle_type is not None and vehicle_type.strip()) or (
+        ownership_type is not None and ownership_type.strip()
+    ):
+        from app.extraction.entity_classifier import (
+            combine_vehicle_category_and_ownership,
+            normalize_ownership_type,
+            split_vehicle_type_and_ownership,
+        )
+
+        canonical_vtypes = {
+            "Car",
+            "CompanyCar",
+            "NonSaloonCar",
+            "EVSaloonCar",
+            "EVNonSaloonCar",
+            "Motorcycle",
+            "CompanyMotorcycle",
+            "EVMotorcycle",
+            "Lorry",
+            "EVCommercial",
+            "Others",
+        }
+        raw_vt_clean = vehicle_type.strip() if (vehicle_type and vehicle_type.strip()) else ""
+        raw_own_in = normalize_ownership_type(ownership_type)
+        if raw_vt_clean and raw_vt_clean not in canonical_vtypes and raw_own_in is None:
+            # Preserve descriptive labels when passed directly without explicit ownership change
+            tv.vehicle_type = raw_vt_clean
+            if hasattr(tv, "ownership_type") and not getattr(tv, "ownership_type", None):
+                tv.ownership_type = "Company" if "company" in raw_vt_clean.lower() else "Private"
+        else:
+            raw_vt_in = raw_vt_clean or tv.vehicle_type
+            base_cat, implied_own = split_vehicle_type_and_ownership(raw_vt_in, raw_own_in)
+            eff_vt, eff_own = combine_vehicle_category_and_ownership(
+                base_cat,
+                raw_own_in or implied_own,
+            )
+            tv.vehicle_type = eff_vt
+            if hasattr(tv, "ownership_type"):
+                tv.ownership_type = eff_own
+    if hasattr(tv, "powertrain") and powertrain is not None:
+        pt_clean = powertrain.strip().upper()
+        setattr(tv, "powertrain", pt_clean or None)
+
+    if car_brand is not None:
+        tv.car_brand = car_brand.strip() or None
     if manufacture_year and manufacture_year > 1900:
         tv.manufacture_year = manufacture_year
     if engine_cc is not None:
@@ -493,15 +540,16 @@ def _sync_tenure_vehicle(
 
             parsed_cap = VehicleCapacityParser.parse(
                 raw_cc_in,
-                vehicle_type=vehicle_type or tv.vehicle_type,
+                vehicle_type=tv.vehicle_type,
                 allow_bare_number=True,
             )
             if parsed_cap is not None:
                 tv.engine_cc = parsed_cap.format_canonical()
-    if car_model and car_model.strip():
-        tv.car_model = car_model.strip()
-        if not (car_brand and car_brand.strip()):
-            tv.car_brand = _infer_brand_from_model(car_model) or tv.car_brand
+    if car_model is not None:
+        clean_mod = car_model.strip()
+        tv.car_model = clean_mod or None
+        if clean_mod and car_brand is None:
+            tv.car_brand = _infer_brand_from_model(clean_mod) or tv.car_brand
     if engine_no is not None:
         if engine_no.strip() == "":
             tv.engine_no = None
@@ -528,10 +576,6 @@ def _sync_tenure_vehicle(
                     if c_clash:
                         raise ValueError("Chassis number is already assigned to another vehicle.")
                 tv.chassis_no = norm_c
-    if vehicle_type and vehicle_type.strip():
-        tv.vehicle_type = vehicle_type.strip()
-    if hasattr(tv, "powertrain") and powertrain and powertrain.strip():
-        setattr(tv, "powertrain", powertrain.strip().upper())
 
     if has_valid_plate and norm_plate:
         if normalize_plate(tv.vehicle_no) != norm_plate or getattr(tv, "is_provisional", False):
@@ -564,7 +608,7 @@ def _sync_tenure_vehicle(
             or (clean_engine and len(clean_engine) >= 5 and normalize_plate(tv.vehicle_no) == clean_engine)
         )
     ):
-        if is_valid_malaysian_plate(tv.vehicle_no):
+        if tv.vehicle_no and not is_provisional_plate_value(tv.vehicle_no):
             _close_open_plate_history(db, tv.id)
         tv.vehicle_no = None
         tv.is_provisional = True
@@ -653,11 +697,23 @@ def _update_single_draft_fields(
     elif powertrain and powertrain.strip():
         _set_draft_field(f, "powertrain", powertrain.strip().upper())
 
-    eff_vtype = (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None) or (
+    eff_vtype = (
         tv.vehicle_type if tv and tv.vehicle_type else None
-    )
+    ) or (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None)
     if eff_vtype:
         _set_draft_field(f, "vehicle_type", eff_vtype)
+    eff_own = str(getattr(tv, "ownership_type", None) or "").strip() if tv else ""
+    if eff_own:
+        _set_draft_field(
+            f,
+            "ownership_type",
+            "Company" if eff_own.lower() == "company" else "Private",
+        )
+        _set_draft_field(
+            f,
+            "client_type",
+            "Company" if eff_own.lower() == "company" else "Individual",
+        )
     eff_cov_type = getattr(tenure, "coverage_type", None)
     if eff_cov_type and str(eff_cov_type).strip():
         _set_draft_field(f, "coverage_type", str(eff_cov_type).strip())
@@ -778,10 +834,11 @@ def apply_canonical_ledger_identity_to_fields(
         aliases: tuple[str, ...] = (),
         is_cust: bool = False,
         clear_only_decision: bool = False,
+        force: bool = False,
     ) -> None:
         if _has_manual_decision(key, clear_only=clear_only_decision):
             return
-        if overwrite_existing:
+        if overwrite_existing or force:
             cur = f.get(key)
             if isinstance(cur, dict):
                 f[key] = {**cur, "value": val, "status": "ready", "message": ""}
@@ -889,6 +946,19 @@ def apply_canonical_ledger_identity_to_fields(
         vtype = str(getattr(tv, "vehicle_type", None) or "").strip()
         if vtype and not is_blocked_vehicle_field_value(vtype):
             _set_identity_value("vehicle_type", vtype, clear_only_decision=True)
+
+        own_type = str(getattr(tv, "ownership_type", None) or "").strip()
+        if own_type:
+            _set_identity_value(
+                "ownership_type",
+                "Company" if own_type.lower() == "company" else "Private",
+                clear_only_decision=True,
+            )
+            _set_identity_value(
+                "client_type",
+                "Company" if own_type.lower() == "company" else "Individual",
+                clear_only_decision=True,
+            )
 
         yom = getattr(tv, "manufacture_year", None)
         if yom and int(yom) > 1900:
@@ -1021,11 +1091,23 @@ def _sync_vehicle_spec_draft_fields(
         if tv.manufacture_year:
             _set_draft_field(f, "vehicle_year", str(tv.manufacture_year))
             _update_existing_aliases(f, ("manufacture_year",), str(tv.manufacture_year))
-    eff_vtype = (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None) or (
+    eff_vtype = (
         tv.vehicle_type if tv and tv.vehicle_type else None
-    )
+    ) or (vehicle_type.strip() if vehicle_type and vehicle_type.strip() else None)
     if eff_vtype:
         _set_draft_field(f, "vehicle_type", eff_vtype)
+    eff_own = str(getattr(tv, "ownership_type", None) or "").strip() if tv else ""
+    if eff_own:
+        _set_draft_field(
+            f,
+            "ownership_type",
+            "Company" if eff_own.lower() == "company" else "Private",
+        )
+        _set_draft_field(
+            f,
+            "client_type",
+            "Company" if eff_own.lower() == "company" else "Individual",
+        )
     eff_pt = (powertrain.strip().upper() if powertrain and powertrain.strip() else None) or (
         str(getattr(tv, "powertrain", None) or "").strip().upper() if tv else None
     )
@@ -1182,11 +1264,21 @@ def _propagate_to_comparison_entries(
     eff_rt: Decimal,
     eff_rf: Decimal,
     clear_engine_cc: bool = False,
+    *,
+    tv: TrackedVehicle | None = None,
+    recalc_vehicle_benefits: bool = False,
 ) -> None:
-    """Propagate effective road tax and runner fee to all TenureComparisonEntry rows."""
+    """Propagate effective fees, discounts, and vehicle-dependent WOB/Towing rules to comparison entries."""
+    from app.domain.motor.discount_calculator import calculate_motor_discount
+
+    pct_val = getattr(tenure, "motor_discount_pct", Decimal("0.00")) or Decimal("0.00")
+    flat_val = getattr(tenure, "quotation_discount", Decimal("0.00")) or Decimal("0.00")
+
     all_entries = list(
         db.scalars(
-            select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)
+            select(TenureComparisonEntry)
+            .options(joinedload(TenureComparisonEntry.session).joinedload(SessionModel.draft))
+            .where(TenureComparisonEntry.tenure_id == tenure.id)
         ).all()
     )
     for ce in all_entries:
@@ -1195,13 +1287,103 @@ def _propagate_to_comparison_entries(
         ce.runner_fee = eff_rf
         ce.include_road_tax = tenure.include_road_tax is not False
         ce.include_runner_fee = tenure.include_runner_fee is not False
-        ce.total_payable = q2(prem_dec + eff_rt + eff_rf)
+        ce_flat = ce.discount if ce.discount is not None else flat_val
+        ce.total_payable = calculate_motor_discount(prem_dec, pct_val, ce_flat).net_total_payable(eff_rt, eff_rf)
         ce.version = (ce.version or 1) + 1
 
-    from app.domain.motor.discount_calculator import calculate_motor_discount
+    if recalc_vehicle_benefits and all_entries:
+        from app.domain.motor.towing_matrix import resolve_towing_entitlement
+        from app.extraction.entity_classifier import is_motorcycle_or_lorry, is_passenger_car_category
+        from app.services.marketing_comparison.ncd_evaluator import (
+            check_has_betterment_peril,
+            evaluate_betterment_rules,
+            rank_comparison_entries,
+        )
+        from app.services.marketing_comparison.towing_evaluator import (
+            resolve_insurer_towing_limit,
+        )
 
-    pct_val = getattr(tenure, "motor_discount_pct", Decimal("0.00")) or Decimal("0.00")
-    flat_val = getattr(tenure, "quotation_discount", Decimal("0.00")) or Decimal("0.00")
+        eff_tv = tv or tenure.tracked_vehicle
+        eff_vt = getattr(eff_tv, "vehicle_type", None) if eff_tv else None
+        eff_model = getattr(eff_tv, "car_model", None) if eff_tv else None
+        eff_cap = getattr(eff_tv, "engine_cc", None) if eff_tv else None
+        is_moto_or_lorry = is_motorcycle_or_lorry(
+            vehicle_type=eff_vt,
+            car_model=eff_model,
+            capacity_str=eff_cap,
+        )
+        is_comp_private = is_passenger_car_category(
+            vehicle_type=eff_vt,
+            car_model=eff_model,
+            capacity_str=eff_cap,
+        )
+        cov_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year
+        yom = getattr(eff_tv, "manufacture_year", None) if eff_tv else None
+        veh_yom_int = int(yom) if (yom and int(yom) > 1900) else None
+        cov_type = tenure.coverage_type or "Comprehensive"
+
+        for ce in all_entries:
+            overrides = set(getattr(ce, "manual_overrides", None) or [])
+            draft_fields = (
+                ce.session.draft.fields
+                if (getattr(ce, "session", None) and getattr(ce.session, "draft", None) and isinstance(ce.session.draft.fields, dict))
+                else {}
+            )
+            inc_perils = []
+            raw_ip = draft_fields.get("included_perils")
+            if isinstance(raw_ip, dict):
+                raw_ip = raw_ip.get("value")
+            if isinstance(raw_ip, list):
+                inc_perils = [str(p) for p in raw_ip]
+
+            if "towing_limit" not in overrides and "towing_km" not in overrides:
+                if is_moto_or_lorry:
+                    ce.towing_limit = "Not Included"
+                    ce.towing_km = "Not Included"
+                else:
+                    tow_resolved = resolve_insurer_towing_limit(
+                        company_name=ce.company_name,
+                        combined_text=f"{cov_type} {' '.join(inc_perils)}",
+                        vehicle_type=eff_vt,
+                        is_towing_excluded=False,
+                    )
+                    if not tow_resolved:
+                        tow_ent = resolve_towing_entitlement(
+                            ce.company_name,
+                            product_name=cov_type,
+                            package_or_rider=" ".join(inc_perils),
+                            vehicle_type=eff_vt,
+                        )
+                        tow_resolved = getattr(tow_ent, "formatted", str(tow_ent)) if tow_ent else None
+                    if tow_resolved:
+                        ce.towing_limit = tow_resolved
+                        ce.towing_km = tow_resolved
+
+            if "waiver_betterment" not in overrides:
+                raw_w = draft_fields.get("waiver_of_betterment")
+                raw_w_val = raw_w.get("value") if isinstance(raw_w, dict) else raw_w
+                ce_ea = dict(getattr(ce, "extra_addons", None) or {})
+                bet_text_parts = list(inc_perils)
+                if str(ce_ea.get("betterment") or "").strip().lower() in ("yes", "included", "true"):
+                    bet_text_parts.append("Waiver of betterment")
+                has_peril = check_has_betterment_peril(
+                    f=draft_fields,
+                    combined_text=" ".join(bet_text_parts),
+                    raw_w=raw_w_val,
+                )
+                waived, _, bet_disp = evaluate_betterment_rules(
+                    yom=veh_yom_int,
+                    quote_year=cov_year,
+                    company_name=ce.company_name,
+                    has_betterment_peril=has_peril,
+                    is_comprehensive_private=is_comp_private,
+                    coverage_type=cov_type,
+                )
+                ce.waiver_betterment = bool(waived)
+                ce.betterment_rate = None
+                ce.betterment_display = bet_disp
+
+        rank_comparison_entries(all_entries, is_towing_excluded=is_moto_or_lorry)
 
     if getattr(tenure, "covernote_session_id", None):
         cn_sess = db.get(SessionModel, tenure.covernote_session_id)
@@ -1233,6 +1415,7 @@ def sync_tenure_identity_transaction(
     engine_cc: str | None = None,
     manufacture_year: int | None = None,
     vehicle_type: str | None = None,
+    ownership_type: str | None = None,
     powertrain: str | None = None,
     chassis_no: str | None = None,
     engine_no: str | None = None,
@@ -1250,6 +1433,8 @@ def sync_tenure_identity_transaction(
     motor_discount_pct: float | Decimal | None = None,
     coverage_type: str | None = None,
     source_draft_id: str | None = None,
+    plate_change_mode: str = "correction",
+    user_id: str | None = None,
 ) -> InsuranceTenure:
     """Synchronize tenure identity, vehicle specs, customer record, and fees across all linked entities atomically."""
     tenure = db.scalars(
@@ -1263,6 +1448,12 @@ def sync_tenure_identity_transaction(
     ).first()
     if not tenure:
         raise ValueError(f"Tenure {tenure_id} not found")
+
+    prev_tv = tenure.tracked_vehicle
+    prev_vt = getattr(prev_tv, "vehicle_type", None) if prev_tv else None
+    prev_own = getattr(prev_tv, "ownership_type", None) if prev_tv else None
+    prev_yom = getattr(prev_tv, "manufacture_year", None) if prev_tv else None
+    prev_cov = getattr(tenure, "coverage_type", None)
 
     ncd_explicitly_updated = _apply_tenure_fees_and_ncd(
         db,
@@ -1279,15 +1470,47 @@ def sync_tenure_identity_transaction(
         motor_discount_pct=motor_discount_pct,
         coverage_type=coverage_type,
     )
+    # Validate and execute plate changes strictly via the unified plate amendment engine
+    plate_sync_handled = False
+    if vehicle_no is not None:
+        from app.services.vehicle_plate_amendment_service import amend_vehicle_plate_by_chassis
+        from app.services.vehicle_tracking_service import is_valid_manual_plate, normalize_plate
+
+        stripped_vno = vehicle_no.strip()
+        if stripped_vno and stripped_vno not in {"-", "—"} and not normalize_plate(stripped_vno):
+            raise ValueError("Invalid vehicle plate number.")
+        target_vno = "N/A" if (not stripped_vno or is_unplated_or_provisional(stripped_vno)) else normalize_plate(stripped_vno)
+        anchor_chassis_for_val = (
+            chassis_no.strip()
+            if (chassis_no and chassis_no.strip())
+            else (prev_tv.chassis_no if prev_tv else None)
+        )
+        if target_vno != "N/A":
+            ok_plate, plate_err = is_valid_manual_plate(target_vno, chassis_no=anchor_chassis_for_val)
+            if not ok_plate:
+                raise ValueError(plate_err or "Invalid vehicle plate number.")
+
+        cur_t_vno = "N/A" if is_unplated_or_provisional(tenure.vehicle_no) else normalize_plate(tenure.vehicle_no)
+        cur_tv_vno = (
+            "N/A"
+            if (not prev_tv or prev_tv.vehicle_no is None or prev_tv.is_provisional)
+            else normalize_plate(prev_tv.vehicle_no)
+        )
+        if target_vno != cur_t_vno or target_vno != cur_tv_vno:
+            amend_vehicle_plate_by_chassis(
+                db,
+                new_plate=target_vno,
+                chassis_no=anchor_chassis_for_val,
+                tracked_vehicle_id=tenure.tracked_vehicle_id,
+                tenure_id=tenure.id,
+                mode=("interchange" if plate_change_mode == "interchange" else "correction"),
+                user_id=user_id,
+            )
+            plate_sync_handled = True
+
     # Always persist explicit display values on tenure first (non-blocking)
     if customer_name is not None and customer_name.strip():
         tenure.customer_name = customer_name.strip()
-    if vehicle_no is not None:
-        stripped_vno = vehicle_no.strip()
-        if not stripped_vno or is_unplated_or_provisional(stripped_vno):
-            tenure.vehicle_no = "N/A"
-        else:
-            tenure.vehicle_no = stripped_vno
 
     sync_warnings: list[str] = []
     cust = tenure.customer or (db.get(CustomerAccount, tenure.customer_id) if tenure.customer_id else None)
@@ -1307,7 +1530,7 @@ def sync_tenure_identity_transaction(
             tv = _sync_tenure_vehicle(
                 db,
                 tenure,
-                vehicle_no=vehicle_no,
+                vehicle_no=None if plate_sync_handled else vehicle_no,
                 car_brand=car_brand,
                 car_model=car_model,
                 engine_cc=engine_cc,
@@ -1316,6 +1539,7 @@ def sync_tenure_identity_transaction(
                 engine_no=engine_no,
                 powertrain=powertrain,
                 vehicle_type=vehicle_type,
+                ownership_type=ownership_type,
             )
             db.flush()
     except (IntegrityError, ValueError) as exc:
@@ -1365,5 +1589,22 @@ def sync_tenure_identity_transaction(
         ncd_explicitly_updated=ncd_explicitly_updated,
         reset_ncd_to_pdf=reset_ncd_to_pdf,
     )
-    _propagate_to_comparison_entries(db, tenure, eff_rt, eff_rf)
+    recalc_vehicle_benefits = bool(
+        (vehicle_type is not None and bool(vehicle_type.strip()))
+        or (ownership_type is not None and bool(ownership_type.strip()))
+        or manufacture_year is not None
+        or (coverage_type is not None and bool(coverage_type.strip()))
+        or (tv and getattr(tv, "vehicle_type", None) != prev_vt)
+        or (tv and getattr(tv, "ownership_type", None) != prev_own)
+        or (tv and getattr(tv, "manufacture_year", None) != prev_yom)
+        or getattr(tenure, "coverage_type", None) != prev_cov
+    )
+    _propagate_to_comparison_entries(
+        db,
+        tenure,
+        eff_rt,
+        eff_rf,
+        tv=tv,
+        recalc_vehicle_benefits=recalc_vehicle_benefits,
+    )
     return tenure

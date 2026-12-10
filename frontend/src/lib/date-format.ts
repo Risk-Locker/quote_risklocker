@@ -53,6 +53,23 @@ export function formatMalaysiaDate(
   }).format(dt);
 }
 
+/** Pure UTC leap-safe 1-year policy end date (start + 1 year - 1 day). Zero timezone drift. */
+export function addOnePolicyYear(yyyyMmDd: string): string {
+  const clean = (yyyyMmDd || "").split("T")[0];
+  const parts = clean.split("-");
+  if (parts.length !== 3) return clean;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  const d = parseInt(parts[2], 10);
+  if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) return clean;
+  if (m === 2 && d === 29) {
+    return `${y + 1}-02-28`;
+  }
+  const dt = new Date(Date.UTC(y + 1, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().split("T")[0];
+}
+
 export function formatMalaysiaTime(
   value: string | number | Date | null | undefined,
   options?: { hour12?: boolean; includeSeconds?: boolean },

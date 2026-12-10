@@ -1,21 +1,21 @@
 "use client";
 
-import { Calculator, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
-import { Info } from "@phosphor-icons/react";
-
-const COPAY_RATES = [15, 20, 25, 30, 35, 40];
+import React from "react";
+import { RotateCcw } from "lucide-react";
 
 export type BettermentModeSelection = {
-  mode: "auto" | "waived" | "no" | "copay";
+  mode: "auto" | "waived" | "no" | "not_applicable";
   waiver_betterment?: boolean;
   betterment_rate?: number | null;
+  betterment_display?: string;
 };
 
 export interface BettermentEditorControlsProps {
   waiverBetterment: boolean;
   bettermentRate?: number | null;
+  bettermentDisplay?: string | null;
   isAuto?: boolean;
-  companyName?: string;
+  companyName?: string | null;
   manufactureYear?: number | null;
   onSelect: (selection: BettermentModeSelection) => void;
   disabled?: boolean;
@@ -23,90 +23,79 @@ export interface BettermentEditorControlsProps {
 }
 
 /**
- * Direct Betterment Waiver selector with formula visibility:
- * - Auto (calculated from YOM + Insurer policy_rules + Peril + Coverage Type)
- * - Yes (0%) — Waived / Exempt (< 5 yrs or valid waiver)
- * - No — Not applicable (TPO / TPFT / no percentage)
- * - No (15%–40%) — Comprehensive co-payment applies
+ * Shared Betterment Waiver control used in comparison inline editing,
+ * Manual Quote modal, and Cover Note / Timeline policy modal.
+ *
+ * Uses strict percentage-free modes:
+ * - Auto (Rule Engine)
+ * - Yes (Waived / Exempt)
+ * - No (Not waived / applicable vehicle can top up)
+ * - Not Applicable (Motorcycle, Lorry, 10+ yrs, TPO/TPFT)
  */
 export function BettermentEditorControls({
   waiverBetterment,
-  bettermentRate,
+  bettermentDisplay,
   isAuto = false,
-  companyName,
-  manufactureYear,
   onSelect,
   disabled = false,
   compact = false,
 }: BettermentEditorControlsProps) {
-  const activeRate = bettermentRate != null ? Math.round(Number(bettermentRate)) : null;
+  const dispLow = (bettermentDisplay || "").trim().toLowerCase();
+  const isNA = dispLow === "not applicable" || dispLow === "n/a";
+  const isWaived = !isAuto && !isNA && (waiverBetterment || dispLow.startsWith("yes"));
+  const isNo = !isAuto && !isNA && !isWaived;
 
-  const mode: "auto" | "waived" | "no" | "copay" = isAuto
-    ? "auto"
-    : waiverBetterment
-      ? "waived"
-      : activeRate != null && activeRate > 0
-        ? "copay"
-        : "no";
-
-  const btnCls = (active: boolean, tone: "dark" | "emerald" | "amber" | "neutral" = "dark") => {
-    const activeStyles =
-      tone === "emerald"
-        ? "bg-emerald-700 text-white border-emerald-700"
-        : tone === "amber"
-          ? "bg-amber-700 text-white border-amber-700"
-          : tone === "neutral"
-            ? "bg-[#4b4f56] text-white border-[#4b4f56]"
-            : "bg-[#1b1717] text-white border-[#1b1717]";
-    return `rounded-[var(--rl-radius-sm)] border px-2.5 ${
-      compact ? "min-h-[28px] text-[11px]" : "min-h-[32px] text-[12px]"
-    } font-semibold transition-colors cursor-pointer ${
-      active ? activeStyles : "bg-[#ffffff] text-[#1b1717] border-[#e5e5ea] hover:bg-[#f5f5f7]"
-    }`;
-  };
+  const btnBase = compact
+    ? "px-2 py-1 text-[10.5px] font-semibold rounded-[var(--rl-radius-sm)] border transition-colors cursor-pointer disabled:opacity-50"
+    : "px-2.5 py-1.5 text-[11px] font-semibold rounded-[var(--rl-radius-sm)] border transition-colors cursor-pointer disabled:opacity-50";
 
   return (
     <div className="space-y-2">
-      {/* Transparent Malaysian Motor Betterment formula guide */}
-      <div className="rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#f5f5f7] px-2.5 py-2 text-[10px] leading-relaxed text-[#454545]">
-        <div className="flex items-start gap-1.5">
-          <Info size={13} weight="bold" className="text-[#1b1717] shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold text-[#1b1717]">Betterment Waiver Rules: </span>
-            <span>
-              Age = Policy Year − YOM{manufactureYear ? ` (${manufactureYear})` : ""}.{" "}
-              <strong>Yes (0%)</strong> if &lt;5 yrs or waived
-              {companyName ? ` (${companyName})` : ""}; <strong>No (15%→40%)</strong> for Comprehensive co-pay;{" "}
-              <strong>No</strong> for TPO / TPFT / N/A.
-            </span>
-          </div>
+      <div className="rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#fafafa] px-2.5 py-1.5 text-[10.5px] leading-snug text-[#6e6e73]">
+        <div className="font-semibold text-[#1b1717]">Betterment Waiver Status:</div>
+        <div>
+          <strong>Yes</strong> if eligible/waived ·{" "}
+          <strong>No</strong> if not waived ·{" "}
+          <strong>Not Applicable</strong> for Motorcycle, Lorry, 10+ yrs, or TPO/TPFT
         </div>
       </div>
 
-      {/* Primary Mode Row */}
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           disabled={disabled}
           onClick={() => onSelect({ mode: "auto", betterment_rate: null })}
-          className={`${btnCls(mode === "auto")} flex items-center justify-center gap-1`}
-          title="Recalculate automatically from YOM, Coverage Type, Insurer waiver window, and Perils"
+          className={`${btnBase} flex items-center justify-center gap-1 ${
+            isAuto
+              ? "bg-[#1b1717] text-white border-[#1b1717]"
+              : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-[#f5f5f7]"
+          }`}
+          title="Recalculate automatically using vehicle type, age, and insurer rules"
         >
-          <Calculator size={12} weight="bold" />
+          <RotateCcw className="w-3 h-3" />
           Auto
         </button>
+
         <button
           type="button"
           disabled={disabled}
           onClick={() =>
-            onSelect({ mode: "waived", waiver_betterment: true, betterment_rate: 0 })
+            onSelect({
+              mode: "waived",
+              waiver_betterment: true,
+              betterment_rate: null,
+              betterment_display: "Yes",
+            })
           }
-          className={`${btnCls(mode === "waived", "emerald")} flex items-center justify-center gap-1`}
-          title="Betterment Waived / 0% Co-pay"
+          className={`${btnBase} ${
+            isWaived
+              ? "bg-emerald-700 text-white border-emerald-700"
+              : "bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+          }`}
         >
-          <ShieldCheck size={12} weight="bold" />
-          Yes (0%)
+          Yes
         </button>
+
         <button
           type="button"
           disabled={disabled}
@@ -115,43 +104,37 @@ export function BettermentEditorControls({
               mode: "no",
               waiver_betterment: false,
               betterment_rate: null,
+              betterment_display: "No",
             })
           }
-          className={`${btnCls(mode === "no", "neutral")} flex items-center justify-center gap-1`}
-          title="No Betterment Waiver / Not Applicable (TPO, TPFT, or no percentage)"
+          className={`${btnBase} ${
+            isNo
+              ? "bg-[#1b1717] text-white border-[#1b1717]"
+              : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-[#f5f5f7]"
+          }`}
         >
-          <WarningCircle size={12} weight="bold" />
           No
         </button>
-      </div>
 
-      {/* Explicit Co-pay rate chips when Comprehensive co-payment applies */}
-      <div className="space-y-1">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-[#6e6e73] block">
-          Comprehensive Co-pay (No Waiver)
-        </span>
-        <div className="grid grid-cols-3 gap-1.5">
-          {COPAY_RATES.map((pct) => {
-            const isSelected = mode === "copay" && activeRate === pct;
-            return (
-              <button
-                key={pct}
-                type="button"
-                disabled={disabled}
-                onClick={() =>
-                  onSelect({
-                    mode: "copay",
-                    waiver_betterment: false,
-                    betterment_rate: pct,
-                  })
-                }
-                className={btnCls(isSelected, "amber")}
-              >
-                No ({pct}%)
-              </button>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() =>
+            onSelect({
+              mode: "not_applicable",
+              waiver_betterment: false,
+              betterment_rate: null,
+              betterment_display: "Not Applicable",
+            })
+          }
+          className={`${btnBase} ${
+            isNA
+              ? "bg-amber-700 text-white border-amber-700"
+              : "bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100"
+          }`}
+        >
+          Not Applicable
+        </button>
       </div>
     </div>
   );

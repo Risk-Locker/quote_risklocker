@@ -272,6 +272,9 @@ def run_multimodal_purity_audit_batch(
                     "basic_premium": _session_field_val(fields, "basic_premium"),
                     "ncd_percent": _session_field_val(fields, "ncd_percent"),
                     "gross_premium": _session_field_val(fields, "gross_premium"),
+                    "motor_premium": _session_field_val(fields, "premium", "motor_premium", "premium_due"),
+                    "roadtax": _session_field_val(fields, "roadtax"),
+                    "service_fee": _session_field_val(fields, "service_fee"),
                     "total_amount": _session_field_val(fields, "total_amount"),
                 }
                 parsed = extract_dual_government_ids(

@@ -595,6 +595,7 @@ def build_render_snapshot_context(db, draft: QuotationDraft, revision: TemplateR
         "current_benefits": cards["current_benefits"],
         "available_addons": cards["available_addons"],
         "extras": extras,
+        "betterment_policy_context": betterment_policy_context,
     }
     balanced = _balance_benefit_grid_elements(raw_elements, render_ctx)
     max_element_y = max((to_decimal(e.get("y"), ZERO) + to_decimal(e.get("h"), ZERO) for e in balanced), default=ZERO)
