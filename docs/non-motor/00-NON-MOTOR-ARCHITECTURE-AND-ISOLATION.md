@@ -44,11 +44,13 @@
 1. **Sidebar (`NON-MOTOR WORKSPACE`)** — 2 links in `frontend/src/components/app-shell.tsx`:
    - `Comparison Workspace` (`/non-motor/compare`): Opens the last active session (or most recent session, or creates one if none exist) directly in `/non-motor/sessions/[id]`.
    - `Sessions` (`/non-motor`): Lists saved sessions (`frontend/src/components/non-motor/NonMotorSessionsView.tsx`) with live AI key readiness indicator, search, `+ New Session` modal with policy-class presets, rename, and delete confirmation.
-2. **4 Switchable Workspace Structures (`/non-motor/sessions/[id]`)** — `frontend/src/components/non-motor/NonMotorWorkspace.tsx`:
-   - `V1 Matrix` (`frontend/src/components/non-motor/layouts/LayoutV1CommandMatrix.tsx`): Top 3-slot upload dock + aligned matrix + docked AI Analysis & Chat rail.
-   - `V2 3-Col` (`frontend/src/components/non-motor/layouts/LayoutV2LinkedColumns.tsx`): Linked 3 vertical `DocumentSlotColumn` boxes with cross-column hover highlighting + slide-over PDF/Chat drawer.
-   - `V3 Redline` (`frontend/src/components/non-motor/layouts/LayoutV3RedlineWorkbench.tsx`): NotebookLM-style left sources rail, center before/after redline cards + Not Found audit, right AI Chat / Live PDF pane.
-   - `V4 Stepper` (`frontend/src/components/non-motor/layouts/LayoutV4AuditStepper.tsx`): Stage-by-stage `01 Existing → 02 Quote → 03 Policy` 2-way focused comparison + Findings/Chat/PDF pane.
-   - Docked **Document Inspector** (`frontend/src/components/non-motor/NonMotorPdfDrawer.tsx`), **AI Analysis** (`frontend/src/components/non-motor/NonMotorAnalysisPanel.tsx`), and **Session AI Chat** (`frontend/src/components/non-motor/NonMotorChatPanel.tsx`).
+2. **Unified Resizable Workspace & 5 Plain-English Views (`/non-motor/sessions/[id]`)** — `frontend/src/components/non-motor/NonMotorWorkspace.tsx`:
+   - Resizable split-pane shell (`react-resizable-panels`) with independent show/hide toggles (`Workspace`, `AI Review`, `AI Chat`, `PDF Viewer`), drag-to-resize down to `10%`, resize presets (`Balanced`, `Wide PDF`, `Chat Focus`, `Reset`), column visibility toggles, `Collapse All / Expand All`, and live extraction/comparison progress & ETA (`frontend/src/components/non-motor/NonMotorProgressBanner.tsx`).
+   - `Side-by-Side` (`frontend/src/components/non-motor/views/ViewSideBySide.tsx`): Linked 1/2/3-column cards (`DocumentSlotColumn.tsx` + `DocumentSlotSections.tsx`) with synced fold/hover highlights.
+   - `Table View` (`frontend/src/components/non-motor/views/ViewTableComparison.tsx`): Spreadsheet comparison across visible slots with search and `Show Changes Only` toggle.
+   - `Changes Only` (`frontend/src/components/non-motor/views/ViewChangesOnly.tsx`): Focused Before → After summary of changed fields, clauses, and missing info.
+   - `Document Reader` (`frontend/src/components/non-motor/views/ViewDocumentReader.tsx`): Single-document deep reader paired with side-by-side PDF.
+   - `Executive Brief` (`frontend/src/components/non-motor/views/ViewExecutiveBrief.tsx`): One-page verdict, What Got Better / Watch Out, action checklist, and copyable client summary draft.
+   - Docked resizable **PDF Viewer** (`frontend/src/components/non-motor/NonMotorPdfDrawer.tsx`), **AI Review** (`frontend/src/components/non-motor/NonMotorAnalysisPanel.tsx`), and Markdown **AI Chat** (`frontend/src/components/non-motor/NonMotorChatPanel.tsx`).
 3. **Backend API & Services:**
    - `backend/app/non_motor/router.py`, `backend/app/non_motor/service.py`, `backend/app/non_motor/extraction.py`, `backend/app/non_motor/ai_compare.py`, `backend/app/non_motor/models.py`, `backend/app/non_motor/db.py`.

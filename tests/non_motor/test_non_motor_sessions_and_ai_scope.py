@@ -585,3 +585,43 @@ def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
     assert field_map["Total Sum Insured"]["changed"] is False
     assert field_map["Total Payable"]["changed"] is False
 
+
+def test_non_motor_open_chat_progress_and_rich_ai_comparison(monkeypatch):
+    from app.non_motor.ai_compare import _normalize_ai_comparison, _parse_chat_response_or_text
+    from app.non_motor.service import create_session, send_session_chat_message
+
+    normalized = _normalize_ai_comparison(
+        {
+            "executive_verdict": "Quote keeps RM 1M cover with 3 new extensions.",
+            "whats_better": ["Added Computer Systems Records (FC010)"],
+            "whats_worse_or_risky": ["Basic Rate not printed on quote"],
+            "broker_action_items": ["Confirm excess figures under FC041 before binding"],
+            "client_summary_draft": "Hi client, your renewal quote keeps the same RM 690.40 premium.",
+        }
+    )
+    assert normalized["whats_better"] == ["Added Computer Systems Records (FC010)"]
+    assert normalized["whats_worse_or_risky"] == ["Basic Rate not printed on quote"]
+    assert normalized["broker_action_items"] == ["Confirm excess figures under FC041 before binding"]
+    assert "RM 690.40" in normalized["client_summary_draft"]
+
+    # Raw Markdown chat fallback works even if model omits JSON wrapper
+    fallback = _parse_chat_response_or_text(
+        {"candidates": [{"content": {"parts": [{"text": "### Fire Insurance Tip\n- Always check **FW1D**."}]}}]}
+    )
+    assert fallback is not None and "Fire Insurance Tip" in fallback["answer"]
+
+    # Open chat works even when zero PDFs are uploaded/extracted
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    nm_factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
+    monkeypatch.setattr(
+        "app.non_motor.service.run_non_motor_session_chat",
+        lambda q, **kwargs: (f"Helpful general answer for: {q}", []),
+    )
+    with nm_factory() as db:
+        sess = create_session(db, title="Open Chat Test", policy_class="Fire", notes="", user_id="u1", user_email="u1@rl.test")
+        res = send_session_chat_message(db, session_id=sess["id"], question="Explain Fire warranty FW1D", user_id="u1")
+        assert len(res["messages"]) == 2
+        assert "Helpful general answer for: Explain Fire warranty FW1D" in res["reply"]["content"]
+    nm_engine.dispose()
+

@@ -2,31 +2,26 @@
 
 import Link from "next/link";
 import type { Route } from "next";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  Eye,
-  FloppyDisk,
-  NotePencil,
-  PencilSimple,
-  Sparkle,
-  TrendDown,
-  TrendUp,
-} from "@phosphor-icons/react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, FloppyDisk } from "@phosphor-icons/react";
+import { Group, Panel, Separator, type Layout, type LayoutChangedMeta } from "react-resizable-panels";
 import { api } from "@/lib/api";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/page-loading";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
-import { LayoutV1CommandMatrix } from "./layouts/LayoutV1CommandMatrix";
-import { LayoutV2LinkedColumns } from "./layouts/LayoutV2LinkedColumns";
-import { LayoutV3RedlineWorkbench } from "./layouts/LayoutV3RedlineWorkbench";
-import { LayoutV4AuditStepper } from "./layouts/LayoutV4AuditStepper";
+import { NonMotorAnalysisPanel } from "./NonMotorAnalysisPanel";
+import { NonMotorChatPanel } from "./NonMotorChatPanel";
+import { NonMotorPdfDrawer } from "./NonMotorPdfDrawer";
+import { NonMotorProgressBanner } from "./NonMotorProgressBanner";
+import { NonMotorToolbar, type NonMotorPaneId } from "./NonMotorToolbar";
 import { buildSamplePreviewSession } from "./sample-preview-data";
+import { ViewChangesOnly } from "./views/ViewChangesOnly";
+import { ViewDocumentReader } from "./views/ViewDocumentReader";
+import { ViewExecutiveBrief } from "./views/ViewExecutiveBrief";
+import { ViewSideBySide } from "./views/ViewSideBySide";
+import { ViewTableComparison } from "./views/ViewTableComparison";
 import {
-  LAYOUT_OPTIONS,
   SLOT_META,
   SLOT_ORDER,
   type NonMotorLayoutVariant,
@@ -35,58 +30,198 @@ import {
   type WorkspaceLayoutProps,
 } from "./types";
 
-const LAYOUT_STORAGE_KEY = "rl_nm_layout_variant";
+const VIEW_STORAGE_KEY = "rl_nm_view_v2";
+const PANES_STORAGE_KEY = "rl_nm_open_panes_v2";
+const PANEL_SIZES_KEY = "rl_nm_pane_layouts_v2";
+
+const PANE_META: Array<{ id: NonMotorPaneId; defaultWeight: number }> = [
+  { id: "workspace", defaultWeight: 56 },
+  { id: "review", defaultWeight: 24 },
+  { id: "chat", defaultWeight: 26 },
+  { id: "pdf", defaultWeight: 32 },
+];
+
+const SECTION_KEYS = ["summary", "risk", "premium", "perils", "coverage", "excesses", "clauses", "highlights", "locations", "audit"];
+
+function normalizeViewKey(raw: string | null): NonMotorLayoutVariant {
+  if (raw === "side_by_side" || raw === "table" || raw === "changes" || raw === "reader" || raw === "brief") {
+    return raw;
+  }
+  if (raw === "v1_matrix") return "table";
+  if (raw === "v3_redline") return "changes";
+  if (raw === "v4_stepper") return "brief";
+  return "side_by_side";
+}
 
 export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const { toast } = useToast();
   const [session, setSession] = useState<NonMotorSessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [isDesktopLg, setIsDesktopLg] = useState(true);
 
-  // 4-version layout switcher & opt-in sample preview
-  const [layoutVariant, setLayoutVariant] = useState<NonMotorLayoutVariant>("v1_matrix");
+  const [viewMode, setViewMode] = useState<NonMotorLayoutVariant>("side_by_side");
   const [sampleMode, setSampleMode] = useState(false);
 
-  // Inline title edit
+  const [openPanes, setOpenPanes] = useState<Record<NonMotorPaneId, boolean>>({
+    workspace: true,
+    review: false,
+    chat: false,
+    pdf: false,
+  });
+  const [visibleSlots, setVisibleSlots] = useState<NonMotorSlotKey[]>([...SLOT_ORDER]);
+  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>({});
+
+  const [savedLayouts, setSavedLayouts] = useState<Record<string, Layout>>({});
+  const [layoutBump, setLayoutBump] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [savingTitle, setSavingTitle] = useState(false);
-
-  // Notes drawer
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesDraft, setNotesDraft] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
 
-  // Per-slot & comparison busy flags
   const [uploadingSlot, setUploadingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingSlot, setExtractingSlot] = useState<NonMotorSlotKey | null>(null);
   const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
   const [runningCompare, setRunningCompare] = useState(false);
-
-  // PDF inspector & cross-panel focus
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [inspectedSlot, setInspectedSlot] = useState<NonMotorSlotKey>("existing_policy");
   const [inspectedPage, setInspectedPage] = useState<number>(1);
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const saved = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (
-      saved === "v1_matrix" ||
-      saved === "v2_columns" ||
-      saved === "v3_redline" ||
-      saved === "v4_stepper"
-    ) {
-      setLayoutVariant(saved);
-    }
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setIsDesktopLg(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    try {
+      setViewMode(normalizeViewKey(window.localStorage.getItem(VIEW_STORAGE_KEY)));
+      const rawPanes = window.localStorage.getItem(PANES_STORAGE_KEY);
+      if (rawPanes) {
+        const parsed = JSON.parse(rawPanes);
+        if (parsed && typeof parsed === "object" && Object.values(parsed).some(Boolean)) {
+          setOpenPanes({
+            workspace: Boolean(parsed.workspace),
+            review: Boolean(parsed.review),
+            chat: Boolean(parsed.chat),
+            pdf: Boolean(parsed.pdf),
+          });
+        }
+      }
+      const rawSizes = window.localStorage.getItem(PANEL_SIZES_KEY);
+      if (rawSizes) {
+        const parsedSizes = JSON.parse(rawSizes);
+        if (parsedSizes && typeof parsedSizes === "object") setSavedLayouts(parsedSizes);
+      }
+    } catch {}
+    return () => mq.removeEventListener("change", sync);
   }, []);
 
-  function handleSelectLayout(variant: NonMotorLayoutVariant) {
-    setLayoutVariant(variant);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(LAYOUT_STORAGE_KEY, variant);
+  useEffect(() => {
+    if (!isDragging) return;
+    const stopDrag = () => setIsDragging(false);
+    window.addEventListener("pointerup", stopDrag);
+    window.addEventListener("pointercancel", stopDrag);
+    return () => {
+      window.removeEventListener("pointerup", stopDrag);
+      window.removeEventListener("pointercancel", stopDrag);
+    };
+  }, [isDragging]);
+
+  function selectView(next: NonMotorLayoutVariant) {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {}
+  }
+
+  function updateOpenPanes(updater: (prev: Record<NonMotorPaneId, boolean>) => Record<NonMotorPaneId, boolean>) {
+    setOpenPanes((prev) => {
+      const next = updater(prev);
+      if (!Object.values(next).some(Boolean)) {
+        toast("Keep at least one pane visible.", "info");
+        return prev;
+      }
+      try {
+        window.localStorage.setItem(PANES_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }
+
+  function togglePane(id: NonMotorPaneId) {
+    updateOpenPanes((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  function applyPreset(preset: "balanced" | "wide_pdf" | "chat_focus" | "reset") {
+    if (preset === "reset") {
+      setSavedLayouts({});
+      try {
+        window.localStorage.removeItem(PANEL_SIZES_KEY);
+      } catch {}
+      updateOpenPanes(() => ({ workspace: true, review: false, chat: false, pdf: false }));
+      setVisibleSlots([...SLOT_ORDER]);
+      setSectionCollapsed({});
+      setLayoutBump((n) => n + 1);
+      return;
     }
+    let targetPanes: Record<NonMotorPaneId, boolean>;
+    let weights: Record<string, number>;
+    if (preset === "wide_pdf") {
+      targetPanes = { workspace: true, review: false, chat: false, pdf: true };
+      weights = { workspace: 40, pdf: 60 };
+    } else if (preset === "chat_focus") {
+      targetPanes = { workspace: true, review: false, chat: true, pdf: false };
+      weights = { workspace: 45, chat: 55 };
+    } else {
+      targetPanes = { workspace: true, review: true, chat: true, pdf: false };
+      weights = { workspace: 46, review: 27, chat: 27 };
+    }
+    const sig = PANE_META.filter((p) => targetPanes[p.id]).map((p) => p.id).join("|");
+    updateOpenPanes(() => targetPanes);
+    setSavedLayouts((prev) => {
+      const next = { ...prev, [sig]: weights };
+      try {
+        window.localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setLayoutBump((n) => n + 1);
+  }
+
+  function toggleSlot(slot: NonMotorSlotKey) {
+    setVisibleSlots((prev) => {
+      if (prev.includes(slot)) {
+        if (prev.length <= 1) {
+          toast("Keep at least one document column visible.", "info");
+          return prev;
+        }
+        return prev.filter((s) => s !== slot);
+      }
+      return SLOT_ORDER.filter((s) => s === slot || prev.includes(s));
+    });
+  }
+
+  function toggleSection(key: string) {
+    setSectionCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  const allCollapsed = useMemo(
+    () => SECTION_KEYS.every((k) => Boolean(sectionCollapsed[k])),
+    [sectionCollapsed],
+  );
+
+  function toggleAllSections() {
+    const nextVal = !allCollapsed;
+    const nextMap: Record<string, boolean> = {};
+    for (const k of SECTION_KEYS) nextMap[k] = nextVal;
+    Object.keys(sectionCollapsed).forEach((k) => {
+      nextMap[k] = nextVal;
+    });
+    setSectionCollapsed(nextMap);
   }
 
   const fetchSession = useCallback(
@@ -118,31 +253,27 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     fetchSession(false);
   }, [fetchSession]);
 
-  // Poll cleanly while any slot is extracting or AI comparison is running
   const anyBackgroundRunning = useMemo(() => {
     if (!session || sampleMode) return false;
-    const docRunning = SLOT_ORDER.some((s) => session.documents[s]?.extraction_status === "extracting");
-    const cmpRunning = session.comparison_status === "running";
-    return docRunning || cmpRunning;
+    return (
+      SLOT_ORDER.some((s) => session.documents[s]?.extraction_status === "extracting") ||
+      session.comparison_status === "running"
+    );
   }, [session, sampleMode]);
 
   useEffect(() => {
     if (!anyBackgroundRunning) return;
     const timer = setInterval(() => {
       fetchSession(true);
-    }, 2500);
+    }, 1500);
     return () => clearInterval(timer);
   }, [anyBackgroundRunning, fetchSession]);
 
   async function handleSaveTitle() {
     if (!session) return;
     const trimmed = titleDraft.trim();
-    if (!trimmed) {
+    if (!trimmed || trimmed === session.title) {
       setTitleDraft(session.title);
-      setEditingTitle(false);
-      return;
-    }
-    if (trimmed === session.title) {
       setEditingTitle(false);
       return;
     }
@@ -173,9 +304,9 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       });
       setSession(updated);
       setNotesDraft(updated.notes || "");
-      toast("Session notes saved.", "success");
+      toast("Notes saved.", "success");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save session notes.", "error");
+      toast(err instanceof Error ? err.message : "Failed to save notes.", "error");
     } finally {
       setSavingNotes(false);
     }
@@ -211,7 +342,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         { method: "POST" },
       );
       setSession(updated);
-      toast(`Started 2-Pass AI Vision extraction for ${SLOT_META[slot].label}.`, "info");
+      toast(`Reading ${SLOT_META[slot].label} PDF…`, "info");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not start extraction.", "error");
     } finally {
@@ -228,14 +359,9 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         { method: "DELETE" },
       );
       setSession(updated);
-      if (drawerOpen && inspectedSlot === slot) {
+      if (inspectedSlot === slot) {
         const nextAvail = SLOT_ORDER.find((s) => updated.documents[s] !== null);
-        if (nextAvail) {
-          setInspectedSlot(nextAvail);
-          setInspectedPage(1);
-        } else {
-          setDrawerOpen(false);
-        }
+        if (nextAvail) setInspectedSlot(nextAvail);
       }
       toast(`${SLOT_META[slot].label} PDF removed.`, "success");
     } catch (err) {
@@ -254,9 +380,10 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         { method: "POST" },
       );
       setSession(updated);
-      toast("Running AI semantic comparison across extracted slots…", "info");
+      updateOpenPanes((prev) => ({ ...prev, review: true }));
+      toast("Running AI Review…", "info");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to start AI comparison.", "error");
+      toast(err instanceof Error ? err.message : "Failed to start AI Review.", "error");
     } finally {
       setRunningCompare(false);
     }
@@ -265,7 +392,9 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   function handleInspectPage(slot: NonMotorSlotKey, page = 1) {
     setInspectedSlot(slot);
     setInspectedPage(Math.max(1, page));
-    setDrawerOpen(true);
+    if (!sampleMode) {
+      updateOpenPanes((prev) => ({ ...prev, pdf: true }));
+    }
   }
 
   const activeSession = useMemo(() => {
@@ -289,251 +418,235 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     );
   }
 
-  const hasAnyDocument = SLOT_ORDER.some((s) => activeSession.documents[s] !== null);
   const notesDirty = notesDraft !== (session.notes || "");
-  const comparison = activeSession.comparison_summary;
-  const activeLayoutMeta = LAYOUT_OPTIONS.find((l) => l.key === layoutVariant) || LAYOUT_OPTIONS[0];
-
   const layoutProps: WorkspaceLayoutProps = {
     session: activeSession,
     sampleMode,
+    visibleSlots,
+    sectionCollapsed,
     uploadingSlot,
     extractingSlot,
     removingSlot,
     runningCompare,
     inspectedSlot,
-    inspectedPage,
-    drawerOpen,
     focusedLabel,
     onFocusLabel: setFocusedLabel,
+    onToggleSection: toggleSection,
+    onToggleSlot: toggleSlot,
     onUploadFile: handleUploadFile,
     onTriggerExtract: handleTriggerExtract,
     onRemoveDocument: handleRemoveDocument,
     onRunCompare: handleRunCompare,
     onInspectPage: handleInspectPage,
-    onSelectSlot: (s) => {
-      setInspectedSlot(s);
-      setInspectedPage(1);
-    },
-    onCloseDrawer: () => setDrawerOpen(false),
   };
 
-  return (
-    <section className="space-y-4">
-      {/* Compact Top Workspace Bar + 4-Structure Switcher */}
-      <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-4 py-3 shadow-card space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 min-w-0">
-            <Link
-              href={"/non-motor" as Route}
-              className="inline-flex items-center gap-1.5 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] transition-colors"
-            >
-              <ArrowLeft size={13} weight="bold" />
-              Sessions
-            </Link>
+  const activePanes = PANE_META.filter((p) => openPanes[p.id] && (!sampleMode || p.id !== "pdf"));
+  const safePanes = activePanes.length > 0 ? activePanes : [PANE_META[0]];
+  const paneSignature = safePanes.map((p) => p.id).join("|");
 
-            <div className="min-w-0">
-              {editingTitle && !sampleMode ? (
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    onBlur={handleSaveTitle}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleSaveTitle();
-                      if (e.key === "Escape") {
-                        setTitleDraft(session.title);
-                        setEditingTitle(false);
-                      }
-                    }}
-                    className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-black)] bg-white px-2.5 py-1 text-[17px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] focus:outline-none min-w-[260px]"
-                  />
-                  <Button type="button" size="sm" variant="primary" loading={savingTitle} onClick={handleSaveTitle}>
-                    <Check size={13} weight="bold" />
-                  </Button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={sampleMode}
-                  onClick={() => {
-                    setTitleDraft(session.title);
-                    setEditingTitle(true);
-                  }}
-                  title={sampleMode ? "Sample Preview Active" : "Click to rename session"}
-                  className="group flex items-center gap-2 text-left cursor-pointer disabled:cursor-default"
-                >
-                  <h1 className="text-[18.5px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] truncate max-w-[480px]">
-                    {activeSession.title}
-                  </h1>
-                  {!sampleMode && (
-                    <PencilSimple
-                      size={14}
-                      weight="bold"
-                      className="text-[var(--rl-text-muted)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                    />
-                  )}
-                </button>
-              )}
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--rl-text-muted)]">
-                {activeSession.policy_class && <Badge variant="default">{activeSession.policy_class}</Badge>}
-                <span className="font-mono">
-                  {activeSession.uploaded_count}/3 PDFs · {activeSession.ready_count}/3 extracted
-                </span>
-                {sampleMode && <Badge variant="warning">Sample Preview (In-Memory)</Badge>}
-              </div>
-            </div>
-          </div>
+  const totalWeight = safePanes.reduce((acc, p) => acc + p.defaultWeight, 0) || 1;
+  const defaultLayout: Layout = {};
+  let sumPct = 0;
+  safePanes.forEach((p, i) => {
+    if (i === safePanes.length - 1) {
+      defaultLayout[p.id] = Number(Math.max(10, 100 - sumPct).toFixed(2));
+    } else {
+      const pct = Number(((p.defaultWeight / totalWeight) * 100).toFixed(2));
+      defaultLayout[p.id] = pct;
+      sumPct += pct;
+    }
+  });
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSampleMode((v) => !v)}
-              title="Toggle sample Liberty Fire data to preview all 4 layouts immediately"
-              className={`inline-flex items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
-                sampleMode
-                  ? "border-amber-400 bg-amber-50 text-amber-900"
-                  : "border-[var(--rl-border)] bg-[var(--rl-surface)] text-[var(--rl-text)] hover:border-[var(--rl-black)]"
-              }`}
-            >
-              <Eye size={13} weight="bold" />
-              {sampleMode ? "Exit Sample Preview" : "Sample Preview"}
-            </button>
+  const savedForSig = savedLayouts[paneSignature];
+  const activeLayout: Layout =
+    savedForSig && safePanes.every((p) => typeof savedForSig[p.id] === "number" && savedForSig[p.id] >= 8)
+      ? savedForSig
+      : defaultLayout;
 
-            {!sampleMode && activeSession.ready_count >= 2 && (
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                loading={runningCompare || activeSession.comparison_status === "running"}
-                icon={<Sparkle size={13} weight="bold" />}
-                onClick={handleRunCompare}
-              >
-                {activeSession.comparison_status === "ready" ? "Re-Run AI Compare" : "Run AI Compare"}
-              </Button>
-            )}
+  function handleLayoutChanged(layout: Layout, meta: LayoutChangedMeta) {
+    if (!meta.isUserInteraction) return;
+    setSavedLayouts((prev) => {
+      const next = { ...prev, [paneSignature]: layout };
+      try {
+        window.localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }
 
-            {!sampleMode && (
-              <Button
-                type="button"
-                size="sm"
-                variant={notesOpen ? "primary" : "secondary"}
-                icon={<NotePencil size={14} weight="bold" />}
-                onClick={() => {
-                  if (!notesOpen) setNotesDraft(session.notes || "");
-                  setNotesOpen((v) => !v);
-                }}
-              >
-                Notes{session.notes?.trim() ? " •" : ""}
-              </Button>
-            )}
-          </div>
+  function renderPaneContent(id: NonMotorPaneId, currentSession: NonMotorSessionDetail) {
+    if (id === "workspace") {
+      return (
+        <div className="h-full overflow-y-auto pr-0.5 space-y-3">
+          {viewMode === "side_by_side" ? (
+            <ViewSideBySide {...layoutProps} />
+          ) : viewMode === "table" ? (
+            <ViewTableComparison {...layoutProps} />
+          ) : viewMode === "changes" ? (
+            <ViewChangesOnly {...layoutProps} />
+          ) : viewMode === "reader" ? (
+            <ViewDocumentReader {...layoutProps} />
+          ) : (
+            <ViewExecutiveBrief {...layoutProps} />
+          )}
         </div>
-
-        {/* 4 Switchable UI Structure Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--rl-border)]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mr-1">
-              Workspace Structure:
-            </span>
-            <div className="inline-flex flex-wrap rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-0.5 gap-0.5">
-              {LAYOUT_OPTIONS.map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => handleSelectLayout(opt.key)}
-                  className={`rounded-[4px] px-2.5 py-1 text-[12px] font-bold transition-colors cursor-pointer ${
-                    layoutVariant === opt.key
-                      ? "bg-[var(--rl-black)] text-white"
-                      : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
-                  }`}
-                >
-                  {opt.shortLabel}
-                </button>
-              ))}
-            </div>
-          </div>
-          <span className="text-[11.5px] text-[var(--rl-text-muted)]">
-            <strong className="text-[var(--rl-text-strong)]">{activeLayoutMeta.name}:</strong>{" "}
-            {activeLayoutMeta.tagline}
-          </span>
+      );
+    }
+    if (id === "review") {
+      return (
+        <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] overflow-hidden shadow-card">
+          <NonMotorAnalysisPanel
+            session={currentSession}
+            sampleMode={sampleMode}
+            runningCompare={runningCompare}
+            onRunCompare={handleRunCompare}
+            onFocusLabel={setFocusedLabel}
+            onInspectPage={handleInspectPage}
+            onClose={() => togglePane("review")}
+          />
         </div>
+      );
+    }
+    if (id === "chat") {
+      return (
+        <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] overflow-hidden shadow-card">
+          <NonMotorChatPanel
+            sessionId={currentSession.id}
+            sampleMode={sampleMode}
+            readyCount={currentSession.ready_count}
+            onInspectPage={handleInspectPage}
+            onClose={() => togglePane("chat")}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] overflow-hidden shadow-card">
+        <NonMotorPdfDrawer
+          sessionId={currentSession.id}
+          documents={currentSession.documents}
+          activeSlot={inspectedSlot}
+          pageNumber={inspectedPage}
+          isResizing={isDragging}
+          onSelectSlot={(s) => {
+            setInspectedSlot(s);
+            setInspectedPage(1);
+          }}
+          onClose={() => togglePane("pdf")}
+        />
       </div>
+    );
+  }
 
-      {/* Collapsible Session Notes Scratchpad */}
+  return (
+    <section className="flex flex-col gap-2.5 lg:h-[calc(100vh-84px)] lg:min-h-[600px]">
+      <NonMotorToolbar
+        session={activeSession}
+        sampleMode={sampleMode}
+        viewMode={viewMode}
+        openPanes={openPanes}
+        visibleSlots={visibleSlots}
+        allCollapsed={allCollapsed}
+        editingTitle={editingTitle}
+        titleDraft={titleDraft}
+        savingTitle={savingTitle}
+        runningCompare={runningCompare}
+        notesOpen={notesOpen}
+        hasNotes={Boolean(session.notes?.trim())}
+        onTitleDraftChange={setTitleDraft}
+        onStartEditTitle={() => {
+          setTitleDraft(session.title);
+          setEditingTitle(true);
+        }}
+        onCancelEditTitle={() => {
+          setTitleDraft(session.title);
+          setEditingTitle(false);
+        }}
+        onSaveTitle={handleSaveTitle}
+        onToggleSample={() => setSampleMode((v) => !v)}
+        onRunCompare={handleRunCompare}
+        onToggleNotes={() => {
+          if (!notesOpen) setNotesDraft(session.notes || "");
+          setNotesOpen((v) => !v);
+        }}
+        onSelectView={selectView}
+        onTogglePane={togglePane}
+        onApplyPreset={applyPreset}
+        onToggleSlot={toggleSlot}
+        onToggleAllSections={toggleAllSections}
+      />
+
       {notesOpen && !sampleMode && (
-        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
+        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-3 shadow-card space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-bold text-[var(--rl-text-strong)]">Session Analyst Notes</span>
+            <span className="text-[12px] font-bold text-[var(--rl-text-strong)]">Session Notes</span>
             <Button
-              type="button"
               size="sm"
               variant="primary"
               disabled={!notesDirty}
               loading={savingNotes}
-              icon={<FloppyDisk size={13} weight="bold" />}
+              icon={<FloppyDisk size={12} weight="bold" />}
               onClick={handleSaveNotes}
             >
               {notesDirty ? "Save Notes" : "Saved"}
             </Button>
           </div>
           <Textarea
-            rows={3}
+            rows={2}
             value={notesDraft}
             onChange={(e) => setNotesDraft(e.target.value)}
-            placeholder="Record key renewal observations, client instructions, or broker reminders for this session…"
+            placeholder="Write broker notes or client follow-up reminders…"
           />
         </div>
       )}
 
-      {/* Pure-Decimal Financial Delta Strip */}
-      {comparison?.available && comparison.metrics.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {comparison.metrics.map((m, idx) => (
-            <div
-              key={`${m.pair}-${m.label}-${idx}`}
-              className="inline-flex items-center gap-2 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-3 py-1.5 text-[12px] shadow-sm"
-            >
-              <span className="text-[var(--rl-text-muted)] font-medium">
-                {m.pair} · {m.label}:
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 font-mono font-bold ${
-                  m.direction === "up"
-                    ? "text-[var(--rl-red)]"
-                    : m.direction === "down"
-                      ? "text-[var(--rl-success)]"
-                      : "text-[var(--rl-text-strong)]"
-                }`}
-              >
-                {m.direction === "up" ? (
-                  <TrendUp size={13} weight="bold" />
-                ) : m.direction === "down" ? (
-                  <TrendDown size={13} weight="bold" />
-                ) : null}
-                {m.delta_formatted}
-                {m.delta_pct !== null ? ` (${m.delta_pct > 0 ? "+" : ""}${m.delta_pct}%)` : ""}
-              </span>
+      {!sampleMode && <NonMotorProgressBanner session={activeSession} />}
+
+      {isDesktopLg ? (
+        <div className="flex-1 min-h-0">
+          <Group
+            key={`${paneSignature}-${layoutBump}`}
+            orientation="horizontal"
+            defaultLayout={activeLayout}
+            onLayoutChanged={handleLayoutChanged}
+            className={`h-full w-full ${isDragging ? "select-none" : ""}`}
+          >
+            {safePanes.map((pane, idx) => (
+              <Fragment key={pane.id}>
+                {idx > 0 && (
+                  <Separator
+                    onPointerDown={() => setIsDragging(true)}
+                    title="Drag to resize panes"
+                    className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                  >
+                    <div
+                      className={`w-1 h-16 rounded-full transition-colors ${
+                        isDragging ? "bg-[var(--rl-red)]" : "bg-[#d1d1d6] group-hover:bg-[var(--rl-black)]"
+                      }`}
+                    />
+                  </Separator>
+                )}
+                <Panel
+                  id={pane.id}
+                  defaultSize={`${activeLayout[pane.id]}%`}
+                  minSize="10%"
+                  className="min-w-0 h-full"
+                >
+                  {renderPaneContent(pane.id, activeSession)}
+                </Panel>
+              </Fragment>
+            ))}
+          </Group>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {safePanes.map((pane) => (
+            <div key={pane.id} className={pane.id === "workspace" ? "" : "h-[520px]"}>
+              {renderPaneContent(pane.id, activeSession)}
             </div>
           ))}
         </div>
       )}
-
-      {/* Render Selected Layout Structure */}
-      {layoutVariant === "v1_matrix" ? (
-        <LayoutV1CommandMatrix {...layoutProps} />
-      ) : layoutVariant === "v2_columns" ? (
-        <LayoutV2LinkedColumns {...layoutProps} />
-      ) : layoutVariant === "v3_redline" ? (
-        <LayoutV3RedlineWorkbench {...layoutProps} />
-      ) : (
-        <LayoutV4AuditStepper {...layoutProps} />
-      )}
-
-      {/* Keep unused variable guard clean if no doc uploaded */}
-      {!hasAnyDocument && sampleMode && null}
     </section>
   );
 }

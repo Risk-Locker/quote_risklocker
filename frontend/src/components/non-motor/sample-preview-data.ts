@@ -209,6 +209,23 @@ export function buildSamplePreviewSession(realSessionId: string): NonMotorSessio
       ai_comparison: {
         executive_verdict:
           "Pricing and Total Sum Insured remain identical at RM 690.40 and RM 1,000,000.00. No coverages or warranties were dropped, 3 standard clauses (FC010, FC023, FC030) were added, and Occupied As wording expanded to note <= 50% retail trading floor area.",
+        whats_better: [
+          "Added FC010 Computer Systems Records extension at no extra premium.",
+          "Added FC023 Brand, Label and Trademark Clause + FC030 Vehicle Load Clause.",
+          "Total Sum Insured (RM 1,000,000.00) and Total Payable (RM 690.40) held flat.",
+        ],
+        whats_worse_or_risky: [
+          "Occupied As narrowed to explicitly state <= 50% retail trading floor area (FW1D).",
+          "Basic Rate (0.032900% on 2026 Policy) is omitted on the 2027 Renewal Quote.",
+          "Excess RM figures under clause FC041 are not printed on either schedule.",
+        ],
+        broker_action_items: [
+          "Confirm with client that retail trading floor area remains <= 50% (FW1D compliance).",
+          "Ask underwriter to print exact RM excess schedule for FC041 and confirm Basic Rate on final policy.",
+          "Verify client SSM/BRN appears on the issued renewal policy.",
+        ],
+        client_summary_draft:
+          "Hi, here is a quick update on your Fire policy renewal (RM 1,000,000 Sum Insured):\n\n• Premium remains unchanged at RM 690.40 (incl. 8% ST & RM 10 stamp duty).\n• Three helpful clauses (Computer Systems Records, Brand/Label/Trademark, Vehicle Load) were added at no extra cost.\n• Please confirm your office retail floor share stays under 50% to comply with Warranty FW1D.\n\nLet us know once we may proceed with renewal!",
         crucial_findings: [
           {
             id: "f-occ",
