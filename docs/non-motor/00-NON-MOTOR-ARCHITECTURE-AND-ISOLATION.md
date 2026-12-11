@@ -41,8 +41,9 @@
 
 ## 4. Current Workflow & Module Map
 
-1. **Sessions Hub (`/non-motor`)** — `frontend/src/components/non-motor/NonMotorSessionsView.tsx`:
-   - Lists saved sessions with live AI key readiness indicator, search, `+ New Session` modal with policy-class presets, rename, and delete confirmation.
+1. **Sidebar (`NON-MOTOR WORKSPACE`)** — 2 links in `frontend/src/components/app-shell.tsx`:
+   - `Comparison Workspace` (`/non-motor/compare`): Opens the last active session (or most recent session, or creates one if none exist) directly in `/non-motor/sessions/[id]`.
+   - `Sessions` (`/non-motor`): Lists saved sessions (`frontend/src/components/non-motor/NonMotorSessionsView.tsx`) with live AI key readiness indicator, search, `+ New Session` modal with policy-class presets, rename, and delete confirmation.
 2. **4 Switchable Workspace Structures (`/non-motor/sessions/[id]`)** — `frontend/src/components/non-motor/NonMotorWorkspace.tsx`:
    - `V1 Matrix` (`frontend/src/components/non-motor/layouts/LayoutV1CommandMatrix.tsx`): Top 3-slot upload dock + aligned matrix + docked AI Analysis & Chat rail.
    - `V2 3-Col` (`frontend/src/components/non-motor/layouts/LayoutV2LinkedColumns.tsx`): Linked 3 vertical `DocumentSlotColumn` boxes with cross-column hover highlighting + slide-over PDF/Chat drawer.

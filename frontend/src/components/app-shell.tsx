@@ -100,7 +100,8 @@ const nonMotorNavSections: NavSection[] = [
   {
     title: "NON-MOTOR WORKSPACE",
     items: [
-      { href: "/non-motor" as Route, label: "Sessions", icon: Columns },
+      { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },
+      { href: "/non-motor" as Route, label: "Sessions", icon: ClockCounterClockwise },
     ],
   },
   {
@@ -558,11 +559,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         const Icon = item.icon;
                         const isBuilder = item.href.startsWith("/builder");
                         const isUpload = item.href.startsWith("/upload");
-                        const active = !isSectionLocked && (isBuilder
-                          ? pathname.startsWith("/builder")
-                          : isUpload
-                          ? pathname.startsWith("/upload")
-                          : pathname === item.href || pathname.startsWith(`${item.href}/`));
+                        const isNonMotorSessionsRoot = item.href === "/non-motor";
+                        const isNonMotorCompare = item.href === "/non-motor/compare";
+                        const active = !isSectionLocked && (
+                          isBuilder
+                            ? pathname.startsWith("/builder")
+                            : isUpload
+                            ? pathname.startsWith("/upload")
+                            : isNonMotorSessionsRoot
+                            ? pathname === "/non-motor"
+                            : isNonMotorCompare
+                            ? pathname === "/non-motor/compare" ||
+                              pathname.startsWith("/non-motor/compare/") ||
+                              pathname.startsWith("/non-motor/sessions/")
+                            : pathname === item.href || pathname.startsWith(`${item.href}/`)
+                        );
                         return (
                           <Link
                             key={item.href}
@@ -571,7 +582,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             onClick={() => !isSectionLocked && setMobileNavOpen(false)}
                             className={`relative flex items-center gap-3 rounded-[var(--rl-radius-sm)] px-3 py-2 text-[13px] font-medium transition-colors ${
                               active
-                                ? "bg-[var(--rl-black)] text-white shadow-card"
+                                ? useNonMotorSidebar
+                                  ? "bg-[var(--rl-red)] text-white shadow-card"
+                                  : "bg-[var(--rl-black)] text-white shadow-card"
                                 : "text-[var(--rl-text)] hover:bg-[var(--rl-bg)] hover:text-[var(--rl-text-strong)]"
                             }`}
                           >
@@ -660,11 +673,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const Icon = item.icon;
                     const isBuilder = item.href.startsWith("/builder");
                     const isUpload = item.href.startsWith("/upload");
-                    const active = !isSectionLocked && (isBuilder
-                      ? pathname.startsWith("/builder")
-                      : isUpload
-                      ? pathname.startsWith("/upload")
-                      : pathname === item.href || pathname.startsWith(`${item.href}/`));
+                    const isNonMotorSessionsRoot = item.href === "/non-motor";
+                    const isNonMotorCompare = item.href === "/non-motor/compare";
+                    const active = !isSectionLocked && (
+                      isBuilder
+                        ? pathname.startsWith("/builder")
+                        : isUpload
+                        ? pathname.startsWith("/upload")
+                        : isNonMotorSessionsRoot
+                        ? pathname === "/non-motor"
+                        : isNonMotorCompare
+                        ? pathname === "/non-motor/compare" ||
+                          pathname.startsWith("/non-motor/compare/") ||
+                          pathname.startsWith("/non-motor/sessions/")
+                        : pathname === item.href || pathname.startsWith(`${item.href}/`)
+                    );
 
                     const navLink = (
                       <Link
