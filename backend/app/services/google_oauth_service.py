@@ -314,7 +314,7 @@ def init_google_oauth(
             "browser_screen": browser_screen,
             "captured_at": gps_captured_at,
         },
-        expires_at=now + timedelta(minutes=5),
+        expires_at=now + timedelta(minutes=10),
     )
     db.add(challenge)
     db.commit()

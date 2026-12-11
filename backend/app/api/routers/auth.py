@@ -438,6 +438,7 @@ def auth_google_init(
         getattr(settings, "trusted_proxy_ips", ()) or (),
         trust_cloudflare_headers=getattr(settings, "trust_cloudflare_headers", False),
     )
+    clear_auth_cookies(response, settings)
     device_hash = ensure_device_token_cookie(request, response, settings)
     authorize_url, binding_cookie = init_google_oauth(
         db,
@@ -453,8 +454,21 @@ def auth_google_init(
         browser_timezone=payload.browser_timezone,
         browser_screen=payload.browser_screen,
     )
-    set_oauth_tx_cookie(response, settings, binding_cookie, max_age=300)
+    set_oauth_tx_cookie(response, settings, binding_cookie, max_age=600)
     return {"authorize_url": authorize_url}
+
+
+def _map_oauth_app_error_code(message: str) -> str:
+    low = (message or "").lower()
+    if "cookie" in low or "binding mismatch" in low:
+        return "oauth_cookie_missing"
+    if "expired" in low or "already used" in low or "state" in low:
+        return "oauth_state_expired"
+    if "outlook otp delivery email" in low:
+        return "otp_email_unconfigured"
+    if "verification code" in low or "email" in low or "throttled" in low:
+        return "otp_delivery_failed"
+    return "oauth_error"
 
 
 @router.get("/auth/google/callback")
@@ -533,25 +547,47 @@ def auth_google_callback(
                     gps_lng=exc.extra.get("gps_lng"),
                     details=exc.message,
                 )
-        err_url = f"{settings.app_origin}/login?error={quote_plus(exc.block_code)}"
+        err_url = f"/login?error={quote_plus(exc.block_code)}"
         resp = RedirectResponse(url=err_url, status_code=302)
         clear_oauth_tx_cookie(resp, settings)
+        clear_auth_cookies(resp, settings)
         return resp
     except AppError as exc:
-        err_url = f"{settings.app_origin}/login?error=oauth_error"
+        err_code = _map_oauth_app_error_code(exc.message)
+        logger.warning("Google OAuth callback AppError (%s): %s", err_code, exc.message)
+        err_url = f"/login?error={quote_plus(err_code)}"
         resp = RedirectResponse(url=err_url, status_code=302)
         clear_oauth_tx_cookie(resp, settings)
+        clear_auth_cookies(resp, settings)
         return resp
 
     otp_url = (
-        f"{settings.app_origin}/login/verify-otp"
+        f"/login/verify-otp"
         f"?ttl={int(policy.otp_ttl_seconds)}"
         f"&len={int(policy.otp_length)}"
     )
     resp = RedirectResponse(url=otp_url, status_code=302)
+    clear_auth_cookies(resp, settings)
     clear_oauth_tx_cookie(resp, settings)
+    ensure_device_token_cookie(request, resp, settings)
     set_otp_pending_cookies(resp, settings, pending_token, max_age=int(policy.otp_ttl_seconds) + 30)
     return resp
+
+
+@router.get("/auth/otp/status")
+def auth_otp_status(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    """Read-only status check for the browser's active OTP verification challenge."""
+    from app.services.otp_service import inspect_otp_challenge_status
+
+    pending_token = (
+        request.cookies.get(getattr(settings, "effective_otp_pending_cookie_name", "rl_otp_pending"), "")
+        or request.cookies.get("rl_otp_pending", "")
+    )
+    return inspect_otp_challenge_status(db, pending_token)
 
 
 @router.post("/auth/otp/verify")
@@ -578,7 +614,7 @@ def auth_otp_verify(
         request.cookies.get(getattr(settings, "effective_otp_pending_cookie_name", "rl_otp_pending"), "")
         or request.cookies.get("rl_otp_pending", "")
     )
-    device_hash = read_verified_device_token_hash(request, settings)
+    device_hash = ensure_device_token_cookie(request, response, settings)
 
     try:
         user, session, raw_token, summary = verify_otp_challenge(

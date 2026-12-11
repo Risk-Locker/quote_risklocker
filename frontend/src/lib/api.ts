@@ -11,9 +11,23 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function cookieValue(name: string): string | undefined {
   if (typeof document === "undefined") return undefined;
-  const prefix = `${encodeURIComponent(name)}=`;
-  const item = document.cookie.split("; ").find((part) => part.startsWith(prefix));
-  return item ? decodeURIComponent(item.slice(prefix.length)) : undefined;
+  const encodedName = encodeURIComponent(name);
+  const parts = document.cookie.split(";");
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key !== name && key !== encodedName) continue;
+    const rawVal = part.slice(eqIdx + 1);
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return undefined;
 }
 
 function requestHeaders(path: string, options: RequestInit): Headers {

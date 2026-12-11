@@ -65,29 +65,43 @@ function LoginForm() {
         reject(new Error("Your browser does not support location services."));
         return;
       }
+      const onSuccess = (pos: GeolocationPosition) => {
+        resolve({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracy_m: Number((pos.coords.accuracy || 0).toFixed(1)),
+          captured_at: new Date().toISOString(),
+        });
+      };
+      const onError = (err: GeolocationPositionError) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          reject(
+            new Error(
+              "Location permission is required to continue. Allow Location for this site in your browser settings and try again.",
+            ),
+          );
+        } else if (err.code === err.TIMEOUT) {
+          reject(new Error("Location request timed out. Please try again."));
+        } else {
+          reject(new Error("Unable to confirm location. Please try again."));
+        }
+      };
+
       navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          resolve({
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-            accuracy_m: Number((pos.coords.accuracy || 0).toFixed(1)),
-            captured_at: new Date().toISOString(),
-          });
-        },
+        onSuccess,
         (err) => {
           if (err.code === err.PERMISSION_DENIED) {
-            reject(
-              new Error(
-                "Location permission is required to continue. Allow Location for this site in your browser settings and try again.",
-              ),
-            );
-          } else if (err.code === err.TIMEOUT) {
-            reject(new Error("Location request timed out. Please try again."));
-          } else {
-            reject(new Error("Unable to confirm location. Please try again."));
+            onError(err);
+            return;
           }
+          // Desktop browsers (Safari macOS, Firefox, Edge, Brave, Opera) often fail high-accuracy GPS; fall back to Wi-Fi/IP geolocation
+          navigator.geolocation.getCurrentPosition(onSuccess, onError, {
+            enableHighAccuracy: false,
+            timeout: 10000,
+            maximumAge: 60000,
+          });
         },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
       );
     });
   }
@@ -143,10 +157,17 @@ function LoginForm() {
         body: JSON.stringify({ email, password }),
       });
       clearAuthCache();
-      const target = hasExplicitRedirect
+      const rawTarget = hasExplicitRedirect
         ? redirectTarget
         : (loginRes?.redirect_to || getDefaultLandingRoute(loginRes?.user));
-      router.replace(target as never);
+      const target =
+        typeof rawTarget === "string" &&
+        rawTarget.startsWith("/") &&
+        !rawTarget.startsWith("//") &&
+        !rawTarget.includes("://")
+          ? rawTarget
+          : "/hub";
+      window.location.assign(target);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not sign in.");
     } finally {

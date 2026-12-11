@@ -2041,3 +2041,299 @@ def test_geoapify_photon_search_and_security_map_search_endpoint(monkeypatch):
     db.close()
 
 
+def test_google_oauth_otp_full_http_flow_across_all_browsers_and_stale_session_cookies(monkeypatch):
+    """Verify full OAuth + OTP + /auth/me flow across all major desktop/mobile browsers,
+    stale/evicted session cookies, Safari/WebKit Origin:null, Firefox/Brave Client Hint stripping,
+    and cross-browser switching without 403 lockouts while preserving strict CSRF/origin security.
+    """
+    import datetime as dt
+    import json
+    from dataclasses import replace
+    from datetime import timedelta
+    from urllib.parse import parse_qs, urlparse
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from jwt.algorithms import RSAAlgorithm
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import routes
+    from app.api.deps import settings_dep
+    from app.core.config import get_settings
+    from app.core.errors import register_error_handlers
+    from app.core.http_security import RequestSecurityMiddleware, SecurityHeadersMiddleware
+    from app.db.session import get_db
+    from app.models.tables import Base, SecurityPolicy, User, new_id
+    from app.services import google_oauth_service
+    from app.services import security_notification_service
+    from app.services.security_ban_service import ban_cache
+    from app.services.security_policy_service import invalidate_policy_cache
+    from app.services.security_telemetry_service import parse_user_agent
+    from app.services.threat_aggregator_service import threat_aggregator
+
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    db = TestingSession()
+
+    staff = User(
+        id=new_id(),
+        email="staff.crossbrowser@risklocker.com",
+        name="Cross Browser Staff",
+        password_hash="x",
+        role="staff",
+        status="active",
+        google_email="staff.cb@gmail.com",
+        otp_email="staff.cb@risklocker.com",
+        alert_email="staff.cb@risklocker.com",
+    )
+    db.add(staff)
+    db.add(
+        SecurityPolicy(
+            id=1,
+            auth_mode="google_otp_only",
+            require_live_geolocation=False,
+            otp_length=8,
+            otp_ttl_seconds=120,
+            otp_max_attempts=3,
+            max_active_sessions_per_user=1,
+            auto_revoke_on_ip_change=True,
+            ip_drift_match_mode="subnet_24",
+            auto_revoke_on_device_change=True,
+        )
+    )
+    db.commit()
+
+    prod_settings = replace(
+        get_settings(),
+        app_env="production",
+        app_origin="https://quote.risklocker.com",
+        trusted_hosts=("quote.risklocker.com",),
+        trusted_proxy_ips=("127.0.0.1",),
+        cors_origins=("https://quote.risklocker.com",),
+        session_cookie_secure=True,
+        google_client_id="692462833904-cbtest.apps.googleusercontent.com",
+        google_client_secret="test-secret",
+        google_redirect_uri="https://quote.risklocker.com/api/auth/google/callback",
+        resend_api_key="re_test_key",
+        resend_from_email="RiskLocker Security <no-reply@quote.risklocker.com>",
+    )
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk_pub = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk_pub["kid"] = "cb-kid-1"
+    monkeypatch.setattr(google_oauth_service, "_fetch_google_jwks", lambda force_refresh=False: [jwk_pub])
+
+    issued_otps: list[str] = []
+
+    def _fake_send_otp(settings_arg, **kwargs):
+        issued_otps.append(kwargs["otp_code"])
+        return True, None
+
+    monkeypatch.setattr(security_notification_service, "send_otp_email", _fake_send_otp)
+    # Also patch the direct import inside app.api.routers.auth
+    from app.api.routers import auth as auth_router_mod
+
+    monkeypatch.setattr(auth_router_mod, "send_otp_email", _fake_send_otp)
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.add_middleware(
+        RequestSecurityMiddleware,
+        settings=prod_settings,
+        csrf_exempt_paths={
+            "/api/auth/login",
+            "/auth/login",
+            "/api/auth/google/init",
+            "/auth/google/init",
+            "/api/auth/otp/verify",
+            "/auth/otp/verify",
+        },
+    )
+    app.add_middleware(SecurityHeadersMiddleware, production=True)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[settings_dep] = lambda: prod_settings
+
+    # UA classification coverage across newly added modern browsers
+    ua_checks = [
+        ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/126.0 Mobile/15E148 Safari/605.1.15", "Firefox 126"),
+        ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) OPiOS/4.5.0 Mobile/15E148 Safari/605.1.15", "Opera 4"),
+        ("Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36", "Samsung Internet 25"),
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Vivaldi/6.8.3381.48", "Vivaldi 6"),
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 YaBrowser/24.6.0.0 Safari/537.36", "Yandex 24"),
+        ("Mozilla/5.0 (Linux; U; Android 13; en-US; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/100.0.4896.58 UCBrowser/13.5.0.1306 Mobile Safari/537.36", "UC Browser 13"),
+        ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 DuckDuckGo/7 Safari/605.1.15", "DuckDuckGo 7"),
+        ("Mozilla/5.0 (Linux; Android 12; HarmonyOS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.88 HuaweiBrowser/14.0.5.303 Mobile Safari/537.36", "Huawei Browser 14"),
+        ("Mozilla/5.0 (Linux; U; Android 13; en-us; Xiaomi 13) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/109.0.5414.118 Mobile Safari/537.36 XiaoMi/MiuiBrowser/14.5.0", "MIUI Browser 14"),
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Whale/3.26.244.21 Safari/537.36", "Whale 3"),
+    ]
+    for ua_str, expected_browser in ua_checks:
+        assert parse_user_agent(ua_str)["browser"] == expected_browser
+
+    browser_profiles = [
+        ("Chrome Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", "Accept-Language": "en-MY,en;q=0.9", "Sec-CH-UA-Platform": '"Windows"'}, True),
+        ("Edge Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0", "Accept-Language": "en-US,en;q=0.9", "Sec-CH-UA-Platform": '"Windows"'}, True),
+        ("Safari macOS (Origin: null)", {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15", "Accept-Language": "en-GB,en;q=0.9"}, "origin_null"),
+        ("Firefox Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0", "Accept-Language": "en-US,en;q=0.5"}, False),
+        ("Firefox Privacy (omitted Origin)", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0", "Accept-Language": "en-US,en;q=0.5"}, "omitted_origin"),
+        ("Brave Windows (Client Hint stripped)", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9", "Sec-CH-UA-Platform": '"Windows"'}, "strip_ch"),
+        ("Opera Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 OPR/111.0.0.0", "Accept-Language": "en-US,en;q=0.9", "Sec-CH-UA-Platform": '"Windows"'}, True),
+        ("Vivaldi Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Vivaldi/6.8.3381.48", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("Arc macOS", {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9", "Sec-CH-UA-Platform": '"macOS"'}, True),
+        ("DuckDuckGo macOS", {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 DuckDuckGo/7 Safari/605.1.15", "Accept-Language": "en-US,en;q=0.9"}, "omitted_origin"),
+        ("Yandex Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 YaBrowser/24.6.0.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}, True),
+        ("Naver Whale Windows", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Whale/3.26.244.21 Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}, True),
+        ("LibreWolf / Tor Gecko", {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0", "Accept-Language": "en-US,en;q=0.5"}, "omitted_origin"),
+        ("Safari iOS", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", "Accept-Language": "en-MY,en;q=0.9"}, "origin_null"),
+        ("Chrome Android", {"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36", "Accept-Language": "en-MY,en;q=0.9", "Sec-CH-UA-Platform": '"Android"'}, True),
+        ("Chrome iOS", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.108 Mobile/15E148 Safari/604.1", "Accept-Language": "en-MY,en;q=0.9"}, False),
+        ("Edge Android", {"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 EdgA/126.0.0.0", "Accept-Language": "en-US,en;q=0.9"}, True),
+        ("Edge iOS", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 EdgiOS/126.2592.78 Mobile/15E148 Safari/605.1.15", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("Firefox iOS", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/126.0 Mobile/15E148 Safari/605.1.15", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("Samsung Internet", {"User-Agent": "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36", "Accept-Language": "en-MY,en;q=0.9"}, True),
+        ("Opera iOS", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) OPiOS/4.5.0 Mobile/15E148 Safari/605.1.15", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("UC Browser", {"User-Agent": "Mozilla/5.0 (Linux; U; Android 13; en-US; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/100.0.4896.58 UCBrowser/13.5.0.1306 Mobile Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("Huawei Browser", {"User-Agent": "Mozilla/5.0 (Linux; Android 12; HarmonyOS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.88 HuaweiBrowser/14.0.5.303 Mobile Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}, False),
+        ("MIUI Browser", {"User-Agent": "Mozilla/5.0 (Linux; U; Android 13; en-us; Xiaomi 13) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/109.0.5414.118 Mobile Safari/537.36 XiaoMi/MiuiBrowser/14.5.0", "Accept-Language": "en-US,en;q=0.9"}, False),
+    ]
+
+    def _run_browser_login(name: str, base_headers: dict[str, str], mode):
+        client = TestClient(app, base_url="https://quote.risklocker.com")
+        # Simulate stale/evicted session cookie from an earlier login on this browser
+        client.cookies.set(prod_settings.effective_session_cookie_name, "stale-evicted-session-token")
+
+        post_headers = dict(base_headers)
+        if mode == "origin_null":
+            post_headers["Origin"] = "null"
+            post_headers["Sec-Fetch-Site"] = "same-origin"
+        elif mode == "omitted_origin":
+            post_headers["Sec-Fetch-Site"] = "same-origin"
+        else:
+            post_headers["Origin"] = "https://quote.risklocker.com"
+            post_headers["Sec-Fetch-Site"] = "same-origin"
+
+        init_res = client.post("/api/auth/google/init", json={"redirect_to": "/hub"}, headers=post_headers)
+        assert init_res.status_code == 200, f"[{name}] init failed: {init_res.text}"
+        auth_url = init_res.json()["authorize_url"]
+        qs = parse_qs(urlparse(auth_url).query)
+        state = qs["state"][0]
+        nonce = qs["nonce"][0]
+
+        now = dt.datetime.now(dt.timezone.utc)
+        id_tok = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": prod_settings.google_client_id,
+                "sub": "sub-staff-cb-001",
+                "email": "staff.cb@gmail.com",
+                "email_verified": True,
+                "nonce": nonce,
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=5)).timestamp()),
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "cb-kid-1"},
+        )
+        monkeypatch.setattr(google_oauth_service, "_exchange_code_for_tokens", lambda **kw: {"id_token": id_tok})
+
+        cb_res = client.get(
+            f"/api/auth/google/callback?code=code-{name}&state={state}",
+            headers=base_headers,
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302, f"[{name}] callback failed: {cb_res.status_code} {cb_res.text}"
+        loc = cb_res.headers["location"]
+        assert loc.startswith("/login/verify-otp?"), f"[{name}] unexpected redirect location: {loc}"
+
+        status_res = client.get("/api/auth/otp/status", headers=base_headers)
+        assert status_res.status_code == 200
+        status_json = status_res.json()
+        assert status_json["active"] is True, f"[{name}] otp status not active: {status_json}"
+        assert status_json["code_length"] == 8
+
+        # Worst-case defense-in-depth: re-inject stale session cookie right before OTP verify
+        client.cookies.set(prod_settings.effective_session_cookie_name, "stale-evicted-session-token")
+        otp_csrf = client.cookies.get("rl_otp_csrf") or ""
+        assert otp_csrf, f"[{name}] missing rl_otp_csrf cookie"
+
+        otp_code = issued_otps[-1]
+        verify_headers = {**post_headers, "X-CSRF-Token": otp_csrf}
+        if mode == "strip_ch":
+            verify_headers.pop("Sec-CH-UA-Platform", None)
+
+        verify_res = client.post(
+            "/api/auth/otp/verify",
+            json={"code": otp_code},
+            headers=verify_headers,
+        )
+        assert verify_res.status_code == 200, f"[{name}] otp verify failed: {verify_res.status_code} {verify_res.text}"
+
+        me_headers = dict(base_headers)
+        if mode == "strip_ch":
+            me_headers.pop("Sec-CH-UA-Platform", None)
+        me_res = client.get("/api/auth/me", headers=me_headers)
+        assert me_res.status_code == 200, f"[{name}] /auth/me failed: {me_res.status_code} {me_res.text}"
+        assert me_res.json()["email"] == staff.email
+        return client
+
+    # Run all 24 browser profiles sequentially (each evicts the previous session via max_active_sessions_per_user=1)
+    first_client = None
+    for b_name, b_headers, b_mode in browser_profiles:
+        c = _run_browser_login(b_name, b_headers, b_mode)
+        if first_client is None:
+            first_client = c
+
+    # Cross-browser round-trip back to Browser A after its earlier session was evicted by Browser 24!
+    assert first_client is not None
+    evicted_me = first_client.get("/api/auth/me", headers=browser_profiles[0][1])
+    assert evicted_me.status_code == 401
+    # Re-login on Browser A with its evicted session cookie still in the jar -> MUST succeed (no permanent 403 lockout!)
+    _run_browser_login("Chrome Windows Return", browser_profiles[0][1], browser_profiles[0][2])
+
+    # Security invariants must remain strictly enforced:
+    sec_client = TestClient(app, base_url="https://quote.risklocker.com")
+    # 1. Status with no cookie returns missing_cookie
+    no_cookie_status = sec_client.get("/api/auth/otp/status")
+    assert no_cookie_status.status_code == 200
+    assert no_cookie_status.json() == {"active": False, "reason": "missing_cookie"}
+
+    # 2. Missing/wrong X-CSRF-Token on /api/auth/otp/verify with rl_otp_pending cookie -> 403
+    sec_client.cookies.set(prod_settings.effective_otp_pending_cookie_name, "pending-tok-xyz")
+    assert sec_client.post(
+        "/api/auth/otp/verify",
+        json={"code": "12345678"},
+        headers={"Origin": "https://quote.risklocker.com"},
+    ).status_code == 403
+
+    # 3. Cross-site / untrusted Origin / missing all origin headers in production -> 403
+    assert sec_client.post(
+        "/api/auth/otp/verify",
+        json={"code": "12345678"},
+        headers={"Origin": "https://attacker.example"},
+    ).status_code == 403
+    assert sec_client.post(
+        "/api/auth/otp/verify",
+        json={"code": "12345678"},
+        headers={"Origin": "https://quote.risklocker.com", "Sec-Fetch-Site": "cross-site"},
+    ).status_code == 403
+    assert sec_client.post(
+        "/api/auth/otp/verify",
+        json={"code": "12345678"},
+    ).status_code == 403
+
+    db.close()
+    ban_cache.reset()
+    threat_aggregator.reset()
+    invalidate_policy_cache()
+
+

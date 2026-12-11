@@ -18,6 +18,7 @@ from app.models.enums import AccountStatus
 from app.models.tables import AuditEvent, AuthOtpChallenge, AuthSession, User
 from app.services.google_oauth_service import GoogleOAuthCompletionResult
 from app.services.security_policy_service import get_security_policy
+from app.services.security_telemetry_service import compute_transport_fingerprint
 from app.services.threat_aggregator_service import threat_aggregator
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,30 @@ def _build_attempt_info(
 def generate_numeric_otp(length: int = 8) -> str:
     digits = max(6, min(int(length), 8))
     return "".join(str(secrets.randbelow(10)) for _ in range(digits))
+
+
+def inspect_otp_challenge_status(db: Session, pending_token: str | None) -> dict[str, Any]:
+    """Read-only status check for an active OTP pending cookie (never mutates DB state)."""
+    if not pending_token:
+        return {"active": False, "reason": "missing_cookie"}
+    pending_hash = hash_session_token(pending_token)
+    challenge = db.scalar(select(AuthOtpChallenge).where(AuthOtpChallenge.pending_token_hash == pending_hash))
+    if challenge is None:
+        return {"active": False, "reason": "not_found"}
+    if challenge.consumed_at is not None or challenge.invalidated_at is not None:
+        return {"active": False, "reason": "invalidated"}
+    now = datetime.now(timezone.utc)
+    exp = challenge.expires_at if challenge.expires_at.tzinfo else challenge.expires_at.replace(tzinfo=timezone.utc)
+    remaining = int((exp - now).total_seconds())
+    if remaining <= 0:
+        return {"active": False, "reason": "expired"}
+    policy = get_security_policy(db)
+    return {
+        "active": True,
+        "remaining_seconds": remaining,
+        "code_length": int(policy.otp_length),
+        "attempts_remaining": max(0, int(challenge.max_attempts) - int(challenge.attempts)),
+    }
 
 
 def create_otp_challenge(
@@ -267,6 +292,16 @@ def verify_otp_challenge(
     from app.services.auth_service import create_session
     from app.services.security_telemetry_service import parse_user_agent
 
+    if headers is not None:
+        session_transport_fp = compute_transport_fingerprint(
+            user_agent,
+            accept_language=lowered_headers.get("accept-language"),
+            sec_ch_ua_platform=lowered_headers.get("sec-ch-ua-platform"),
+            device_token_hash=eff_device_hash,
+        )
+    else:
+        session_transport_fp = challenge.transport_fingerprint
+
     parsed_ua = parse_user_agent(user_agent)
     session, raw_token = create_session(
         db,
@@ -279,7 +314,7 @@ def verify_otp_challenge(
             "geo": ip_geo,
             "device_fingerprint": challenge.device_fingerprint,
             "auth_method": "google_oauth_otp",
-            "transport_fingerprint": challenge.transport_fingerprint,
+            "transport_fingerprint": session_transport_fp,
             "device_token_hash": eff_device_hash,
             "browser_geo_lat": tel.get("browser_geo_lat"),
             "browser_geo_lng": tel.get("browser_geo_lng"),

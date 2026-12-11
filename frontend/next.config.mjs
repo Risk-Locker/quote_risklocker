@@ -7,7 +7,7 @@ const nextConfig = {
       { key: "X-Frame-Options", value: "DENY" },
       { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
       { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
-      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     ];
     return [
       { source: "/", headers: authFrameHeaders },

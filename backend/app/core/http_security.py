@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+from typing import Mapping
+from urllib.parse import urlsplit
 
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
@@ -12,6 +14,45 @@ from app.core.security import csrf_token_for_session
 
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _referer_matches_allowed(referer: str, cors_origins: tuple[str, ...] | list[str]) -> bool:
+    if not referer:
+        return False
+    try:
+        parsed = urlsplit(referer)
+    except ValueError:
+        return False
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    ref_origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return ref_origin in cors_origins
+
+
+def is_trusted_request_origin(headers: Mapping[str, str], settings) -> tuple[bool, str]:
+    """Validate same-origin mutations across all browsers including Safari/WebKit and privacy browsers."""
+    lowered = {str(k).lower(): str(v) for k, v in headers.items() if v is not None}
+    sec_fetch_site = (lowered.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return False, "Cross-site mutation requests are blocked."
+
+    cors_origins = getattr(settings, "cors_origins", ()) or ()
+    origin = (lowered.get("origin") or "").strip().rstrip("/")
+    referer = (lowered.get("referer") or "").strip()
+
+    if origin and origin.lower() != "null":
+        if origin not in cors_origins:
+            return False, "This request origin is not allowed."
+        return True, ""
+
+    # Origin is empty or literal "null" (Safari/WebKit post-OAuth redirects, privacy browsers, or local non-browser clients)
+    if sec_fetch_site == "same-origin" or _referer_matches_allowed(referer, cors_origins):
+        return True, ""
+
+    if origin.lower() == "null" or getattr(settings, "app_env", "") == "production":
+        return False, "This request origin is not allowed."
+
+    return True, ""
 
 
 class RequestSecurityMiddleware:
@@ -34,20 +75,9 @@ class RequestSecurityMiddleware:
         method = (scope.get("method") or "GET").upper()
         if method not in SAFE_METHODS:
             headers = Headers(scope=scope)
-            origin = (headers.get("origin") or "").rstrip("/")
-            if origin:
-                if origin not in self.settings.cors_origins:
-                    resp = self._reject("This request origin is not allowed.")
-                    await resp(scope, receive, send)
-                    return
-            elif self.settings.app_env == "production":
-                resp = self._reject("This request origin is not allowed.")
-                await resp(scope, receive, send)
-                return
-
-            sec_fetch_site = (headers.get("sec-fetch-site") or "").strip().lower()
-            if sec_fetch_site == "cross-site":
-                resp = self._reject("Cross-site mutation requests are blocked.")
+            trusted_ok, reject_msg = is_trusted_request_origin(headers, self.settings)
+            if not trusted_ok:
+                resp = self._reject(reject_msg)
                 await resp(scope, receive, send)
                 return
 
@@ -75,16 +105,12 @@ class RequestSecurityMiddleware:
                     return
 
             if path in {"/api/auth/otp/verify", "/auth/otp/verify"}:
-                otp_pending_primary = getattr(self.settings, "effective_otp_pending_cookie_name", None) or getattr(
-                    self.settings, "otp_pending_cookie_name", "risklocker_otp_pending"
-                )
-                otp_pending_fallback = getattr(self.settings, "otp_pending_cookie_name", "risklocker_otp_pending")
+                otp_pending_primary = getattr(self.settings, "effective_otp_pending_cookie_name", None) or "rl_otp_pending"
+                otp_pending_fallback = "rl_otp_pending"
                 otp_token = cookies.get(otp_pending_primary, "") or cookies.get(otp_pending_fallback, "")
                 if otp_token:
-                    otp_csrf_primary = getattr(self.settings, "effective_otp_csrf_cookie_name", None) or getattr(
-                        self.settings, "otp_csrf_cookie_name", "risklocker_otp_csrf"
-                    )
-                    otp_csrf_fallback = getattr(self.settings, "otp_csrf_cookie_name", "risklocker_otp_csrf")
+                    otp_csrf_primary = getattr(self.settings, "effective_otp_csrf_cookie_name", None) or "rl_otp_csrf"
+                    otp_csrf_fallback = "rl_otp_csrf"
                     otp_cookie_csrf = cookies.get(otp_csrf_primary, "") or cookies.get(otp_csrf_fallback, "")
                     header_token = headers.get("x-csrf-token", "")
                     expected_otp = csrf_token_for_session(otp_token, self.settings.auth_hash_secret)
