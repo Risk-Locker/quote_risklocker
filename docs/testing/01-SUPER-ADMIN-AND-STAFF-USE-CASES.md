@@ -9,7 +9,7 @@
 | ID | Role | User Action (Plain English) | Expected Result | Domino Check (What Must Not Break) |
 | :--- | :--- | :--- | :--- | :--- |
 | `UC-001` | Any | Enter wrong password at `/login` | Clear error banner shown; user stays blocked on `/login` | No session cookie issued |
-| `UC-002` | Staff / Admin | Sign in with valid credentials and refresh browser | User stays signed in across reloads | Protected pages load cleanly (`0` 500 errors) |
+| `UC-002` | Staff / Admin | Sign in via Google OAuth + copy-pasted Outlook OTP (including across Chrome, Safari, Firefox, Edge, Brave, mobile browsers, and after switching browsers with a prior evicted session cookie) and refresh | User completes OTP cleanly (`GET /api/auth/otp/status` active, stale session cookie never triggers 403), lands on portal, and stays signed in across reloads | Protected pages load cleanly (`0` 500s, `0` false `device_changed` revokes) |
 | `UC-003` | Staff | Try opening Admin/Super-Admin pages (`/settings/users`, `/settings/security`, `/builder/*`, `/extraction/*`) | Denied cleanly (`403`); Studio/Admin nav links stay hidden | Staff still access `/sessions`, `/comparison`, `/ledger`, `/client-records`, `/verification` |
 | `UC-004` | Unauth | Send a write request without a valid login session or security token | Rejected (`401`/`403`) | Zero data written to DB |
 | `UC-005` | Super Admin | Change a user's password or role in `/settings/users` | That user's active sessions & live sync streams revoke immediately | Affected user must re-login |

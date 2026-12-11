@@ -117,9 +117,17 @@ class RateLimitMiddleware:
         headers = Headers(scope=scope)
         cookies = cookie_parser(headers.get("cookie", ""))
         peer = scope["client"][0] if scope.get("client") else None
-        client_ip = resolve_client_ip_from_headers(peer, headers, self.settings.trusted_proxy_ips)
-        # Login rate limiting must always key by resolved client IP (never let a dummy session cookie bypass it).
-        subject = client_ip if policy.scope == "login" else (cookies.get(self.settings.session_cookie_name) or client_ip)
+        client_ip = resolve_client_ip_from_headers(
+            peer,
+            headers,
+            self.settings.trusted_proxy_ips,
+            trust_cloudflare_headers=getattr(self.settings, "trust_cloudflare_headers", False),
+        )
+        # Auth rate limits must always key by resolved client IP (never let a stale session cookie bypass or skew buckets).
+        auth_scopes = {"login", "google_oauth_init", "google_oauth_callback", "otp_verify"}
+        sess_primary = getattr(self.settings, "effective_session_cookie_name", None) or self.settings.session_cookie_name
+        sess_cookie = cookies.get(sess_primary) or cookies.get(self.settings.session_cookie_name)
+        subject = client_ip if policy.scope in auth_scopes else (sess_cookie or client_ip)
         key_hash = keyed_hash(f"rate:{policy.scope}:{subject}", self.settings.auth_hash_secret)
         try:
             with self.session_factory() as db:

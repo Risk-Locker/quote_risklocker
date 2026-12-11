@@ -15,6 +15,7 @@ from app.auth.rbac import require_portal_access
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
+from app.core.http_security import is_trusted_request_origin
 from app.db.session import get_db
 from app.models.tables import AuthSession, User
 from app.services.auth_service import authenticate_session
@@ -34,12 +35,17 @@ def settings_dep() -> Settings:
 def ensure_trusted_origin(request: Request, settings: Settings) -> None:
     if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
         return
-    origin = (request.headers.get("origin") or "").rstrip("/")
-    if origin and origin not in settings.cors_origins:
-        logger.warning("Rejected untrusted origin %r; allowed=%s", origin, settings.cors_origins)
-        raise AppError("This request origin is not allowed.", 403)
-    if settings.app_env == "production" and not origin:
-        raise AppError("This request origin is not allowed.", 403)
+    trusted_ok, reject_msg = is_trusted_request_origin(request.headers, settings)
+    if not trusted_ok:
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        logger.warning(
+            "Rejected untrusted origin=%r sec_fetch_site=%r; allowed=%s",
+            origin,
+            sec_fetch_site,
+            settings.cors_origins,
+        )
+        raise AppError(reject_msg, 403)
 
 
 def _remaining_session_seconds(session: AuthSession) -> int:

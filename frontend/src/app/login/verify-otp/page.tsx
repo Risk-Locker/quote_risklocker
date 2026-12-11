@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { ArrowCounterClockwise, Clock, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { clearAuthCache } from "@/lib/auth";
@@ -10,39 +10,108 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
+type OtpStatusResponse = {
+  active: boolean;
+  reason?: string;
+  remaining_seconds?: number;
+  code_length?: number;
+  attempts_remaining?: number;
+};
+
+function normalizeArabicDigits(input: string): string {
+  return input
+    .normalize("NFKC")
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+function extractOtpDigits(raw: string, length: number): string {
+  const normalized = normalizeArabicDigits(raw || "");
+  const exactTokenMatch = normalized.match(new RegExp(`(?:^|\\D)(\\d{${length}})(?:\\D|$)`));
+  if (exactTokenMatch?.[1]) {
+    return exactTokenMatch[1];
+  }
+  return normalized.replace(/\D/g, "").slice(0, length);
+}
+
 function VerifyOtpInner() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const initialTtl = Math.max(30, Math.min(300, Number(searchParams?.get("ttl") || "120") || 120));
-  const codeLength = Number(searchParams?.get("len") || "8") === 6 ? 6 : 8;
+  const initialCodeLength = Number(searchParams?.get("len") || "8") === 6 ? 6 : 8;
 
+  const [codeLength, setCodeLength] = useState(initialCodeLength);
   const [code, setCode] = useState("");
   const [secondsLeft, setSecondsLeft] = useState(initialTtl);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [restartRequired, setRestartRequired] = useState(false);
+  const expiresAtRef = useRef<number>(Date.now() + initialTtl * 1000);
 
   useEffect(() => {
-    if (restartRequired || secondsLeft <= 0) return;
-    const timer = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
+    let cancelled = false;
+    api<OtpStatusResponse>("/auth/otp/status")
+      .then((status) => {
+        if (cancelled) return;
+        if (!status.active) {
           setRestartRequired(true);
-          setError("Verification code expired. Please sign in again.");
-          return 0;
+          setSecondsLeft(0);
+          if (status.reason === "missing_cookie") {
+            setError(
+              "Your verification session cookie was not found in this browser. Make sure cookies are enabled and start sign-in again in this same browser.",
+            );
+          } else if (status.reason === "expired") {
+            setError("Verification code expired. Please sign in again.");
+          } else {
+            setError("Verification session is no longer active. Please sign in again.");
+          }
+          return;
         }
-        return prev - 1;
+        if (status.code_length === 6 || status.code_length === 8) {
+          setCodeLength(status.code_length);
+        }
+        if (typeof status.remaining_seconds === "number") {
+          const rem = Math.max(1, status.remaining_seconds);
+          expiresAtRef.current = Date.now() + rem * 1000;
+          setSecondsLeft(rem);
+        }
+      })
+      .catch(() => {
+        // Non-blocking preflight: submit path still validates server-side
       });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [restartRequired, secondsLeft]);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const cleanDigits = useMemo(() => code.replace(/\D/g, "").slice(0, codeLength), [code, codeLength]);
+  useEffect(() => {
+    if (restartRequired) return;
+    const syncRemaining = () => {
+      const rem = Math.max(0, Math.ceil((expiresAtRef.current - Date.now()) / 1000));
+      setSecondsLeft(rem);
+      if (rem <= 0) {
+        setRestartRequired(true);
+        setError("Verification code expired. Please sign in again.");
+      }
+    };
+    syncRemaining();
+    const timer = setInterval(syncRemaining, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncRemaining();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [restartRequired]);
+
+  const cleanDigits = useMemo(() => extractOtpDigits(code, codeLength), [code, codeLength]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (restartRequired || cleanDigits.length < 6) return;
+    if (restartRequired || cleanDigits.length < codeLength) return;
     setSubmitting(true);
     setError("");
     try {
@@ -51,14 +120,21 @@ function VerifyOtpInner() {
         body: JSON.stringify({ code: cleanDigits }),
       });
       clearAuthCache();
-      router.replace((res.redirect_to || "/hub") as never);
+      const rawTarget = typeof res.redirect_to === "string" ? res.redirect_to : "";
+      const target =
+        rawTarget.startsWith("/") && !rawTarget.startsWith("//") && !rawTarget.includes("://")
+          ? rawTarget
+          : "/hub";
+      window.location.assign(target);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Verification failed.";
       setError(msg);
       const status = (err as { status?: number })?.status;
+      const lowerMsg = msg.toLowerCase();
       if (
-        status === 401 &&
-        (msg.toLowerCase().includes("restart") || msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("invalidated"))
+        (status === 401 &&
+          (lowerMsg.includes("restart") || lowerMsg.includes("expired") || lowerMsg.includes("invalidated"))) ||
+        (status === 403 && (lowerMsg.includes("security token") || lowerMsg.includes("restart")))
       ) {
         setRestartRequired(true);
       }
@@ -99,12 +175,19 @@ function VerifyOtpInner() {
               <Input
                 type="text"
                 inputMode="numeric"
+                pattern="[0-9]*"
                 autoComplete="one-time-code"
-                maxLength={codeLength}
                 placeholder={"0".repeat(codeLength)}
                 value={cleanDigits}
                 disabled={restartRequired || submitting}
-                onChange={(e) => setCode(e.target.value)}
+                onChange={(e) => setCode(extractOtpDigits(e.target.value, codeLength))}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text") || "";
+                  if (pasted) {
+                    e.preventDefault();
+                    setCode(extractOtpDigits(pasted, codeLength));
+                  }
+                }}
                 className="h-12 text-center font-mono text-[22px] font-bold tracking-[0.28em]"
                 autoFocus
                 required

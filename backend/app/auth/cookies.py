@@ -130,13 +130,18 @@ def set_oauth_tx_cookie(response: Response, settings: Settings, binding_cookie: 
 
 
 def clear_oauth_tx_cookie(response: Response, settings: Settings) -> None:
-    response.delete_cookie(
+    names = {
+        "rl_oauth_tx",
         getattr(settings, "effective_oauth_tx_cookie_name", "rl_oauth_tx"),
-        path="/",
-        secure=settings.session_cookie_secure,
-        httponly=True,
-        samesite="lax",
-    )
+    }
+    for name in names:
+        response.delete_cookie(
+            name,
+            path="/",
+            secure=settings.session_cookie_secure,
+            httponly=True,
+            samesite="lax",
+        )
 
 
 def set_otp_pending_cookies(response: Response, settings: Settings, pending_token: str, *, max_age: int = 120) -> None:
@@ -162,17 +167,27 @@ def set_otp_pending_cookies(response: Response, settings: Settings, pending_toke
 
 
 def clear_otp_pending_cookies(response: Response, settings: Settings) -> None:
-    response.delete_cookie(
+    pending_names = {
+        "rl_otp_pending",
         getattr(settings, "effective_otp_pending_cookie_name", "rl_otp_pending"),
-        path="/",
-        secure=settings.session_cookie_secure,
-        httponly=True,
-        samesite="lax",
-    )
-    response.delete_cookie(
+    }
+    csrf_names = {
+        "rl_otp_csrf",
         getattr(settings, "effective_otp_csrf_cookie_name", "rl_otp_csrf"),
-        path="/",
-        secure=settings.session_cookie_secure,
-        httponly=False,
-        samesite="lax",
-    )
+    }
+    for name in pending_names:
+        response.delete_cookie(
+            name,
+            path="/",
+            secure=settings.session_cookie_secure,
+            httponly=True,
+            samesite="lax",
+        )
+    for name in csrf_names:
+        response.delete_cookie(
+            name,
+            path="/",
+            secure=settings.session_cookie_secure,
+            httponly=False,
+            samesite="lax",
+        )

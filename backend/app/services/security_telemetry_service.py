@@ -97,11 +97,19 @@ def parse_user_agent(user_agent: str | None) -> dict[str, str]:
     elif "linux" in low:
         os_name = "Linux"
 
-    # Browser detection (order matters)
+    # Browser detection (order matters: check specific Chromium/WebKit derivatives before generic Chrome/Safari)
     browser_name = "Unknown"
     edge_m = re.search(r"Edg(?:e|A|iOS)?/(\d+)", ua)
-    opr_m = re.search(r"(?:OPR|Opera)/(\d+)", ua)
-    fx_m = re.search(r"Firefox/(\d+)", ua)
+    opr_m = re.search(r"(?:OPR|Opera|OPiOS)/(\d+)", ua)
+    samsung_m = re.search(r"SamsungBrowser/(\d+)", ua)
+    vivaldi_m = re.search(r"Vivaldi/(\d+)", ua)
+    yandex_m = re.search(r"YaBrowser/(\d+)", ua)
+    uc_m = re.search(r"UCBrowser/(\d+)", ua)
+    ddg_m = re.search(r"DuckDuckGo/(\d+)", ua)
+    huawei_m = re.search(r"HuaweiBrowser/(\d+)", ua)
+    miui_m = re.search(r"MiuiBrowser/(\d+)", ua)
+    whale_m = re.search(r"Whale/(\d+)", ua)
+    fx_m = re.search(r"(?:Firefox|FxiOS)/(\d+)", ua)
     crios_m = re.search(r"CriOS/(\d+)", ua)
     chrome_m = re.search(r"Chrome/(\d+)", ua)
     safari_m = re.search(r"Version/(\d+(?:\.\d+)?).*Safari/", ua)
@@ -110,6 +118,22 @@ def parse_user_agent(user_agent: str | None) -> dict[str, str]:
         browser_name = f"Edge {edge_m.group(1)}"
     elif opr_m:
         browser_name = f"Opera {opr_m.group(1)}"
+    elif samsung_m:
+        browser_name = f"Samsung Internet {samsung_m.group(1)}"
+    elif vivaldi_m:
+        browser_name = f"Vivaldi {vivaldi_m.group(1)}"
+    elif yandex_m:
+        browser_name = f"Yandex {yandex_m.group(1)}"
+    elif uc_m:
+        browser_name = f"UC Browser {uc_m.group(1)}"
+    elif ddg_m:
+        browser_name = f"DuckDuckGo {ddg_m.group(1)}"
+    elif huawei_m:
+        browser_name = f"Huawei Browser {huawei_m.group(1)}"
+    elif miui_m:
+        browser_name = f"MIUI Browser {miui_m.group(1)}"
+    elif whale_m:
+        browser_name = f"Whale {whale_m.group(1)}"
     elif fx_m:
         browser_name = f"Firefox {fx_m.group(1)}"
     elif crios_m:
@@ -156,15 +180,15 @@ def compute_transport_fingerprint(
     sec_ch_ua_platform: str | None = None,
     device_token_hash: str | None = None,
 ) -> str:
-    """Compute a stable 24-char transport fingerprint from browser-native signals sent on every HTTP/SSE request."""
+    """Compute a stable 24-char transport fingerprint invariant across all browsers and SSE connections."""
+    _ = sec_ch_ua_platform  # Chromium-only Client Hint stripped by Brave/Safari/Firefox/SSE; keep param for compat
     parsed = parse_user_agent(user_agent)
     browser_family = parsed["browser"].split(" ")[0]
     os_family = parsed["os"].split(" ")[0]
     raw_lang = (accept_language or "").split(",")[0].strip().lower()
     primary_lang = raw_lang.split(";")[0].split("-")[0].strip()
-    plat = (sec_ch_ua_platform or "").strip().strip('"').lower()
     dev_tok = (device_token_hash or "").strip().lower()
-    raw = "|".join([parsed["device_type"], os_family, browser_family, plat, primary_lang, dev_tok])
+    raw = "|".join([parsed["device_type"], os_family, browser_family, primary_lang, dev_tok])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 

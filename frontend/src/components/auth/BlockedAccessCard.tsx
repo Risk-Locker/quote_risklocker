@@ -16,7 +16,13 @@ export function BlockedAccessCard({ errorCode }: { errorCode: string }) {
       ? "Session ended"
       : errorCode === "google_oauth_cancelled"
         ? "Sign-in cancelled"
-        : "Unable to sign in";
+        : errorCode === "oauth_cookie_missing"
+          ? "Browser cookie required"
+          : errorCode === "oauth_state_expired"
+            ? "Sign-in session expired"
+            : errorCode === "otp_delivery_failed"
+              ? "Verification email delayed"
+              : "Unable to sign in";
 
   const body = isDenied
     ? "This account is not authorized to access this portal."
@@ -24,7 +30,15 @@ export function BlockedAccessCard({ errorCode }: { errorCode: string }) {
       ? "Your session has ended. Please sign in again."
       : errorCode === "google_oauth_cancelled"
         ? "You can try signing in again below."
-        : "Sign-in could not be completed. Please try again.";
+        : errorCode === "oauth_cookie_missing"
+          ? "Your browser blocked or cleared the sign-in transaction cookie during the Google redirect. Enable cookies for this site and complete sign-in in this same browser window."
+          : errorCode === "oauth_state_expired"
+            ? "Your Google sign-in session expired or was already used. Click Continue with Google to start a fresh sign-in."
+            : errorCode === "otp_delivery_failed"
+              ? "We could not send your verification code email right now. Please wait a moment and try again."
+              : errorCode === "otp_email_unconfigured"
+                ? "Your account does not have an OTP email configured yet. Contact an administrator."
+                : "Sign-in could not be completed. Please try again.";
 
   return (
     <div

@@ -280,7 +280,14 @@ def create_app() -> FastAPI:
     app.add_middleware(
         RequestSecurityMiddleware,
         settings=settings,
-        csrf_exempt_paths={"/api/auth/login", "/auth/login", "/api/auth/google/init", "/auth/google/init"},
+        csrf_exempt_paths={
+            "/api/auth/login",
+            "/auth/login",
+            "/api/auth/google/init",
+            "/auth/google/init",
+            "/api/auth/otp/verify",
+            "/auth/otp/verify",
+        },
     )
     app.add_middleware(RateLimitMiddleware, settings=settings, session_factory=SessionLocal)
     app.add_middleware(ThreatShieldMiddleware, settings=settings)
