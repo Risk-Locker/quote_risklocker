@@ -337,5 +337,5 @@ WHERE f.status = 'open'
       LEFT JOIN public.insurance_tenures t ON t.id = COALESCE(f.tenure_id, s.tenure_id)
       WHERE vph.tracked_vehicle_id = COALESCE(f.tracked_vehicle_id, s.tracked_vehicle_id)
         AND UPPER(REGEXP_REPLACE(COALESCE(vph.plate_no, ''), '[^A-Z0-9]', '', 'g'))
-          = UPPER(REGEXP_REPLACE(COALESCE(NULLIF(BTRIM(COALESCE(f.extracted_value, '')), ''), t.vehicle_no, ''), '[^A-Z0-9]', '', 'g'))
+          = UPPER(REGEXP_REPLACE(COALESCE(NULLIF(BTRIM(COALESCE(f.evidence_json->>'extracted_value', f.evidence_json->>'extracted_plate', '')), ''), t.vehicle_no, ''), '[^A-Z0-9]', '', 'g'))
   );

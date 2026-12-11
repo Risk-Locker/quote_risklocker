@@ -52,37 +52,10 @@ function classifyRoute(pathname: string): {
   resourceId: string | null;
 } {
   const path = pathname || "/";
-  if (path.startsWith("/non-motor/compare")) {
+  if (path.startsWith("/non-motor/compare") || path.startsWith("/non-motor/sessions/")) {
     return {
       pageKind: "comparison",
-      pageLabel: "Non-Motor Comparison",
-      portal: "non_motor",
-      resourceScope: null,
-      resourceId: null,
-    };
-  }
-  if (path.startsWith("/non-motor/ledger")) {
-    return {
-      pageKind: "ledger",
-      pageLabel: "Non-Motor Ledger",
-      portal: "non_motor",
-      resourceScope: null,
-      resourceId: null,
-    };
-  }
-  if (path.startsWith("/non-motor/intake")) {
-    return {
-      pageKind: "upload",
-      pageLabel: "Non-Motor Intake",
-      portal: "non_motor",
-      resourceScope: null,
-      resourceId: null,
-    };
-  }
-  if (path.startsWith("/non-motor/structure")) {
-    return {
-      pageKind: "other",
-      pageLabel: "Non-Motor Structure",
+      pageLabel: "Non-Motor Comparison Workspace",
       portal: "non_motor",
       resourceScope: null,
       resourceId: null,
@@ -91,7 +64,7 @@ function classifyRoute(pathname: string): {
   if (path.startsWith("/non-motor")) {
     return {
       pageKind: "dashboard",
-      pageLabel: "Non-Motor Overview",
+      pageLabel: "Non-Motor Sessions",
       portal: "non_motor",
       resourceScope: null,
       resourceId: null,

@@ -95,6 +95,11 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       try {
         const res = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(sessionId)}`);
         setSession(res);
+        if (typeof window !== "undefined" && res?.id) {
+          try {
+            window.localStorage.setItem("rl_nm_last_session_id", res.id);
+          } catch {}
+        }
         setTitleDraft((prev) => (editingTitle ? prev : res.title));
         setNotesDraft((prev) => (notesOpen ? prev : res.notes || ""));
         setLoadError("");
