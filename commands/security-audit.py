@@ -119,6 +119,7 @@ AUTH_SKIP_PREFIXES = (
     "/auth/google/init",
     "/auth/google/callback",
     "/auth/otp/verify",
+    "/auth/otp/status",
     "/health",
 )
 
