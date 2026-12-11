@@ -13,7 +13,8 @@ from decimal import Decimal, InvalidOperation
 import json
 import logging
 import re
-from typing import Any
+import time
+from typing import Any, Callable
 
 import fitz
 
@@ -106,6 +107,15 @@ def _extract_json_from_gemini_response(data: dict[str, Any]) -> dict[str, Any] |
             return None
 
 
+def _emit_progress(on_progress: Callable[[dict[str, Any]], None] | None, **fields: Any) -> None:
+    if not callable(on_progress):
+        return
+    try:
+        on_progress(fields)
+    except Exception:
+        logger.debug("Ignoring progress callback failure", exc_info=True)
+
+
 def _triage_pdf_pages(
     doc: fitz.Document,
     *,
@@ -114,6 +124,7 @@ def _triage_pdf_pages(
     total_pages: int,
     actor_user_id: str | None,
     telemetry: list[dict[str, Any]],
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[int], list[dict[str, Any]]]:
     """Pass 1: Classify pages at thumbnail resolution to isolate operative schedule pages from boilerplate."""
     scan_limit = min(total_pages, MAX_TRIAGE_PAGES)
@@ -125,10 +136,17 @@ def _triage_pdf_pages(
 
     gateway = get_fleet_gateway()
     classified: dict[int, dict[str, Any]] = {}
+    triage_chunks = [thumbs[i : i + TRIAGE_BATCH_SIZE] for i in range(0, len(thumbs), TRIAGE_BATCH_SIZE)]
 
-    for start_idx in range(0, len(thumbs), TRIAGE_BATCH_SIZE):
-        chunk = thumbs[start_idx : start_idx + TRIAGE_BATCH_SIZE]
+    for chunk_idx, chunk in enumerate(triage_chunks):
         p_start, p_end = chunk[0][0], chunk[-1][0]
+        _emit_progress(
+            on_progress,
+            stage="scanning_pages",
+            stage_label=f"Scanning pages {p_start}–{p_end} of {total_pages} to skip boilerplate...",
+            progress_pct=22 + int(18 * (chunk_idx / max(1, len(triage_chunks)))),
+            pages_total=total_pages,
+        )
         prompt = (
             f"You are triaging pages {p_start}-{p_end} of a {total_pages}-page commercial Non-Motor insurance PDF ({filename}, {SLOT_LABELS.get(slot, slot)}).\n"
             f"Classify EVERY page image into one `page_type`:\n"
@@ -578,8 +596,10 @@ def extract_non_motor_pdf_with_vision(
     filename: str,
     slot: str,
     actor_user_id: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """2-Pass Pure Gemini Image Vision extraction: Pass 1 triage -> Pass 2 high-DPI operative read."""
+    started_mono = time.monotonic()
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     gateway = get_fleet_gateway()
     telemetry: list[dict[str, Any]] = []
@@ -591,6 +611,14 @@ def extract_non_motor_pdf_with_vision(
         if total_pages < 1:
             raise ValueError("PDF contains zero readable pages for Vision extraction.")
 
+        _emit_progress(
+            on_progress,
+            stage="scanning_pages",
+            stage_label=f"Scanning {total_pages} pages to identify policy schedules...",
+            progress_pct=20,
+            pages_total=total_pages,
+        )
+
         if total_pages > 8:
             operative_page_nums, skipped_boilerplate = _triage_pdf_pages(
                 doc,
@@ -599,9 +627,19 @@ def extract_non_motor_pdf_with_vision(
                 total_pages=total_pages,
                 actor_user_id=actor_user_id,
                 telemetry=telemetry,
+                on_progress=on_progress,
             )
         else:
             operative_page_nums = list(range(1, total_pages + 1))
+
+        _emit_progress(
+            on_progress,
+            stage="rendering_pages",
+            stage_label=f"Preparing {len(operative_page_nums)} key pages in high clarity...",
+            progress_pct=46,
+            pages_total=total_pages,
+            pages_selected=len(operative_page_nums),
+        )
 
         matrix = fitz.Matrix(2.0, 2.0)
         for p_num in operative_page_nums:
@@ -611,10 +649,24 @@ def extract_non_motor_pdf_with_vision(
     finally:
         doc.close()
 
+    operative_chunks = [
+        page_images_b64[i : i + OPERATIVE_BATCH_SIZE]
+        for i in range(0, len(page_images_b64), OPERATIVE_BATCH_SIZE)
+    ]
+    total_batches = len(operative_chunks)
     batch_results: list[dict[str, Any]] = []
-    for start_idx in range(0, len(page_images_b64), OPERATIVE_BATCH_SIZE):
-        chunk = page_images_b64[start_idx : start_idx + OPERATIVE_BATCH_SIZE]
+    for batch_idx, chunk in enumerate(operative_chunks):
         p_nums = [p for p, _ in chunk]
+        _emit_progress(
+            on_progress,
+            stage="extracting_details",
+            stage_label=f"Extracting pages {p_nums[0]}–{p_nums[-1]} (batch {batch_idx + 1} of {total_batches})...",
+            progress_pct=52 + int(36 * (batch_idx / max(1, total_batches))),
+            pages_total=total_pages,
+            pages_selected=len(page_images_b64),
+            batches_done=batch_idx,
+            batches_total=total_batches,
+        )
         parts: list[dict[str, Any]] = [
             {"text": _build_batch_prompt(filename, slot, p_nums, total_pages)}
         ]
@@ -646,14 +698,27 @@ def extract_non_motor_pdf_with_vision(
     if not batch_results:
         raise RuntimeError("AI Vision extraction returned no structured JSON payload.")
 
+    _emit_progress(
+        on_progress,
+        stage="checking_totals",
+        stage_label="Checking premiums, taxes & organizing clauses...",
+        progress_pct=93,
+        pages_total=total_pages,
+        pages_selected=len(page_images_b64),
+        batches_done=total_batches,
+        batches_total=total_batches,
+    )
+
     merged = _merge_batch_results(batch_results)
     math_verified = bool(merged.pop("_math_verified", False))
     models_used = sorted({str(t.get("model") or "") for t in telemetry if t.get("model")})
     total_tokens = sum(int(t.get("total_tokens") or 0) for t in telemetry)
+    duration_seconds = round(time.monotonic() - started_mono, 1)
 
     meta = {
         "schema_version": "nm_v3",
         "extracted_at": datetime.now(timezone.utc).isoformat(),
+        "duration_seconds": duration_seconds,
         "total_pages": total_pages,
         "pages_scanned": len(page_images_b64),
         "skipped_boilerplate_pages": skipped_boilerplate,

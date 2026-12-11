@@ -4,7 +4,21 @@ export type NonMotorExtractionStatus = "uploaded" | "extracting" | "ready" | "fa
 
 export type NonMotorComparisonStatus = "idle" | "running" | "ready" | "failed";
 
-export type NonMotorLayoutVariant = "v1_matrix" | "v2_columns" | "v3_redline" | "v4_stepper";
+export type NonMotorLayoutVariant = "side_by_side" | "table" | "changes" | "reader" | "brief";
+
+export interface NonMotorProgressMeta {
+  stage?: string;
+  stage_label?: string;
+  progress_pct?: number;
+  started_at?: string | null;
+  completed_at?: string | null;
+  pages_total?: number;
+  pages_selected?: number;
+  batches_done?: number;
+  batches_total?: number;
+  estimated_total_seconds?: number;
+  duration_seconds?: number;
+}
 
 export interface NonMotorAiEngineStatus {
   ai_ready: boolean;
@@ -170,6 +184,7 @@ export interface NonMotorExtractedPayload {
 export interface NonMotorExtractionMeta {
   schema_version?: string;
   extracted_at?: string;
+  duration_seconds?: number;
   total_pages?: number;
   pages_scanned?: number;
   skipped_boilerplate_pages?: Array<{ page_number: number; brief_label: string }>;
@@ -177,6 +192,7 @@ export interface NonMotorExtractionMeta {
   models_used?: string[];
   total_tokens?: number;
   math_verified?: boolean;
+  progress?: NonMotorProgressMeta;
 }
 
 export interface NonMotorDocumentDetail {
@@ -251,6 +267,10 @@ export interface NonMotorAiClauseDiffEntry {
 
 export interface NonMotorAiComparison {
   executive_verdict: string;
+  whats_better?: string[];
+  whats_worse_or_risky?: string[];
+  broker_action_items?: string[];
+  client_summary_draft?: string;
   crucial_findings: NonMotorCrucialFinding[];
   aligned_rows: NonMotorAlignedRow[];
   clause_and_peril_diff: {
@@ -299,9 +319,11 @@ export interface NonMotorSessionDetail {
   comparison_payload?: NonMotorAiComparison | Record<string, never>;
   comparison_meta?: {
     compared_at?: string;
+    duration_seconds?: number;
     slots_compared?: NonMotorSlotKey[];
     models_used?: string[];
     total_tokens?: number;
+    progress?: NonMotorProgressMeta;
   };
   notes: string;
   created_by_email: string | null;
@@ -322,22 +344,22 @@ export interface NonMotorSessionDetail {
 export interface WorkspaceLayoutProps {
   session: NonMotorSessionDetail;
   sampleMode: boolean;
+  visibleSlots: NonMotorSlotKey[];
+  sectionCollapsed: Record<string, boolean>;
   uploadingSlot: NonMotorSlotKey | null;
   extractingSlot: NonMotorSlotKey | null;
   removingSlot: NonMotorSlotKey | null;
   runningCompare: boolean;
   inspectedSlot: NonMotorSlotKey;
-  inspectedPage: number;
-  drawerOpen: boolean;
   focusedLabel: string | null;
   onFocusLabel: (label: string | null) => void;
+  onToggleSection: (key: string) => void;
+  onToggleSlot: (slot: NonMotorSlotKey) => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
   onTriggerExtract: (slot: NonMotorSlotKey) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
-  onSelectSlot: (slot: NonMotorSlotKey) => void;
-  onCloseDrawer: () => void;
 }
 
 export const SLOT_META: Record<
@@ -355,23 +377,23 @@ export const SLOT_META: Record<
     step: "01",
     label: "Existing Policy",
     shortLabel: "Existing",
-    subtitle: "Current in-force policy baseline",
+    subtitle: "Current active policy",
     accentBar: "bg-[var(--rl-black)]",
     pillClass: "bg-[var(--rl-black)]/8 text-[var(--rl-text-strong)] border-[var(--rl-border)]",
   },
   renewal_quotation: {
     step: "02",
-    label: "Renewal Quotation",
-    shortLabel: "Quotation",
-    subtitle: "Proposed renewal terms & pricing",
+    label: "Renewal Quote",
+    shortLabel: "Quote",
+    subtitle: "Proposed renewal terms",
     accentBar: "bg-[var(--rl-red)]",
     pillClass: "bg-[var(--rl-red-light)] text-[var(--rl-red)] border-[var(--rl-red)]/25",
   },
   renewal_policy: {
     step: "03",
     label: "Renewal Policy",
-    shortLabel: "Renewal Policy",
-    subtitle: "Final issued policy verification",
+    shortLabel: "Renewal",
+    subtitle: "Final issued policy",
     accentBar: "bg-[var(--rl-success)]",
     pillClass: "bg-[var(--rl-success-light)] text-[var(--rl-success)] border-[var(--rl-success)]/25",
   },
@@ -389,10 +411,11 @@ export const LAYOUT_OPTIONS: Array<{
   name: string;
   tagline: string;
 }> = [
-  { key: "v1_matrix", shortLabel: "V1 Matrix", name: "Command Matrix + AI Rail", tagline: "Aligned comparison table with docked AI Analyst & Chat" },
-  { key: "v2_columns", shortLabel: "V2 3-Col", name: "Linked 3-Column Cards", tagline: "3 vertical document boxes with synced hover highlights" },
-  { key: "v3_redline", shortLabel: "V3 Redline", name: "NotebookLM Redline", tagline: "Left sources rail, before/after redlines & always-on chat" },
-  { key: "v4_stepper", shortLabel: "V4 Stepper", name: "Stage Audit Stepper", tagline: "Focused 2-way audit: Existing -> Quote, then Quote -> Policy" },
+  { key: "side_by_side", shortLabel: "Side-by-Side", name: "Side-by-Side Cards", tagline: "Compare all 3 documents column by column" },
+  { key: "table", shortLabel: "Table View", name: "Comparison Table", tagline: "Spreadsheet comparison with Changes Only filter" },
+  { key: "changes", shortLabel: "Changes Only", name: "Changes & Risks", tagline: "Focused Before -> After summary of what changed" },
+  { key: "reader", shortLabel: "Document Reader", name: "Single Document Reader", tagline: "Read one policy in detail alongside its PDF" },
+  { key: "brief", shortLabel: "Executive Brief", name: "Executive Summary", tagline: "One-page broker summary, action checklist & client draft" },
 ];
 
 export const POLICY_CLASS_PRESETS: string[] = [

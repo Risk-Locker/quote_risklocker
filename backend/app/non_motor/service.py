@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import inspect
 import logging
 import re
 import threading
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -535,6 +537,7 @@ def _run_background_ai_comparison(
         logger.error("Non-Motor engine unavailable for background AI comparison of session %s", session_id)
         return
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    started_mono = time.monotonic()
 
     try:
         with factory() as bg_db:
@@ -557,11 +560,24 @@ def _run_background_ai_comparison(
             session_title=session_title,
             actor_user_id=actor_user_id,
         )
+        duration_seconds = round(float(comp_meta.get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         with factory() as bg_db:
             sess = bg_db.get(NonMotorSession, session_id)
             if sess is not None and sess.deleted_at is None:
+                prev_progress = (sess.comparison_meta or {}).get("progress") if isinstance(sess.comparison_meta, dict) else {}
+                started_at = prev_progress.get("started_at") if isinstance(prev_progress, dict) else None
+                merged_meta = dict(comp_meta or {})
+                merged_meta["duration_seconds"] = duration_seconds
+                merged_meta["progress"] = {
+                    "stage": "ready",
+                    "stage_label": "AI review ready",
+                    "progress_pct": 100,
+                    "started_at": started_at,
+                    "completed_at": utcnow().isoformat(),
+                    "duration_seconds": duration_seconds,
+                }
                 sess.comparison_payload = comp_payload
-                sess.comparison_meta = comp_meta
+                sess.comparison_meta = merged_meta
                 sess.comparison_status = "ready"
                 sess.comparison_error = None
                 sess.updated_at = utcnow()
@@ -601,22 +617,65 @@ def _run_background_extraction(
         logger.error("Non-Motor engine unavailable for background extraction of doc %s", document_id)
         return
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    started_mono = time.monotonic()
+
+    def _update_doc_progress(fields: dict[str, Any]) -> None:
+        try:
+            with factory() as prog_db:
+                d = prog_db.get(NonMotorSessionDocument, document_id)
+                if d is not None and d.deleted_at is None and d.extraction_status == "extracting":
+                    meta = dict(d.extraction_meta or {}) if isinstance(d.extraction_meta, dict) else {}
+                    prev_prog = dict(meta.get("progress") or {}) if isinstance(meta.get("progress"), dict) else {}
+                    prev_prog.update(fields)
+                    meta["progress"] = prev_prog
+                    d.extraction_meta = meta
+                    d.updated_at = utcnow()
+                    flag_modified(d, "extraction_meta")
+                    prog_db.commit()
+        except Exception:
+            logger.debug("Ignoring Non-Motor progress update error for doc %s", document_id, exc_info=True)
 
     should_compare = False
     try:
+        _update_doc_progress({
+            "stage": "downloading",
+            "stage_label": "Downloading PDF from secure storage...",
+            "progress_pct": 10,
+        })
         storage = SupabaseStorage(settings, bucket=storage_bucket)
         pdf_bytes = storage.download_bytes(object_key)
-        payload, meta = extract_non_motor_pdf_with_vision(
-            pdf_bytes,
-            filename=filename,
-            slot=slot,
-            actor_user_id=actor_user_id,
-        )
+        extract_kwargs: dict[str, Any] = {
+            "filename": filename,
+            "slot": slot,
+            "actor_user_id": actor_user_id,
+        }
+        try:
+            if "on_progress" in inspect.signature(extract_non_motor_pdf_with_vision).parameters:
+                extract_kwargs["on_progress"] = _update_doc_progress
+        except (TypeError, ValueError):
+            pass
+
+        payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **extract_kwargs)
+        duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         with factory() as bg_db:
             doc = bg_db.get(NonMotorSessionDocument, document_id)
             if doc is not None and doc.deleted_at is None:
+                prev_prog = (doc.extraction_meta or {}).get("progress") if isinstance(doc.extraction_meta, dict) else {}
+                started_at = prev_prog.get("started_at") if isinstance(prev_prog, dict) else None
+                final_meta = dict(meta or {})
+                final_meta["duration_seconds"] = duration_seconds
+                final_meta["progress"] = {
+                    "stage": "ready",
+                    "stage_label": "Extraction complete",
+                    "progress_pct": 100,
+                    "started_at": started_at,
+                    "completed_at": utcnow().isoformat(),
+                    "duration_seconds": duration_seconds,
+                    "pages_total": final_meta.get("total_pages"),
+                    "pages_selected": final_meta.get("pages_scanned"),
+                }
                 doc.extracted_payload = payload
-                doc.extraction_meta = meta
+                doc.extraction_meta = final_meta
                 doc.extraction_status = "ready"
                 doc.extraction_error = None
                 doc.updated_at = utcnow()
@@ -634,6 +693,16 @@ def _run_background_extraction(
                         if ready_cnt >= 2:
                             sess.comparison_status = "running"
                             sess.comparison_error = None
+                            comp_meta = dict(sess.comparison_meta or {}) if isinstance(sess.comparison_meta, dict) else {}
+                            comp_meta["progress"] = {
+                                "stage": "comparing",
+                                "stage_label": "Comparing documents & preparing AI review...",
+                                "progress_pct": 25,
+                                "started_at": utcnow().isoformat(),
+                                "estimated_total_seconds": 22,
+                            }
+                            sess.comparison_meta = comp_meta
+                            flag_modified(sess, "comparison_meta")
                             should_compare = True
                 bg_db.commit()
     except Exception as exc:
@@ -680,10 +749,24 @@ def start_slot_extraction(
     if doc is None:
         raise AppError("Upload a PDF in this column before extracting.", 404)
 
+    now = utcnow()
+    pages_total = int(doc.page_count or 0)
+    est_seconds = max(18, min(95, 14 + (pages_total or 4) * 3))
+    existing_meta = dict(doc.extraction_meta or {}) if isinstance(doc.extraction_meta, dict) else {}
+    existing_meta["progress"] = {
+        "stage": "queued",
+        "stage_label": "Starting PDF extraction...",
+        "progress_pct": 5,
+        "started_at": now.isoformat(),
+        "pages_total": pages_total,
+        "estimated_total_seconds": est_seconds,
+    }
     doc.extraction_status = "extracting"
     doc.extraction_error = None
-    doc.updated_at = utcnow()
-    session_obj.updated_at = utcnow()
+    doc.extraction_meta = existing_meta
+    doc.updated_at = now
+    session_obj.updated_at = now
+    flag_modified(doc, "extraction_meta")
     db.commit()
 
     kwargs = {
@@ -725,9 +808,20 @@ def start_session_ai_comparison(
     if ready_count < 2:
         raise AppError("Extract at least 2 documents before running AI comparison.", 400)
 
+    now = utcnow()
+    comp_meta = dict(session_obj.comparison_meta or {}) if isinstance(session_obj.comparison_meta, dict) else {}
+    comp_meta["progress"] = {
+        "stage": "comparing",
+        "stage_label": "Analyzing differences, risks & client summary...",
+        "progress_pct": 25,
+        "started_at": now.isoformat(),
+        "estimated_total_seconds": 22,
+    }
     session_obj.comparison_status = "running"
     session_obj.comparison_error = None
-    session_obj.updated_at = utcnow()
+    session_obj.comparison_meta = comp_meta
+    session_obj.updated_at = now
+    flag_modified(session_obj, "comparison_meta")
     db.commit()
 
     if run_sync:
@@ -780,8 +874,6 @@ def send_session_chat_message(
         for slot, doc in slot_map.items()
         if doc is not None and doc.extraction_status == "ready" and isinstance(doc.extracted_payload, dict)
     }
-    if not slot_payloads:
-        raise AppError("Extract at least 1 document in this session before asking the assistant.", 400)
 
     prior_rows = db.scalars(
         select(NonMotorSessionMessage)
