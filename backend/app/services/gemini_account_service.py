@@ -135,7 +135,7 @@ class GeminiAccount:
     successful_calls: int = 0
     failed_calls: int = 0
     is_paused: bool = False
-    workload_scope: str = "all"  # "all" | "extraction_only" | "copilot_only"
+    workload_scope: str = "all"  # "all" | "extraction_only" | "copilot_only" | "non_motor_only"
 
     @property
     def masked_key(self) -> str:
@@ -263,7 +263,7 @@ class GeminiAccountManager:
 
             def _norm_scope(val: Any) -> str:
                 s = str(val or "all").strip().lower()
-                return s if s in ("all", "extraction_only", "copilot_only") else "all"
+                return s if s in ("all", "extraction_only", "copilot_only", "non_motor_only") else "all"
 
             # 1. Database-managed keys from Postgres AppSetting (only authoritative source)
             for idx, item in enumerate(manual_items):
@@ -682,9 +682,9 @@ class GeminiAccountManager:
             return False
 
     def set_account_workload_scope(self, account_id: str, scope: str) -> bool:
-        """Assign an account's workload scope ('all', 'extraction_only', or 'copilot_only')."""
+        """Assign an account's workload scope ('all', 'extraction_only', 'copilot_only', or 'non_motor_only')."""
         norm = str(scope or "all").strip().lower()
-        if norm not in ("all", "extraction_only", "copilot_only"):
+        if norm not in ("all", "extraction_only", "copilot_only", "non_motor_only"):
             raise ValueError(f"Invalid workload scope: {scope}")
         with self._lock:
             for acc in self._accounts:
@@ -1597,6 +1597,12 @@ def get_fleet_timeline_data(db: Any) -> dict[str, Any]:
             purpose = "Copilot Context Compaction"
         elif log_purpose.startswith("copilot"):
             purpose = "Copilot Assistant"
+        elif log_purpose == "non_motor_compare":
+            purpose = "Non-Motor AI Comparison"
+        elif log_purpose == "non_motor_chat":
+            purpose = "Non-Motor AI Chat"
+        elif log_purpose.startswith("non_motor"):
+            purpose = "Non-Motor Extraction"
         elif "probe" in slot_lower:
             purpose = "Model Health Probe"
         elif "grounding" in slot_lower:

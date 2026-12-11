@@ -100,23 +100,14 @@ const nonMotorNavSections: NavSection[] = [
   {
     title: "NON-MOTOR WORKSPACE",
     items: [
-      { href: "/non-motor" as Route, label: "Overview", icon: SquaresFour },
-      { href: "/non-motor/ledger" as Route, label: "Client Policy Ledgers", icon: CalendarBlank },
-      { href: "/non-motor/compare" as Route, label: "Side-by-Side Comparison", icon: Columns },
-      { href: "/non-motor/intake" as Route, label: "Document Intake", icon: FilePlus },
-    ],
-  },
-  {
-    title: "CONFIGURATION",
-    staffRestricted: true,
-    items: [
-      { href: "/non-motor/structure" as Route, label: "Policy Structure", icon: SlidersHorizontal, staffRestricted: true },
+      { href: "/non-motor" as Route, label: "Sessions", icon: Columns },
     ],
   },
   {
     title: "PLATFORM",
     staffRestricted: true,
     items: [
+      { href: "/settings/ai-engine" as Route, label: "AI Engine", icon: Robot, staffRestricted: true },
       { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
       { href: "/settings/users" as Route, label: "Users & Portals", icon: Users, staffRestricted: true },
       { href: "/settings/backups" as Route, label: "Backups & Staging", icon: HardDrives, staffRestricted: true },
@@ -232,17 +223,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       pathname === "/inbox" ||
       pathname === "/trash");
 
-  const isRestrictedNonMotorConfig =
-    Boolean(user) &&
-    pathname.startsWith("/non-motor/structure") &&
-    !hasPortalAdmin(user, "non_motor");
-
   const isMotorRoute = !isNonMotorRoute && !isSettingsRoute && !pathname?.startsWith("/hub");
   const isPortalDenied =
     Boolean(user) &&
     ((isNonMotorRoute && !canNonMotor) || (isMotorRoute && !canMotor));
 
-  const isRestrictedForStaff = isRestrictedPlatformRoute || isRestrictedNonMotorConfig || isPortalDenied;
+  const isRestrictedForStaff = isRestrictedPlatformRoute || isPortalDenied;
 
   useEffect(() => {
     if (!authLoading && user && isRestrictedForStaff) {
@@ -317,7 +303,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ? nonMotorNavSections
         : navSections;
   const isSessionWorkspace = /^\/sessions\/[^/]+/.test(pathname || "");
-  const isComparisonWorkspace = Boolean(pathname?.startsWith("/comparison") || pathname?.startsWith("/non-motor/compare"));
+  const isComparisonWorkspace = Boolean(
+    pathname?.startsWith("/comparison") ||
+      pathname?.startsWith("/non-motor/compare") ||
+      pathname?.startsWith("/non-motor/sessions/")
+  );
   const showPortalSwitcher = Boolean((canMotor && canNonMotor) || isPlatformAdmin);
   const logoHref = (
     showPortalSwitcher

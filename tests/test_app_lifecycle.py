@@ -79,13 +79,20 @@ def test_web_startup_checks_dependencies_without_mutating_schema_credentials_or_
     )
     monkeypatch.setattr(main_module, "SessionLocal", FakeSessionContext)
 
+    base_settings = main_module.get_settings()
+
     class FakeStorage:
-        def __init__(self, _settings):
+        def __init__(self, _settings, bucket=None):
             pass
 
         def ensure_bucket(self):
             calls["storage"] += 1
 
+    monkeypatch.setattr(
+        main_module,
+        "get_settings",
+        lambda: replace(base_settings, non_motor_database_url=""),
+    )
     monkeypatch.setattr(main_module, "SupabaseStorage", FakeStorage)
     application = main_module.create_app()
 
@@ -121,13 +128,17 @@ def test_production_lifespan_without_embedded_worker_starts_routine_purity_audit
         return 0
 
     class FakeStorage:
-        def __init__(self, _settings):
+        def __init__(self, _settings, bucket=None):
             pass
 
         def ensure_bucket(self):
             return None
 
-    monkeypatch.setattr(main_module, "get_settings", lambda: replace(base_settings, app_env="production"))
+    monkeypatch.setattr(
+        main_module,
+        "get_settings",
+        lambda: replace(base_settings, app_env="production", non_motor_database_url=""),
+    )
     monkeypatch.setenv("ENABLE_EMBEDDED_WORKER", "0")
     monkeypatch.setenv("ENABLE_ROUTINE_PURITY_AUDIT", "1")
     monkeypatch.setattr(main_module, "verify_database_connection", lambda: None)

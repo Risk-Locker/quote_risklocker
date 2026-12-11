@@ -620,7 +620,10 @@ class GeminiFleetGateway:
         policy: dict[str, Any] | None = None,
     ) -> tuple[Any | None, float, bool]:
         """Pure scheduler over locked lane objects. Returns (chosen_lane, wait_seconds, is_daily_exhausted)."""
-        is_copilot = (purpose or "extraction").startswith("copilot")
+        purpose_str = (purpose or "extraction").lower()
+        is_copilot = purpose_str.startswith("copilot")
+        is_non_motor = purpose_str.startswith("non_motor")
+        is_motor_extraction = (not is_copilot) and (not is_non_motor)
         eff_policy = normalize_copilot_quota_policy(policy if policy is not None else self._copilot_policy_override)
         if is_copilot and not eff_policy["enabled"]:
             return None, float("inf"), True
@@ -637,6 +640,7 @@ class GeminiFleetGateway:
         shared_used_total = 0
         shared_copilot_used = 0
         has_dedicated_copilot = False
+        has_dedicated_non_motor = False
         for l in lanes:
             acc = acc_by_id.get(l.account_id)
             if not acc or acc.is_paused or acc.status in ("denied", "invalid_key"):
@@ -644,6 +648,8 @@ class GeminiFleetGateway:
             scope = getattr(acc, "workload_scope", "all") or "all"
             if scope == "copilot_only":
                 has_dedicated_copilot = True
+            elif scope == "non_motor_only":
+                has_dedicated_non_motor = True
             elif scope == "all":
                 shared_total_rpd += int(l.rpd_limit or SAFE_RPD_CEILING)
                 shared_used_total += int(l.rpd_used or 0) + int(l.in_flight_count or 0)
@@ -661,13 +667,18 @@ class GeminiFleetGateway:
             if l.status == "quarantined_auth" and l.cooling_until and now < l.cooling_until:
                 continue
             scope = getattr(acc, "workload_scope", "all") or "all"
-            if is_copilot and scope == "extraction_only":
+            if is_copilot and scope in ("extraction_only", "non_motor_only"):
                 continue
-            if not is_copilot and scope == "copilot_only":
+            if is_motor_extraction and scope in ("copilot_only", "non_motor_only"):
+                continue
+            if is_non_motor and scope in ("copilot_only", "extraction_only"):
                 continue
             # Strict 100% isolation: if dedicated copilot_only key(s) exist and spillover is disabled,
             # Chatbot ONLY uses copilot_only lanes and never spills onto extraction/shared keys.
             if is_copilot and has_dedicated_copilot and not eff_policy["copilot_allow_shared_spillover"] and scope != "copilot_only":
+                continue
+            # Dedicated non_motor_only keys stay strictly isolated for Non-Motor when configured.
+            if is_non_motor and has_dedicated_non_motor and scope != "non_motor_only":
                 continue
             eligible_account_lanes.append(l)
 
@@ -719,8 +730,9 @@ class GeminiFleetGateway:
                 start_idx = self._rr_seq % n
                 self._rr_seq += 1
             rr_ordered = rpd_available[start_idx:] + rpd_available[:start_idx]
-            ordered = [l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") == "extraction_only")] + [
-                l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") != "extraction_only")
+            preferred_scope = "non_motor_only" if is_non_motor else "extraction_only"
+            ordered = [l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") == preferred_scope)] + [
+                l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") != preferred_scope)
             ]
 
         # Compute max last_dispatched_at per account and per workload scope
@@ -2097,11 +2109,13 @@ class GeminiFleetGateway:
         shared_accounts = [a for a in accounts if (a.workload_scope or "all") == "all"]
         ded_copilot_accounts = [a for a in accounts if a.workload_scope == "copilot_only"]
         ded_extraction_accounts = [a for a in accounts if a.workload_scope == "extraction_only"]
+        ded_non_motor_accounts = [a for a in accounts if a.workload_scope == "non_motor_only"]
 
         shared_total_rpd = len(shared_accounts) * models_count * rpd_per_lane
         dedicated_copilot_rpd = len(ded_copilot_accounts) * models_count * rpd_per_lane
         dedicated_extraction_rpd = len(ded_extraction_accounts) * models_count * rpd_per_lane
-        total_fleet_rpd = shared_total_rpd + dedicated_copilot_rpd + dedicated_extraction_rpd
+        dedicated_non_motor_rpd = len(ded_non_motor_accounts) * models_count * rpd_per_lane
+        total_fleet_rpd = shared_total_rpd + dedicated_copilot_rpd + dedicated_extraction_rpd + dedicated_non_motor_rpd
 
         shared_copilot_cap = int(shared_total_rpd * policy["shared_copilot_rpd_pct"] / 100) if shared_total_rpd > 0 else 0
         shared_reserve_rpd = (
@@ -2111,12 +2125,15 @@ class GeminiFleetGateway:
         )
         copilot_rpd_limit = dedicated_copilot_rpd + shared_copilot_cap
         extraction_rpd_limit = dedicated_extraction_rpd + max(0, shared_total_rpd - shared_copilot_cap)
+        non_motor_rpd_limit = dedicated_non_motor_rpd if ded_non_motor_accounts else max(0, shared_total_rpd - shared_copilot_cap)
 
         today_pt = get_current_pt_cycle_date()
         copilot_rpd_used = 0
         extraction_rpd_used = 0
+        non_motor_rpd_used = 0
         copilot_tokens_today = 0
         extraction_tokens_today = 0
+        non_motor_tokens_today = 0
 
         purpose_rows = db.execute(
             select(
@@ -2132,6 +2149,9 @@ class GeminiFleetGateway:
             if p_str.startswith("copilot"):
                 copilot_rpd_used += int(cnt or 0)
                 copilot_tokens_today += int(tok or 0)
+            elif p_str.startswith("non_motor"):
+                non_motor_rpd_used += int(cnt or 0)
+                non_motor_tokens_today += int(tok or 0)
             else:
                 extraction_rpd_used += int(cnt or 0)
                 extraction_tokens_today += int(tok or 0)
@@ -2217,6 +2237,7 @@ class GeminiFleetGateway:
             "shared_keys_count": len(shared_accounts),
             "dedicated_copilot_keys_count": len(ded_copilot_accounts),
             "dedicated_extraction_keys_count": len(ded_extraction_accounts),
+            "dedicated_non_motor_keys_count": len(ded_non_motor_accounts),
             "total_fleet_rpd": total_fleet_rpd,
             "copilot_rpd_limit": copilot_rpd_limit,
             "copilot_rpd_used": copilot_rpd_used,
@@ -2225,6 +2246,9 @@ class GeminiFleetGateway:
             "extraction_rpd_limit": extraction_rpd_limit,
             "extraction_rpd_used": extraction_rpd_used,
             "extraction_tokens_today": extraction_tokens_today,
+            "non_motor_rpd_limit": non_motor_rpd_limit,
+            "non_motor_rpd_used": non_motor_rpd_used,
+            "non_motor_tokens_today": non_motor_tokens_today,
             "shared_reserve_rpd": shared_reserve_rpd,
             "per_user_today": per_user_today,
         }
@@ -2256,7 +2280,7 @@ class GeminiFleetGateway:
                 if not acc or acc.is_paused or acc.status in ("denied", "invalid_key"):
                     continue
                 scope = getattr(acc, "workload_scope", "all") or "all"
-                if scope == "extraction_only":
+                if scope in ("extraction_only", "non_motor_only"):
                     continue
                 if has_ded and not policy.get("copilot_allow_shared_spillover", False) and scope != "copilot_only":
                     continue

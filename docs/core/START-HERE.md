@@ -29,6 +29,7 @@ External chat tools without workspace access should be given this file plus the 
 | Database, Supabase, storage, migrations | `docs/architecture/ARCHITECTURE.md`, `docs/architecture/OPERATIONS.md` | models, migrations, storage services |
 | Insurer benefit catalogs, packages, matrix | `docs/domain/benefits/BENEFITS-CONFIGURATION.md`, `docs/domain/benefits/CATALOG-AUDIT-REPORT.md`, `docs/domain/benefits/INSURER-CATALOG-DETAILS.md`, `docs/benefits/concise/all_benefits.md`, `docs/benefits/concise/company_all_benefits-v4.md` | seed scripts, benefit_setup_service, builder |
 | Testing, failures, regression coverage | `docs/architecture/TESTING.md` | relevant tests and implementation |
+| Non-Motor portal architecture, Vision extraction & benchmark corpus | `docs/non-motor/00-NON-MOTOR-ARCHITECTURE-AND-ISOLATION.md`, `docs/non-motor/01-EXTRACTION-SCHEMA-AND-VISION-RULES.md`, `docs/non-motor/02-SAMPLE-CORPUS-AND-DIFF-BENCHMARK.md` | `backend/app/non_motor/`, `migrations_non_motor/`, `frontend/src/components/non-motor/` |
 | Environment, local run, deployment, retention | `docs/architecture/OPERATIONS.md`, `docs/architecture/SETUP.md` | config and command scripts |
 | Deployment, VPS, subdomains, infrastructure | `docs/architecture/SETUP.md` | `docs/architecture/OPERATIONS.md` env tables |
 | Commit, push, publish branch, or deploy pre-flight | `docs/architecture/TESTING.md`, `docs/core/INSTRUCTIONS.md` | `AGENTS.md`, `.github/workflows/deploy.yml` |
@@ -121,6 +122,13 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` | Model-agnostic Orchestrator <-> Test Runner protocol & isolated clone setup | Audit workflow or environment isolation rules change |
 
 *(Dated audit briefs & raw runner reports live in `docs/testing/runs/` and are excluded from strict doc registration; see `docs/testing/runs/README.md`.)*
+
+### Tier 7: Non-Motor Portal (`docs/non-motor/`)
+| Document | Purpose | Update when |
+| :--- | :--- | :--- |
+| `docs/non-motor/00-NON-MOTOR-ARCHITECTURE-AND-ISOLATION.md` | Isolated `rl_nonmotor` DB, `risklocker-nonmotor-pdfs` bucket, `non_motor_only` AI key & Sessions/3-column flow | Non-Motor DB, storage, AI scope, or UI routes change |
+| `docs/non-motor/01-EXTRACTION-SCHEMA-AND-VISION-RULES.md` | Pure Gemini Vision schema, checkbox peril grid rules, e-Invoice `Decimal` math & semantic clause normalization | Non-Motor extraction prompt or diff logic changes |
+| `docs/non-motor/02-SAMPLE-CORPUS-AND-DIFF-BENCHMARK.md` | Ground-truth benchmark from real commercial Non-Motor PDFs & expected cross-column diffs | New sample PDFs or regression benchmarks are added |
 
 ### Active & Reference Implementation Plans (`docs/plans/`)
 | Document | Purpose | Update when |

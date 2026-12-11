@@ -1117,7 +1117,7 @@ def settings_gemini_add_key(
     raw_key = payload.key.strip()
     label = payload.label.strip()
     raw_scope = payload.workload_scope.strip().lower() or "all"
-    workload_scope = raw_scope if raw_scope in ("all", "extraction_only", "copilot_only") else "all"
+    workload_scope = raw_scope if raw_scope in ("all", "extraction_only", "copilot_only", "non_motor_only") else "all"
 
     if not raw_key:
         raise AppError("API key is required.", 400)
@@ -1420,7 +1420,7 @@ def settings_gemini_set_workload_scope(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    """Assign an API key's workload scope: 'all', 'extraction_only', or 'copilot_only'."""
+    """Assign an API key's workload scope: 'all', 'extraction_only', 'copilot_only', or 'non_motor_only'."""
     require_role(user, Role.DEV, Role.ADMIN)
     from app.extraction.gemini_extractor import get_key_pool
     from sqlalchemy.orm.attributes import flag_modified

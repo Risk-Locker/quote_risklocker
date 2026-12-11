@@ -56,10 +56,11 @@ class StoredPdf:
 
 
 class SupabaseStorage:
-    def __init__(self, settings: Settings | None = None, client: httpx.Client | None = None):
+    def __init__(self, settings: Settings | None = None, client: httpx.Client | None = None, bucket: str | None = None):
         self._settings = settings
         self._client = client or _get_shared_client()
-        self._bucket: str | None = None
+        cleaned_bucket = bucket.strip() if isinstance(bucket, str) and bucket.strip() else None
+        self._bucket: str | None = cleaned_bucket
 
     @property
     def settings(self) -> Settings:
@@ -181,11 +182,12 @@ class SupabaseStorage:
             etag=response.headers.get("etag"),
         )
 
-    def upload_pdf(self, object_key: str, data: bytes) -> StoredPdf:
+    def upload_pdf(self, object_key: str, data: bytes, *, max_bytes: int | None = None) -> StoredPdf:
         """Compatibility/source upload; new callers should use the typed method."""
 
         source_limit = int(getattr(self.settings, "max_source_pdf_bytes", getattr(self.settings, "max_upload_bytes", 15_000_000)))
-        return self._upload_pdf_with_limit(object_key, data, source_limit)
+        effective_limit = min(max(source_limit, max_bytes), 50_000_000) if max_bytes is not None else source_limit
+        return self._upload_pdf_with_limit(object_key, data, effective_limit)
 
     def upload_generated_pdf(self, object_key: str, data: bytes) -> StoredPdf:
         maximum = int(getattr(self.settings, "max_generated_pdf_bytes", getattr(self.settings, "max_upload_bytes", 15_000_000)))
