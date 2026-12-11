@@ -61,6 +61,7 @@ interface CopilotGovernanceSummary {
   shared_keys_count: number;
   dedicated_copilot_keys_count: number;
   dedicated_extraction_keys_count: number;
+  dedicated_non_motor_keys_count?: number;
   total_fleet_rpd: number;
   copilot_rpd_limit: number;
   copilot_rpd_used: number;
@@ -69,6 +70,9 @@ interface CopilotGovernanceSummary {
   extraction_rpd_limit: number;
   extraction_rpd_used: number;
   extraction_tokens_today: number;
+  non_motor_rpd_limit?: number;
+  non_motor_rpd_used?: number;
+  non_motor_tokens_today?: number;
   shared_reserve_rpd: number;
   per_user_today: Array<{
     user_id: string;
@@ -97,7 +101,7 @@ export default function SettingsAiEnginePage() {
   // Add Key Form State
   const [newKey, setNewKey] = useState("");
   const [newLabel, setNewLabel] = useState("");
-  const [newScope, setNewScope] = useState<"all" | "extraction_only" | "copilot_only">("all");
+  const [newScope, setNewScope] = useState<"all" | "extraction_only" | "copilot_only" | "non_motor_only">("all");
   const [showKey, setShowKey] = useState(false);
   const [validating, setValidating] = useState(false);
   const [validationError, setValidationError] = useState("");
@@ -199,7 +203,7 @@ export default function SettingsAiEnginePage() {
     }
   }
 
-  async function handleChangeWorkloadScope(keyId: string, workload_scope: "all" | "extraction_only" | "copilot_only") {
+  async function handleChangeWorkloadScope(keyId: string, workload_scope: "all" | "extraction_only" | "copilot_only" | "non_motor_only") {
     setScopingId(keyId);
     try {
       const res = await api<{ ok: boolean; gemini: GeminiQuotaStats }>(`/settings/gemini/keys/${keyId}/workload-scope`, {
@@ -540,12 +544,13 @@ export default function SettingsAiEnginePage() {
                 </label>
                 <Select
                   value={newScope}
-                  onChange={(e) => setNewScope(e.target.value as "all" | "extraction_only" | "copilot_only")}
+                  onChange={(e) => setNewScope(e.target.value as "all" | "extraction_only" | "copilot_only" | "non_motor_only")}
                   disabled={validating}
                   className="text-xs"
                 >
                   <option value="all">Shared Fleet (PDF Extraction + Copilot Ring-Fenced)</option>
-                  <option value="extraction_only">Extraction Only (Reserved 100% for PDF Uploads)</option>
+                  <option value="extraction_only">Extraction Only (Reserved 100% for Motor PDF Uploads)</option>
+                  <option value="non_motor_only">Non-Motor Only (Dedicated 100% to Non-Motor PDFs)</option>
                   <option value="copilot_only">Copilot Only (Dedicated 100% to AI Chat &amp; Excel)</option>
                 </Select>
               </div>
@@ -656,13 +661,14 @@ export default function SettingsAiEnginePage() {
                             onChange={(e) =>
                               handleChangeWorkloadScope(
                                 acc.id,
-                                e.target.value as "all" | "extraction_only" | "copilot_only"
+                                e.target.value as "all" | "extraction_only" | "copilot_only" | "non_motor_only"
                               )
                             }
                             className="rounded border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-800 focus:outline-none focus:border-gray-900"
                           >
                             <option value="all">Shared (All)</option>
                             <option value="extraction_only">Extraction Only</option>
+                            <option value="non_motor_only">Non-Motor Only</option>
                             <option value="copilot_only">Copilot Only</option>
                           </select>
                         </td>
@@ -800,14 +806,24 @@ export default function SettingsAiEnginePage() {
               </div>
 
               {/* Dynamic N-Key Workload Split Bar */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                 <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
-                  <div className="text-[11px] font-semibold text-gray-500 uppercase">PDF Extraction Budget</div>
+                  <div className="text-[11px] font-semibold text-gray-500 uppercase">Motor Extraction Budget</div>
                   <div className="mt-1 text-lg font-bold font-mono text-gray-900">
                     {copilotGov.extraction_rpd_used.toLocaleString()} / {copilotGov.extraction_rpd_limit.toLocaleString()} RPD
                   </div>
                   <div className="text-[11px] text-gray-500 mt-0.5">
                     {copilotGov.extraction_tokens_today.toLocaleString()} tokens today · {copilotGov.dedicated_extraction_keys_count} dedicated key(s)
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+                  <div className="text-[11px] font-semibold text-emerald-700 uppercase">Non-Motor Extraction</div>
+                  <div className="mt-1 text-lg font-bold font-mono text-gray-900">
+                    {(copilotGov.non_motor_rpd_used ?? 0).toLocaleString()} / {(copilotGov.non_motor_rpd_limit ?? 0).toLocaleString()} RPD
+                  </div>
+                  <div className="text-[11px] text-emerald-800 mt-0.5">
+                    {(copilotGov.non_motor_tokens_today ?? 0).toLocaleString()} tokens today · {copilotGov.dedicated_non_motor_keys_count ?? 0} dedicated key(s)
                   </div>
                 </div>
 

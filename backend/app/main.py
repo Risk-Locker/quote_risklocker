@@ -84,6 +84,11 @@ def create_app() -> FastAPI:
             verify_nonmotor_database_connection(settings)
             verify_nonmotor_schema_version(settings)
         SupabaseStorage(settings).ensure_bucket()
+        if settings.app_env != "test" and getattr(settings, "non_motor_database_url", ""):
+            try:
+                SupabaseStorage(settings, bucket=settings.non_motor_storage_bucket).ensure_bucket()
+            except Exception as exc:
+                logger.warning("Non-Motor storage bucket check deferred: %s", exc)
         worker_task = None
         if settings.app_env != "test" and os.getenv("ENABLE_EMBEDDED_WORKER", "1") == "1":
             import socket

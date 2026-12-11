@@ -853,7 +853,7 @@ class CopilotPlanExecuteRequest(StrictRequest):
 
 
 class GeminiWorkloadScopeRequest(StrictRequest):
-    workload_scope: Literal["all", "extraction_only", "copilot_only"]
+    workload_scope: Literal["all", "extraction_only", "copilot_only", "non_motor_only"]
 
 
 class CopilotPolicyUpdateRequest(StrictRequest):

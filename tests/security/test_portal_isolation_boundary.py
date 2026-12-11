@@ -89,9 +89,13 @@ def test_non_motor_database_must_be_distinct_from_primary_database():
 
 def test_non_motor_migration_ledger_discovers_cleanly():
     migrations = discover_migrations(default_non_motor_migration_root())
-    assert len(migrations) >= 1
+    assert len(migrations) >= 3
     assert migrations[0].version == 1
     assert migrations[0].name == "001_non_motor_bootstrap.sql"
+    assert migrations[1].version == 2
+    assert migrations[1].name == "002_non_motor_sessions_and_documents.sql"
+    assert migrations[2].version == 3
+    assert migrations[2].name == "003_non_motor_ai_comparison_and_chat.sql"
 
 
 def test_portal_rbac_and_persistence_lifecycle():
