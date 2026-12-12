@@ -6,10 +6,12 @@ import type { Route } from "next";
 import { PencilSimple, ShieldCheck, UploadSimple } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type {
+  CompanyAddonCatalog,
   DynamicAddonDefinition,
   PolicyTimelineCardData,
   PolicyTimelinePayload,
   RoundingMode,
+  TenureAddonConfig,
   TenureSpec,
 } from "../types";
 import { PolicyBentoCard } from "./PolicyBentoCard";
@@ -47,6 +49,11 @@ export interface PreviousPolicyValuationPaneProps {
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  companyAddonCatalogs?: Record<string, CompanyAddonCatalog>;
+  tenureAddonConfig?: TenureAddonConfig | null;
+  showBundleRow?: boolean;
+  hasAnyBundles?: boolean;
+  onUpdateAddonConfig?: (patch: Record<string, any>) => Promise<void>;
   isReadOnly?: boolean;
   remoteFocus?: string | null;
   onFocusField?: (fieldKey: string | null) => void;
@@ -92,6 +99,11 @@ export function PreviousPolicyValuationPane({
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
+  companyAddonCatalogs = {},
+  tenureAddonConfig = null,
+  showBundleRow = false,
+  hasAnyBundles = false,
+  onUpdateAddonConfig,
   isReadOnly = false,
   remoteFocus,
   onFocusField,
@@ -219,6 +231,17 @@ export function PreviousPolicyValuationPane({
 
   const canUploadPrev = Boolean(!isReadOnly && (onUploadTimelinePolicy || onUploadPreviousPolicy));
   const canUploadFuture = Boolean(!isReadOnly && onUploadTimelinePolicy);
+  const resolveCompanyCatalog = (companyId?: string | null, companyName?: string | null): CompanyAddonCatalog | null => {
+    if (companyId && companyAddonCatalogs[companyId]) {
+      return companyAddonCatalogs[companyId];
+    }
+    const clean = String(companyName || "").trim().toLowerCase();
+    if (!clean) return null;
+    for (const cat of Object.values(companyAddonCatalogs)) {
+      if (cat?.company_code && cat.company_code.toLowerCase() === clean) return cat;
+    }
+    return null;
+  };
 
   return (
     <div id="tour-current-policy" className="space-y-2.5 min-w-0 w-full">
@@ -290,6 +313,7 @@ export function PreviousPolicyValuationPane({
             currentYear={currentYear}
             roundingMode={roundingMode}
             dynamicAddonCatalog={dynamicAddonCatalog}
+            companyCatalog={resolveCompanyCatalog(activePrevCard.company_id, activePrevCard.company_name || activePrevCard.insurer)}
             isReadOnly={isReadOnly}
             isUploading={isUploadingPrevPolicy}
             remoteFocus={remoteFocus}
@@ -375,6 +399,11 @@ export function PreviousPolicyValuationPane({
           roundingMode={roundingMode}
           activeDynamicAddons={activeDynamicAddons}
           dynamicAddonCatalog={dynamicAddonCatalog}
+          companyCatalog={resolveCompanyCatalog(cn.company_id, cn.company_name)}
+          tenureAddonConfig={tenureAddonConfig}
+          showBundleRow={showBundleRow}
+          hasAnyBundles={hasAnyBundles}
+          onUpdateAddonConfig={onUpdateAddonConfig}
           isReadOnly={isReadOnly}
           isUnlinkingCovernote={isUnlinkingCovernote}
           remoteFocus={remoteFocus}
@@ -496,6 +525,7 @@ export function PreviousPolicyValuationPane({
               currentYear={currentYear}
               roundingMode={roundingMode}
               dynamicAddonCatalog={dynamicAddonCatalog}
+              companyCatalog={resolveCompanyCatalog(activeFutureCard.company_id, activeFutureCard.company_name || activeFutureCard.insurer)}
               isReadOnly={isReadOnly}
               isUploading={isUploadingPrevPolicy}
               remoteFocus={remoteFocus}

@@ -58,6 +58,10 @@ def persist_call_log(
     error_message: str | None = None,
     purpose: str = "extraction",
     actor_user_id: str | None = None,
+    job_id: str | None = None,
+    upload_run_id: str | None = None,
+    filename: str | None = None,
+    session_id: str | None = None,
     db: Any = None,
 ) -> None:
     """Atomically record call metrics into gemini_api_call_logs table."""
@@ -76,6 +80,10 @@ def persist_call_log(
             endpoint_slot=endpoint_slot or None,
             purpose=(purpose or "extraction")[:40],
             actor_user_id=actor_user_id or None,
+            job_id=job_id or None,
+            upload_run_id=upload_run_id or None,
+            filename=filename[:255] if filename else None,
+            session_id=session_id or None,
             status_code=status_code,
             is_success=is_success,
             prompt_tokens=prompt_tokens or 0,
@@ -1308,45 +1316,184 @@ def get_key_pool() -> GeminiAccountManager:
     return _account_manager
 
 
+def _resolve_call_purpose(
+    purpose_raw: str | None,
+    endpoint_slot: str | None,
+    error_message: str | None,
+) -> str:
+    """Map raw purpose / slot strings to clean operational labels."""
+    slot_lower = (endpoint_slot or "").lower()
+    log_purpose = (purpose_raw or "").lower()
+    if log_purpose == "copilot_web":
+        return "Copilot Web Research"
+    if log_purpose == "copilot_compact":
+        return "Copilot Context Compaction"
+    if log_purpose.startswith("copilot"):
+        return "Copilot Assistant"
+    if log_purpose == "non_motor_compare":
+        return "Non-Motor AI Comparison"
+    if log_purpose == "non_motor_chat":
+        return "Non-Motor AI Chat"
+    if log_purpose.startswith("non_motor"):
+        return "Non-Motor Extraction"
+    if "probe" in slot_lower:
+        return "Model Health Probe"
+    if "grounding" in slot_lower:
+        return "Vehicle Grounding Search"
+    if "spillover" in slot_lower:
+        return "Quotation Extraction (Fallback)"
+    if error_message and "copilot" in error_message.lower():
+        return "Copilot Assistant"
+    return "Quotation Extraction"
+
+
+def _build_pt_cycle_info(now_utc: datetime | None = None) -> dict[str, Any]:
+    """Compute active Google PT quota cycle metadata and next reset countdown."""
+    from datetime import timedelta
+
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    now_pt = ref_utc.astimezone(PT_TZ)
+    current_pt_date = now_pt.strftime("%Y-%m-%d")
+    next_midnight_pt = (now_pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    seconds_until_reset = max(0, int((next_midnight_pt - now_pt).total_seconds()))
+    hours = seconds_until_reset // 3600
+    minutes = (seconds_until_reset % 3600) // 60
+    next_reset_myt = next_midnight_pt.astimezone(LOCAL_TZ)
+    reset_time_str = next_reset_myt.strftime("%I:%M %p")
+    return {
+        "pt_date": current_pt_date,
+        "local_now_myt": ref_utc.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+        "next_reset_pt": next_midnight_pt.isoformat(),
+        "next_reset_myt": next_reset_myt.isoformat(),
+        "seconds_until_reset": seconds_until_reset,
+        "cycle_reset_display": f"Resets at {reset_time_str} MYT (in {hours}h {minutes}m)",
+    }
+
+
+def _compute_recent_60m_summary(db: Any, now_utc: datetime) -> dict[str, Any]:
+    """Return 60-minute call, error breakdown, success rate, token, and latency summary."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.models.tables import GeminiApiCallLog
+
+    cutoff_60m = now_utc - timedelta(minutes=60)
+    rows = db.execute(
+        select(
+            GeminiApiCallLog.is_success,
+            GeminiApiCallLog.status_code,
+            GeminiApiCallLog.total_tokens,
+            GeminiApiCallLog.latency_ms,
+        ).where(GeminiApiCallLog.created_at >= cutoff_60m)
+    ).all()
+
+    calls = len(rows)
+    success_calls = 0
+    errors = 0
+    error_503 = 0
+    error_504 = 0
+    error_429 = 0
+    other_errors = 0
+    tokens = 0
+    latency_sum = 0
+
+    for is_ok, code, tok, lat in rows:
+        tokens += int(tok or 0)
+        latency_sum += int(lat or 0)
+        if is_ok:
+            success_calls += 1
+        else:
+            errors += 1
+            if int(code or 0) == 503:
+                error_503 += 1
+            elif int(code or 0) == 504:
+                error_504 += 1
+            elif int(code or 0) == 429:
+                error_429 += 1
+            else:
+                other_errors += 1
+
+    success_rate_pct = round((success_calls / calls) * 100.0, 1) if calls > 0 else 100.0
+    avg_latency_ms = int(round(latency_sum / calls)) if calls > 0 else 0
+    return {
+        "calls": calls,
+        "success_calls": success_calls,
+        "errors": errors,
+        "error_503": error_503,
+        "error_504": error_504,
+        "error_429": error_429,
+        "other_errors": other_errors,
+        "success_rate_pct": success_rate_pct,
+        "tokens": tokens,
+        "avg_latency_ms": avg_latency_ms,
+    }
+
+
+def _account_label_map() -> dict[str, str]:
+    """Map account_id -> human-friendly label from the active key pool."""
+    try:
+        pool = get_key_pool()
+        return {a.id: a.label for a in pool.get_accounts()}
+    except Exception:
+        return {}
+
+
 def get_historical_analytics(db: Any, time_range: str = "today") -> dict[str, Any]:
     """Aggregate historical Gemini call metrics matching Google AI Studio rate limit dashboard."""
     from datetime import datetime, timedelta, timezone
     from collections import defaultdict
-    from sqlalchemy import select, func
+    from sqlalchemy import select, func, case
     from app.models.tables import GeminiApiCallLog
     from app.extraction.pacer_sentinel import SAFE_RPM_CEILING, SAFE_TPM_CEILING, SAFE_RPD_CEILING
 
+    period_days_map = {
+        "today": 1,
+        "last-1-day": 1,
+        "last-7-days": 7,
+        "last-28-days": 28,
+        "last-90-days": 90,
+    }
+    period_days = period_days_map.get(time_range, 1)
+    effective_range = time_range if time_range in period_days_map else "today"
+    limits_meta = {
+        "rpm": SAFE_RPM_CEILING,
+        "tpm": SAFE_TPM_CEILING,
+        "rpd_daily": SAFE_RPD_CEILING,
+        "rpd_period": period_days * SAFE_RPD_CEILING,
+    }
+
     now = datetime.now(timezone.utc)
-    if time_range == "today":
+    if effective_range == "today":
         today_str = get_current_pt_cycle_date()
         base_filter = GeminiApiCallLog.local_date == today_str
-    elif time_range == "last-1-day":
-        cutoff = now - timedelta(days=1)
-        base_filter = GeminiApiCallLog.created_at >= cutoff
-    elif time_range == "last-7-days":
-        cutoff = now - timedelta(days=7)
-        base_filter = GeminiApiCallLog.created_at >= cutoff
-    elif time_range == "last-28-days":
-        cutoff = now - timedelta(days=28)
-        base_filter = GeminiApiCallLog.created_at >= cutoff
     else:
-        today_str = get_current_pt_cycle_date()
-        base_filter = GeminiApiCallLog.local_date == today_str
+        cutoff = now - timedelta(days=period_days)
+        base_filter = GeminiApiCallLog.created_at >= cutoff
 
     # 1. Overall totals via single aggregation query
     summary_stmt = select(
         func.count(GeminiApiCallLog.id),
         func.coalesce(func.sum(GeminiApiCallLog.total_tokens), 0),
+        func.coalesce(func.sum(case((GeminiApiCallLog.is_success == True, 1), else_=0)), 0),
     ).where(base_filter)
     summary_res = db.execute(summary_stmt).first()
     total_calls = int(summary_res[0]) if summary_res and summary_res[0] is not None else 0
     total_tokens = int(summary_res[1]) if summary_res and summary_res[1] is not None else 0
+    total_success = int(summary_res[2]) if summary_res and summary_res[2] is not None else 0
+    total_errors = max(0, total_calls - total_success)
+    total_error_rate_pct = round((total_errors / total_calls) * 100.0, 1) if total_calls > 0 else 0.0
 
     if total_calls == 0:
         return {
-            "time_range": time_range,
+            "time_range": effective_range,
+            "period_days": period_days,
+            "limits": limits_meta,
             "summary": {
                 "total_calls": 0,
+                "success_calls": 0,
+                "error_calls": 0,
+                "error_rate_pct": 0.0,
                 "total_tokens": 0,
                 "models_active": 0,
             },
@@ -1361,13 +1508,32 @@ def get_historical_analytics(db: Any, time_range: str = "today") -> dict[str, An
             func.count(GeminiApiCallLog.id).label("call_count"),
             func.coalesce(func.sum(GeminiApiCallLog.total_tokens), 0).label("group_tokens"),
             func.max(GeminiApiCallLog.api_key_masked).label("masked_key"),
+            func.coalesce(func.sum(case((GeminiApiCallLog.is_success == True, 1), else_=0)), 0).label("success_calls"),
         )
         .where(base_filter)
         .group_by(GeminiApiCallLog.account_id, GeminiApiCallLog.model)
     )
     group_rows = db.execute(group_stmt).all()
 
-    # 3. Peak RPM/TPM via database minute-bucket grouping (zero RAM scans, zero O(N^2) loops)
+    # 3. True Peak Single-Day RPD per (account_id, model) across PT cycle dates
+    daily_stmt = (
+        select(
+            GeminiApiCallLog.account_id,
+            GeminiApiCallLog.model,
+            GeminiApiCallLog.local_date,
+            func.count(GeminiApiCallLog.id).label("day_calls"),
+        )
+        .where(base_filter)
+        .group_by(GeminiApiCallLog.account_id, GeminiApiCallLog.model, GeminiApiCallLog.local_date)
+    )
+    peak_daily_map: dict[tuple[str, str], int] = defaultdict(int)
+    for row in db.execute(daily_stmt).all():
+        k = (str(row[0]), str(row[1]))
+        day_calls = int(row[3] or 0)
+        if day_calls > peak_daily_map[k]:
+            peak_daily_map[k] = day_calls
+
+    # 4. Peak RPM/TPM via database minute-bucket grouping (SQLite + Postgres compatible)
     is_sqlite = False
     try:
         bind = getattr(db, "bind", None)
@@ -1405,6 +1571,8 @@ def get_historical_analytics(db: Any, time_range: str = "today") -> dict[str, An
         if tokens > peak_metrics[key]["tpm"]:
             peak_metrics[key]["tpm"] = tokens
 
+    label_map = _account_label_map()
+    period_rpd_limit = period_days * SAFE_RPD_CEILING
     table_rows: list[dict[str, Any]] = []
     for row in group_rows:
         acc_id = str(row[0])
@@ -1412,30 +1580,58 @@ def get_historical_analytics(db: Any, time_range: str = "today") -> dict[str, An
         call_count = int(row[2] or 0)
         group_tokens = int(row[3] or 0)
         masked_key = str(row[4] or "")
+        success_calls = int(row[5] or 0)
+        error_calls = max(0, call_count - success_calls)
+        error_rate_pct = round((error_calls / call_count) * 100.0, 1) if call_count > 0 else 0.0
 
         key = (acc_id, model_name)
         peak_rpm = peak_metrics[key]["rpm"]
         peak_tpm = peak_metrics[key]["tpm"]
+        peak_daily_rpd = peak_daily_map.get(key, 0)
+
+        if peak_daily_rpd >= SAFE_RPD_CEILING:
+            row_status = "At Daily Cap"
+        elif peak_daily_rpd >= int(SAFE_RPD_CEILING * 0.8):
+            row_status = "High Usage"
+        elif call_count >= 5 and error_rate_pct >= 20.0:
+            row_status = "Degraded"
+        else:
+            row_status = "Healthy"
 
         table_rows.append({
             "account_id": acc_id,
+            "account_label": label_map.get(acc_id, acc_id),
             "masked_key": masked_key,
             "model": model_name,
             "category": "Text-out models",
             "call_count": call_count,
+            "success_calls": success_calls,
+            "error_calls": error_calls,
+            "error_rate_pct": error_rate_pct,
             "total_tokens": group_tokens,
             "peak_rpm": peak_rpm,
             "rpm_limit": SAFE_RPM_CEILING,
             "peak_tpm": peak_tpm,
             "tpm_limit": SAFE_TPM_CEILING,
             "rpd_limit": SAFE_RPD_CEILING,
-            "status": "Healthy",
+            "period_days": period_days,
+            "period_rpd_limit": period_rpd_limit,
+            "peak_daily_rpd": peak_daily_rpd,
+            "daily_rpd_limit": SAFE_RPD_CEILING,
+            "status": row_status,
         })
 
+    table_rows.sort(key=lambda r: (r["call_count"], r["total_tokens"]), reverse=True)
+
     return {
-        "time_range": time_range,
+        "time_range": effective_range,
+        "period_days": period_days,
+        "limits": limits_meta,
         "summary": {
             "total_calls": total_calls,
+            "success_calls": total_success,
+            "error_calls": total_errors,
+            "error_rate_pct": total_error_rate_pct,
             "total_tokens": total_tokens,
             "models_active": len(table_rows),
         },
@@ -1482,6 +1678,28 @@ def get_ai_quota_radar_snapshot(*, probe_live: bool = False, db: Any = None) -> 
     endpoints = stats.get("endpoints", [])
     today_str = get_current_pt_cycle_date()
 
+    recent_60m: dict[str, Any] = {
+        "calls": 0,
+        "success_calls": 0,
+        "errors": 0,
+        "error_503": 0,
+        "error_504": 0,
+        "error_429": 0,
+        "other_errors": 0,
+        "success_rate_pct": 100.0,
+        "tokens": 0,
+        "avg_latency_ms": 0,
+    }
+    try:
+        if db is not None:
+            recent_60m = _compute_recent_60m_summary(db, datetime.now(timezone.utc))
+        else:
+            from app.db.session import SessionLocal
+            with SessionLocal() as session:
+                recent_60m = _compute_recent_60m_summary(session, datetime.now(timezone.utc))
+    except Exception:
+        pass
+
     report: dict[str, Any] = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "local_date": today_str,
@@ -1495,8 +1713,15 @@ def get_ai_quota_radar_snapshot(*, probe_live: bool = False, db: Any = None) -> 
         "accounts": accounts,
         "endpoints": endpoints,
         "google_catalog_verified": False,
+        "recent_60m": recent_60m,
         "alerts": [],
     }
+
+    if recent_60m["errors"] >= 3 and recent_60m["success_rate_pct"] < 80.0:
+        report["alerts"].append(
+            f"[UPSTREAM DEGRADED] {recent_60m['errors']} of {recent_60m['calls']} calls failed in the last 60m "
+            f"({recent_60m['error_503']}x HTTP 503, {recent_60m['error_504']}x HTTP 504 timeout, {recent_60m['error_429']}x HTTP 429)."
+        )
 
     # Verify live Google catalog
     primary_keys = pool.get_all_keys()
@@ -1550,6 +1775,434 @@ def get_ai_quota_radar_snapshot(*, probe_live: bool = False, db: Any = None) -> 
     return report
 
 
+def get_fleet_timeseries_data(db: Any, granularity: str = "1m") -> dict[str, Any]:
+    """Build multi-granularity (10s/1m/1h/1d7/1d28/1w90) telemetry buckets, ceilings, and clickable peaks."""
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select, func, case
+    from app.models.tables import GeminiApiCallLog
+    from app.extraction.pacer_sentinel import SAFE_RPM_CEILING, SAFE_TPM_CEILING, SAFE_RPD_CEILING
+
+    allowed_granularities = ("10s", "1m", "1h", "1d7", "1d28", "1w90")
+    eff_granularity = granularity if granularity in allowed_granularities else "1m"
+
+    now_utc = datetime.now(timezone.utc)
+    current_cycle = _build_pt_cycle_info(now_utc)
+    summary_60m = _compute_recent_60m_summary(db, now_utc)
+
+    active_keys = 0
+    try:
+        active_keys = len([a for a in get_key_pool().get_accounts() if not a.is_paused])
+    except Exception:
+        active_keys = 0
+    fleet_daily_rpd = max(SAFE_RPD_CEILING, active_keys * len(PARALLEL_MODELS) * SAFE_RPD_CEILING)
+
+    ceilings_map: dict[str, dict[str, int]] = {
+        "10s": {"tokens": 60_000, "requests": 5, "errors": 3, "latency": 35_000},
+        "1m": {"tokens": SAFE_TPM_CEILING, "requests": SAFE_RPM_CEILING, "errors": 5, "latency": 35_000},
+        "1h": {"tokens": SAFE_TPM_CEILING * 8, "requests": SAFE_RPM_CEILING * 10, "errors": 20, "latency": 35_000},
+        "1d7": {"tokens": 10_000_000, "requests": fleet_daily_rpd, "errors": 50, "latency": 35_000},
+        "1d28": {"tokens": 10_000_000, "requests": fleet_daily_rpd, "errors": 60, "latency": 35_000},
+        "1w90": {"tokens": 40_000_000, "requests": fleet_daily_rpd * 7, "errors": 250, "latency": 35_000},
+    }
+    ceilings = ceilings_map[eff_granularity]
+
+    points: list[dict[str, Any]] = []
+
+    if eff_granularity in ("10s", "1m", "1h"):
+        if eff_granularity == "10s":
+            step_sec = 10
+            bucket_count = 60
+            end_anchor = now_utc.replace(second=(now_utc.second // 10) * 10, microsecond=0) + timedelta(seconds=10)
+            fmt = "%H:%M:%S"
+        elif eff_granularity == "1m":
+            step_sec = 60
+            bucket_count = 60
+            end_anchor = now_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
+            fmt = "%H:%M"
+        else:
+            step_sec = 3600
+            bucket_count = 24
+            end_anchor = now_utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            fmt = "%H:%M"
+
+        start_utc = end_anchor - timedelta(seconds=step_sec * bucket_count)
+        for i in range(bucket_count):
+            b_start = start_utc + timedelta(seconds=i * step_sec)
+            b_end = b_start + timedelta(seconds=step_sec)
+            points.append({
+                "label": b_start.astimezone(LOCAL_TZ).strftime(fmt),
+                "start_iso": b_start.isoformat(),
+                "end_iso": b_end.isoformat(),
+                "requests": 0,
+                "errors": 0,
+                "error_503": 0,
+                "error_504": 0,
+                "error_429": 0,
+                "tokens": 0,
+                "prompt_tokens": 0,
+                "candidate_tokens": 0,
+                "avg_latency_ms": 0,
+                "_lat_sum": 0,
+            })
+
+        rows = db.execute(
+            select(
+                GeminiApiCallLog.created_at,
+                GeminiApiCallLog.is_success,
+                GeminiApiCallLog.status_code,
+                GeminiApiCallLog.total_tokens,
+                GeminiApiCallLog.prompt_tokens,
+                GeminiApiCallLog.candidate_tokens,
+                GeminiApiCallLog.latency_ms,
+            ).where(GeminiApiCallLog.created_at >= start_utc)
+        ).all()
+
+        for created_at, is_ok, code, tot_tok, p_tok, c_tok, lat in rows:
+            if created_at is None:
+                continue
+            dt = created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None else created_at.astimezone(timezone.utc)
+            idx = int((dt - start_utc).total_seconds() // step_sec)
+            if 0 <= idx < bucket_count:
+                b = points[idx]
+                b["requests"] += 1
+                if not is_ok:
+                    b["errors"] += 1
+                    if int(code or 0) == 503:
+                        b["error_503"] += 1
+                    elif int(code or 0) == 504:
+                        b["error_504"] += 1
+                    elif int(code or 0) == 429:
+                        b["error_429"] += 1
+                b["tokens"] += int(tot_tok or 0)
+                b["prompt_tokens"] += int(p_tok or 0)
+                b["candidate_tokens"] += int(c_tok or 0)
+                b["_lat_sum"] += int(lat or 0)
+
+        for b in points:
+            b["avg_latency_ms"] = int(round(b["_lat_sum"] / b["requests"])) if b["requests"] > 0 else 0
+            b.pop("_lat_sum", None)
+    else:
+        now_pt = now_utc.astimezone(PT_TZ)
+        today_pt_date = now_pt.date()
+        total_days = 7 if eff_granularity == "1d7" else (28 if eff_granularity == "1d28" else 91)
+        start_pt_date = today_pt_date - timedelta(days=total_days - 1)
+        start_pt_str = start_pt_date.strftime("%Y-%m-%d")
+
+        day_rows = db.execute(
+            select(
+                GeminiApiCallLog.local_date,
+                func.count(GeminiApiCallLog.id),
+                func.coalesce(func.sum(case((GeminiApiCallLog.is_success == False, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 503, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 504, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 429, 1), else_=0)), 0),
+                func.coalesce(func.sum(GeminiApiCallLog.total_tokens), 0),
+                func.coalesce(func.sum(GeminiApiCallLog.prompt_tokens), 0),
+                func.coalesce(func.sum(GeminiApiCallLog.candidate_tokens), 0),
+                func.coalesce(func.sum(GeminiApiCallLog.latency_ms), 0),
+            )
+            .where(GeminiApiCallLog.local_date >= start_pt_str)
+            .group_by(GeminiApiCallLog.local_date)
+        ).all()
+
+        day_map: dict[str, tuple[int, ...]] = {}
+        for r in day_rows:
+            day_map[str(r[0])] = tuple(int(x or 0) for x in r[1:])
+
+        def _pt_day_utc_bounds(d_obj: Any) -> tuple[datetime, datetime]:
+            d_start_pt = datetime(d_obj.year, d_obj.month, d_obj.day, 0, 0, 0, tzinfo=PT_TZ)
+            d_end_pt = d_start_pt + timedelta(days=1)
+            return d_start_pt.astimezone(timezone.utc), d_end_pt.astimezone(timezone.utc)
+
+        if eff_granularity in ("1d7", "1d28"):
+            for i in range(total_days):
+                d_obj = start_pt_date + timedelta(days=i)
+                d_str = d_obj.strftime("%Y-%m-%d")
+                b_start_utc, b_end_utc = _pt_day_utc_bounds(d_obj)
+                vals = day_map.get(d_str, (0, 0, 0, 0, 0, 0, 0, 0, 0))
+                req = vals[0]
+                points.append({
+                    "label": d_obj.strftime("%b %d"),
+                    "start_iso": b_start_utc.isoformat(),
+                    "end_iso": b_end_utc.isoformat(),
+                    "requests": req,
+                    "errors": vals[1],
+                    "error_503": vals[2],
+                    "error_504": vals[3],
+                    "error_429": vals[4],
+                    "tokens": vals[5],
+                    "prompt_tokens": vals[6],
+                    "candidate_tokens": vals[7],
+                    "avg_latency_ms": int(round(vals[8] / req)) if req > 0 else 0,
+                })
+        else:
+            # 13 weekly buckets (7 PT days each)
+            for w in range(13):
+                w_start = start_pt_date + timedelta(days=w * 7)
+                w_end = w_start + timedelta(days=6)
+                b_start_utc, _ = _pt_day_utc_bounds(w_start)
+                _, b_end_utc = _pt_day_utc_bounds(w_end)
+                acc = [0] * 9
+                for offset in range(7):
+                    d_str = (w_start + timedelta(days=offset)).strftime("%Y-%m-%d")
+                    vals = day_map.get(d_str)
+                    if vals:
+                        for j in range(9):
+                            acc[j] += vals[j]
+                req = acc[0]
+                points.append({
+                    "label": f"{w_start.strftime('%b %d')}",
+                    "start_iso": b_start_utc.isoformat(),
+                    "end_iso": b_end_utc.isoformat(),
+                    "requests": req,
+                    "errors": acc[1],
+                    "error_503": acc[2],
+                    "error_504": acc[3],
+                    "error_429": acc[4],
+                    "tokens": acc[5],
+                    "prompt_tokens": acc[6],
+                    "candidate_tokens": acc[7],
+                    "avg_latency_ms": int(round(acc[8] / req)) if req > 0 else 0,
+                })
+
+    # Detect up to 3 notable clickable peaks
+    peaks: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    err_buckets = [b for b in points if b["errors"] > 0]
+    if err_buckets:
+        top_err = max(err_buckets, key=lambda b: (b["errors"], b["requests"]))
+        seen_labels.add(top_err["label"])
+        peaks.append({
+            "label": top_err["label"],
+            "metric": "errors",
+            "value": top_err["errors"],
+            "errors": top_err["errors"],
+            "tokens": top_err["tokens"],
+            "start_iso": top_err["start_iso"],
+            "end_iso": top_err["end_iso"],
+            "filter_status": "errors",
+            "badge_text": f"{top_err['label']} · {top_err['errors']} err",
+        })
+
+    tok_buckets = [b for b in points if b["tokens"] > 0]
+    if tok_buckets:
+        top_tok = max(tok_buckets, key=lambda b: b["tokens"])
+        tok_str = f"{top_tok['tokens'] / 1_000_000:.1f}M" if top_tok["tokens"] >= 1_000_000 else f"{top_tok['tokens'] / 1_000:.1f}k"
+        if top_tok["label"] not in seen_labels or len(peaks) == 0:
+            seen_labels.add(top_tok["label"])
+            peaks.append({
+                "label": top_tok["label"],
+                "metric": "tokens",
+                "value": top_tok["tokens"],
+                "errors": top_tok["errors"],
+                "tokens": top_tok["tokens"],
+                "start_iso": top_tok["start_iso"],
+                "end_iso": top_tok["end_iso"],
+                "filter_status": "all",
+                "badge_text": f"{top_tok['label']} · {tok_str} tok",
+            })
+
+    lat_buckets = [b for b in points if b["avg_latency_ms"] >= 15_000 and b["label"] not in seen_labels]
+    if lat_buckets and len(peaks) < 3:
+        top_lat = max(lat_buckets, key=lambda b: b["avg_latency_ms"])
+        peaks.append({
+            "label": top_lat["label"],
+            "metric": "latency",
+            "value": top_lat["avg_latency_ms"],
+            "errors": top_lat["errors"],
+            "tokens": top_lat["tokens"],
+            "start_iso": top_lat["start_iso"],
+            "end_iso": top_lat["end_iso"],
+            "filter_status": "errors" if top_lat["errors"] > 0 else "all",
+            "badge_text": f"{top_lat['label']} · {top_lat['avg_latency_ms'] / 1000:.1f}s avg",
+        })
+
+    return {
+        "granularity": eff_granularity,
+        "current_cycle": current_cycle,
+        "summary_60m": summary_60m,
+        "ceilings": ceilings,
+        "points": points,
+        "peaks": peaks,
+    }
+
+
+def get_paginated_call_logs(
+    db: Any,
+    *,
+    page: int = 1,
+    page_size: int = 50,
+    status: str = "all",
+    model: str | None = None,
+    account_id: str | None = None,
+    purpose: str | None = None,
+    q: str | None = None,
+    from_iso: str | None = None,
+    to_iso: str | None = None,
+) -> dict[str, Any]:
+    """Server-side paginated query across all persisted gemini_api_call_logs rows."""
+    import math
+    from datetime import datetime, timezone
+    from sqlalchemy import select, func, desc, or_, case, cast, String
+    from app.models.tables import GeminiApiCallLog, Job
+
+    eff_page = max(1, int(page or 1))
+    eff_size = int(page_size or 50)
+    if eff_size not in (25, 50, 100, 200):
+        eff_size = 50
+
+    base_conditions: list[Any] = []
+    if model and model != "all":
+        base_conditions.append(GeminiApiCallLog.model == model)
+    if account_id and account_id != "all":
+        base_conditions.append(GeminiApiCallLog.account_id == account_id)
+    if purpose and purpose != "all":
+        base_conditions.append(GeminiApiCallLog.purpose == purpose)
+
+    def _parse_iso_utc(raw_iso: str) -> datetime | None:
+        import re
+        s = re.sub(r" (\d{2}:\d{2})$", r"+\1", raw_iso.strip().replace("Z", "+00:00"))
+        try:
+            dt_val = datetime.fromisoformat(s)
+        except ValueError:
+            return None
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=timezone.utc)
+        return dt_val.astimezone(timezone.utc)
+
+    if from_iso:
+        dt_from = _parse_iso_utc(from_iso)
+        if dt_from is not None:
+            base_conditions.append(GeminiApiCallLog.created_at >= dt_from)
+
+    if to_iso:
+        dt_to = _parse_iso_utc(to_iso)
+        if dt_to is not None:
+            base_conditions.append(GeminiApiCallLog.created_at < dt_to)
+
+    if q and q.strip():
+        pat = f"%{q.strip()}%"
+        base_conditions.append(
+            or_(
+                GeminiApiCallLog.account_id.ilike(pat),
+                GeminiApiCallLog.api_key_masked.ilike(pat),
+                GeminiApiCallLog.model.ilike(pat),
+                GeminiApiCallLog.endpoint_slot.ilike(pat),
+                GeminiApiCallLog.purpose.ilike(pat),
+                GeminiApiCallLog.error_message.ilike(pat),
+                GeminiApiCallLog.filename.ilike(pat),
+                cast(GeminiApiCallLog.status_code, String).ilike(pat),
+            )
+        )
+
+    counts_stmt = select(
+        func.count(GeminiApiCallLog.id),
+        func.coalesce(func.sum(case((GeminiApiCallLog.is_success == False, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 503, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 504, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((GeminiApiCallLog.status_code == 429, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((GeminiApiCallLog.is_success == True, 1), else_=0)), 0),
+    )
+    if base_conditions:
+        counts_stmt = counts_stmt.where(*base_conditions)
+    c_row = db.execute(counts_stmt).first()
+    status_counts = {
+        "all": int(c_row[0] or 0) if c_row else 0,
+        "errors": int(c_row[1] or 0) if c_row else 0,
+        "code_503": int(c_row[2] or 0) if c_row else 0,
+        "code_504": int(c_row[3] or 0) if c_row else 0,
+        "code_429": int(c_row[4] or 0) if c_row else 0,
+        "code_200": int(c_row[5] or 0) if c_row else 0,
+    }
+
+    filtered_conditions = list(base_conditions)
+    eff_status = (status or "all").lower()
+    if eff_status == "errors":
+        filtered_conditions.append(GeminiApiCallLog.is_success == False)
+    elif eff_status in ("success", "200"):
+        filtered_conditions.append(GeminiApiCallLog.is_success == True)
+    elif eff_status in ("503", "504", "429"):
+        filtered_conditions.append(GeminiApiCallLog.status_code == int(eff_status))
+
+    total_stmt = select(func.count(GeminiApiCallLog.id))
+    if filtered_conditions:
+        total_stmt = total_stmt.where(*filtered_conditions)
+    total = int(db.scalar(total_stmt) or 0)
+    total_pages = max(1, math.ceil(total / eff_size)) if total > 0 else 1
+    if eff_page > total_pages:
+        eff_page = total_pages
+
+    rows_stmt = (
+        select(GeminiApiCallLog)
+        .order_by(desc(GeminiApiCallLog.created_at))
+        .offset((eff_page - 1) * eff_size)
+        .limit(eff_size)
+    )
+    if filtered_conditions:
+        rows_stmt = rows_stmt.where(*filtered_conditions)
+    raw_logs = db.execute(rows_stmt).scalars().all()
+
+    missing_job_ids = list({
+        str(log.job_id)
+        for log in raw_logs
+        if getattr(log, "job_id", None) and not getattr(log, "session_id", None)
+    })
+    job_session_map: dict[str, str] = {}
+    if missing_job_ids:
+        job_rows = db.execute(
+            select(Job.id, Job.session_id).where(Job.id.in_(missing_job_ids))
+        ).all()
+        for jid, sid in job_rows:
+            if sid:
+                job_session_map[str(jid)] = str(sid)
+
+    label_map = _account_label_map()
+    items: list[dict[str, Any]] = []
+    for log in raw_logs:
+        raw_purpose = getattr(log, "purpose", None) or "extraction"
+        pretty_purpose = _resolve_call_purpose(raw_purpose, log.endpoint_slot, log.error_message)
+        created_myt = (
+            log.created_at.astimezone(LOCAL_TZ)
+            if log.created_at and log.created_at.tzinfo
+            else (log.created_at.replace(tzinfo=timezone.utc).astimezone(LOCAL_TZ) if log.created_at else datetime.now(LOCAL_TZ))
+        )
+        job_id_val = getattr(log, "job_id", None)
+        session_id_val = getattr(log, "session_id", None) or (job_session_map.get(str(job_id_val)) if job_id_val else None)
+        items.append({
+            "id": str(log.id),
+            "timestamp": created_myt.strftime("%Y-%m-%d %H:%M:%S"),
+            "iso_timestamp": log.created_at.isoformat() if log.created_at else None,
+            "account_id": log.account_id,
+            "account_label": label_map.get(log.account_id, log.account_id),
+            "api_key_masked": log.api_key_masked or "AIza••••••••",
+            "model": log.model,
+            "endpoint_slot": log.endpoint_slot,
+            "purpose": pretty_purpose,
+            "purpose_raw": raw_purpose,
+            "status_code": log.status_code,
+            "is_success": log.is_success,
+            "prompt_tokens": log.prompt_tokens,
+            "candidate_tokens": log.candidate_tokens,
+            "total_tokens": log.total_tokens,
+            "latency_ms": log.latency_ms,
+            "error_message": log.error_message,
+            "local_date": log.local_date,
+            "job_id": str(job_id_val) if job_id_val else None,
+            "upload_run_id": str(getattr(log, "upload_run_id", None)) if getattr(log, "upload_run_id", None) else None,
+            "filename": getattr(log, "filename", None),
+            "session_id": str(session_id_val) if session_id_val else None,
+        })
+
+    return {
+        "items": items,
+        "total": total,
+        "page": eff_page,
+        "page_size": eff_size,
+        "total_pages": total_pages,
+        "status_counts": status_counts,
+    }
+
+
 def get_fleet_timeline_data(db: Any) -> dict[str, Any]:
     """Compile visual timeline and calendar analytics for Google AI Studio quota management."""
     from datetime import datetime, timedelta, timezone
@@ -1557,26 +2210,7 @@ def get_fleet_timeline_data(db: Any) -> dict[str, Any]:
     from app.models.tables import GeminiApiCallLog
 
     now_utc = datetime.now(timezone.utc)
-    now_pt = now_utc.astimezone(PT_TZ)
-    current_pt_date = now_pt.strftime("%Y-%m-%d")
-
-    # Calculate exact next midnight in Pacific Time
-    next_midnight_pt = (now_pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    seconds_until_reset = max(0, int((next_midnight_pt - now_pt).total_seconds()))
-    hours = seconds_until_reset // 3600
-    minutes = (seconds_until_reset % 3600) // 60
-    next_reset_myt = next_midnight_pt.astimezone(LOCAL_TZ)
-    reset_time_str = next_reset_myt.strftime("%I:%M %p")
-    cycle_reset_display = f"Resets at {reset_time_str} MYT (in {hours}h {minutes}m)"
-
-    current_cycle = {
-        "pt_date": current_pt_date,
-        "local_now_myt": now_utc.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
-        "next_reset_pt": next_midnight_pt.isoformat(),
-        "next_reset_myt": next_reset_myt.isoformat(),
-        "seconds_until_reset": seconds_until_reset,
-        "cycle_reset_display": cycle_reset_display,
-    }
+    current_cycle = _build_pt_cycle_info(now_utc)
 
     # 1. Recent raw timeline calls (up to 100)
     logs_stmt = (
@@ -1588,30 +2222,11 @@ def get_fleet_timeline_data(db: Any) -> dict[str, Any]:
 
     timeline = []
     for log in raw_logs:
-        slot_lower = (log.endpoint_slot or "").lower()
-        log_purpose = (getattr(log, "purpose", None) or "").lower()
-        purpose = "Quotation Extraction"
-        if log_purpose == "copilot_web":
-            purpose = "Copilot Web Research"
-        elif log_purpose == "copilot_compact":
-            purpose = "Copilot Context Compaction"
-        elif log_purpose.startswith("copilot"):
-            purpose = "Copilot Assistant"
-        elif log_purpose == "non_motor_compare":
-            purpose = "Non-Motor AI Comparison"
-        elif log_purpose == "non_motor_chat":
-            purpose = "Non-Motor AI Chat"
-        elif log_purpose.startswith("non_motor"):
-            purpose = "Non-Motor Extraction"
-        elif "probe" in slot_lower:
-            purpose = "Model Health Probe"
-        elif "grounding" in slot_lower:
-            purpose = "Vehicle Grounding Search"
-        elif "spillover" in slot_lower:
-            purpose = "Quotation Extraction (Fallback)"
-        elif log.error_message and "copilot" in log.error_message.lower():
-            purpose = "Copilot Assistant"
-
+        purpose = _resolve_call_purpose(
+            getattr(log, "purpose", None),
+            log.endpoint_slot,
+            log.error_message,
+        )
         created_myt = log.created_at.astimezone(LOCAL_TZ) if log.created_at.tzinfo else log.created_at.replace(tzinfo=timezone.utc).astimezone(LOCAL_TZ)
         timeline.append(
             {

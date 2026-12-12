@@ -1167,6 +1167,9 @@ class GeminiFleetGateway:
             latency_ms=latency_ms,
             purpose=eff_purpose,
             actor_user_id=eff_actor,
+            job_id=job_id,
+            upload_run_id=upload_run_id,
+            filename=filename,
         )
 
     def release_lane(
@@ -1328,6 +1331,9 @@ class GeminiFleetGateway:
             error_message=clean_msg,
             purpose=eff_purpose,
             actor_user_id=eff_actor,
+            job_id=job_id,
+            upload_run_id=upload_run_id,
+            filename=filename,
         )
 
     def execute_gemini_request(

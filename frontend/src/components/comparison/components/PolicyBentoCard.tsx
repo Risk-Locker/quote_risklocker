@@ -22,9 +22,11 @@ import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { PolicyBentoTiles } from "./PolicyBentoTiles";
 import { formatMoneyWithRounding } from "../types";
 import type {
+  CompanyAddonCatalog,
   DynamicAddonDefinition,
   PolicyTimelineCardData,
   RoundingMode,
+  TenureAddonConfig,
   TenureSpec,
 } from "../types";
 
@@ -39,6 +41,11 @@ export interface PolicyBentoCardProps {
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  companyCatalog?: CompanyAddonCatalog | null;
+  tenureAddonConfig?: TenureAddonConfig | null;
+  showBundleRow?: boolean;
+  hasAnyBundles?: boolean;
+  onUpdateAddonConfig?: (patch: Record<string, any>) => Promise<void>;
   isReadOnly?: boolean;
   isUploading?: boolean;
   isUnlinkingCovernote?: boolean;
@@ -94,6 +101,11 @@ export function PolicyBentoCard({
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog = [],
+  companyCatalog = null,
+  tenureAddonConfig = null,
+  showBundleRow = false,
+  hasAnyBundles = false,
+  onUpdateAddonConfig,
   isReadOnly = false,
   isUploading = false,
   isUnlinkingCovernote = false,
@@ -509,6 +521,11 @@ export function PolicyBentoCard({
             canonicalPerils={canonicalPerils}
             extraAddonsMap={extraAddonsMap}
             dynamicAddonCatalog={dynamicAddonCatalog}
+            companyCatalog={companyCatalog}
+            tenureAddonConfig={tenureAddonConfig}
+            showBundleRow={showBundleRow}
+            hasAnyBundles={hasAnyBundles}
+            onUpdateAddonConfig={onUpdateAddonConfig}
             uploadedFileId={uploadedFileId}
             uploadedFileName={uploadedFileName}
             sessionId={sessionId}
@@ -533,25 +550,74 @@ export function PolicyBentoCard({
       {expanded && (
         <div className="mt-2 pt-2 border-t border-[#e5e5ea] space-y-2">
           <PerilsChecklistEditor readOnly compact selectedPerils={canonicalPerils} />
+          {isCurrent && (showBundleRow || Boolean(src.selected_bundle)) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#f5f5f7] px-2 py-0.5 text-[#1b1717]">
+                <span className="text-[#6e6e73]">Bundle / PA Plan:</span>
+                {canEdit && (companyCatalog?.bundles?.length ?? 0) > 0 ? (
+                  <InlineComparisonFieldEditor
+                    field="selected_bundle"
+                    label="Bundle / PA Plan"
+                    currentValue={
+                      src.selected_bundle
+                        ? src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                          ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                          : src.selected_bundle.bundle_name
+                        : "Not Included"
+                    }
+                    companyBundles={companyCatalog?.bundles || []}
+                    selectedBundle={src.selected_bundle}
+                    onSave={handleSave}
+                  >
+                    <span className={`font-bold ${src.selected_bundle ? "text-emerald-800" : "text-[#6e6e73]"}`}>
+                      {src.selected_bundle
+                        ? src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                          ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                          : src.selected_bundle.bundle_name
+                        : "Not Included"}
+                    </span>
+                  </InlineComparisonFieldEditor>
+                ) : (
+                  <span className={`font-bold ${src.selected_bundle ? "text-emerald-800" : "text-[#6e6e73]"}`}>
+                    {src.selected_bundle
+                      ? src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                        ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                        : src.selected_bundle.bundle_name
+                      : (companyCatalog?.bundles?.length ?? 0) > 0
+                        ? "Not Included"
+                        : "—"}
+                  </span>
+                )}
+              </span>
+            </div>
+          )}
           {visibleAddons.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
               {visibleAddons.map((addon) => {
                 const val = extraAddonsMap[addon.key] || "No";
                 const isYes = val === "Yes";
+                const isOffered =
+                  !companyCatalog?.has_published_catalog ||
+                  Boolean(addon.is_custom) ||
+                  companyCatalog.offered_keys.includes(addon.key) ||
+                  isYes;
+                const displayVal = !isOffered ? "Not Offered" : isYes ? "Included" : "Not Included";
                 return (
                   <span
                     key={addon.key}
                     className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 ${
-                      isYes ? "border-emerald-300 bg-emerald-50 text-emerald-800 font-bold" : "border-[#e5e5ea] bg-[#f5f5f7] text-[#6e6e73]"
+                      isYes
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 font-bold"
+                        : "border-[#e5e5ea] bg-[#f5f5f7] text-[#6e6e73]"
                     }`}
                   >
                     <span>{addon.label}:</span>
-                    {canEdit ? (
+                    {canEdit && isOffered ? (
                       <InlineComparisonFieldEditor field={`extra_addon:${addon.key}`} label={addon.label} currentValue={val} onSave={handleSave}>
-                        <span>{val}</span>
+                        <span>{displayVal}</span>
                       </InlineComparisonFieldEditor>
                     ) : (
-                      <span>{val}</span>
+                      <span>{displayVal}</span>
                     )}
                   </span>
                 );

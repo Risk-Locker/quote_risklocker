@@ -69,12 +69,15 @@ import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectPr
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { Dialog } from "@/components/ui/dialog";
 import type {
+  CompanyAddonCatalog,
   ComparisonEntry,
   ComparisonMatrixProps,
   DynamicAddonDefinition,
   PolicyTimelineCardData,
   PolicyTimelinePayload,
   RoundingMode,
+  SelectedBundleState,
+  TenureAddonConfig,
   TenureSpec,
 } from "./types";
 import { ManualQuoteModal } from "./manual-quote-modal";
@@ -181,6 +184,8 @@ export function ComparisonMatrix({
     policy_timeline?: PolicyTimelinePayload;
     active_dynamic_addons?: DynamicAddonDefinition[];
     dynamic_addon_catalog?: DynamicAddonDefinition[];
+    company_addon_catalogs?: Record<string, CompanyAddonCatalog>;
+    tenure_addon_config?: TenureAddonConfig;
     recommended_sum_insured: Record<string, number>;
     ncd: {
       current: number | null;
@@ -287,6 +292,7 @@ export function ComparisonMatrix({
       llop?: string | null;
       llp_llop?: string | null;
       extra_addons?: Record<string, string>;
+      selected_bundle?: SelectedBundleState | null;
       canonical_perils?: string[];
       canonical_perils_formatted?: string;
       coverage_start_date?: string | null;
@@ -2042,6 +2048,46 @@ export function ComparisonMatrix({
   const winnerEntries = entries.filter((e) => e.is_recommended);
   const hasWinners = winnerEntries.length > 0;
 
+  const companyAddonCatalogs = data.company_addon_catalogs || {};
+  const tenureAddonConfig = data.tenure_addon_config || {};
+  const hasAnyBundles = Object.values(companyAddonCatalogs).some(
+    (c) => (c?.bundles?.length ?? 0) > 0
+  );
+  const hasAnySelectedBundle =
+    entries.some((e) => Boolean(e.selected_bundle)) ||
+    Boolean(data.covernote_policy?.selected_bundle);
+  const showBundleRow =
+    tenureAddonConfig.show_bundle_row === false
+      ? false
+      : Boolean(tenureAddonConfig.show_bundle_row) || hasAnySelectedBundle;
+
+  const getCompanyCatalogFor = (companyId?: string | null, companyName?: string | null): CompanyAddonCatalog | null => {
+    if (companyId && companyAddonCatalogs[companyId]) {
+      return companyAddonCatalogs[companyId];
+    }
+    const cleanName = String(companyName || "").trim().toLowerCase();
+    if (!cleanName) return null;
+    for (const cat of Object.values(companyAddonCatalogs)) {
+      if (cat?.company_code && cat.company_code.toLowerCase() === cleanName) {
+        return cat;
+      }
+    }
+    return null;
+  };
+
+  const handleUpdateAddonConfig = async (patch: Record<string, any>) => {
+    try {
+      const updated = await api<any>(`/comparison/${tenureId}/addon-config`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      setData(updated);
+    } catch (err: any) {
+      triggerStatus("error", "Add-on Config Error", err?.message || String(err));
+      throw err;
+    }
+  };
+
   const handleInlinePatchEntry = async (entry: ComparisonEntry, patch: Record<string, any>) => {
     const inv = buildEntryInversePatch(entry, patch);
     try {
@@ -2077,6 +2123,7 @@ export function ComparisonMatrix({
                 llop: res.llop !== undefined ? res.llop : e.llop,
                 llp_llop: res.llp_llop !== undefined ? res.llp_llop : e.llp_llop,
                 extra_addons: res.extra_addons !== undefined ? res.extra_addons : e.extra_addons,
+                selected_bundle: res.selected_bundle !== undefined ? res.selected_bundle : e.selected_bundle,
                 excess: res.excess !== undefined ? res.excess : e.excess,
                 windscreen_sum_insured:
                   res.windscreen_sum_insured !== undefined ? res.windscreen_sum_insured : e.windscreen_sum_insured,
@@ -2084,18 +2131,24 @@ export function ComparisonMatrix({
                 is_manual: res.is_manual ?? e.is_manual,
                 manual_overrides: res.manual_overrides ?? e.manual_overrides,
                 review_flags: res.review_flags !== undefined ? res.review_flags : e.review_flags,
+                redetect_conflicts:
+                  res.redetect_conflicts !== undefined ? res.redetect_conflicts : e.redetect_conflicts,
                 version: res.version ?? (e.version || 1) + 1,
                 rank: res.rank ?? e.rank,
               }
             : e
         );
         const catalog = prev.dynamic_addon_catalog || [];
+        const pinnedSet = new Set(prev.tenure_addon_config?.pinned_keys || []);
+        const hiddenSet = new Set(prev.tenure_addon_config?.hidden_keys || []);
         const nextActiveAddons =
           catalog.length > 0
             ? catalog.filter(
                 (def) =>
-                  nextEntries.some((en) => en.extra_addons?.[def.key] === "Yes") ||
-                  prev.covernote_policy?.extra_addons?.[def.key] === "Yes"
+                  !hiddenSet.has(def.key) &&
+                  (pinnedSet.has(def.key) ||
+                    nextEntries.some((en) => en.extra_addons?.[def.key] === "Yes") ||
+                    prev.covernote_policy?.extra_addons?.[def.key] === "Yes")
               )
             : prev.active_dynamic_addons;
         return {
@@ -2130,6 +2183,8 @@ export function ComparisonMatrix({
         patch.sum_insured !== undefined ||
         patch.windscreen_sum_insured !== undefined ||
         patch.extra_addons !== undefined ||
+        patch.selected_bundle !== undefined ||
+        patch.clear_selected_bundle !== undefined ||
         patch.waiver_betterment !== undefined ||
         patch.betterment_rate !== undefined ||
         patch.betterment_mode !== undefined ||
@@ -2216,6 +2271,11 @@ export function ComparisonMatrix({
         roundingMode={roundingMode}
         activeDynamicAddons={data?.active_dynamic_addons}
         dynamicAddonCatalog={data?.dynamic_addon_catalog}
+        companyCatalog={getCompanyCatalogFor(entry.company_id || group.companyId, entry.company_name || group.companyName)}
+        tenureAddonConfig={tenureAddonConfig}
+        showBundleRow={showBundleRow}
+        hasAnyBundles={hasAnyBundles}
+        onUpdateAddonConfig={isReadOnly ? undefined : handleUpdateAddonConfig}
       />
     );
   };
@@ -3500,6 +3560,11 @@ export function ComparisonMatrix({
               roundingMode={roundingMode}
               activeDynamicAddons={data.active_dynamic_addons}
               dynamicAddonCatalog={data.dynamic_addon_catalog}
+              companyAddonCatalogs={companyAddonCatalogs}
+              tenureAddonConfig={tenureAddonConfig}
+              showBundleRow={showBundleRow}
+              hasAnyBundles={hasAnyBundles}
+              onUpdateAddonConfig={isReadOnly ? undefined : handleUpdateAddonConfig}
               isReadOnly={isReadOnly}
               remoteFocus={realtime.primaryEditor?.field ?? null}
               onFocusField={realtime.reportFocus}
@@ -3844,6 +3909,8 @@ export function ComparisonMatrix({
         ncdData={data?.ncd}
         roundingMode={roundingMode}
         activeDynamicAddons={data?.active_dynamic_addons}
+        companyAddonCatalogs={companyAddonCatalogs}
+        showBundleRow={showBundleRow}
         onOpenWhatsAppTeaser={() => setWhatsappModalOpen(true)}
         onQuickCopyWhatsApp={handleCopyWhatsapp}
         copiedWhatsApp={copiedWhatsapp}
@@ -3974,6 +4041,22 @@ export function ComparisonMatrix({
           tenureId={tenure.id}
           manufactureYear={tenure.manufacture_year}
           dynamicAddonCatalog={data?.dynamic_addon_catalog}
+          companyCatalog={getCompanyCatalogFor(
+            (editingTimelineCard || data?.covernote_policy)?.company_id,
+            (editingTimelineCard || data?.covernote_policy)?.company_name
+          )}
+          onAddCustomAddon={
+            isReadOnly
+              ? undefined
+              : async (addonLabel) => {
+                  await handleUpdateAddonConfig({
+                    add_custom_addon: {
+                      label: addonLabel,
+                      apply_to_covernote: !editingTimelineCard,
+                    },
+                  });
+                }
+          }
           title={
             editingTimelineCard
               ? `Edit ${editingTimelineCard.year} Policy (${editingTimelineCard.period})`

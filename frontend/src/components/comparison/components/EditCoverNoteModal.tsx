@@ -14,7 +14,7 @@ import { isMotorcycleOrLorryType } from "@/lib/vehicle-classification";
 import { DEFAULT_DYNAMIC_ADDON_CATALOG } from "./DynamicAddonsControl";
 import { PerilsChecklistEditor } from "./PerilsChecklistEditor";
 import { TowingLimitSelector } from "./TowingLimitSelector";
-import type { DynamicAddonDefinition } from "../types";
+import type { CompanyAddonCatalog, DynamicAddonDefinition, SelectedBundleState } from "../types";
 
 export interface EditCoverNoteModalProps {
   isOpen: boolean;
@@ -30,6 +30,8 @@ export interface EditCoverNoteModalProps {
   tenureId?: string | null;
   manufactureYear?: number | null;
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  companyCatalog?: CompanyAddonCatalog | null;
+  onAddCustomAddon?: (label: string) => Promise<void>;
   title?: string;
   subtitle?: string;
   onSave: (patch: Record<string, any>) => Promise<void>;
@@ -63,6 +65,8 @@ export function EditCoverNoteModal({
   tenureId = null,
   manufactureYear = null,
   dynamicAddonCatalog = DEFAULT_DYNAMIC_ADDON_CATALOG,
+  companyCatalog = null,
+  onAddCustomAddon,
   title,
   subtitle,
   onSave,
@@ -99,6 +103,10 @@ export function EditCoverNoteModal({
   const [bettermentDisplay, setBettermentDisplay] = useState<string>("");
   const [includedPerils, setIncludedPerils] = useState<string[]>([]);
   const [extraAddons, setExtraAddons] = useState<Record<string, string>>({});
+  const [selectedBundle, setSelectedBundle] = useState<SelectedBundleState | null>(null);
+  const [clearBundle, setClearBundle] = useState(false);
+  const [customAddonInput, setCustomAddonInput] = useState("");
+  const [creatingCustomAddon, setCreatingCustomAddon] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -169,6 +177,9 @@ export function EditCoverNoteModal({
         ? { ...covernotePolicy.extra_addons }
         : {}
     );
+    setSelectedBundle(covernotePolicy.selected_bundle || null);
+    setClearBundle(false);
+    setCustomAddonInput("");
     setError(null);
   }, [isOpen, covernotePolicy, roadTax, runnerFee, includeRoadTax, includeRunnerFee, vehicleModel, manufactureYear]);
 
@@ -309,6 +320,11 @@ export function EditCoverNoteModal({
       llp_llop: llp === "Included" || llop === "Included" ? "Included" : "Not Included",
       included_perils: includedPerils,
       extra_addons: extraAddons,
+      ...(selectedBundle
+        ? { selected_bundle: selectedBundle }
+        : clearBundle
+          ? { clear_selected_bundle: true }
+          : {}),
       betterment_mode: bettermentMode,
     };
 
@@ -750,7 +766,71 @@ export function EditCoverNoteModal({
             <PerilsChecklistEditor selectedPerils={includedPerils} onChange={handlePerilsChange} />
           </div>
 
-          {/* Extra Conditional Add-ons */}
+          {/* Per-Insurer Bundle / PA Plan Selector (only shown when insurer has DB bundles or active selection) */}
+          {((companyCatalog?.bundles?.length ?? 0) > 0 || Boolean(selectedBundle)) && (
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1.5">
+                Bundle / PA Plan (Drives Default Towing)
+              </label>
+              <div className="space-y-1.5 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-[#f5f5f7]/60 p-2.5">
+                {(companyCatalog?.bundles || []).map((bundle) => (
+                  <div key={bundle.bundle_id} className="space-y-1">
+                    <div className="text-[11px] font-bold text-[#1b1717]">{bundle.name}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {bundle.tiers.map((tier) => {
+                        const isSelected =
+                          !clearBundle &&
+                          selectedBundle?.bundle_id === bundle.bundle_id &&
+                          selectedBundle?.tier_id === tier.tier_id;
+                        return (
+                          <button
+                            key={tier.tier_id}
+                            type="button"
+                            onClick={() => {
+                              setClearBundle(false);
+                              setSelectedBundle({
+                                bundle_id: bundle.bundle_id,
+                                bundle_key: bundle.bundle_key,
+                                bundle_name: bundle.name,
+                                tier_id: tier.tier_id,
+                                tier_key: tier.tier_key,
+                                tier_label: tier.label,
+                                towing_effect: tier.towing_effect ?? null,
+                              });
+                              if (tier.towing_effect) {
+                                setTowingLimit(tier.towing_effect);
+                              }
+                            }}
+                            className={`rounded-[var(--rl-radius-sm)] border px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                              isSelected
+                                ? "bg-emerald-700 text-white border-emerald-700"
+                                : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-emerald-50"
+                            }`}
+                          >
+                            {tier.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {selectedBundle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedBundle(null);
+                      setClearBundle(true);
+                    }}
+                    className="rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-1 text-[11px] font-semibold text-[#6e6e73] hover:bg-neutral-100 cursor-pointer"
+                  >
+                    Clear Bundle / Not Included
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Extra Conditional Add-ons (Per-Insurer Catalog Gated + Custom Add-ons) */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)] mb-1.5">
               Additional Add-ons (Shown in Matrix When Active)
@@ -759,10 +839,17 @@ export function EditCoverNoteModal({
               {dynamicAddonCatalog.map((addon) => {
                 const cur = extraAddons[addon.key] || "No";
                 const isYes = cur === "Yes";
+                const isOffered =
+                  !companyCatalog?.has_published_catalog ||
+                  Boolean(addon.is_custom) ||
+                  companyCatalog.offered_keys.includes(addon.key) ||
+                  isYes;
                 return (
                   <button
                     key={addon.key}
                     type="button"
+                    disabled={!isOffered}
+                    title={!isOffered ? "Not offered in this insurer's published catalog" : undefined}
                     onClick={() => {
                       const nextVal = isYes ? "No" : "Yes";
                       setExtraAddons((prev) => ({
@@ -778,20 +865,55 @@ export function EditCoverNoteModal({
                         );
                       }
                     }}
-                    className={`flex items-center justify-between rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-                      isYes
-                        ? "bg-emerald-50 border-emerald-300 text-emerald-900"
-                        : "bg-[#f5f5f7] border-[#e5e5ea] text-[#6e6e73]"
+                    className={`flex items-center justify-between rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      !isOffered
+                        ? "bg-neutral-100 border-[#e5e5ea] text-[#8e8e93] cursor-not-allowed opacity-70"
+                        : isYes
+                          ? "bg-emerald-50 border-emerald-300 text-emerald-900 cursor-pointer"
+                          : "bg-[#f5f5f7] border-[#e5e5ea] text-[#6e6e73] cursor-pointer"
                     }`}
                   >
-                    <span>{addon.label}</span>
+                    <span className="truncate">{addon.label}</span>
                     <span className={isYes ? "text-emerald-700 font-bold" : "text-[#8e8e93]"}>
-                      {cur}
+                      {!isOffered ? "Not Offered" : isYes ? "Included" : "Not Included"}
                     </span>
                   </button>
                 );
               })}
             </div>
+            {onAddCustomAddon && (
+              <div className="mt-2 flex items-center gap-2">
+                <Input
+                  value={customAddonInput}
+                  onChange={(e) => setCustomAddonInput(e.target.value)}
+                  placeholder="Add custom add-on for this tenure..."
+                  className="h-8 text-xs flex-1"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={creatingCustomAddon}
+                  disabled={!customAddonInput.trim()}
+                  onClick={async () => {
+                    const clean = customAddonInput.trim();
+                    if (!clean) return;
+                    setCreatingCustomAddon(true);
+                    setError(null);
+                    try {
+                      await onAddCustomAddon(clean);
+                      setCustomAddonInput("");
+                    } catch (err: any) {
+                      setError(err?.message || "Failed to add custom add-on.");
+                    } finally {
+                      setCreatingCustomAddon(false);
+                    }
+                  }}
+                >
+                  + Add Custom
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3 py-2 flex items-center justify-between text-xs">

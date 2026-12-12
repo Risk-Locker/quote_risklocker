@@ -501,6 +501,11 @@ def build_tenure_policy_card(
         llop = best_entry.llop if best_entry.llop is not None else b_res.get("llop")
         llp_llop = best_entry.llp_llop if best_entry.llp_llop is not None else b_res.get("llp_llop")
         extra_addons = dict(best_entry.extra_addons or {}) or dict(b_res.get("extra_addons") or {})
+        selected_bundle = (
+            dict(best_entry.selected_bundle)
+            if isinstance(getattr(best_entry, "selected_bundle", None), dict)
+            else b_res.get("selected_bundle")
+        )
         if not is_comp_private and not bet_manual_set and "waiver_betterment" not in entry_ov:
             waiver_bet = False
             bet_rate = None
@@ -519,6 +524,7 @@ def build_tenure_policy_card(
         llop = b_res.get("llop")
         llp_llop = b_res.get("llp_llop")
         extra_addons = dict(b_res.get("extra_addons") or {})
+        selected_bundle = b_res.get("selected_bundle")
         if not is_comp_private and not bet_manual_set:
             waiver_bet, bet_rate, bet_disp, bet_is_auto = (False, None, "Not Applicable", True)
         elif active_sess is not None:
@@ -696,6 +702,7 @@ def build_tenure_policy_card(
         "llop": llop,
         "llp_llop": llp_llop,
         "extra_addons": extra_addons,
+        "selected_bundle": selected_bundle,
         "canonical_perils": canonical_perils,
         "canonical_perils_formatted": canonical_perils_fmt,
         "perils": canonical_perils_fmt or "Standard Policy Coverage",
@@ -729,7 +736,14 @@ def _collect_addon_labels(card: dict[str, Any]) -> set[str]:
         labels.add("Betterment Waiver")
     for k, v in (card.get("extra_addons") or {}).items():
         if str(v).strip().lower() == "yes":
-            labels.add(_ADDON_LABELS.get(k, k))
+            lbl = _ADDON_LABELS.get(k)
+            if not lbl:
+                lbl = k.replace("custom:", "").replace("_", " ").replace("-", " ").title()
+            labels.add(lbl)
+    sb = card.get("selected_bundle")
+    if isinstance(sb, dict) and sb.get("bundle_name"):
+        t_lbl = str(sb.get("tier_label") or "").strip()
+        labels.add(f"{sb['bundle_name']} ({t_lbl})" if t_lbl and t_lbl.lower() != "default" else str(sb["bundle_name"]))
     for tag in card.get("canonical_perils") or []:
         t_up = str(tag).strip().upper()
         if t_up in _CORE_PERIL_LABELS:

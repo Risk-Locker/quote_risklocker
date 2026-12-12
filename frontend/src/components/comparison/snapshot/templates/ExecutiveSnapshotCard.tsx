@@ -9,6 +9,7 @@ import {
 } from "@/lib/company-logos";
 import { formatMoneyWithRounding } from "../../types";
 import type {
+  CompanyAddonCatalog,
   ComparisonEntry,
   DynamicAddonDefinition,
   RoundingMode,
@@ -38,6 +39,8 @@ interface ExecutiveSnapshotCardProps {
   visibleDynamicAddons: DynamicAddonDefinition[];
   visibility: SnapshotVisibilityMap;
   bettermentNotes?: BettermentNotesConfig;
+  companyCatalog?: CompanyAddonCatalog | null;
+  showBundleRow?: boolean;
   isManuallyHighlighted?: boolean;
   isCompact: boolean;
   isDense: boolean;
@@ -56,6 +59,8 @@ export function ExecutiveSnapshotCard({
   visibleDynamicAddons,
   visibility,
   bettermentNotes = DEFAULT_BETTERMENT_NOTES,
+  companyCatalog = null,
+  showBundleRow = false,
   isManuallyHighlighted = false,
   isCompact,
   isDense,
@@ -84,7 +89,9 @@ export function ExecutiveSnapshotCard({
     ncdValue,
     visibility,
     visibleDynamicAddons,
-    bettermentNotes
+    bettermentNotes,
+    companyCatalog,
+    showBundleRow
   );
   const hasVisibleSpecs = specRows.length > 0;
 

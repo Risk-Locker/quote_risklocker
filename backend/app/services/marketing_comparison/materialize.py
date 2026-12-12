@@ -26,6 +26,7 @@ OVERRIDABLE_ENTRY_FIELDS: frozenset[str] = frozenset(
         "llop",
         "llp_llop",
         "extra_addons",
+        "selected_bundle",
         "notes",
         "discount",
         "is_recommended",
@@ -142,6 +143,25 @@ def get_confirmed_review_fields(entry: Any) -> set[str]:
     return {str(k) for k in conf} if isinstance(conf, list) else set()
 
 
+def get_entry_redetect_conflicts(entry: Any) -> dict[str, dict[str, str]]:
+    """Return structured Re-Detect vs manual conflict notices stored on an entry."""
+    raw = getattr(entry, "review_flags", None)
+    if not isinstance(raw, dict):
+        return {}
+    conflicts = raw.get("_redetect_conflicts")
+    if not isinstance(conflicts, dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for k, v in conflicts.items():
+        if isinstance(v, dict) and v.get("message"):
+            out[str(k)] = {
+                "detected": str(v.get("detected") or ""),
+                "manual": str(v.get("manual") or ""),
+                "message": str(v.get("message") or ""),
+            }
+    return out
+
+
 def clear_entry_review_flags(
     entry: Any,
     fields: Iterable[str],
@@ -149,6 +169,7 @@ def clear_entry_review_flags(
     """Clear active review flags for the given fields and remember user confirmation."""
     raw = dict(getattr(entry, "review_flags", None) or {})
     confirmed = set(raw.get("_confirmed") or []) if isinstance(raw.get("_confirmed"), list) else set()
+    conflicts = dict(raw.get("_redetect_conflicts") or {}) if isinstance(raw.get("_redetect_conflicts"), dict) else {}
     changed = False
     for f in fields:
         fk = str(f).strip()
@@ -157,11 +178,19 @@ def clear_entry_review_flags(
         if fk in raw:
             raw.pop(fk, None)
             changed = True
+        if fk in conflicts:
+            conflicts.pop(fk, None)
+            changed = True
         if fk not in confirmed:
             confirmed.add(fk)
             changed = True
     if confirmed:
         raw["_confirmed"] = sorted(confirmed)
+    if conflicts:
+        raw["_redetect_conflicts"] = conflicts
+    elif "_redetect_conflicts" in raw:
+        raw.pop("_redetect_conflicts", None)
+        changed = True
     if changed:
         entry.review_flags = raw
         try:

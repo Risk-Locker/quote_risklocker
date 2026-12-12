@@ -524,8 +524,20 @@ export function PolicyTimelineCard({
               )}
             </div>
 
+            {card.selected_bundle && (
+              <div className="flex justify-between items-center">
+                <span className="text-neutral-500">Bundle / PA Plan:</span>
+                <span className="font-bold text-emerald-700">
+                  {card.selected_bundle.tier_label && card.selected_bundle.tier_label.toLowerCase() !== "default"
+                    ? `${card.selected_bundle.bundle_name} · ${card.selected_bundle.tier_label}`
+                    : card.selected_bundle.bundle_name}
+                </span>
+              </div>
+            )}
+
             {visibleAddons.map((addon) => {
               const val = (card.extra_addons && card.extra_addons[addon.key]) || "No";
+              const disp = val === "Yes" ? "Included" : "Not Included";
               return (
                 <div key={addon.key} className="flex justify-between items-center">
                   <span className="text-neutral-500">{addon.label}:</span>
@@ -537,12 +549,12 @@ export function PolicyTimelineCard({
                       onSave={savePatch}
                     >
                       <span className={`font-bold ${val === "Yes" ? "text-emerald-700" : "text-neutral-500"}`}>
-                        {val}
+                        {disp}
                       </span>
                     </InlineComparisonFieldEditor>
                   ) : (
                     <span className={`font-bold ${val === "Yes" ? "text-emerald-700" : "text-neutral-500"}`}>
-                      {val}
+                      {disp}
                     </span>
                   )}
                 </div>

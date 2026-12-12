@@ -17,8 +17,10 @@ import { DynamicAddonsControl } from "./DynamicAddonsControl";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { formatLlpLlop, isLlpLlopIncluded } from "../types";
 import type {
+  CompanyAddonCatalog,
   DynamicAddonDefinition,
   PolicyTimelineCardData,
+  TenureAddonConfig,
   TenureSpec,
 } from "../types";
 
@@ -35,6 +37,11 @@ export interface PolicyBentoTilesProps {
   rawTowing: string; towingDisp: string; betDisp: string; betColorClass: string;
   canonicalPerils: string[]; extraAddonsMap: Record<string, string>;
   dynamicAddonCatalog: DynamicAddonDefinition[]; uploadedFileId?: string | null;
+  companyCatalog?: CompanyAddonCatalog | null;
+  tenureAddonConfig?: TenureAddonConfig | null;
+  showBundleRow?: boolean;
+  hasAnyBundles?: boolean;
+  onUpdateAddonConfig?: (patch: Record<string, any>) => Promise<void>;
   uploadedFileName: string; sessionId?: string | null; sourceKind: string;
   confirmUnlink: boolean; unlinking: boolean;
   onSetConfirmUnlink: (v: boolean) => void; onSetUnlinking: (v: boolean) => void;
@@ -79,6 +86,11 @@ export function PolicyBentoTiles({
   canonicalPerils,
   extraAddonsMap,
   dynamicAddonCatalog,
+  companyCatalog = null,
+  tenureAddonConfig = null,
+  showBundleRow = false,
+  hasAnyBundles = false,
+  onUpdateAddonConfig,
   uploadedFileId,
   uploadedFileName,
   sessionId,
@@ -406,11 +418,76 @@ export function PolicyBentoTiles({
               +{canonicalPerils.length - 3}
             </span>
           )}
+          {/* Collapsed Cover Note shows ONLY included Bundle / Extra Add-ons */}
+          {src.selected_bundle && (
+            canEdit && (companyCatalog?.bundles?.length ?? 0) > 0 ? (
+              <InlineComparisonFieldEditor
+                field="selected_bundle"
+                label="Bundle / PA Plan"
+                currentValue={
+                  src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                    ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                    : src.selected_bundle.bundle_name
+                }
+                companyBundles={companyCatalog?.bundles || []}
+                selectedBundle={src.selected_bundle}
+                onSave={onSave}
+              >
+                <span className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-emerald-300 bg-emerald-50 px-1.5 py-0 text-[9.5px] font-bold text-emerald-800">
+                  <Check size={8} weight="bold" />
+                  {src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                    ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                    : src.selected_bundle.bundle_name}
+                </span>
+              </InlineComparisonFieldEditor>
+            ) : (
+              <span className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-emerald-300 bg-emerald-50 px-1.5 py-0 text-[9.5px] font-bold text-emerald-800">
+                <Check size={8} weight="bold" />
+                {src.selected_bundle.tier_label && src.selected_bundle.tier_label.toLowerCase() !== "default"
+                  ? `${src.selected_bundle.bundle_name} · ${src.selected_bundle.tier_label}`
+                  : src.selected_bundle.bundle_name}
+              </span>
+            )
+          )}
+          {dynamicAddonCatalog
+            .filter((def) => String(extraAddonsMap[def.key] || "").trim().toLowerCase() === "yes")
+            .map((def) => (
+              <span
+                key={def.key}
+                className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-emerald-300 bg-emerald-50 px-1.5 py-0 text-[9.5px] font-bold text-emerald-800"
+                title={`${def.label}: Included`}
+              >
+                <Check size={8} weight="bold" />
+                {def.label}
+              </span>
+            ))}
           {canEdit && (
             <DynamicAddonsControl
               currentExtraAddons={extraAddonsMap}
               catalog={dynamicAddonCatalog}
+              pinnedKeys={isCurrent ? (tenureAddonConfig?.pinned_keys || []) : []}
+              offeredKeys={companyCatalog?.has_published_catalog ? companyCatalog.offered_keys : null}
               onSetAddon={(key, val) => onSave({ extra_addons: { [key]: val } })}
+              onPinToggle={
+                isCurrent && onUpdateAddonConfig
+                  ? (key, pin) => onUpdateAddonConfig(pin ? { pin_key: key } : { unpin_key: key })
+                  : undefined
+              }
+              onAddCustomAddon={
+                isCurrent && onUpdateAddonConfig
+                  ? (addonLabel) =>
+                      onUpdateAddonConfig({
+                        add_custom_addon: { label: addonLabel, apply_to_covernote: true },
+                      })
+                  : undefined
+              }
+              showBundleRow={isCurrent ? showBundleRow : false}
+              hasBundles={isCurrent ? hasAnyBundles : false}
+              onToggleBundleRow={
+                isCurrent && onUpdateAddonConfig
+                  ? (show) => onUpdateAddonConfig({ show_bundle_row: show })
+                  : undefined
+              }
               label="+ Add-on"
             />
           )}

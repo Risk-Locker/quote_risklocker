@@ -3,6 +3,7 @@
 
 import React from "react";
 import type {
+  CompanyAddonCatalog,
   ComparisonEntry,
   DynamicAddonDefinition,
   RoundingMode,
@@ -31,6 +32,8 @@ export interface ExecutiveSnapshotTemplateProps {
   };
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
+  companyAddonCatalogs?: Record<string, CompanyAddonCatalog>;
+  showBundleRow?: boolean;
   visibility: SnapshotVisibilityMap;
   hiddenAddons: Record<string, boolean>;
   bettermentNotes?: BettermentNotesConfig;
@@ -47,6 +50,8 @@ export function ExecutiveSnapshotTemplate({
   ncdData,
   roundingMode = "exact",
   activeDynamicAddons = [],
+  companyAddonCatalogs = {},
+  showBundleRow = false,
   visibility,
   hiddenAddons,
   bettermentNotes = DEFAULT_BETTERMENT_NOTES,
@@ -281,26 +286,38 @@ export function ExecutiveSnapshotTemplate({
         }`}
       >
         <div className="grid" style={gridStyle}>
-          {snapshotVisibleCards.map((card, idx) => (
-            <ExecutiveSnapshotCard
-              key={card.id}
-              card={card}
-              rankNum={visibleRanksMap[card.id] || card.rank || idx + 1}
-              tenure={tenure}
-              ncdData={ncdData}
-              roundingMode={roundingMode}
-              payableSublabel={payableSublabel}
-              visibleDynamicAddons={visibleDynamicAddons}
-              visibility={visibility}
-              bettermentNotes={bettermentNotes}
-              isManuallyHighlighted={Boolean(highlightedCardIds?.has(card.id))}
-              isCompact={isCompact}
-              isDense={isDense}
-              isWideMulti={isWideMulti}
-              failedLogos={failedLogos}
-              onLogoError={onLogoError}
-            />
-          ))}
+          {snapshotVisibleCards.map((card, idx) => {
+            const cardCatalog =
+              (card.company_id && companyAddonCatalogs[card.company_id]) ||
+              Object.values(companyAddonCatalogs).find(
+                (cat) =>
+                  cat?.company_code &&
+                  cat.company_code.toLowerCase() === String(card.company_name || "").trim().toLowerCase()
+              ) ||
+              null;
+            return (
+              <ExecutiveSnapshotCard
+                key={card.id}
+                card={card}
+                rankNum={visibleRanksMap[card.id] || card.rank || idx + 1}
+                tenure={tenure}
+                ncdData={ncdData}
+                roundingMode={roundingMode}
+                payableSublabel={payableSublabel}
+                visibleDynamicAddons={visibleDynamicAddons}
+                visibility={visibility}
+                bettermentNotes={bettermentNotes}
+                companyCatalog={cardCatalog}
+                showBundleRow={showBundleRow}
+                isManuallyHighlighted={Boolean(highlightedCardIds?.has(card.id))}
+                isCompact={isCompact}
+                isDense={isDense}
+                isWideMulti={isWideMulti}
+                failedLogos={failedLogos}
+                onLogoError={onLogoError}
+              />
+            );
+          })}
         </div>
       </div>
 

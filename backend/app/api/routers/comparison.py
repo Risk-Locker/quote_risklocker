@@ -1848,12 +1848,163 @@ class UpdateComparisonEntryPatch(BaseModel):
     llop: str | None = None
     llp_llop: str | None = None
     extra_addons: dict[str, str] | None = None
+    selected_bundle: dict[str, Any] | None = None
+    clear_selected_bundle: bool = False
     excess: float | None = None
     windscreen_sum_insured: float | None = None
     notes: str | None = None
     expected_version: int | None = None
     clear_override_field: str | None = None
     confirm_review_fields: list[str] | None = None
+
+
+class AddonConfigCustomCreate(BaseModel):
+    label: str = Field(..., min_length=1, max_length=80)
+    apply_to_entry_id: str | None = None
+    apply_to_covernote: bool = False
+
+
+class ComparisonAddonConfigPatch(BaseModel):
+    pin_key: str | None = None
+    unpin_key: str | None = None
+    hide_key: str | None = None
+    show_bundle_row: bool | None = None
+    add_custom_addon: AddonConfigCustomCreate | None = None
+    remove_custom_key: str | None = None
+
+
+@router.patch("/{tenure_id}/addon-config")
+def patch_comparison_addon_config(
+    tenure_id: str,
+    payload: ComparisonAddonConfigPatch,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Configure pinned/hidden extra add-ons, bundle row visibility, and tenure-scoped custom add-ons."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    _require_comparison_edit_lock(tenure_id, user)
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services.marketing_comparison.covernote_sync import sync_and_update_covernote
+    from app.services.marketing_comparison.dynamic_addons import (
+        normalize_addon_key,
+        slugify_custom_addon_key,
+    )
+    from app.services.marketing_comparison.materialize import record_manual_overrides
+    from app.services.marketing_comparison.workspace_sync import sync_session_draft_from_comparison
+    from app.services.marketing_comparison_service import get_marketing_comparison
+
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+
+    cfg = dict(getattr(tenure, "comparison_addon_config", None) or {})
+    pinned = [normalize_addon_key(k) for k in (cfg.get("pinned_keys") or []) if normalize_addon_key(k)]
+    hidden = [normalize_addon_key(k) for k in (cfg.get("hidden_keys") or []) if normalize_addon_key(k)]
+    custom_list = [dict(c) for c in (cfg.get("custom_addons") or []) if isinstance(c, dict) and c.get("key")]
+
+    if payload.pin_key:
+        pk = normalize_addon_key(payload.pin_key)
+        if pk:
+            if pk not in pinned:
+                pinned.append(pk)
+            hidden = [hk for hk in hidden if hk != pk]
+    if payload.unpin_key:
+        uk = normalize_addon_key(payload.unpin_key)
+        pinned = [pk for pk in pinned if pk != uk]
+    if payload.hide_key:
+        hk = normalize_addon_key(payload.hide_key)
+        if hk:
+            pinned = [pk for pk in pinned if pk != hk]
+            if hk not in hidden:
+                hidden.append(hk)
+    if payload.show_bundle_row is not None:
+        cfg["show_bundle_row"] = bool(payload.show_bundle_row)
+    if payload.remove_custom_key:
+        rk = normalize_addon_key(payload.remove_custom_key)
+        custom_list = [c for c in custom_list if normalize_addon_key(c.get("key")) != rk]
+        pinned = [pk for pk in pinned if pk != rk]
+        hidden = [hk for hk in hidden if hk != rk]
+
+    created_key: str | None = None
+    created_label: str | None = None
+    if payload.add_custom_addon is not None:
+        clean_lbl = payload.add_custom_addon.label.strip()
+        if not clean_lbl:
+            raise HTTPException(status_code=422, detail="Custom add-on name cannot be empty.")
+        base_slug = slugify_custom_addon_key(clean_lbl)
+        existing_keys = {normalize_addon_key(c.get("key")) for c in custom_list}
+        existing_match = next(
+            (c for c in custom_list if str(c.get("label") or "").strip().lower() == clean_lbl.lower()),
+            None,
+        )
+        if existing_match:
+            created_key = normalize_addon_key(existing_match.get("key"))
+            created_label = str(existing_match.get("label") or clean_lbl)
+        else:
+            cand = base_slug
+            suffix = 2
+            while cand in existing_keys:
+                cand = f"{base_slug}-{suffix}"
+                suffix += 1
+            created_key = cand
+            created_label = clean_lbl
+            custom_list.append({"key": created_key, "label": created_label})
+        if created_key not in pinned:
+            pinned.append(created_key)
+        hidden = [hk for hk in hidden if hk != created_key]
+
+    cfg["pinned_keys"] = list(dict.fromkeys(pinned))
+    cfg["hidden_keys"] = list(dict.fromkeys(hidden))
+    cfg["custom_addons"] = custom_list
+    tenure.comparison_addon_config = cfg
+    flag_modified(tenure, "comparison_addon_config")
+
+    if created_key and payload.add_custom_addon is not None:
+        uid = user.id if getattr(user, "id", None) else None
+        if payload.add_custom_addon.apply_to_entry_id:
+            target_entry = db.get(TenureComparisonEntry, payload.add_custom_addon.apply_to_entry_id)
+            if not target_entry or target_entry.tenure_id != tenure_id:
+                raise HTTPException(status_code=404, detail="Target comparison entry not found")
+            cur_ea = dict(getattr(target_entry, "extra_addons", None) or {})
+            cur_ea[created_key] = "Yes"
+            target_entry.extra_addons = cur_ea
+            flag_modified(target_entry, "extra_addons")
+            record_manual_overrides(target_entry, edited_fields=["extra_addons"])
+            target_entry.version = (target_entry.version or 1) + 1
+            if target_entry.session_id:
+                sync_session_draft_from_comparison(
+                    db,
+                    tenure,
+                    target_entry.session_id,
+                    edited_fields=["extra_addons"],
+                    field_values={
+                        "extra_addons": cur_ea,
+                        "extra_addon_labels": {created_key: created_label or created_key},
+                    },
+                    explicit_motor_premium=False,
+                    user_id=uid,
+                )
+        if payload.add_custom_addon.apply_to_covernote:
+            sync_and_update_covernote(
+                db,
+                tenure_id,
+                {"extra_addons": {created_key: "Yes"}},
+                user_id=uid,
+            )
+
+    db.commit()
+    publish_realtime_update(
+        scope="comparison",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Updated comparison extra add-ons",
+        extra_scopes=("workspace",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id,
+        action_kind="addon_config_update",
+    )
+    return get_marketing_comparison(db, tenure_id, allow_commit=True)
 
 
 @router.patch("/{tenure_id}/entries/{entry_id}")
@@ -1872,7 +2023,9 @@ def patch_comparison_entry(
     from app.services.marketing_comparison.materialize import (
         clear_entry_review_flags,
         get_entry_overrides,
+        get_entry_redetect_conflicts,
         get_entry_review_flags,
+        is_field_overridden,
         record_manual_overrides,
     )
     from app.services.marketing_comparison_service import (
@@ -1910,8 +2063,16 @@ def patch_comparison_entry(
 
     from datetime import datetime, timezone
     from decimal import Decimal
+    from app.domain.quote_sync_engine import _bundle_towing_effect_value, resolve_session_company_id
+    from app.models.tables import BenefitConcept, CompanyBenefitBundle, CompanyBenefitBundleTier
     from app.services.marketing_comparison.benefits_extractor import _extract_valuation_type
-    from app.services.marketing_comparison.dynamic_addons import sanitize_extra_addons_map
+    from app.services.marketing_comparison.dynamic_addons import (
+        load_company_addon_and_bundle_catalog,
+        normalize_addon_key,
+        normalize_dynamic_addon_flag,
+        sanitize_extra_addons_map,
+    )
+    from app.services.marketing_comparison.towing_evaluator import resolve_insurer_towing_limit
     from app.services.marketing_comparison.ncd_evaluator import (
         check_has_betterment_peril,
         evaluate_betterment_rules,
@@ -1946,6 +2107,7 @@ def patch_comparison_entry(
             "llop",
             "llp_llop",
             "extra_addons",
+            "selected_bundle",
             "excess",
             "windscreen_sum_insured",
         )
@@ -2011,10 +2173,83 @@ def patch_comparison_entry(
         edited_fields.append("waiver_betterment")
 
     if payload.extra_addons is not None:
+        entry_comp_id = resolve_session_company_id(s_baseline_sess, entry)
+        comp_addon_cat = (
+            load_company_addon_and_bundle_catalog(db, entry_comp_id)
+            if entry_comp_id
+            else {}
+        )
         cleaned_ea = sanitize_extra_addons_map(payload.extra_addons)
+        if comp_addon_cat.get("has_published_catalog"):
+            offered_set = set(comp_addon_cat.get("offered_keys") or set())
+            existing_ea = dict(getattr(entry, "extra_addons", None) or {})
+            for ak, av in cleaned_ea.items():
+                if not ak.startswith("custom:") and av == "Yes" and ak not in offered_set and existing_ea.get(ak) != "Yes":
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Add-on '{ak}' is not offered in {entry.company_name}'s published catalog.",
+                    )
         entry.extra_addons = {**dict(getattr(entry, "extra_addons", None) or {}), **cleaned_ea}
         flag_modified(entry, "extra_addons")
         edited_fields.append("extra_addons")
+
+    if payload.clear_selected_bundle:
+        entry.selected_bundle = None
+        flag_modified(entry, "selected_bundle")
+        edited_fields.append("selected_bundle")
+        if payload.towing_limit is None and not is_field_overridden(entry, "towing_limit"):
+            entry_comp_id = resolve_session_company_id(s_baseline_sess, entry)
+            comp_obj_b = db.get(InsuranceCompany, entry_comp_id) if entry_comp_id else None
+            tv_b = getattr(tenure, "tracked_vehicle", None) if tenure else None
+            f_b = dict(s_baseline_sess.draft.fields or {}) if (s_baseline_sess and s_baseline_sess.draft and isinstance(s_baseline_sess.draft.fields, dict)) else {}
+            base_tow = resolve_insurer_towing_limit(
+                company_name=entry.company_name,
+                combined_text=str(f_b.get("coverage_type") or getattr(s_baseline_sess, "coverage_type", "") or ""),
+                company_obj=comp_obj_b,
+                vehicle_type=getattr(tv_b, "vehicle_type", None) if tv_b else None,
+            )
+            entry.towing_limit = "Not Included" if base_tow == "-" else base_tow
+            entry.towing_km = entry.towing_limit
+    elif payload.selected_bundle is not None:
+        b_id = str(payload.selected_bundle.get("bundle_id") or "").strip()
+        t_id = str(payload.selected_bundle.get("tier_id") or "").strip()
+        bundle_row = db.get(CompanyBenefitBundle, b_id) if b_id else None
+        tier_row = db.get(CompanyBenefitBundleTier, t_id) if t_id else None
+        if bundle_row is None or tier_row is None or str(tier_row.bundle_id) != str(bundle_row.id):
+            raise HTTPException(status_code=422, detail="Selected bundle or plan tier not found.")
+        entry_comp_id = resolve_session_company_id(s_baseline_sess, entry)
+        if entry_comp_id and str(bundle_row.company_id) != str(entry_comp_id):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Bundle '{bundle_row.name}' belongs to a different insurer than {entry.company_name}.",
+            )
+        eff_cids = {
+            str(getattr(eff, "target_concept_id", "") or "")
+            for eff in getattr(tier_row, "effects", None) or []
+            if getattr(eff, "target_concept_id", None)
+        }
+        eff_concepts = (
+            {c.id: c for c in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(list(eff_cids)))).all()}
+            if eff_cids
+            else {}
+        )
+        tow_eff = _bundle_towing_effect_value(tier_row, eff_concepts)
+        entry.selected_bundle = {
+            "bundle_id": str(bundle_row.id),
+            "bundle_key": str(bundle_row.bundle_key),
+            "bundle_name": str(bundle_row.name),
+            "tier_id": str(tier_row.id),
+            "tier_key": str(tier_row.tier_key),
+            "tier_label": str(tier_row.label),
+            "towing_effect": tow_eff,
+        }
+        flag_modified(entry, "selected_bundle")
+        edited_fields.append("selected_bundle")
+        if tow_eff and payload.towing_limit is None:
+            entry.towing_limit = tow_eff
+            entry.towing_km = tow_eff
+            if "towing_limit" not in edited_fields and is_field_overridden(entry, "towing_limit"):
+                record_manual_overrides(entry, clear_field="towing_limit")
 
     if payload.motor_premium is not None:
         entry.motor_premium = q2(payload.motor_premium)
@@ -2167,9 +2402,32 @@ def patch_comparison_entry(
             elif clear_field == "extra_addons":
                 entry.extra_addons = dict(b_rev.get("extra_addons") or {})
                 flag_modified(entry, "extra_addons")
+            elif clear_field == "selected_bundle":
+                if s_rev.draft and isinstance(s_rev.draft.fields, dict) and "selected_bundle" in f_rev:
+                    f_rev.pop("selected_bundle", None)
+                    s_rev.draft.fields = f_rev
+                    flag_modified(s_rev.draft, "fields")
+                    if isinstance(s_rev.draft.scalar_decisions, dict) and "selected_bundle" in s_rev.draft.scalar_decisions:
+                        sd_sb = dict(s_rev.draft.scalar_decisions)
+                        sd_sb.pop("selected_bundle", None)
+                        s_rev.draft.scalar_decisions = sd_sb
+                        flag_modified(s_rev.draft, "scalar_decisions")
+                    b_rev = _resolve_comparison_benefits(
+                        db,
+                        s_rev,
+                        getattr(s_rev, "company_id", None) or entry.company_id,
+                        f_rev,
+                        float(tenure.windscreen_target) if (tenure and tenure.windscreen_target) else None,
+                    )
+                sb_rev = b_rev.get("selected_bundle")
+                entry.selected_bundle = dict(sb_rev) if isinstance(sb_rev, dict) else None
+                flag_modified(entry, "selected_bundle")
+                if not is_field_overridden(entry, "towing_limit"):
+                    entry.towing_limit = b_rev.get("towing_km") or "Not Included"
+                    entry.towing_km = entry.towing_limit
             elif clear_field in ("waiver_betterment", "betterment_rate"):
                 from app.domain.quote_sync_engine import resolve_session_company_id
-                from app.models.tables import BenefitConcept, DraftBenefitSelection
+                from app.models.tables import BenefitConcept
 
                 if isinstance(f_rev.get("waiver_of_betterment"), dict) and f_rev["waiver_of_betterment"].get("status") == "manual_override":
                     f_rev.pop("waiver_of_betterment", None)
@@ -2275,6 +2533,9 @@ def patch_comparison_entry(
         elif clear_field == "extra_addons":
             entry.extra_addons = {}
             flag_modified(entry, "extra_addons")
+        elif clear_field == "selected_bundle":
+            entry.selected_bundle = None
+            flag_modified(entry, "selected_bundle")
         elif clear_field in ("waiver_betterment", "betterment_rate"):
             veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
             quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
@@ -2316,6 +2577,10 @@ def patch_comparison_entry(
                 c_map = {str(k): str(v) for k, v in (cur_val or {}).items() if str(v).strip().lower() == "yes"}
                 b_map = {str(k): str(v) for k, v in (base_val or {}).items() if str(v).strip().lower() == "yes"}
                 return c_map == b_map
+            if fk == "selected_bundle":
+                c_id = (str(cur_val.get("bundle_id") or ""), str(cur_val.get("tier_id") or "")) if isinstance(cur_val, dict) else ("", "")
+                b_id = (str(base_val.get("bundle_id") or ""), str(base_val.get("tier_id") or "")) if isinstance(base_val, dict) else ("", "")
+                return c_id == b_id
             return False
 
         remaining_edited: list[str] = []
@@ -2373,6 +2638,8 @@ def patch_comparison_entry(
         )
         for cf in auto_cleared_fields:
             record_manual_overrides(entry, clear_field=cf)
+        if clear_field:
+            clear_entry_review_flags(entry, [clear_field])
         if b_mode == "auto" or clear_field in ("waiver_betterment", "betterment_rate"):
             record_manual_overrides(entry, clear_field="waiver_betterment")
             record_manual_overrides(entry, clear_field="betterment_rate")
@@ -2400,6 +2667,12 @@ def patch_comparison_entry(
                 "llop": entry.llop or "Not Included",
                 "llp_llop": entry.llp_llop or "Not Included",
                 "extra_addons": getattr(entry, "extra_addons", None) or {},
+                "extra_addon_labels": {
+                    normalize_addon_key(ca["key"]): str(ca["label"])
+                    for ca in ((getattr(tenure, "comparison_addon_config", None) or {}).get("custom_addons") or [])
+                    if isinstance(ca, dict) and ca.get("key") and ca.get("label")
+                },
+                "selected_bundle": getattr(entry, "selected_bundle", None),
                 "excess": entry.excess,
                 "windscreen_sum_insured": entry.windscreen_sum_insured,
             },
@@ -2426,6 +2699,7 @@ def patch_comparison_entry(
                 "excess": ("excess", "excess_amount"),
                 "windscreen_sum_insured": ("windscreen_sum_insured", "windscreen"),
                 "extra_addons": ("extra_addons",),
+                "selected_bundle": ("selected_bundle",),
             }
             df_clean = dict(s_baseline_sess.draft.fields)
             df_touched = False
@@ -2573,7 +2847,9 @@ def patch_comparison_entry(
         "llop": entry.llop,
         "llp_llop": entry.llp_llop,
         "extra_addons": getattr(entry, "extra_addons", None) or {},
+        "selected_bundle": getattr(entry, "selected_bundle", None),
         "review_flags": get_entry_review_flags(entry),
+        "redetect_conflicts": get_entry_redetect_conflicts(entry),
         "betterment_is_auto": not any(
             k in get_entry_overrides(entry) for k in ("waiver_betterment", "betterment_rate")
         ),
@@ -2905,6 +3181,8 @@ class CovernotePatchRequest(BaseModel):
     llop: str | None = None
     llp_llop: str | None = None
     extra_addons: dict[str, str] | None = None
+    selected_bundle: dict[str, Any] | None = None
+    clear_selected_bundle: bool = False
     included_perils: list[str] | None = None
     excess: float | None = None
     ncd_percentage: float | None = Field(None, ge=0, le=100)

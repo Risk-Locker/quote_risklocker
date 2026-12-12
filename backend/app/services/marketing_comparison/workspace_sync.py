@@ -273,6 +273,182 @@ def _activate_domain_selection(
     selections.append(new_sel)
 
 
+def _find_extra_addon_selection(
+    selections: list[DraftBenefitSelection],
+    concepts_by_id: dict[str, BenefitConcept],
+    addon_key: str,
+    candidate_keys: tuple[str, ...],
+    offering: CatalogOffering | None = None,
+) -> list[DraftBenefitSelection]:
+    matches: list[DraftBenefitSelection] = []
+    comp_skey = f"comparison:{addon_key}"[:160]
+    c_key_set = set(candidate_keys)
+    for sel in selections:
+        c = concepts_by_id.get(sel.concept_id) if sel.concept_id else None
+        ck = (getattr(c, "concept_key", "") or "").strip().lower()
+        skey = (sel.selection_key or "").strip().lower()
+        ev = sel.evidence_snapshot if isinstance(sel.evidence_snapshot, dict) else {}
+        if skey == comp_skey or ev.get("custom_addon_key") == addon_key:
+            matches.append(sel)
+            continue
+        if offering is not None and sel.catalog_offering_id == offering.id:
+            matches.append(sel)
+            continue
+        if ck and ck in c_key_set:
+            matches.append(sel)
+            continue
+        if addon_key in _CONCEPT_MATCHERS and _selection_matches_domain(sel, concepts_by_id, addon_key):
+            matches.append(sel)
+    return matches
+
+
+def _activate_extra_addon_selection(
+    db: Session,
+    draft: QuotationDraft,
+    selections: list[DraftBenefitSelection],
+    concepts_by_id: dict[str, BenefitConcept],
+    addon_key: str,
+    addon_label: str,
+    user_id: str | None,
+) -> None:
+    """Activate a Comparison extra/custom add-on into Quotation Box 2 with zero double-added RM."""
+    from app.services.marketing_comparison.dynamic_addons import addon_concept_keys_for_key
+
+    candidate_keys = addon_concept_keys_for_key(addon_key)
+    concept, offering = (
+        _find_concept_and_offering(db, draft, candidate_keys)
+        if candidate_keys
+        else (None, None)
+    )
+    if concept and concept.id not in concepts_by_id:
+        concepts_by_id[concept.id] = concept
+
+    matching = _find_extra_addon_selection(selections, concepts_by_id, addon_key, candidate_keys, offering=offering)
+    target = next((s for s in matching if s.state == "current"), None) or (matching[0] if matching else None)
+
+    has_opt_price = bool(offering and parse_money_decimal(getattr(offering, "optional_price", None)) > Decimal("0.00"))
+    zero_price_guard = {"amount": "0.00", "currency": "MYR"}
+
+    if target is not None:
+        if target.concept_id:
+            for other in selections:
+                if other.id != target.id and other.concept_id == target.concept_id and other.state == "current":
+                    other.state = "superseded"
+                    other.superseded_by_id = target.id
+                    stamp_applied_to_premium(other, Decimal("0.00"))
+        target.state = "current"
+        target.superseded_by_id = None
+        target.cost_status = "paid"
+        if selection_applied_to_premium(target) == Decimal("0.00") and target.price is None and has_opt_price:
+            target.price = zero_price_guard
+        if target.item_kind == "custom" and not target.label_override:
+            target.label_override = addon_label
+        ev = dict(target.evidence_snapshot or {}) if isinstance(target.evidence_snapshot, dict) else {}
+        ev.setdefault("source", "comparison_sync")
+        ev["applied_to_premium"] = f"{selection_applied_to_premium(target):.2f}"
+        if target.item_kind == "custom":
+            ev["custom_addon_key"] = addon_key
+            has_desc = bool((target.typed_value_override or {}).get("description"))
+            if not has_desc:
+                ev["needs_visual_setup"] = True
+        target.evidence_snapshot = ev
+        flag_modified(target, "evidence_snapshot")
+        if user_id:
+            target.selected_by = user_id
+        return
+
+    resolved_item_kind = "catalog" if offering else "custom"
+    target_key = (f"catalog:{offering.offering_key}" if offering else f"comparison:{addon_key}")[:160]
+    resolved_label = (
+        (offering.label_override if offering and offering.label_override else None)
+        or (addon_label if resolved_item_kind == "custom" else None)
+    )
+
+    existing_by_key = next((s for s in selections if (s.selection_key or "") == target_key), None)
+    if existing_by_key is None and offering is not None:
+        existing_by_key = next((s for s in selections if s.catalog_offering_id == offering.id), None)
+    if existing_by_key is not None:
+        if existing_by_key.concept_id:
+            for other in selections:
+                if other.id != existing_by_key.id and other.concept_id == existing_by_key.concept_id and other.state == "current":
+                    other.state = "superseded"
+                    other.superseded_by_id = existing_by_key.id
+                    stamp_applied_to_premium(other, Decimal("0.00"))
+        existing_by_key.state = "current"
+        existing_by_key.superseded_by_id = None
+        existing_by_key.cost_status = "paid"
+        existing_by_key.price = zero_price_guard if has_opt_price else None
+        if existing_by_key.item_kind == "custom" and not existing_by_key.label_override:
+            existing_by_key.label_override = resolved_label or addon_label
+        ev = dict(existing_by_key.evidence_snapshot or {}) if isinstance(existing_by_key.evidence_snapshot, dict) else {}
+        ev["source"] = "comparison_sync"
+        ev["applied_to_premium"] = "0.00"
+        if existing_by_key.item_kind == "custom":
+            ev["custom_addon_key"] = addon_key
+            if not (existing_by_key.typed_value_override or {}).get("description"):
+                ev["needs_visual_setup"] = True
+        existing_by_key.evidence_snapshot = ev
+        flag_modified(existing_by_key, "evidence_snapshot")
+        if user_id:
+            existing_by_key.selected_by = user_id
+        return
+
+    if concept:
+        for other in selections:
+            if other.concept_id == concept.id and other.state == "current":
+                other.state = "superseded"
+                stamp_applied_to_premium(other, Decimal("0.00"))
+
+    ev_new: dict[str, Any] = {"source": "comparison_sync", "applied_to_premium": "0.00"}
+    if resolved_item_kind == "custom":
+        ev_new["needs_visual_setup"] = True
+        ev_new["custom_addon_key"] = addon_key
+
+    new_sel = DraftBenefitSelection(
+        id=new_id(),
+        draft_id=draft.id,
+        selection_key=target_key,
+        catalog_offering_id=offering.id if offering else None,
+        concept_id=concept.id if concept else None,
+        item_kind=resolved_item_kind,
+        state="current",
+        cost_status="paid",
+        price=zero_price_guard if has_opt_price else None,
+        label_override=resolved_label,
+        typed_value_override=None,
+        evidence_snapshot=ev_new,
+        sort_order=int(offering.sort_order or 0) if offering else 65,
+        selected_by=user_id,
+    )
+    db.add(new_sel)
+    selections.append(new_sel)
+
+
+def _deactivate_extra_addon_selection(
+    selections: list[DraftBenefitSelection],
+    concepts_by_id: dict[str, BenefitConcept],
+    addon_key: str,
+    user_id: str | None,
+) -> Decimal:
+    from app.services.marketing_comparison.dynamic_addons import addon_concept_keys_for_key
+
+    candidate_keys = addon_concept_keys_for_key(addon_key)
+    matches = _find_extra_addon_selection(selections, concepts_by_id, addon_key, candidate_keys)
+    removed_applied = Decimal("0.00")
+    for sel in matches:
+        if sel.state != "current":
+            continue
+        applied = selection_applied_to_premium(sel)
+        if applied > Decimal("0.00"):
+            removed_applied += applied
+        sel.state = "available_addon" if sel.item_kind == "catalog" else "removed"
+        sel.superseded_by_id = None
+        if user_id:
+            sel.selected_by = user_id
+        stamp_applied_to_premium(sel, Decimal("0.00"))
+    return removed_applied
+
+
 def sync_session_draft_from_comparison(
     db: Session,
     tenure: InsuranceTenure | None,
@@ -325,6 +501,7 @@ def sync_session_draft_from_comparison(
         "towing_km",
         "waiver_betterment",
         "extra_addons",
+        "selected_bundle",
         "included_perils",
     }
     if edited_set.intersection(benefit_sync_keys):
@@ -475,30 +652,64 @@ def sync_session_draft_from_comparison(
                 else:
                     removed_applied_total += _deactivate_domain_selections(selections, concepts_by_id, "betterment", user_id)
 
+        if "selected_bundle" in edited_set:
+            from app.domain.quote_sync_engine import sync_selected_bundle_to_draft
+
+            b_removed, _ = sync_selected_bundle_to_draft(
+                db,
+                s_obj,
+                draft,
+                selections,
+                concepts_by_id,
+                field_values.get("selected_bundle"),
+                user_id,
+            )
+            removed_applied_total += b_removed
+
         if "extra_addons" in edited_set and isinstance(field_values.get("extra_addons"), dict):
             from app.services.marketing_comparison.dynamic_addons import (
                 DYNAMIC_ADDON_BY_KEY,
+                normalize_addon_key,
                 normalize_dynamic_addon_flag,
             )
 
+            label_hints: dict[str, str] = {}
+            if tenure and isinstance(getattr(tenure, "comparison_addon_config", None), dict):
+                for ca in tenure.comparison_addon_config.get("custom_addons") or []:
+                    if isinstance(ca, dict) and ca.get("key") and ca.get("label"):
+                        label_hints[normalize_addon_key(ca["key"])] = str(ca["label"]).strip()
+            if isinstance(field_values.get("extra_addon_labels"), dict):
+                for lk, lv in field_values["extra_addon_labels"].items():
+                    nlk = normalize_addon_key(str(lk))
+                    if nlk and lv:
+                        label_hints[nlk] = str(lv).strip()
+
             for addon_k, addon_v in field_values["extra_addons"].items():
-                defn = DYNAMIC_ADDON_BY_KEY.get(str(addon_k or "").strip().lower())
-                if not defn:
+                nk = normalize_addon_key(str(addon_k or ""))
+                if not nk:
                     continue
                 if normalize_dynamic_addon_flag(addon_v) == "Yes":
-                    _activate_domain_selection(
+                    default_lbl = (
+                        label_hints.get(nk)
+                        or (DYNAMIC_ADDON_BY_KEY[nk]["default_title"] if nk in DYNAMIC_ADDON_BY_KEY else None)
+                        or nk.replace("custom:", "").replace("_", " ").replace("-", " ").title()
+                    )
+                    _activate_extra_addon_selection(
                         db,
                         draft,
                         selections,
                         concepts_by_id,
-                        defn["key"],
-                        defn["concept_keys"],
-                        defn["default_title"],
-                        {"type": "boolean", "value": True, "display_text": "Included"},
+                        nk,
+                        default_lbl,
                         user_id,
                     )
                 else:
-                    removed_applied_total += _deactivate_domain_selections(selections, concepts_by_id, defn["key"], user_id)
+                    removed_applied_total += _deactivate_extra_addon_selection(
+                        selections,
+                        concepts_by_id,
+                        nk,
+                        user_id,
+                    )
 
         if explicit_motor_premium:
             for sel in selections:
@@ -601,6 +812,25 @@ def sync_session_draft_from_comparison(
             _set_manual_field("betterment_rate", str(field_values["betterment_rate"]))
         else:
             d_fields.pop("betterment_rate", None)
+
+    if "selected_bundle" in edited_set:
+        sb_val = field_values.get("selected_bundle")
+        if isinstance(sb_val, dict) and sb_val.get("bundle_id"):
+            d_fields["selected_bundle"] = {"value": dict(sb_val), "status": "manual_override"}
+            d_decisions["selected_bundle"] = {
+                "decision": "edit",
+                "value": dict(sb_val),
+                "decided_by": user_id,
+                "decided_at": now_iso,
+            }
+        else:
+            d_fields["selected_bundle"] = {"value": None, "status": "manual_override"}
+            d_decisions["selected_bundle"] = {
+                "decision": "clear",
+                "value": None,
+                "decided_by": user_id,
+                "decided_at": now_iso,
+            }
 
     if "extra_addons" in edited_set and isinstance(field_values.get("extra_addons"), dict):
         from app.services.marketing_comparison.dynamic_addons import sanitize_extra_addons_map

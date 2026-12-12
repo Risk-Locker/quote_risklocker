@@ -98,6 +98,58 @@ export interface TenureSpec {
 export interface DynamicAddonDefinition {
   key: string;
   label: string;
+  concept_id?: string | null;
+  concept_key?: string | null;
+  is_custom?: boolean;
+  is_pinned?: boolean;
+  offered_company_ids?: string[];
+  offered_company_names?: string[];
+  source?: string;
+}
+
+export interface CompanyBundleTierOption {
+  tier_id: string;
+  tier_key: string;
+  label: string;
+  display_title?: string | null;
+  towing_effect?: string | null;
+}
+
+export interface CompanyBundleOption {
+  bundle_id: string;
+  bundle_key: string;
+  name: string;
+  has_plan_tiers?: boolean;
+  tiers: CompanyBundleTierOption[];
+}
+
+export interface CompanyAddonCatalog {
+  has_published_catalog: boolean;
+  offered_keys: string[];
+  bundles: CompanyBundleOption[];
+  company_code?: string;
+}
+
+export interface SelectedBundleState {
+  bundle_id?: string | null;
+  bundle_key: string;
+  bundle_name: string;
+  tier_id?: string | null;
+  tier_key?: string | null;
+  tier_label?: string | null;
+  towing_effect?: string | null;
+}
+
+export interface TenureAddonConfig {
+  pinned_keys?: string[];
+  hidden_keys?: string[];
+  show_bundle_row?: boolean | null;
+  custom_addons?: Array<{ key: string; label: string; is_custom?: boolean }>;
+}
+
+export interface RedetectConflict {
+  detected: unknown;
+  manual: unknown;
 }
 
 export interface ComparisonEntry {
@@ -157,12 +209,14 @@ export interface ComparisonEntry {
   llop?: string | null;
   llp_llop: string | null;
   extra_addons?: Record<string, string>;
+  selected_bundle?: SelectedBundleState | null;
   canonical_perils?: string[];
   canonical_perils_formatted?: string;
   is_recommended: boolean;
   is_manual: boolean;
   manual_overrides?: string[];
   review_flags?: Record<string, string>;
+  redetect_conflicts?: Record<string, RedetectConflict>;
   is_hidden?: boolean;
   manual_rank?: number | null;
   sort_order: number;
@@ -272,6 +326,7 @@ export interface PolicyTimelineCardData {
   llop: string | null;
   llp_llop: string | null;
   extra_addons?: Record<string, string>;
+  selected_bundle?: SelectedBundleState | null;
   canonical_perils?: string[];
   canonical_perils_formatted?: string;
   perils?: string;

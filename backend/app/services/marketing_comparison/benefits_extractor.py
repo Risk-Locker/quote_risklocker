@@ -1209,6 +1209,20 @@ def prefetch_comparison_benefit_context(
             if rev_id and cat_name:
                 catalog_rev_names[str(rev_id)] = str(cat_name)
 
+    from app.services.marketing_comparison.dynamic_addons import (
+        load_company_addon_and_bundle_catalogs_batch,
+    )
+
+    addon_catalogs_by_company = (
+        load_company_addon_and_bundle_catalogs_batch(
+            db,
+            list(comp_ids),
+            catalog_revision_ids=cat_rev_ids,
+        )
+        if comp_ids
+        else {}
+    )
+
     return {
         "selections_by_draft": selections_by_draft,
         "all_selections_by_draft": all_selections_by_draft,
@@ -1220,6 +1234,7 @@ def prefetch_comparison_benefit_context(
         "towing_by_rev": towing_by_rev,
         "bundles_by_company": bundles_by_company,
         "catalog_rev_names": catalog_rev_names,
+        "addon_catalogs_by_company": addon_catalogs_by_company,
     }
 
 
@@ -1777,7 +1792,7 @@ def _resolve_comparison_benefits(
         capacity_str=_safe_str(f.get("engine_cc")),
     )
 
-    # Resolve authoritative active DB CompanyBenefitBundle towing upgrade before legacy fallback
+    # Resolve authoritative active DB CompanyBenefitBundle & towing upgrade before legacy fallback
     towing_manual_key = (
         "towing_limit"
         if is_manual_draft_field(f, "towing_limit", scalar_decisions=sd)
@@ -1787,7 +1802,14 @@ def _resolve_comparison_benefits(
     towing_manual_override = towing_manual_key is not None
     disabled_bundle_aliases: list[str] = []
     disabled_bundle_ids: set[str] = set()
-    if not towing_excluded_vehicle and not towing_manual_override and "towing" not in disabled_domains and target_comp_id:
+    selected_bundle_dict: dict[str, Any] | None = None
+    sb_manual = is_manual_draft_field(f, "selected_bundle", scalar_decisions=sd)
+    if sb_manual:
+        if not is_manual_cleared_field(f, "selected_bundle", scalar_decisions=sd):
+            raw_sb = _extract_val(f.get("selected_bundle"))
+            if isinstance(raw_sb, dict) and raw_sb.get("bundle_id"):
+                selected_bundle_dict = dict(raw_sb)
+    if target_comp_id:
         from app.models.tables import BenefitCatalog, BenefitCatalogRevision
         from app.services.bundle_plan_matcher import match_bundle_for_selection, match_bundle_for_text, resolve_bundle_tier
         from app.services.company_benefit_bundle_service import load_active_company_bundles
@@ -1837,7 +1859,7 @@ def _resolve_comparison_benefits(
                         al_s = str(al or "").strip().lower()
                         if al_s and al_s not in disabled_bundle_aliases:
                             disabled_bundle_aliases.append(al_s)
-            if matched_bundle is None:
+            if matched_bundle is None and not sb_manual:
                 eligible_bundles = [b for b in comp_bundles if str(b.id) not in disabled_bundle_ids]
                 matched_bundle = match_bundle_for_text(combined_text, eligible_bundles, catalog_name=cat_name)
             if matched_bundle is not None:
@@ -1867,6 +1889,7 @@ def _resolve_comparison_benefits(
                         ):
                             eff_match = eff
                             break
+                    tier_tow_val: str | None = None
                     if eff_match is not None:
                         cv = str(getattr(eff_match, "comparison_value", "") or "").strip()
                         if not cv:
@@ -1877,13 +1900,25 @@ def _resolve_comparison_benefits(
                                 m_cv = re.search(r"((?:rm\s*)?[\d,]+\s*(?:km)?)", tl_raw, re.IGNORECASE)
                                 cv = m_cv.group(1).strip() if m_cv else tl_raw
                         if cv:
-                            bundle_towing_km = cv
-                            towing_uncertain = bool(is_unc)
-                            if towing_uncertain:
-                                towing_uncertain_reason = (
-                                    f"Plan level not detected on {matched_bundle.name} — defaulted to {chosen_tier.label}. Please verify."
-                                )
-                                selection_review_flags["towing_limit"] = towing_uncertain_reason
+                            tier_tow_val = cv
+                            if not towing_excluded_vehicle and not towing_manual_override and "towing" not in disabled_domains:
+                                bundle_towing_km = cv
+                                towing_uncertain = bool(is_unc)
+                                if towing_uncertain:
+                                    towing_uncertain_reason = (
+                                        f"Plan level not detected on {matched_bundle.name} — defaulted to {chosen_tier.label}. Please verify."
+                                    )
+                                    selection_review_flags["towing_limit"] = towing_uncertain_reason
+                    if not sb_manual:
+                        selected_bundle_dict = {
+                            "bundle_id": str(matched_bundle.id),
+                            "bundle_key": str(matched_bundle.bundle_key),
+                            "bundle_name": str(matched_bundle.name),
+                            "tier_id": str(chosen_tier.id),
+                            "tier_key": str(chosen_tier.tier_key),
+                            "tier_label": str(chosen_tier.label),
+                            "towing_effect": tier_tow_val,
+                        }
     if not comp_name_str and session and getattr(session, "draft", None) and getattr(session.draft, "company_id", None):
         d_cid = session.draft.company_id
         comp_obj = prefetched["companies_by_id"].get(d_cid) if prefetched is not None else db.get(InsuranceCompany, d_cid)
@@ -2296,9 +2331,28 @@ def _resolve_comparison_benefits(
         # Remove hidden perils
         detailed_perils = [dp for dp in detailed_perils if dp["name"] != "HIDDEN"]
 
-    from app.services.marketing_comparison.dynamic_addons import extract_dynamic_addons
+    from app.services.marketing_comparison.dynamic_addons import (
+        extract_dynamic_addons_with_meta,
+        load_company_addon_and_bundle_catalog,
+    )
 
-    extra_addons_map = extract_dynamic_addons(
+    comp_addon_cat: dict[str, Any] = {}
+    if prefetched is not None and "addon_catalogs_by_company" in prefetched and target_comp_id:
+        comp_addon_cat = prefetched["addon_catalogs_by_company"].get(str(target_comp_id)) or {}
+    elif target_comp_id and db is not None:
+        cat_rev_id_arg = (
+            getattr(session.draft, "catalog_revision_id", None)
+            if (session and getattr(session, "draft", None))
+            else None
+        )
+        comp_addon_cat = load_company_addon_and_bundle_catalog(
+            db,
+            str(target_comp_id),
+            catalog_revision_id=cat_rev_id_arg,
+        )
+
+    has_pub_cat = bool(comp_addon_cat.get("has_published_catalog"))
+    extra_addons_map, custom_addon_defs = extract_dynamic_addons_with_meta(
         selections=selections,
         concepts_by_id=concepts,
         disabled_domains=disabled_domains,
@@ -2306,6 +2360,9 @@ def _resolve_comparison_benefits(
         combined_text=peril_combined_text_lines,
         end_tokens=end_tokens,
         draft_fields=f,
+        offered_keys=comp_addon_cat.get("offered_keys") if has_pub_cat else None,
+        offered_items=comp_addon_cat.get("offered_items") if has_pub_cat else None,
+        bundle_concept_ids=comp_addon_cat.get("bundle_concept_ids") or None,
     )
 
     # Enforce authoritative manual peril toggles and disabled domains onto canonical_perils_list
@@ -2414,6 +2471,8 @@ def _resolve_comparison_benefits(
         "towing_uncertain_reason": towing_uncertain_reason,
         "selection_review_flags": selection_review_flags,
         "extra_addons": extra_addons_map,
+        "custom_addon_defs": custom_addon_defs,
+        "selected_bundle": selected_bundle_dict,
         "combined_text": combined_text,
         "perils_used_raw_fallback": perils_used_raw_fallback,
         "canonical_perils": canonical_perils_list,

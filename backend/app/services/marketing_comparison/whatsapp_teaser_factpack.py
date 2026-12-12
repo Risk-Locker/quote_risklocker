@@ -240,6 +240,13 @@ def _extract_entry_perils(entry: dict[str, Any]) -> list[str]:
         else:
             _add(pname)
 
+    from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_BY_KEY
+
+    sb = entry.get("selected_bundle")
+    if isinstance(sb, dict) and sb.get("bundle_name"):
+        t_lbl = str(sb.get("tier_label") or "").strip()
+        _add(f"{sb['bundle_name']} ({t_lbl})" if t_lbl and t_lbl.lower() != "default" else str(sb["bundle_name"]))
+
     extra = entry.get("extra_addons") or {}
     if isinstance(extra, dict):
         label_map = {
@@ -254,7 +261,12 @@ def _extract_entry_perils(entry: dict[str, Any]) -> list[str]:
         }
         for k, v in extra.items():
             if str(v or "").strip().lower() in {"yes", "included", "true"}:
-                _add(label_map.get(k, k.replace("_", " ").title()))
+                lbl = (
+                    label_map.get(k)
+                    or (DYNAMIC_ADDON_BY_KEY[k]["default_title"] if k in DYNAMIC_ADDON_BY_KEY else None)
+                    or str(k).replace("custom:", "").replace("_", " ").replace("-", " ").title()
+                )
+                _add(lbl)
 
     if not items:
         raw_fmt = str(entry.get("canonical_perils_formatted") or "").strip()

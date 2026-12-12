@@ -452,6 +452,14 @@ export function IncludedCard({
               ) : null}
             </span>
           ) : null}
+          {Boolean((selection as any)?.evidence_snapshot?.needs_visual_setup || (card as any)?.needs_visual_setup) && (
+            <span
+              className="rounded bg-amber-50 border border-amber-300 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 shrink-0"
+              title="Added as a custom add-on from Comparison — set its icon and description for the quotation PDF."
+            >
+              Set icon &amp; description
+            </span>
+          )}
           {savedField ? (
             <span className="text-[13px] font-bold text-emerald-600 flex items-center gap-0.5">
               <Check size={14} weight="bold" /> Saved
@@ -1677,6 +1685,15 @@ export function MatrixAddonCard({
               Linked: {card.bundle_parent_label || card.parent_bundle_name || "Bundle"}
             </span>
           ) : null}
+
+          {Boolean((selection as any)?.evidence_snapshot?.needs_visual_setup || (card as any)?.needs_visual_setup) && (
+            <span
+              className="rounded bg-amber-50 border border-amber-300 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 shrink-0"
+              title="Added as a custom add-on from Comparison — set its icon and description for the quotation PDF."
+            >
+              Set icon &amp; description
+            </span>
+          )}
 
           {(card.plan_tier_uncertain || Boolean(card.needs_review_reason) || card.cost_status === "unknown") && (
             <span

@@ -21,6 +21,7 @@ if str(_BACKEND) not in sys.path:
 _QCTMP_PYTEST = _ROOT / ".qc-tmp" / "pytest"
 _QCTMP_PYTEST.mkdir(parents=True, exist_ok=True)
 
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -67,6 +68,25 @@ def live_gemini_pacer():
     pace_s = float(os.getenv("RL_LIVE_GEMINI_PACE_SECONDS", "5.0") or "5.0")
     max_calls = int(os.getenv("RL_LIVE_GEMINI_MAX_CALLS", "8") or "8")
     return LiveGeminiPacer(pace_seconds=pace_s, max_calls=max_calls)
+
+
+@pytest.fixture(autouse=True)
+def _block_live_resend_in_tests(monkeypatch):
+    """Prevent automated tests from sending live Resend API emails unless explicitly opted in."""
+    if os.getenv("RL_LIVE_RESEND_TESTS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    _orig_post = httpx.Client.post
+
+    def _guarded_post(self, url, *args, **kwargs):
+        if "api.resend.com" in str(url):
+            return httpx.Response(
+                200,
+                json={"id": "test-suppressed"},
+                request=httpx.Request("POST", str(url)),
+            )
+        return _orig_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "post", _guarded_post)
 
 
 @pytest.fixture
