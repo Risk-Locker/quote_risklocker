@@ -1388,10 +1388,12 @@ def _apply_benefit_update(db, draft: QuotationDraft, user, operation: dict) -> s
     else:
         tier_changed = _apply_bundle_tier_fields(db, draft, selection, operation)
     if selection.state != ReviewedBenefitState.REMOVED.value and any(
-        k in operation for k in ("label", "label_override", "description", "description_override", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
+        k in operation for k in ("label", "label_override", "description", "description_override", "icon_hint", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
     ):
         ev_snap = dict(selection.evidence_snapshot or {})
         ev_snap["manually_edited"] = True
+        if any(k in operation for k in ("description", "description_override", "icon_hint")) and ev_snap.get("needs_visual_setup"):
+            ev_snap["needs_visual_setup"] = False
         selection.evidence_snapshot = ev_snap
         flag_modified(selection, "evidence_snapshot")
     selection.selected_by = user.id
@@ -1422,10 +1424,12 @@ def _apply_revert_benefit(db, draft: QuotationDraft, user, operation: dict) -> s
     selection.state = ReviewedBenefitState.REMOVED.value
     selection.superseded_by_id = None
     if selection.state != ReviewedBenefitState.REMOVED.value and any(
-        k in operation for k in ("label", "label_override", "description", "description_override", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
+        k in operation for k in ("label", "label_override", "description", "description_override", "icon_hint", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
     ):
         ev_snap = dict(selection.evidence_snapshot or {})
         ev_snap["manually_edited"] = True
+        if any(k in operation for k in ("description", "description_override", "icon_hint")) and ev_snap.get("needs_visual_setup"):
+            ev_snap["needs_visual_setup"] = False
         selection.evidence_snapshot = ev_snap
         flag_modified(selection, "evidence_snapshot")
     selection.selected_by = user.id
@@ -1466,10 +1470,12 @@ def _drop_plan_selection(db, selections: list[DraftBenefitSelection], selection:
     selection.superseded_by_id = None
     selection.package_plan_id = None
     if selection.state != ReviewedBenefitState.REMOVED.value and any(
-        k in operation for k in ("label", "label_override", "description", "description_override", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
+        k in operation for k in ("label", "label_override", "description", "description_override", "icon_hint", "typed_value", "typed_value_override", "price", "cost_status", "state", "bundle_tier_id")
     ):
         ev_snap = dict(selection.evidence_snapshot or {})
         ev_snap["manually_edited"] = True
+        if any(k in operation for k in ("description", "description_override", "icon_hint")) and ev_snap.get("needs_visual_setup"):
+            ev_snap["needs_visual_setup"] = False
         selection.evidence_snapshot = ev_snap
         flag_modified(selection, "evidence_snapshot")
     selection.selected_by = user.id

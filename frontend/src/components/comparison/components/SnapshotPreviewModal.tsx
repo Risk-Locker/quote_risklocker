@@ -3,7 +3,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Camera, ChatCircleDots, Check, Copy, DownloadSimple, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import type { ComparisonEntry, DynamicAddonDefinition, RoundingMode, TenureSpec } from "../types";
+import type {
+  CompanyAddonCatalog,
+  ComparisonEntry,
+  DynamicAddonDefinition,
+  RoundingMode,
+  TenureSpec,
+} from "../types";
 import { SnapshotControlsPanel } from "../snapshot/SnapshotControlsPanel";
 import { ExecutiveSnapshotTemplate } from "../snapshot/templates/ExecutiveSnapshotTemplate";
 import { useSnapshotPreferences } from "../snapshot/useSnapshotPreferences";
@@ -26,6 +32,8 @@ interface SnapshotPreviewModalProps {
   };
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
+  companyAddonCatalogs?: Record<string, CompanyAddonCatalog>;
+  showBundleRow?: boolean;
   onOpenWhatsAppTeaser?: () => void;
   onQuickCopyWhatsApp?: () => void;
   copiedWhatsApp?: boolean;
@@ -47,6 +55,8 @@ export function SnapshotPreviewModal({
   ncdData,
   roundingMode = "exact",
   activeDynamicAddons = [],
+  companyAddonCatalogs = {},
+  showBundleRow = false,
   onOpenWhatsAppTeaser,
   onQuickCopyWhatsApp,
   copiedWhatsApp = false,
@@ -324,6 +334,8 @@ export function SnapshotPreviewModal({
                       ncdData={ncdData}
                       roundingMode={roundingMode}
                       activeDynamicAddons={activeDynamicAddons}
+                      companyAddonCatalogs={companyAddonCatalogs}
+                      showBundleRow={showBundleRow}
                       visibility={current.visibility}
                       hiddenAddons={current.hidden_addons}
                       bettermentNotes={current.betterment_notes}

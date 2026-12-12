@@ -1312,6 +1312,51 @@ def settings_gemini_timeline(
     return get_fleet_timeline_data(db=db)
 
 
+@router.get("/settings/gemini/timeseries")
+def settings_gemini_timeseries(
+    granularity: str = Query(default="1m"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Multi-granularity telemetry time-series (10s/1m/1h/1d7/1d28/1w90), ceilings, and clickable peaks."""
+    require_role(user, Role.DEV, Role.ADMIN)
+    from app.services.gemini_account_service import get_fleet_timeseries_data
+
+    return get_fleet_timeseries_data(db=db, granularity=granularity)
+
+
+@router.get("/settings/gemini/call-logs")
+def settings_gemini_call_logs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=25, le=200),
+    status: str = Query(default="all"),
+    model: str | None = Query(default=None),
+    account_id: str | None = Query(default=None),
+    purpose: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    from_iso: str | None = Query(default=None),
+    to_iso: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Server-side paginated Gemini call logs with status/model/search/time-window filtering."""
+    require_role(user, Role.DEV, Role.ADMIN)
+    from app.services.gemini_account_service import get_paginated_call_logs
+
+    return get_paginated_call_logs(
+        db=db,
+        page=page,
+        page_size=page_size,
+        status=status,
+        model=model,
+        account_id=account_id,
+        purpose=purpose,
+        q=q,
+        from_iso=from_iso,
+        to_iso=to_iso,
+    )
+
+
 @router.get("/settings/gemini/fleet-telemetry")
 def settings_gemini_fleet_telemetry(
     upload_run_id: str | None = None,

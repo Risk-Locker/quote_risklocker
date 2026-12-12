@@ -312,13 +312,56 @@ def sync_and_update_covernote(
         sync_payload["betterment_rate"] = None
         sync_payload["betterment_display"] = "Yes" if sync_payload["waiver_betterment"] else "No"
 
-    # Normalize dynamic add-on map if passed
+    # Normalize dynamic add-on map & optional selected_bundle if passed
     if isinstance(sync_payload.get("extra_addons"), dict):
         sync_payload["extra_addons"] = sanitize_extra_addons_map(sync_payload["extra_addons"])
 
+    sb_explicit_cleared = bool(sync_payload.pop("clear_selected_bundle", False))
+    if sb_explicit_cleared:
+        sync_payload["selected_bundle"] = None
+    elif isinstance(sync_payload.get("selected_bundle"), dict):
+        sb_in = sync_payload["selected_bundle"]
+        b_id = str(sb_in.get("bundle_id") or "").strip()
+        t_id = str(sb_in.get("tier_id") or "").strip()
+        from app.domain.quote_sync_engine import _bundle_towing_effect_value
+        from app.models.tables import BenefitConcept, CompanyBenefitBundle, CompanyBenefitBundleTier
+
+        bundle_row = db.get(CompanyBenefitBundle, b_id) if b_id else None
+        tier_row = db.get(CompanyBenefitBundleTier, t_id) if t_id else None
+        if bundle_row is None or tier_row is None or str(tier_row.bundle_id) != str(bundle_row.id):
+            raise ValueError("Selected bundle or plan tier not found.")
+        cn_comp_id = tenure.winning_company_id or (cn_session.company_id if cn_session else None)
+        if cn_comp_id and str(bundle_row.company_id) != str(cn_comp_id):
+            raise ValueError("Selected bundle belongs to a different insurance company.")
+        eff_cids = {
+            str(getattr(eff, "target_concept_id", "") or "")
+            for eff in getattr(tier_row, "effects", None) or []
+            if getattr(eff, "target_concept_id", None)
+        }
+        eff_concepts = (
+            {c.id: c for c in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(list(eff_cids)))).all()}
+            if eff_cids
+            else {}
+        )
+        tow_eff = _bundle_towing_effect_value(tier_row, eff_concepts)
+        sync_payload["selected_bundle"] = {
+            "bundle_id": str(bundle_row.id),
+            "bundle_key": str(bundle_row.bundle_key),
+            "bundle_name": str(bundle_row.name),
+            "tier_id": str(tier_row.id),
+            "tier_key": str(tier_row.tier_key),
+            "tier_label": str(tier_row.label),
+            "towing_effect": tow_eff,
+        }
+        if tow_eff and "towing_limit" not in sync_payload:
+            sync_payload["towing_limit"] = tow_eff
+
     # Sync scalar peril states when Included Perils checklist is explicitly saved,
     # OR keep an existing manual included_perils list synced on inline scalar/add-on edits.
-    from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
+    from app.services.marketing_comparison.dynamic_addons import (
+        DYNAMIC_ADDON_DEFINITIONS,
+        addon_peril_tag_for_key,
+    )
     from app.services.marketing_comparison.special_perils import is_special_perils_value_included
 
     if isinstance(sync_payload.get("included_perils"), list):
@@ -383,10 +426,9 @@ def sync_and_update_covernote(
                 changed_ip = True
             if isinstance(sync_payload.get("extra_addons"), dict):
                 ea_in = sync_payload["extra_addons"]
-                for defn in DYNAMIC_ADDON_DEFINITIONS:
-                    if defn["key"] in ea_in:
-                        _sync_tag(defn["peril_tag"], ea_in[defn["key"]] == "Yes")
-                        changed_ip = True
+                for ak, av in ea_in.items():
+                    _sync_tag(addon_peril_tag_for_key(ak), av == "Yes")
+                    changed_ip = True
             if changed_ip:
                 sync_payload["included_perils"] = next_perils
 
@@ -410,6 +452,7 @@ def sync_and_update_covernote(
             "betterment_mode",
             "betterment_display",
             "extra_addons",
+            "selected_bundle",
             "included_perils",
             "vehicle_model",
             "manufacture_year",
@@ -420,6 +463,9 @@ def sync_and_update_covernote(
     if b_mode in ("auto", "no", "none", "na", "not_applicable") and "betterment_rate" not in sync_keys:
         sync_keys.append("betterment_rate")
         sync_payload["betterment_rate"] = None
+    if sb_explicit_cleared and "selected_bundle" not in sync_keys:
+        sync_keys.append("selected_bundle")
+        sync_payload["selected_bundle"] = None
 
     if cn_session and sync_keys:
         sync_session_draft_from_comparison(
@@ -526,6 +572,11 @@ def sync_and_update_covernote(
                 ce.llp_llop = None if llp_s.lower() in {"not included", "no", "none", "excluded", "-", ""} else llp_s
             if isinstance(sync_payload.get("extra_addons"), dict):
                 ce.extra_addons = {**dict(getattr(ce, "extra_addons", None) or {}), **sync_payload["extra_addons"]}
+                flag_modified(ce, "extra_addons")
+            if "selected_bundle" in sync_payload:
+                sb_cn = sync_payload.get("selected_bundle")
+                ce.selected_bundle = dict(sb_cn) if isinstance(sb_cn, dict) else None
+                flag_modified(ce, "selected_bundle")
             from app.extraction.entity_classifier import is_passenger_car_category
 
             is_car_bet_cn = is_passenger_car_category(

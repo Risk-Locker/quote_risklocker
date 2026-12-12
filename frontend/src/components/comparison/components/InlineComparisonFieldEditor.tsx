@@ -17,6 +17,7 @@ import {
   InlinePerilsPanel,
 } from "./InlineComparisonPopoverPanels";
 import { TowingLimitSelector } from "./TowingLimitSelector";
+import type { CompanyBundleOption, SelectedBundleState } from "../types";
 
 export type InlineEditableFieldKey =
   | "policy_number"
@@ -36,6 +37,7 @@ export type InlineEditableFieldKey =
   | "llp"
   | "llop"
   | "llp_llop"
+  | "selected_bundle"
   | "excess"
   | "windscreen_sum_insured"
   | "notes"
@@ -48,6 +50,8 @@ interface InlineComparisonFieldEditorProps {
   isOverridden?: boolean;
   disabled?: boolean;
   companyName?: string;
+  companyBundles?: CompanyBundleOption[];
+  selectedBundle?: SelectedBundleState | null;
   manufactureYear?: number | null;
   waiverBetterment?: boolean;
   bettermentRate?: number | null;
@@ -96,6 +100,8 @@ export function InlineComparisonFieldEditor({
   isOverridden = false,
   disabled = false,
   companyName,
+  companyBundles = [],
+  selectedBundle = null,
   manufactureYear,
   waiverBetterment,
   bettermentRate,
@@ -126,6 +132,7 @@ export function InlineComparisonFieldEditor({
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   const isExtraAddonField = field.startsWith("extra_addon:");
+  const isSelectedBundleField = field === "selected_bundle";
   const isTowingField = field === "towing_limit";
   const isBettermentField = field === "waiver_betterment";
   const isDatePeriodField = field === "coverage_period";
@@ -503,10 +510,81 @@ export function InlineComparisonFieldEditor({
                         : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea] hover:bg-[#e5e5ea]"
                     }`}
                   >
-                    {opt}
+                    {opt === "Yes" ? "Included" : "Not Included"}
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {isSelectedBundleField && (
+            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handlePatchSave({ clear_selected_bundle: true })}
+                className={`w-full text-left px-2 py-1.5 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  !selectedBundle
+                    ? "bg-[#1b1717] text-white border-[#1b1717]"
+                    : "bg-[#f5f5f7] text-[#1b1717] border-[#e5e5ea] hover:bg-[#e5e5ea]"
+                }`}
+              >
+                Not Included (Base Policy)
+              </button>
+              {companyBundles.map((b) => (
+                <div key={b.bundle_id} className="space-y-1 pt-1 border-t border-[#e5e5ea]">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#6e6e73] px-1">
+                    {b.name}
+                  </div>
+                  <div className="space-y-1">
+                    {b.tiers.map((t) => {
+                      const isActive =
+                        selectedBundle?.bundle_id === b.bundle_id &&
+                        selectedBundle?.tier_id === t.tier_id;
+                      const tierText =
+                        b.has_plan_tiers && t.label.toLowerCase() !== "default"
+                          ? t.label
+                          : b.name;
+                      return (
+                        <button
+                          key={t.tier_id}
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            handlePatchSave({
+                              selected_bundle: {
+                                bundle_id: b.bundle_id,
+                                bundle_key: b.bundle_key,
+                                bundle_name: b.name,
+                                tier_id: t.tier_id,
+                                tier_key: t.tier_key,
+                                tier_label: t.label,
+                                towing_effect: t.towing_effect ?? null,
+                              },
+                            })
+                          }
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[var(--rl-radius-sm)] text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            isActive
+                              ? "bg-emerald-700 text-white border-emerald-700"
+                              : "bg-white text-[#1b1717] border-[#e5e5ea] hover:bg-emerald-50"
+                          }`}
+                        >
+                          <span className="truncate">{tierText}</span>
+                          {t.towing_effect && (
+                            <span
+                              className={`text-[9.5px] font-mono shrink-0 ${
+                                isActive ? "text-emerald-100" : "text-[#6e6e73]"
+                              }`}
+                            >
+                              Tow: {t.towing_effect}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -571,6 +649,7 @@ export function InlineComparisonFieldEditor({
             !isBettermentField &&
             !isTowingField &&
             !isExtraAddonField &&
+            !isSelectedBundleField &&
             !isDatePeriodField &&
             !isPerilsField &&
             !isFixedCostsField && (

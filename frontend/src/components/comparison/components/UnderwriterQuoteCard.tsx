@@ -18,10 +18,12 @@ import { Button } from "@/components/ui/button";
 import { formatShortInsurerName, formatBenefitCoverage } from "@/lib/benefit-utils";
 import { formatLlpLlop, isLlpLlopIncluded, formatMoneyWithRounding } from "../types";
 import type {
+  CompanyAddonCatalog,
   ComparisonEntry,
   DynamicAddonDefinition,
-  TenureSpec,
   RoundingMode,
+  TenureAddonConfig,
+  TenureSpec,
 } from "../types";
 import type { RecentChangeMarker } from "@/hooks/useRealtimeSync";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
@@ -66,6 +68,11 @@ export interface UnderwriterQuoteCardProps {
   roundingMode?: RoundingMode;
   activeDynamicAddons?: DynamicAddonDefinition[];
   dynamicAddonCatalog?: DynamicAddonDefinition[];
+  companyCatalog?: CompanyAddonCatalog | null;
+  tenureAddonConfig?: TenureAddonConfig | null;
+  showBundleRow?: boolean;
+  hasAnyBundles?: boolean;
+  onUpdateAddonConfig?: (patch: Record<string, any>) => Promise<void>;
   isReadOnly?: boolean;
   remoteFocus?: string | null;
   remoteEditorName?: string | null;
@@ -105,6 +112,11 @@ export function UnderwriterQuoteCard({
   roundingMode = "exact",
   activeDynamicAddons = [],
   dynamicAddonCatalog,
+  companyCatalog = null,
+  tenureAddonConfig = null,
+  showBundleRow = false,
+  hasAnyBundles = false,
+  onUpdateAddonConfig,
   isReadOnly = false,
   remoteFocus = null,
   remoteEditorName = null,
@@ -153,26 +165,59 @@ export function UnderwriterQuoteCard({
     )
   );
   const renderReviewFlag = (fieldKey: string, label: string) => {
+    const conflict = entry.redetect_conflicts?.[fieldKey];
     const reason = entry.review_flags?.[fieldKey];
-    if (!reason) return null;
+    if (!reason && !conflict) return null;
+
+    const formatConflictVal = (val: unknown) => {
+      if (val === null || val === undefined || val === "") return "None";
+      if (typeof val === "object") {
+        const obj = val as Record<string, unknown>;
+        if (obj.bundle_name) {
+          return obj.tier_label ? `${obj.bundle_name} · ${obj.tier_label}` : String(obj.bundle_name);
+        }
+        return JSON.stringify(val);
+      }
+      return String(val);
+    };
+
+    const tooltip = conflict
+      ? `Re-detect found ${formatConflictVal(conflict.detected)} while manual override is ${formatConflictVal(conflict.manual)}. Confirm (✓) to keep manual or Revert (↺) to accept detected.`
+      : reason || "";
+
     return (
       <span
         className="inline-flex items-center gap-0.5 rounded bg-amber-50 border border-amber-300 px-1 py-0.5 text-[9px] font-bold text-amber-800 normal-case"
-        title={reason}
+        title={tooltip}
       >
-        <span>⚠</span>
+        <span>{conflict ? `⚠ PDF: ${formatConflictVal(conflict.detected)}` : "⚠"}</span>
         {!isReadOnly && onPatchEntryField ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onPatchEntryField(entry, { confirm_review_fields: [fieldKey] });
-            }}
-            className="rounded bg-emerald-600 text-white px-1 hover:bg-emerald-700 cursor-pointer"
-            title={`Confirm ${label}`}
-          >
-            ✓
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPatchEntryField(entry, { confirm_review_fields: [fieldKey] });
+              }}
+              className="rounded bg-emerald-600 text-white px-1 hover:bg-emerald-700 cursor-pointer"
+              title={`Confirm ${label}`}
+            >
+              ✓
+            </button>
+            {conflict && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPatchEntryField(entry, { clear_override_field: fieldKey });
+                }}
+                className="rounded bg-amber-600 text-white px-1 hover:bg-amber-700 cursor-pointer"
+                title={`Revert ${label} to detected`}
+              >
+                ↺
+              </button>
+            )}
+          </>
         ) : null}
       </span>
     );
@@ -1002,14 +1047,67 @@ export function UnderwriterQuoteCard({
             )}
           </div>
 
-          {/* Conditional Dynamic Extra Add-ons (rendered ONLY when >=1 quote/CN has one) */}
+          {/* Bundle / PA Plan row (per-insurer DB tiers; drives default Towing) */}
+          {showBundleRow && (
+            <div className="min-h-8 flex items-center justify-between pt-2 gap-2">
+              <span className="text-[#6e6e73] flex items-center gap-1">
+                <span>Bundle / PA Plan:</span>
+                {renderReviewFlag("selected_bundle", "Bundle / PA Plan")}
+              </span>
+              {(() => {
+                const bundles = companyCatalog?.bundles || [];
+                const sb = entry.selected_bundle;
+                const bundleDisplay = sb
+                  ? sb.tier_label && sb.tier_label.toLowerCase() !== "default"
+                    ? `${sb.bundle_name} · ${sb.tier_label}`
+                    : sb.bundle_name
+                  : bundles.length > 0
+                    ? "Not Included"
+                    : "—";
+                if (onPatchEntryField && bundles.length > 0) {
+                  return (
+                    <InlineComparisonFieldEditor
+                      field="selected_bundle"
+                      label="Bundle / PA Plan"
+                      currentValue={bundleDisplay}
+                      isOverridden={isFieldOverridden("selected_bundle")}
+                      companyBundles={bundles}
+                      selectedBundle={sb}
+                      onSave={(patch) => onPatchEntryField(entry, patch)}
+                    >
+                      <span
+                        className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}
+                      >
+                        {bundleDisplay}
+                      </span>
+                    </InlineComparisonFieldEditor>
+                  );
+                }
+                return (
+                  <span
+                    className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}
+                  >
+                    {bundleDisplay}
+                  </span>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Conditional Dynamic Extra Add-ons (rendered when detected, Included, or pinned for comparison) */}
           {activeDynamicAddons.map((addon) => {
             const val = (entry.extra_addons && entry.extra_addons[addon.key]) || "No";
             const isYes = val === "Yes";
+            const isOffered =
+              !companyCatalog?.has_published_catalog ||
+              Boolean(addon.is_custom) ||
+              companyCatalog.offered_keys.includes(addon.key) ||
+              isYes;
+            const displayLabel = !isOffered ? "Not Offered" : isYes ? "Included" : "Not Included";
             return (
-              <div key={addon.key} className="h-8 flex items-center justify-between pt-2">
-                <span className="text-[#6e6e73]">{addon.label}:</span>
-                {onPatchEntryField ? (
+              <div key={addon.key} className="h-8 flex items-center justify-between pt-2 gap-2">
+                <span className="text-[#6e6e73] truncate">{addon.label}:</span>
+                {onPatchEntryField && isOffered ? (
                   <InlineComparisonFieldEditor
                     field={`extra_addon:${addon.key}`}
                     label={addon.label}
@@ -1018,12 +1116,16 @@ export function UnderwriterQuoteCard({
                     onSave={(patch) => onPatchEntryField(entry, patch)}
                   >
                     <span className={`font-bold ${isYes ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                      {val}
+                      {displayLabel}
                     </span>
                   </InlineComparisonFieldEditor>
                 ) : (
-                  <span className={`font-bold ${isYes ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                    {val}
+                  <span
+                    className={`font-bold ${
+                      !isOffered ? "text-[#8e8e93]" : isYes ? "text-emerald-700" : "text-[#6e6e73]"
+                    }`}
+                  >
+                    {displayLabel}
                   </span>
                 )}
               </div>
@@ -1039,7 +1141,29 @@ export function UnderwriterQuoteCard({
               <DynamicAddonsControl
                 currentExtraAddons={entry.extra_addons}
                 catalog={dynamicAddonCatalog}
+                pinnedKeys={tenureAddonConfig?.pinned_keys || []}
+                offeredKeys={companyCatalog?.has_published_catalog ? companyCatalog.offered_keys : null}
                 onSetAddon={(key, val) => onPatchEntryField(entry, { extra_addons: { [key]: val } })}
+                onPinToggle={
+                  onUpdateAddonConfig
+                    ? (key, pin) => onUpdateAddonConfig(pin ? { pin_key: key } : { unpin_key: key })
+                    : undefined
+                }
+                onAddCustomAddon={
+                  onUpdateAddonConfig
+                    ? (addonLabel) =>
+                        onUpdateAddonConfig({
+                          add_custom_addon: { label: addonLabel, apply_to_entry_id: entry.id },
+                        })
+                    : undefined
+                }
+                showBundleRow={showBundleRow}
+                hasBundles={hasAnyBundles}
+                onToggleBundleRow={
+                  onUpdateAddonConfig
+                    ? (show) => onUpdateAddonConfig({ show_bundle_row: show })
+                    : undefined
+                }
               />
             </div>
           )}

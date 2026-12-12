@@ -129,6 +129,14 @@ export function buildEntryInversePatch(
     if (key === "expected_version" || key === "clear_override_field" || key === "confirm_review_fields") {
       continue;
     }
+    if (key === "selected_bundle" || key === "clear_selected_bundle") {
+      if (entry.selected_bundle) {
+        inverse.selected_bundle = entry.selected_bundle;
+      } else {
+        inverse.clear_selected_bundle = true;
+      }
+      continue;
+    }
     if (key === "extra_addons" && typeof nextPatch.extra_addons === "object") {
       const prevMap = entry.extra_addons || {};
       const invMap: Record<string, string> = {};
@@ -164,6 +172,14 @@ export function buildCovernoteInversePatch(
   const inverse: Record<string, any> = {};
   for (const key of Object.keys(nextPatch)) {
     if (key === "is_net_total_payable") continue;
+    if (key === "selected_bundle" || key === "clear_selected_bundle") {
+      if (cn.selected_bundle) {
+        inverse.selected_bundle = cn.selected_bundle;
+      } else {
+        inverse.clear_selected_bundle = true;
+      }
+      continue;
+    }
     if (key === "extra_addons" && typeof nextPatch.extra_addons === "object") {
       const prevMap = cn.extra_addons || {};
       const invMap: Record<string, string> = {};

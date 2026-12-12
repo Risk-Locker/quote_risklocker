@@ -2,6 +2,7 @@ import { formatBenefitCoverage } from "@/lib/benefit-utils";
 import { formatVehicleCapacity } from "@/lib/vehicle-capacity";
 import { formatLlpLlop, formatMoneyWithRounding, isLlpLlopIncluded } from "../types";
 import type {
+  CompanyAddonCatalog,
   ComparisonEntry,
   DynamicAddonDefinition,
   RoundingMode,
@@ -225,7 +226,9 @@ export function buildCardSpecRows(
   ncdValue: number,
   visibility: SnapshotVisibilityMap,
   visibleDynamicAddons: DynamicAddonDefinition[],
-  bettermentNotes: BettermentNotesConfig = DEFAULT_BETTERMENT_NOTES
+  bettermentNotes: BettermentNotesConfig = DEFAULT_BETTERMENT_NOTES,
+  companyCatalog: CompanyAddonCatalog | null = null,
+  showBundleRow = false
 ): SnapshotSpecRowItem[] {
   const rows: SnapshotSpecRowItem[] = [];
 
@@ -328,17 +331,47 @@ export function buildCardSpecRows(
     });
   }
 
+  if (showBundleRow || Boolean(card.selected_bundle)) {
+    const sb = card.selected_bundle;
+    const bundleText = sb
+      ? sb.tier_label && sb.tier_label.toLowerCase() !== "default"
+        ? `${sb.bundle_name} · ${sb.tier_label}`
+        : sb.bundle_name
+      : companyCatalog?.bundles?.length
+        ? "Not Included"
+        : "—";
+    rows.push({
+      key: "bundle",
+      label: "Bundle / PA Plan:",
+      value: bundleText,
+      color: sb ? "#1F7A2E" : "#52525B",
+      weightClass: sb ? "font-bold" : "font-semibold",
+    });
+  }
+
   for (const addon of visibleDynamicAddons) {
     const addonVal = card.extra_addons?.[addon.key];
     const hasVal = Boolean(
       addonVal &&
         !["not included", "none", "no", "-", "—"].includes(String(addonVal).trim().toLowerCase())
     );
+    const isOffered =
+      !companyCatalog?.has_published_catalog ||
+      Boolean(addon.is_custom) ||
+      companyCatalog.offered_keys.includes(addon.key) ||
+      hasVal;
+    const formattedAddonVal = !isOffered
+      ? "Not Offered"
+      : hasVal
+        ? String(addonVal).trim().toLowerCase() === "yes"
+          ? "Included"
+          : String(addonVal)
+        : "Not Included";
     rows.push({
       key: `addon:${addon.key}`,
       label: `${addon.label}:`,
-      value: hasVal ? String(addonVal) : "Not Included",
-      color: hasVal ? "#1B1717" : "#52525B",
+      value: formattedAddonVal,
+      color: hasVal ? "#1F7A2E" : !isOffered ? "#71717A" : "#52525B",
       weightClass: hasVal ? "font-bold" : "font-semibold",
     });
   }

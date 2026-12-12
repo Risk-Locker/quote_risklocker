@@ -151,6 +151,52 @@ def test_historical_analytics_time_ranges(db_session: Session):
 
     res_28d = get_historical_analytics(db_session, time_range="last-28-days")
     assert res_28d["summary"]["total_calls"] == 2
+    assert res_28d["period_days"] == 28
+    assert res_28d["limits"]["rpd_period"] == 28 * 480
+
+    res_90d = get_historical_analytics(db_session, time_range="last-90-days")
+    assert res_90d["summary"]["total_calls"] == 2
+    assert res_90d["period_days"] == 90
+    assert res_90d["limits"]["rpd_period"] == 90 * 480
+
+
+def test_28_day_parity_does_not_mark_multi_day_sum_exhausted(db_session: Session):
+    """544 calls spread over 10 days (~55/day) must compare against 13,440 (28*480) and peak_daily_rpd <= 480, never Exhausted."""
+    now = datetime.now(timezone.utc)
+    for day_offset in range(10):
+        day_dt = now - timedelta(days=day_offset)
+        day_str = day_dt.strftime("%Y-%m-%d")
+        calls_that_day = 54 if day_offset < 6 else 55
+        for c in range(calls_that_day):
+            is_err = (day_offset == 0 and c < 4)
+            db_session.add(
+                GeminiApiCallLog(
+                    id=new_id(),
+                    account_id="acc_4",
+                    api_key_masked="AQ.Ab8...yIxg",
+                    model="gemini-3.1-flash-lite",
+                    status_code=503 if is_err else 200,
+                    is_success=not is_err,
+                    total_tokens=0 if is_err else 12_000,
+                    local_date=day_str,
+                    created_at=day_dt - timedelta(seconds=c),
+                )
+            )
+    db_session.commit()
+
+    res = get_historical_analytics(db_session, time_range="last-28-days")
+    assert res["period_days"] == 28
+    assert res["summary"]["total_calls"] == 544
+    assert res["summary"]["error_calls"] == 4
+    assert res["summary"]["success_calls"] == 540
+    row = res["table"][0]
+    assert row["call_count"] == 544
+    assert row["period_rpd_limit"] == 13_440
+    assert row["peak_daily_rpd"] == 55
+    assert row["daily_rpd_limit"] == 480
+    assert row["error_calls"] == 4
+    assert row["success_calls"] == 540
+    assert row["status"] == "Healthy"
 
 
 def test_pause_toggle_stops_account_without_credential_deletion():

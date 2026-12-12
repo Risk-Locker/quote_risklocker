@@ -18,7 +18,10 @@ from typing import Any
 
 from app.domain.motor.money import INF, ZERO, q2, q_rate, to_decimal
 
-from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
+from app.services.marketing_comparison.dynamic_addons import (
+    DYNAMIC_ADDON_DEFINITIONS,
+    build_tenure_addon_catalog_payload,
+)
 
 from collections import defaultdict
 
@@ -30,6 +33,7 @@ from app.services.marketing_comparison.materialize import (
     OVERRIDABLE_ENTRY_FIELDS,
     get_confirmed_review_fields,
     get_entry_overrides,
+    get_entry_redetect_conflicts,
     get_entry_review_flags,
     is_field_overridden,
     record_manual_overrides,
@@ -145,6 +149,108 @@ def _build_persisted_review_flags(
     if confirmed:
         out["_confirmed"] = confirmed
     return out
+
+
+def _format_conflict_value(field_key: str, val: Any) -> str:
+    if val is None or val == "":
+        return "Not Included"
+    if field_key in ("sum_insured", "motor_premium", "excess", "windscreen_sum_insured"):
+        d = q2(to_decimal(val, ZERO))
+        return f"RM {d:,.2f}" if d > ZERO else "Not Included"
+    if field_key == "selected_bundle":
+        if isinstance(val, dict) and val.get("bundle_name"):
+            tl = str(val.get("tier_label") or "").strip()
+            return f"{val['bundle_name']} ({tl})" if tl and tl.lower() != "default" else str(val["bundle_name"])
+        return "Not Included"
+    if field_key == "extra_addons":
+        if isinstance(val, dict):
+            yes_keys = sorted(str(k) for k, v in val.items() if str(v).strip().lower() == "yes")
+            return ", ".join(yes_keys) if yes_keys else "None"
+        return "None"
+    return str(val).strip() or "Not Included"
+
+
+def _values_match_for_conflict(field_key: str, man_val: Any, det_val: Any) -> bool:
+    if field_key in ("sum_insured", "motor_premium", "excess", "windscreen_sum_insured"):
+        return q2(to_decimal(man_val, ZERO)) == q2(to_decimal(det_val, ZERO))
+    if field_key == "selected_bundle":
+        m_id = (str(man_val.get("bundle_id") or ""), str(man_val.get("tier_id") or "")) if isinstance(man_val, dict) else ("", "")
+        d_id = (str(det_val.get("bundle_id") or ""), str(det_val.get("tier_id") or "")) if isinstance(det_val, dict) else ("", "")
+        return m_id == d_id
+    if field_key == "extra_addons":
+        m_set = {str(k).lower() for k, v in (man_val or {}).items() if str(v).strip().lower() == "yes"}
+        d_set = {str(k).lower() for k, v in (det_val or {}).items() if str(v).strip().lower() == "yes"}
+        return m_set == d_set
+    if field_key in ("special_perils", "llp", "llop"):
+        def _norm_opt(v: Any) -> str:
+            s = str(v or "").strip().lower()
+            return "" if s in {"", "-", "—", "none", "nil", "no", "not included", "not covered", "tiada"} else s
+        return _norm_opt(man_val) == _norm_opt(det_val)
+    return str(man_val or "").strip().lower() == str(det_val or "").strip().lower()
+
+
+def _sync_redetect_conflicts_for_entry(
+    entry: TenureComparisonEntry,
+    detected_values: dict[str, Any],
+) -> None:
+    """Record non-destructive conflict notices when Re-Detect differs from manual overrides."""
+    raw_flags = dict(getattr(entry, "review_flags", None) or {})
+    conflicts = dict(raw_flags.get("_redetect_conflicts") or {}) if isinstance(raw_flags.get("_redetect_conflicts"), dict) else {}
+    confirmed = set(raw_flags.get("_confirmed") or []) if isinstance(raw_flags.get("_confirmed"), list) else set()
+    changed = False
+
+    manual_lookup: dict[str, Any] = {
+        "sum_insured": entry.sum_insured,
+        "motor_premium": entry.motor_premium,
+        "valuation_type": entry.valuation_type,
+        "excess": entry.excess,
+        "towing_limit": entry.towing_limit,
+        "windscreen_sum_insured": entry.windscreen_sum_insured,
+        "special_perils": entry.special_perils,
+        "llp": entry.llp,
+        "llop": entry.llop,
+        "extra_addons": getattr(entry, "extra_addons", None) or {},
+        "selected_bundle": getattr(entry, "selected_bundle", None),
+    }
+
+    for fk, det_val in detected_values.items():
+        if fk == "sum_insured" and det_val is None:
+            continue
+        if fk == "motor_premium" and det_val is None:
+            continue
+        if not is_field_overridden(entry, fk):
+            if fk in conflicts:
+                conflicts.pop(fk, None)
+                changed = True
+            continue
+        man_val = manual_lookup.get(fk)
+        if _values_match_for_conflict(fk, man_val, det_val):
+            if fk in conflicts:
+                conflicts.pop(fk, None)
+                raw_flags.pop(fk, None)
+                changed = True
+            continue
+        det_str = _format_conflict_value(fk, det_val)
+        man_str = _format_conflict_value(fk, man_val)
+        msg = f"Re-detect found {det_str} — kept your manual {man_str}"
+        conflicts[fk] = {"detected": det_str, "manual": man_str, "message": msg}
+        raw_flags[fk] = msg
+        confirmed.discard(fk)
+        changed = True
+
+    if conflicts:
+        raw_flags["_redetect_conflicts"] = conflicts
+    elif "_redetect_conflicts" in raw_flags:
+        raw_flags.pop("_redetect_conflicts", None)
+        changed = True
+    if confirmed:
+        raw_flags["_confirmed"] = sorted(confirmed)
+    elif "_confirmed" in raw_flags:
+        raw_flags.pop("_confirmed", None)
+
+    if changed:
+        entry.review_flags = raw_flags
+        flag_modified(entry, "review_flags")
 from app.services.marketing_comparison.covernote_classifier import (
     is_covernote_document,
 )
@@ -906,6 +1012,11 @@ def _build_marketing_comparison_payload(
                         existing_match.llp_llop = b_res["llp_llop"]
                     if not is_field_overridden(existing_match, "extra_addons"):
                         existing_match.extra_addons = dict(b_res.get("extra_addons") or {})
+                    if not is_field_overridden(existing_match, "selected_bundle"):
+                        sb_mat = b_res.get("selected_bundle")
+                        existing_match.selected_bundle = dict(sb_mat) if isinstance(sb_mat, dict) else None
+                        if allow_commit:
+                            flag_modified(existing_match, "selected_bundle")
                     existing_match.review_flags = _build_persisted_review_flags(
                         getattr(existing_match, "review_flags", None),
                         f,
@@ -949,6 +1060,7 @@ def _build_marketing_comparison_payload(
                         llop=b_res["llop"],
                         llp_llop=b_res["llp_llop"],
                         extra_addons=dict(b_res.get("extra_addons") or {}),
+                        selected_bundle=(dict(b_res["selected_bundle"]) if isinstance(b_res.get("selected_bundle"), dict) else None),
                         review_flags=_build_persisted_review_flags(
                             None,
                             f,
@@ -1807,6 +1919,9 @@ def _build_marketing_comparison_payload(
         entry_detailed_perils = []
         entry_b_res: dict[str, Any] = {}
         entry_extra_addons = dict(getattr(e, "extra_addons", None) or {})
+        entry_selected_bundle = (
+            dict(e.selected_bundle) if isinstance(getattr(e, "selected_bundle", None), dict) else None
+        )
         if s_obj:
             entry_b_res = _resolve_comparison_benefits(
                 db, s_obj, resolve_session_company_id(s_obj, e), f_obj, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
@@ -1816,14 +1931,21 @@ def _build_marketing_comparison_payload(
             if not is_field_overridden(e, "extra_addons"):
                 merged_dyn = {**dict(entry_b_res.get("extra_addons") or {}), **entry_extra_addons}
                 entry_extra_addons = merged_dyn
+            if not is_field_overridden(e, "selected_bundle") and entry_selected_bundle is None and isinstance(entry_b_res.get("selected_bundle"), dict):
+                entry_selected_bundle = dict(entry_b_res["selected_bundle"])
         entry_confirmed = get_confirmed_review_fields(e)
         entry_overrides = get_entry_overrides(e)
+        entry_redetect_conflicts = get_entry_redetect_conflicts(e)
         entry_skip = set(entry_confirmed) | set(entry_overrides)
         if "towing_km" in entry_skip:
             entry_skip.add("towing_limit")
         merged_review_flags = {
-            k: v for k, v in get_entry_review_flags(e).items() if k not in entry_skip
+            k: v for k, v in get_entry_review_flags(e).items()
+            if (k not in entry_skip) or (k in entry_redetect_conflicts and k not in entry_confirmed)
         }
+        for c_k, c_obj in entry_redetect_conflicts.items():
+            if c_k not in entry_confirmed and c_obj.get("message"):
+                merged_review_flags.setdefault(c_k, c_obj["message"])
         live_review_flags = extract_draft_review_flags(
             f_obj if isinstance(f_obj, dict) else {},
             towing_uncertain=bool(entry_b_res.get("towing_uncertain")) if s_obj else False,
@@ -1961,6 +2083,9 @@ def _build_marketing_comparison_payload(
             "llp_llop": e.llp_llop,
             "personal_accident": e.personal_accident,
             "extra_addons": entry_extra_addons,
+            "selected_bundle": entry_selected_bundle,
+            "redetect_conflicts": entry_redetect_conflicts,
+            "_custom_addon_defs": entry_b_res.get("custom_addon_defs") or {},
             "canonical_perils": entry_perils,
             "canonical_perils_formatted": entry_perils_str,
             "detailed_perils": entry_detailed_perils,
@@ -2352,20 +2477,18 @@ def _build_marketing_comparison_payload(
         "covernote_policy": covernote_policy,
         "unlinked_covernotes": unlinked_covernotes,
         "entries": entry_dicts,
-        "active_dynamic_addons": [
-            {"key": d["key"], "label": d["label"]}
-            for d in DYNAMIC_ADDON_DEFINITIONS
-            if any(
-                (ed.get("extra_addons") or {}).get(d["key"]) == "Yes"
-                for ed in entry_dicts
-                if not ed.get("is_hidden")
-            )
-            or ((covernote_policy or {}).get("extra_addons") or {}).get(d["key"]) == "Yes"
-        ],
-        "dynamic_addon_catalog": [
-            {"key": d["key"], "label": d["label"]}
-            for d in DYNAMIC_ADDON_DEFINITIONS
-        ],
+        **(lambda _custom_hints: build_tenure_addon_catalog_payload(
+            db,
+            tenure,
+            entry_dicts,
+            covernote_policy,
+            custom_labels_hint=_custom_hints,
+        ))({
+            ck: str(clbl)
+            for ed in entry_dicts
+            for ck, clbl in (ed.pop("_custom_addon_defs", None) or {}).items()
+            if ck and clbl
+        }),
         "needs_materialize": bool(needs_commit),
         "ref_entries": ref_entries,
         "upload_sessions": upload_sessions,
@@ -2957,6 +3080,11 @@ def save_comparison_entry(
         from app.services.marketing_comparison.dynamic_addons import sanitize_extra_addons_map
 
         entry.extra_addons = {**dict(getattr(entry, "extra_addons", None) or {}), **sanitize_extra_addons_map(payload["extra_addons"])}
+        flag_modified(entry, "extra_addons")
+    if "selected_bundle" in payload:
+        sb_in = payload.get("selected_bundle")
+        entry.selected_bundle = dict(sb_in) if isinstance(sb_in, dict) else None
+        flag_modified(entry, "selected_bundle")
     if "notes" in payload:
         entry.notes = _safe_str(payload["notes"]) or None
     if "discount" in payload:
@@ -3019,6 +3147,7 @@ def save_comparison_entry(
                 "llop": entry.llop or "Not Included",
                 "llp_llop": entry.llp_llop or "Not Included",
                 "extra_addons": getattr(entry, "extra_addons", None) or {},
+                "selected_bundle": getattr(entry, "selected_bundle", None),
             },
             explicit_motor_premium=("motor_premium" in payload),
         )
@@ -3749,6 +3878,11 @@ def rescan_comparison_tenure(
                 entry.llp_llop = b_res["llp_llop"]
             if not is_field_overridden(entry, "extra_addons"):
                 entry.extra_addons = dict(b_res.get("extra_addons") or {})
+                flag_modified(entry, "extra_addons")
+            if not is_field_overridden(entry, "selected_bundle"):
+                sb_rescan = b_res.get("selected_bundle")
+                entry.selected_bundle = dict(sb_rescan) if isinstance(sb_rescan, dict) else None
+                flag_modified(entry, "selected_bundle")
 
             if not is_field_overridden(entry, "waiver_betterment"):
                 raw_w = _extract_val(f.get("waiver_of_betterment"))
@@ -3768,6 +3902,25 @@ def rescan_comparison_tenure(
                 entry.betterment_rate = live_bet_rate
                 entry.betterment_display = live_bet_disp
                 entry.waiver_betterment = live_waiver
+
+            # Non-destructive Re-Detect conflict awareness: keep manual values untouched,
+            # but notify staff whenever freshly detected values differ from manual overrides.
+            _sync_redetect_conflicts_for_entry(
+                entry,
+                detected_values={
+                    "sum_insured": sum_ins if sum_ins > 0 else None,
+                    "motor_premium": motor_prem if motor_prem > 0 else None,
+                    "valuation_type": val_type,
+                    "excess": _extract_excess(f, s_obj=s),
+                    "towing_limit": b_res.get("towing_km"),
+                    "windscreen_sum_insured": b_res.get("windscreen_sum_insured"),
+                    "special_perils": b_res.get("special_perils"),
+                    "llp": b_res.get("llp"),
+                    "llop": b_res.get("llop"),
+                    "extra_addons": dict(b_res.get("extra_addons") or {}),
+                    "selected_bundle": b_res.get("selected_bundle"),
+                },
+            )
 
             eff_rt = q2(tenure.road_tax) if (tenure.include_road_tax is not False) else ZERO
             eff_rf = q2(tenure.runner_fee) if (tenure.include_runner_fee is not False) else ZERO

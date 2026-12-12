@@ -82,7 +82,7 @@
 ## 6. Money Precision & JSONB Mutation Rules
 
 - **All Monetary Columns Must Be `Numeric` (`Decimal` in Python):** Check `insurance_tenures`, `tenure_comparison_entries`, `ledger_invoices`, `journal_lines`, `subagents`, `person_in_charge`, `coverage_types`, `road_tax_rules`, `windscreen_price_catalog`. Never introduce `Float` money columns or Python `float(...)` math.
-- **JSONB Persistence Rule:** Whenever mutating JSON/JSONB columns (`quotation_drafts.fields`, `scalar_decisions`, `display_options`, `tenure_comparison_entries.extra_addons`, `manual_overrides`, `insurance_tenures.stage_history`, `benefit_concepts.*`), services MUST call `flag_modified(obj, "<col>")` AND `db.commit()` before returning; otherwise updates silently vanish after the request ends.
+- **JSONB Persistence Rule:** Whenever mutating JSON/JSONB columns (`quotation_drafts.fields`, `scalar_decisions`, `display_options`, `insurance_tenures.comparison_addon_config`, `tenure_comparison_entries.selected_bundle`, `tenure_comparison_entries.extra_addons`, `tenure_comparison_entries.manual_overrides`, `tenure_comparison_entries.review_flags`, `insurance_tenures.stage_history`, `benefit_concepts.*`), services MUST call `flag_modified(obj, "<col>")` AND `db.commit()` before returning; otherwise updates silently vanish after the request ends.
 
 ---
 
@@ -123,6 +123,13 @@ Every audit run executes a dedicated isolated constraint suite against the **clo
 
 ## Migration 128 Dedicated Non-Motor Gemini API Key Scope (`migrations/128_non_motor_gemini_key_scope.sql`)
 - `public.app_settings` (`gemini_key_workload_scopes`, `gemini_manual_api_keys`): idempotently assigns 1 existing active non-copilot Gemini API key to `workload_scope = 'non_motor_only'` (no-op if a `non_motor_only` key already exists or on empty/CI DBs with no keys), reserving it exclusively for Non-Motor extraction in `ai_fleet_gateway.py`.
+
+## Migration 129 DB-Driven Extra Add-ons & Per-Insurer Bundle Selection (`migrations/129_comparison_extra_addons_and_bundles.sql`)
+- `public.insurance_tenures`: added `comparison_addon_config JSONB NOT NULL DEFAULT '{}'::jsonb` storing per-tenure pinned row visibility (`pinned_keys`, `hidden_keys`), `show_bundle_row`, and tenure-scoped `custom_addons` definitions.
+- `public.tenure_comparison_entries`: added `selected_bundle JSONB DEFAULT NULL` storing the active insurer `CompanyBenefitBundle` / tier selection (`bundle_code`, `bundle_label`, `tier_code`, `tier_label`, `bundle_id`, `tier_id`); mutations MUST call `flag_modified(...)`.
+
+## Migration 130 Gemini Call Log Job Traceability (`migrations/130_gemini_call_log_job_traceability.sql`)
+- `public.gemini_api_call_logs`: added nullable traceability columns `job_id UUID`, `upload_run_id UUID`, `filename VARCHAR(255)`, and `session_id UUID`, plus partial/composite indexes `ix_gemini_call_logs_job_id` (`WHERE job_id IS NOT NULL`) and `ix_gemini_call_logs_status_created` (`is_success, created_at DESC`) for AI Fleet call-to-extraction drill-down.
 
 ## Non-Motor Migration 002 Sessions & 3-Slot Documents (`migrations_non_motor/002_non_motor_sessions_and_documents.sql`)
 - `rl_nonmotor.public.nm_sessions`: lightweight comparison sessions (`status IN ('draft', 'in_progress', 'completed', 'archived')`, soft-delete `deleted_at`, partial index `idx_nm_sessions_active_updated`, RLS enabled, `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`).

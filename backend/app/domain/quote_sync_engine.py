@@ -549,6 +549,77 @@ def sync_towing_and_insurer_bundle_to_draft(
     return removed_applied
 
 
+def sync_selected_bundle_to_draft(
+    db: Session,
+    session: Any,
+    draft: QuotationDraft,
+    selections: list[DraftBenefitSelection],
+    concepts_by_id: dict[str, BenefitConcept],
+    target_bundle_payload: dict[str, Any] | None,
+    user_id: str | None,
+) -> tuple[Decimal, str | None]:
+    """Synchronize Comparison Bundle/PA Plan Tier selection <-> Workspace Box 2 bundle selection."""
+    from app.models.tables import CompanyBenefitBundle, CompanyBenefitBundleTier
+    from app.services.bundle_plan_matcher import match_bundle_for_selection
+    from app.services.company_benefit_bundle_service import load_active_company_bundles
+
+    comp_id = resolve_session_company_id(session)
+    comp_bundles = load_active_company_bundles(db, comp_id) if comp_id else []
+    removed_applied = _ZERO
+
+    if target_bundle_payload is None:
+        for sel in selections:
+            if sel.state != "current":
+                continue
+            mb = match_bundle_for_selection(
+                sel,
+                None,
+                concepts_by_id.get(sel.concept_id) if sel.concept_id else None,
+                comp_bundles,
+            )
+            if mb is not None or getattr(sel, "bundle_tier_id", None):
+                removed_applied += _deactivate_selection_row(sel, user_id, by_comparison_sync=True)
+        return removed_applied, None
+
+    bundle_id = str(target_bundle_payload.get("bundle_id") or "").strip()
+    tier_id = str(target_bundle_payload.get("tier_id") or "").strip()
+    bundle = db.get(CompanyBenefitBundle, bundle_id) if bundle_id else None
+    tier = db.get(CompanyBenefitBundleTier, tier_id) if tier_id else None
+    if bundle is None or tier is None or str(tier.bundle_id) != str(bundle.id):
+        raise ValueError("Selected bundle or plan tier not found.")
+    if comp_id and str(bundle.company_id) != str(comp_id):
+        raise ValueError("Selected bundle belongs to a different insurance company.")
+
+    # Ensure primary & effect concepts are loaded
+    needed_cids: set[str] = set()
+    if getattr(bundle, "primary_concept_id", None) and str(bundle.primary_concept_id) not in concepts_by_id:
+        needed_cids.add(str(bundle.primary_concept_id))
+    for eff in getattr(tier, "effects", None) or []:
+        tc = str(getattr(eff, "target_concept_id", "") or "")
+        if tc and tc not in concepts_by_id:
+            needed_cids.add(tc)
+    if needed_cids:
+        for c in db.scalars(select(BenefitConcept).where(BenefitConcept.id.in_(list(needed_cids)))).all():
+            concepts_by_id[c.id] = c
+
+    # Deactivate any OTHER active bundle selection
+    for sel in selections:
+        if sel.state != "current":
+            continue
+        mb = match_bundle_for_selection(
+            sel,
+            None,
+            concepts_by_id.get(sel.concept_id) if sel.concept_id else None,
+            comp_bundles,
+        )
+        if mb is not None and str(mb.id) != str(bundle.id):
+            removed_applied += _deactivate_selection_row(sel, user_id, by_comparison_sync=True)
+
+    _activate_bundle_selection(db, draft, selections, concepts_by_id, bundle, tier, user_id)
+    tow_effect = _bundle_towing_effect_value(tier, concepts_by_id)
+    return removed_applied, tow_effect
+
+
 def sync_comparison_from_workspace(
     db: Session,
     *,
@@ -773,6 +844,8 @@ def sync_comparison_from_workspace(
                     ce.towing_km = ce.towing_limit
                 ce.extra_addons = dict(b_sync.get("extra_addons") or {})
                 flag_modified(ce, "extra_addons")
+                ce.selected_bundle = dict(b_sync["selected_bundle"]) if isinstance(b_sync.get("selected_bundle"), dict) else None
+                flag_modified(ce, "selected_bundle")
 
                 bet_sels = [s for s in selections if selection_is_betterment(s, concepts_by_id)]
                 has_bet_active = any(s.state == "current" for s in bet_sels)
@@ -866,7 +939,7 @@ def sync_comparison_from_workspace(
                     ce.betterment_rate = None
                     ce.betterment_display = "Yes" if has_bet_active else b_disp
 
-                for clr_key in ("windscreen_sum_insured", "special_perils", "llp", "llop", "llp_llop", "towing_limit", "motor_premium"):
+                for clr_key in ("windscreen_sum_insured", "special_perils", "llp", "llop", "llp_llop", "towing_limit", "motor_premium", "extra_addons", "selected_bundle"):
                     record_manual_overrides(ce, clear_field=clr_key)
                 if has_bet_active and bet_exceeds_cap:
                     record_manual_overrides(ce, edited_fields=("waiver_betterment",))
