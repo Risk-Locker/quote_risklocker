@@ -343,6 +343,7 @@ def _clone_entry_for_readonly(e: Any) -> Any:
         sum_insured=getattr(e, "sum_insured", ZERO),
         valuation_type=getattr(e, "valuation_type", "market_value"),
         motor_premium=getattr(e, "motor_premium", ZERO),
+        basic_premium=getattr(e, "basic_premium", None),
         road_tax=getattr(e, "road_tax", ZERO),
         runner_fee=getattr(e, "runner_fee", ZERO),
         include_road_tax=getattr(e, "include_road_tax", True),
@@ -460,6 +461,7 @@ def _build_marketing_comparison_payload(
             joinedload(InsuranceTenure.tracked_vehicle),
             joinedload(InsuranceTenure.customer),
             joinedload(InsuranceTenure.winning_company),
+            joinedload(InsuranceTenure.last_edited_by),
         )
         .where(InsuranceTenure.id == tenure_id)
     ).first()
@@ -594,8 +596,20 @@ def _build_marketing_comparison_payload(
                 effective_covernote_session_id = s.id
                 if allow_commit:
                     tenure.covernote_session_id = s.id
-                    if tenure.stage in ("Quotations", "Checked", "Material to Client", None, "draft"):
-                        tenure.stage = "Issue Policy"
+                    if tenure.stage in ("Quotations", "Checked", "Material to Client", "Issue Policy", None, "draft"):
+                        from app.services.insurance_tenure_service import (
+                            create_next_year_renewal_tenure,
+                            record_stage_timestamp,
+                        )
+                        tenure.stage = "Close - Win"
+                        tenure.status = "hit"
+                        record_stage_timestamp(tenure, "Close - Win")
+                        if not tenure.is_discarded:
+                            create_next_year_renewal_tenure(
+                                db=db,
+                                tenure=tenure,
+                                user_id=getattr(s, "owner_id", None) or tenure.created_by_id,
+                            )
                 needs_commit = True
                 break
 
@@ -833,6 +847,7 @@ def _build_marketing_comparison_payload(
 
             sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
             motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
+            basic_prem_val, _ = _extract_exact_basic_figure(f, comp_name, s_obj=s)
             val_type, agreed = _extract_valuation_type(f, s_obj=s)
             excess_val = _extract_excess(f, s_obj=s)
             rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
@@ -869,6 +884,7 @@ def _build_marketing_comparison_payload(
                 sum_insured=sum_ins,
                 valuation_type=val_type,
                 motor_premium=motor_prem,
+                basic_premium=(q2(basic_prem_val) if basic_prem_val > ZERO else None),
                 road_tax=road_tax_val,
                 runner_fee=runner_fee_val,
                 include_road_tax=eff_inc_rt,
@@ -931,6 +947,7 @@ def _build_marketing_comparison_payload(
 
                 sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
                 motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
+                basic_prem_val, _ = _extract_exact_basic_figure(f, comp_name, s_obj=s)
                 val_type, agreed = _extract_valuation_type(f, s_obj=s)
                 excess_val = _extract_excess(f, s_obj=s)
                 rate_val = q_rate((motor_prem / sum_ins) * Decimal("100"), 4) if sum_ins > ZERO else None
@@ -990,6 +1007,7 @@ def _build_marketing_comparison_payload(
                         existing_match.agreed_value = agreed
                     if not is_field_overridden(existing_match, "motor_premium"):
                         existing_match.motor_premium = motor_prem
+                        existing_match.basic_premium = q2(basic_prem_val) if basic_prem_val > ZERO else None
                         existing_match.total_payable = tot_pay
                         existing_match.rate_percentage = rate_val
                     if not is_field_overridden(existing_match, "towing_limit"):
@@ -1042,6 +1060,7 @@ def _build_marketing_comparison_payload(
                         sum_insured=sum_ins,
                         valuation_type=val_type,
                         motor_premium=motor_prem,
+                        basic_premium=(q2(basic_prem_val) if basic_prem_val > ZERO else None),
                         road_tax=road_tax_val,
                         runner_fee=runner_fee_val,
                         include_road_tax=eff_inc_rt,
@@ -1909,6 +1928,12 @@ def _build_marketing_comparison_payload(
         e_si_dec = q2(e.sum_insured)
         if basic_prem <= ZERO and e.rate_percentage and to_decimal(e.rate_percentage, ZERO) > ZERO and e_si_dec > ZERO:
             basic_prem = q2(e_si_dec * (to_decimal(e.rate_percentage, ZERO) / Decimal("100")))
+        if allow_commit and getattr(e, "basic_premium", None) is None and basic_prem > ZERO:
+            try:
+                e.basic_premium = q2(basic_prem)
+                needs_commit = True
+            except Exception:
+                pass
             
         rate_str, rate_num = calculate_exact_rate(
             basic_prem if basic_prem > ZERO else q2(e.motor_premium),
@@ -2381,9 +2406,28 @@ def _build_marketing_comparison_payload(
 
     ref_entries: list[dict[str, Any]] = [ed for ed in entry_dicts if ed.get("is_referred_case")]
 
+    from app.services.activity_change_log_service import count_tenure_change_logs_batch
+    from app.services.company_names import display_staff_name
+    from app.services.quote_task_service import (
+        get_quote_assignments_settings,
+        resolve_quote_tasks_for_tenures_batch,
+    )
+
+    comp_change_log_count = count_tenure_change_logs_batch(db, [tenure.id]).get(tenure.id, 0)
+    comp_quote_tasks = resolve_quote_tasks_for_tenures_batch(
+        db,
+        [tenure],
+        {tenure.id: sessions},
+    ).get(tenure.id)
+    qa_settings = get_quote_assignments_settings(db)
+
     payload = {
         "tenure": {
             "id": tenure.id,
+            "last_edited_by_id": getattr(tenure, "last_edited_by_id", None),
+            "last_edited_by_name": display_staff_name(getattr(tenure, "last_edited_by", None)),
+            "last_edited_at": tenure.last_edited_at.isoformat() if getattr(tenure, "last_edited_at", None) else None,
+            "change_log_count": comp_change_log_count,
             "tracked_vehicle_id": tenure.tracked_vehicle_id,
             "plate_history": [
                 {
@@ -2530,6 +2574,10 @@ def _build_marketing_comparison_payload(
         "date_conflict": date_conflict,
         "generated_quotations": gen_quotes,
         "pending_jobs_count": pending_jobs_count,
+        "change_log_count": comp_change_log_count,
+        "quote_tasks": comp_quote_tasks,
+        "available_staff": qa_settings.get("staff", []),
+        "available_insurers": qa_settings.get("insurers", []),
         "detection_logs": {
             "vehicle": {
                 "model": veh_model or detected_model or "Motor Vehicle",
@@ -2973,6 +3021,7 @@ def save_comparison_entry(
         entry.motor_premium = _to_float(payload["motor_premium"])
     if "basic_figure_amount" in payload or "basic_premium" in payload:
         new_bf = _to_float(payload.get("basic_figure_amount") or payload.get("basic_premium"))
+        entry.basic_premium = q2(new_bf) if new_bf > ZERO else None
         if new_bf > ZERO:
             si_dec = q2(entry.sum_insured)
             if si_dec > ZERO:
@@ -3857,11 +3906,15 @@ def rescan_comparison_tenure(
                     entry.company_id = s_cid
             sum_ins = _extract_vehicle_sum_insured(f, s_obj=s)
             motor_prem = _extract_vehicle_motor_premium(f, s_obj=s)
+            rescan_comp_name = (entry.company_name or s.detected_company or "").strip()
+            basic_prem_val, _ = _extract_exact_basic_figure(f, rescan_comp_name, s_obj=s)
             val_type, agreed = _extract_valuation_type(f, s_obj=s)
             if sum_ins > 0 and not is_field_overridden(entry, "sum_insured"):
                 entry.sum_insured = sum_ins
             if motor_prem > 0 and not is_field_overridden(entry, "motor_premium"):
                 entry.motor_premium = motor_prem
+            if basic_prem_val > 0 and not is_field_overridden(entry, "basic_figure_amount") and not is_field_overridden(entry, "motor_premium"):
+                entry.basic_premium = q2(basic_prem_val)
             if not is_field_overridden(entry, "valuation_type"):
                 entry.valuation_type = val_type
                 entry.agreed_value = agreed

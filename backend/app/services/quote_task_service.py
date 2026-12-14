@@ -1,0 +1,1497 @@
+"""Quote task assignment engine, date-window template matrix, special client rules, and per-ledger task lifecycle."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.core.errors import AppError
+from app.extraction.entity_classifier import is_commercial_heavy_vehicle, is_motorcycle_vehicle_info
+from app.models.tables import (
+    AuditEvent,
+    CustomerAccount,
+    InsuranceCompany,
+    InsuranceTenure,
+    InsurerStaffAssignment,
+    QuoteSpecialAccountRule,
+    QuoteTaskTemplate,
+    QuoteTemplateWindow,
+    Session as SessionModel,
+    TenureComparisonEntry,
+    TenureQuoteTask,
+    TrackedVehicle,
+    User,
+    new_id,
+)
+from app.services.company_names import display_staff_name, get_insurer_compact_name, get_insurer_short_name
+
+SCENARIOS = ("renewal", "new")
+VEHICLE_BUCKETS = ("private_car", "private_motor", "commercial")
+SPECIAL_SCENARIOS = ("all", "renewal", "new")
+SPECIAL_BUCKETS = ("private_car", "private_motor", "commercial", "all")
+
+BUCKET_LABELS = {
+    "private_car": "Private Car",
+    "private_motor": "Motorcycle",
+    "commercial": "Commercial Vehicle",
+    "all": "All Vehicle Types",
+}
+SCENARIO_LABELS = {
+    "renewal": "Renewal Quote",
+    "new": "New Enquiry",
+    "all": "All Quotes",
+}
+
+_CHECKED_OR_LATER_STAGES = {"Checked", "Material to Client", "Issue Policy", "Close - Win"}
+_STATUS_ORDER = {
+    "policy_issued": 0,
+    "checked": 1,
+    "uploaded": 2,
+    "pending": 3,
+    "closed": 4,
+    "skipped": 5,
+}
+
+
+def _utcnow(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    return now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _to_date(val: Any) -> date | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        clean = val.strip()[:10]
+        if not clean:
+            return None
+        try:
+            return date.fromisoformat(clean)
+        except ValueError:
+            return None
+    return None
+
+
+def _require_date(val: Any, label: str) -> date:
+    parsed = _to_date(val)
+    if parsed is None:
+        raise AppError(f"Invalid {label} date (expected YYYY-MM-DD).", 422)
+    return parsed
+
+
+def classify_vehicle_bucket(
+    vehicle: TrackedVehicle | None,
+    tenure: InsuranceTenure | None = None,
+) -> str:
+    """Classify a vehicle into private_car | private_motor | commercial."""
+    vtype = getattr(vehicle, "vehicle_type", None) if vehicle else None
+    brand = getattr(vehicle, "car_brand", None) if vehicle else None
+    model = getattr(vehicle, "car_model", None) if vehicle else None
+    cap = getattr(vehicle, "engine_cc", None) if vehicle else None
+
+    if is_commercial_heavy_vehicle(vehicle_type=vtype, car_model=model, capacity_str=cap):
+        return "commercial"
+    if (vtype or "").strip() in {"CompanyCar", "CompanyMotorcycle", "Commercial", "Lorry", "Truck", "EVCommercial"}:
+        if (vtype or "").strip() in {"Commercial", "Lorry", "Truck", "EVCommercial"}:
+            return "commercial"
+    if is_motorcycle_vehicle_info(vehicle_type=vtype, car_brand=brand, car_model=model, capacity_str=cap):
+        return "private_motor"
+    return "private_car"
+
+
+def classify_tenure_scenario(
+    tenure: InsuranceTenure,
+    *,
+    has_earlier_tenure_for_vehicle: bool = False,
+) -> str:
+    """Return 'renewal' if an earlier tenure exists (or linked), else 'new'."""
+    if tenure.previous_tenure_id or has_earlier_tenure_for_vehicle:
+        return "renewal"
+    btype = (getattr(tenure, "business_type", None) or "").strip().lower()
+    if btype in {"new", "new business", "new_quote", "new quote"}:
+        return "new"
+    # Schema default on business_type is 'Renewal', so without any prior tenure treat standalone vehicle as 'new'.
+    return "new"
+
+
+def _match_company_id_by_name(
+    raw_name: str | None,
+    companies_by_id: dict[str, InsuranceCompany],
+    companies_by_norm: dict[str, str],
+) -> str | None:
+    clean = (raw_name or "").strip()
+    if not clean:
+        return None
+    if clean in companies_by_id:
+        return clean
+    for candidate in (
+        clean.lower(),
+        get_insurer_compact_name(clean).lower(),
+        get_insurer_short_name(clean).lower(),
+    ):
+        if candidate in companies_by_norm:
+            return companies_by_norm[candidate]
+    low = clean.lower()
+    for norm_k, cid in companies_by_norm.items():
+        if norm_k and (norm_k in low or low in norm_k):
+            return cid
+    return None
+
+
+def _match_session_company_id(
+    sess: SessionModel,
+    companies_by_id: dict[str, InsuranceCompany],
+    companies_by_norm: dict[str, str],
+) -> str | None:
+    s_cid = getattr(sess, "company_id", None) or (
+        getattr(sess.draft, "company_id", None) if getattr(sess, "draft", None) else None
+    )
+    if s_cid and s_cid in companies_by_id:
+        return s_cid
+    return _match_company_id_by_name(getattr(sess, "detected_company", None), companies_by_id, companies_by_norm)
+
+
+def _build_company_lookup(db: Session) -> tuple[list[InsuranceCompany], dict[str, InsuranceCompany], dict[str, str]]:
+    companies = list(
+        db.scalars(
+            select(InsuranceCompany)
+            .where(InsuranceCompany.status == "active")
+            .order_by(InsuranceCompany.name.asc())
+        ).all()
+    )
+    by_id = {c.id: c for c in companies}
+    by_norm: dict[str, str] = {}
+    for c in companies:
+        for key in (
+            c.name,
+            getattr(c, "slug", None),
+            get_insurer_short_name(c.name),
+            get_insurer_compact_name(c.name),
+        ):
+            clean = (key or "").strip().lower()
+            if clean and clean not in by_norm:
+                by_norm[clean] = c.id
+    return companies, by_id, by_norm
+
+
+def _load_active_staff(db: Session) -> tuple[list[User], dict[str, User]]:
+    users = list(
+        db.scalars(
+            select(User)
+            .where(User.status == "active")
+            .order_by(User.name.asc(), User.email.asc())
+        ).all()
+    )
+    return users, {u.id: u for u in users}
+
+
+def _clean_company_ids(raw_cids: Any, companies_by_id: dict[str, InsuranceCompany]) -> list[str]:
+    clean: list[str] = []
+    for raw_cid in raw_cids or []:
+        cid = str(raw_cid or "").strip()
+        if cid and cid in companies_by_id and cid not in clean:
+            clean.append(cid)
+    return clean
+
+
+def _serialize_window_slots(
+    window_id: str | None,
+    tpl_map: dict[tuple[str | None, str, str], QuoteTaskTemplate],
+    staff_map: dict[str, User],
+    db: Session,
+) -> list[dict[str, Any]]:
+    slots: list[dict[str, Any]] = []
+    for scenario in SCENARIOS:
+        for bucket in VEHICLE_BUCKETS:
+            tpl = tpl_map.get((window_id, scenario, bucket))
+            upd_user = None
+            if tpl and tpl.updated_by_id:
+                upd_user = staff_map.get(tpl.updated_by_id) or db.get(User, tpl.updated_by_id)
+            slots.append({
+                "scenario": scenario,
+                "scenario_label": SCENARIO_LABELS[scenario],
+                "vehicle_bucket": bucket,
+                "bucket_label": BUCKET_LABELS[bucket],
+                "company_ids": list(tpl.company_ids or []) if tpl else [],
+                "effective_from": tpl.effective_from.isoformat() if (tpl and tpl.effective_from) else None,
+                "updated_at": tpl.updated_at.isoformat() if (tpl and tpl.updated_at) else None,
+                "updated_by_name": display_staff_name(upd_user),
+            })
+    return slots
+
+
+def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
+    """Read-only configuration payload for Settings -> Quote Assignments."""
+    companies, _, _ = _build_company_lookup(db)
+    staff_users, staff_map = _load_active_staff(db)
+
+    assign_rows = list(db.scalars(select(InsurerStaffAssignment)).all())
+    assign_by_comp = {a.insurance_company_id: a for a in assign_rows}
+
+    windows = list(
+        db.scalars(
+            select(QuoteTemplateWindow).order_by(
+                QuoteTemplateWindow.policy_start_from.asc(),
+                QuoteTemplateWindow.created_at.asc(),
+            )
+        ).all()
+    )
+    window_map = {w.id: w for w in windows}
+    template_rows = list(db.scalars(select(QuoteTaskTemplate)).all())
+    tpl_map = {(r.window_id, r.scenario, r.vehicle_bucket): r for r in template_rows}
+
+    # Count open tenures per window using pure date bounds so counts are transparent & DB-portable
+    open_start_dates = [
+        _to_date(dt)
+        for dt in db.scalars(
+            select(InsuranceTenure.coverage_start_date).where(
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded.is_(False),
+                InsuranceTenure.status.notin_(["hit", "miss"]),
+                InsuranceTenure.stage.notin_(["Close - Win", "Close - Lose"]),
+                InsuranceTenure.coverage_start_date.is_not(None),
+            )
+        ).all()
+    ]
+    open_start_dates = [d for d in open_start_dates if d is not None]
+
+    insurers_out = []
+    for c in companies:
+        row = assign_by_comp.get(c.id)
+        uid = row.assigned_user_id if row else None
+        assigned_user = staff_map.get(uid) if uid else None
+        if uid and assigned_user is None:
+            assigned_user = db.get(User, uid)
+        insurers_out.append({
+            "id": c.id,
+            "name": c.name,
+            "short_name": get_insurer_short_name(c.name),
+            "compact_name": get_insurer_compact_name(c.name),
+            "assigned_user_id": uid,
+            "assigned_user_name": display_staff_name(assigned_user),
+        })
+
+    windows_out: list[dict[str, Any]] = []
+    for w in windows:
+        upd_user = (
+            staff_map.get(w.updated_by_id) or db.get(User, w.updated_by_id)
+            if w.updated_by_id
+            else None
+        )
+        w_from = _to_date(w.policy_start_from)
+        w_to = _to_date(w.policy_start_to)
+        matching_cnt = (
+            sum(1 for d in open_start_dates if w_from <= d <= w_to)
+            if (w_from and w_to)
+            else 0
+        )
+        windows_out.append({
+            "id": w.id,
+            "name": w.name,
+            "policy_start_from": w_from.isoformat() if w_from else "",
+            "policy_start_to": w_to.isoformat() if w_to else "",
+            "is_active": bool(w.is_active),
+            "notes": w.notes,
+            "matching_open_count": matching_cnt,
+            "updated_at": w.updated_at.isoformat() if w.updated_at else None,
+            "updated_by_name": display_staff_name(upd_user),
+            "templates": _serialize_window_slots(w.id, tpl_map, staff_map, db),
+        })
+
+    special_rows = list(
+        db.scalars(
+            select(QuoteSpecialAccountRule).order_by(
+                QuoteSpecialAccountRule.customer_name_pattern.asc(),
+                QuoteSpecialAccountRule.created_at.asc(),
+            )
+        ).all()
+    )
+    special_out: list[dict[str, Any]] = []
+    for sr in special_rows:
+        upd_user = (
+            staff_map.get(sr.updated_by_id) or db.get(User, sr.updated_by_id)
+            if sr.updated_by_id
+            else None
+        )
+        win = window_map.get(sr.window_id) if sr.window_id else None
+        special_out.append({
+            "id": sr.id,
+            "window_id": sr.window_id,
+            "window_name": win.name if win else None,
+            "customer_account_id": sr.customer_account_id,
+            "customer_name_pattern": sr.customer_name_pattern,
+            "scenario": sr.scenario,
+            "scenario_label": SCENARIO_LABELS.get(sr.scenario, sr.scenario),
+            "vehicle_bucket": sr.vehicle_bucket,
+            "bucket_label": BUCKET_LABELS.get(sr.vehicle_bucket, sr.vehicle_bucket),
+            "company_ids": list(sr.company_ids or []),
+            "is_active": bool(sr.is_active),
+            "notes": sr.notes,
+            "updated_at": sr.updated_at.isoformat() if sr.updated_at else None,
+            "updated_by_name": display_staff_name(upd_user),
+        })
+
+    corporate_accounts = [
+        {"id": acc.id, "name": acc.canonical_name}
+        for acc in db.scalars(
+            select(CustomerAccount)
+            .where(CustomerAccount.entity_type == "corporate")
+            .order_by(CustomerAccount.canonical_name.asc())
+            .limit(500)
+        ).all()
+    ]
+
+    fallback_templates = (
+        windows_out[0]["templates"]
+        if windows_out
+        else _serialize_window_slots(None, tpl_map, staff_map, db)
+    )
+
+    return {
+        "insurers": insurers_out,
+        "staff": [
+            {
+                "id": u.id,
+                "name": display_staff_name(u) or "Staff",
+                "role": u.role,
+            }
+            for u in staff_users
+        ],
+        "windows": windows_out,
+        "special_rules": special_out,
+        "corporate_accounts": corporate_accounts,
+        "templates": fallback_templates,
+    }
+
+
+def _upsert_window_slots(
+    db: Session,
+    *,
+    window_id: str,
+    slots_payload: list[dict[str, Any]],
+    existing_by_slot: dict[tuple[str | None, str, str], QuoteTaskTemplate],
+    companies_by_id: dict[str, InsuranceCompany],
+    user_id: str,
+    now: datetime,
+) -> None:
+    by_key: dict[tuple[str, str], list[str]] = {}
+    for item in slots_payload:
+        if not isinstance(item, dict):
+            continue
+        scenario = str(item.get("scenario") or "").strip().lower()
+        bucket = str(item.get("vehicle_bucket") or "").strip().lower()
+        if scenario not in SCENARIOS:
+            raise AppError(f"Invalid template scenario '{scenario}'.", 422)
+        if bucket not in VEHICLE_BUCKETS:
+            raise AppError(f"Invalid vehicle bucket '{bucket}'.", 422)
+        by_key[(scenario, bucket)] = _clean_company_ids(item.get("company_ids"), companies_by_id)
+
+    for scenario in SCENARIOS:
+        for bucket in VEHICLE_BUCKETS:
+            clean_cids = by_key.get((scenario, bucket), [])
+            tpl = existing_by_slot.get((window_id, scenario, bucket))
+            if tpl is None:
+                # Only auto-create missing slots if supplied in payload or brand-new window
+                tpl = QuoteTaskTemplate(
+                    id=new_id(),
+                    window_id=window_id,
+                    scenario=scenario,
+                    vehicle_bucket=bucket,
+                    company_ids=clean_cids,
+                    effective_from=now,
+                    updated_by_id=user_id,
+                )
+                db.add(tpl)
+                existing_by_slot[(window_id, scenario, bucket)] = tpl
+            elif (scenario, bucket) in by_key:
+                prev_cids = [str(x) for x in (tpl.company_ids or [])]
+                if prev_cids != clean_cids:
+                    tpl.company_ids = clean_cids
+                    flag_modified(tpl, "company_ids")
+                    tpl.effective_from = now
+                    tpl.updated_by_id = user_id
+
+
+def save_quote_assignments_settings(
+    db: Session,
+    user: User,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist insurer staff ownership, policy start-date quote windows, and special client rules."""
+    now = _utcnow()
+    _, companies_by_id, _ = _build_company_lookup(db)
+    _, staff_map = _load_active_staff(db)
+
+    if isinstance(payload.get("insurer_assignments"), list):
+        existing_assigns = {
+            row.insurance_company_id: row
+            for row in db.scalars(select(InsurerStaffAssignment)).all()
+        }
+        for item in payload["insurer_assignments"]:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("insurance_company_id") or "").strip()
+            if not cid or cid not in companies_by_id:
+                raise AppError("Unknown insurance company in assignments.", 422)
+            raw_uid = item.get("assigned_user_id")
+            uid = str(raw_uid).strip() if raw_uid else None
+            if uid and uid not in staff_map and not db.get(User, uid):
+                raise AppError("Assigned staff member not found.", 404)
+
+            row = existing_assigns.get(cid)
+            if row is None:
+                row = InsurerStaffAssignment(
+                    id=new_id(),
+                    insurance_company_id=cid,
+                    assigned_user_id=uid,
+                    updated_by_id=user.id,
+                )
+                db.add(row)
+                existing_assigns[cid] = row
+            elif row.assigned_user_id != uid:
+                row.assigned_user_id = uid
+                row.updated_by_id = user.id
+
+    existing_windows = {
+        w.id: w
+        for w in db.scalars(select(QuoteTemplateWindow)).all()
+    }
+    existing_tpls = {
+        (r.window_id, r.scenario, r.vehicle_bucket): r
+        for r in db.scalars(select(QuoteTaskTemplate)).all()
+    }
+    window_id_alias: dict[str, str] = {}
+
+    if payload.get("windows") is not None and isinstance(payload["windows"], list):
+        parsed_windows: list[tuple[str, str, date, date, bool, str | None, list[dict[str, Any]]]] = []
+        active_ranges: list[tuple[str, date, date]] = []
+
+        for item in payload["windows"]:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not name:
+                raise AppError("Every date window must have a name.", 422)
+            start_d = _require_date(item.get("policy_start_from"), f"'{name}' Start From")
+            end_d = _require_date(item.get("policy_start_to"), f"'{name}' Start To")
+            if end_d < start_d:
+                raise AppError(f"Window '{name}': End date must be on or after Start date.", 422)
+            is_act = bool(item.get("is_active", True))
+            if is_act:
+                for prev_name, prev_s, prev_e in active_ranges:
+                    if prev_s <= end_d and start_d <= prev_e:
+                        raise AppError(
+                            f"Active date window '{name}' ({start_d} to {end_d}) overlaps with '{prev_name}' ({prev_s} to {prev_e}).",
+                            422,
+                        )
+                active_ranges.append((name, start_d, end_d))
+            notes = (str(item.get("notes")).strip() or None) if item.get("notes") is not None else None
+            slots = item.get("templates") if isinstance(item.get("templates"), list) else []
+            parsed_windows.append((raw_id, name, start_d, end_d, is_act, notes, slots))
+
+        kept_ids: set[str] = set()
+        for raw_id, name, start_d, end_d, is_act, notes, slots in parsed_windows:
+            if raw_id and raw_id in existing_windows:
+                win = existing_windows[raw_id]
+                if (
+                    win.name != name
+                    or _to_date(win.policy_start_from) != start_d
+                    or _to_date(win.policy_start_to) != end_d
+                    or bool(win.is_active) != is_act
+                    or (win.notes or None) != notes
+                ):
+                    win.name = name
+                    win.policy_start_from = start_d
+                    win.policy_start_to = end_d
+                    win.is_active = is_act
+                    win.notes = notes
+                    win.updated_by_id = user.id
+                real_win_id = win.id
+            else:
+                real_win_id = new_id()
+                win = QuoteTemplateWindow(
+                    id=real_win_id,
+                    name=name,
+                    policy_start_from=start_d,
+                    policy_start_to=end_d,
+                    is_active=is_act,
+                    notes=notes,
+                    updated_by_id=user.id,
+                )
+                db.add(win)
+                existing_windows[real_win_id] = win
+            if raw_id:
+                window_id_alias[raw_id] = real_win_id
+            kept_ids.add(real_win_id)
+            db.flush()
+            _upsert_window_slots(
+                db,
+                window_id=real_win_id,
+                slots_payload=slots,
+                existing_by_slot=existing_tpls,
+                companies_by_id=companies_by_id,
+                user_id=user.id,
+                now=now,
+            )
+
+        for wid, win_obj in list(existing_windows.items()):
+            if wid not in kept_ids:
+                db.delete(win_obj)
+    elif isinstance(payload.get("templates"), list) and payload["templates"]:
+        # Legacy single-matrix compatibility caller: attach to first active window (or create default span)
+        target_win = next(
+            iter(
+                sorted(
+                    existing_windows.values(),
+                    key=lambda w: (_to_date(w.policy_start_from) or date.min),
+                )
+            ),
+            None,
+        )
+        if target_win is None:
+            target_win = QuoteTemplateWindow(
+                id=new_id(),
+                name="Default Active Window",
+                policy_start_from=date(2020, 1, 1),
+                policy_start_to=date(2035, 12, 31),
+                is_active=True,
+                updated_by_id=user.id,
+            )
+            db.add(target_win)
+            db.flush()
+        _upsert_window_slots(
+            db,
+            window_id=target_win.id,
+            slots_payload=payload["templates"],
+            existing_by_slot=existing_tpls,
+            companies_by_id=companies_by_id,
+            user_id=user.id,
+            now=now,
+        )
+
+    if payload.get("special_rules") is not None and isinstance(payload["special_rules"], list):
+        existing_special = {
+            r.id: r for r in db.scalars(select(QuoteSpecialAccountRule)).all()
+        }
+        kept_sr_ids: set[str] = set()
+        for item in payload["special_rules"]:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            raw_win_id = str(item.get("window_id") or "").strip() or None
+            resolved_win_id = window_id_alias.get(raw_win_id, raw_win_id) if raw_win_id else None
+            if resolved_win_id and resolved_win_id not in existing_windows:
+                resolved_win_id = None
+
+            raw_cust_id = str(item.get("customer_account_id") or "").strip() or None
+            pattern = str(item.get("customer_name_pattern") or "").strip()
+            if raw_cust_id:
+                acc = db.get(CustomerAccount, raw_cust_id)
+                if not acc:
+                    raise AppError("Linked corporate/client account not found.", 404)
+                if not pattern:
+                    pattern = acc.canonical_name
+            if not pattern:
+                raise AppError("Every special rule requires a client/company name pattern.", 422)
+
+            scenario = str(item.get("scenario") or "all").strip().lower()
+            if scenario not in SPECIAL_SCENARIOS:
+                raise AppError(f"Invalid special rule scenario '{scenario}'.", 422)
+            bucket = str(item.get("vehicle_bucket") or "commercial").strip().lower()
+            if bucket not in SPECIAL_BUCKETS:
+                raise AppError(f"Invalid special rule vehicle type '{bucket}'.", 422)
+
+            clean_cids = _clean_company_ids(item.get("company_ids"), companies_by_id)
+            is_act = bool(item.get("is_active", True))
+            notes = (str(item.get("notes")).strip() or None) if item.get("notes") is not None else None
+
+            if raw_id and raw_id in existing_special:
+                sr = existing_special[raw_id]
+                sr.window_id = resolved_win_id
+                sr.customer_account_id = raw_cust_id
+                sr.customer_name_pattern = pattern
+                sr.scenario = scenario
+                sr.vehicle_bucket = bucket
+                sr.company_ids = clean_cids
+                flag_modified(sr, "company_ids")
+                sr.is_active = is_act
+                sr.notes = notes
+                sr.updated_by_id = user.id
+                kept_sr_ids.add(sr.id)
+            else:
+                new_sr_id = new_id()
+                sr = QuoteSpecialAccountRule(
+                    id=new_sr_id,
+                    window_id=resolved_win_id,
+                    customer_account_id=raw_cust_id,
+                    customer_name_pattern=pattern,
+                    scenario=scenario,
+                    vehicle_bucket=bucket,
+                    company_ids=clean_cids,
+                    is_active=is_act,
+                    notes=notes,
+                    updated_by_id=user.id,
+                )
+                db.add(sr)
+                kept_sr_ids.add(new_sr_id)
+
+        for srid, sr_obj in list(existing_special.items()):
+            if srid not in kept_sr_ids:
+                db.delete(sr_obj)
+
+    db.add(
+        AuditEvent(
+            actor_id=user.id,
+            action="settings.quote_assignments.update",
+            entity_type="app_settings",
+            entity_id="quote_assignments",
+            details={
+                "insurer_count": len(payload.get("insurer_assignments") or []),
+                "window_count": len(payload.get("windows") or []),
+                "special_rule_count": len(payload.get("special_rules") or []),
+            },
+        )
+    )
+    db.commit()
+    return get_quote_assignments_settings(db)
+
+
+def _select_matching_special_rule(
+    rules: list[QuoteSpecialAccountRule],
+    *,
+    window_id: str,
+    scenario: str,
+    bucket: str,
+    customer_id: str | None,
+    customer_name: str,
+) -> QuoteSpecialAccountRule | None:
+    t_cname = customer_name.strip().lower()
+    t_cid = str(customer_id) if customer_id else None
+    candidates: list[tuple[tuple[int, int, int, int], QuoteSpecialAccountRule]] = []
+    for r in rules:
+        if not r.is_active:
+            continue
+        if r.window_id is not None and str(r.window_id) != str(window_id):
+            continue
+        if r.scenario != "all" and r.scenario != scenario:
+            continue
+        if r.vehicle_bucket != "all" and r.vehicle_bucket != bucket:
+            continue
+
+        by_id_match = bool(r.customer_account_id and t_cid and str(r.customer_account_id) == t_cid)
+        pat = (r.customer_name_pattern or "").strip().lower()
+        by_name_match = bool(pat and t_cname and pat in t_cname)
+        if not by_id_match and not by_name_match:
+            continue
+
+        score = (
+            1 if r.window_id is not None else 0,
+            1 if by_id_match else 0,
+            1 if r.vehicle_bucket != "all" else 0,
+            1 if r.scenario != "all" else 0,
+        )
+        candidates.append((score, r))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _resolve_quoted_and_policy_for_tenure(
+    t: InsuranceTenure,
+    *,
+    t_sessions: list[SessionModel],
+    comp_entries: list[TenureComparisonEntry],
+    covernote_sess: SessionModel | None,
+    companies_by_id: dict[str, InsuranceCompany],
+    companies_by_norm: dict[str, str],
+    staff_map: dict[str, User],
+    extra_sessions_by_id: dict[str, SessionModel],
+) -> tuple[dict[str, dict[str, Any]], str | None, str | None, str | None, datetime | None]:
+    """Build per-company quoted info and Cover-Note/HIT policy insurer info strictly from real records."""
+    quoted_by_comp: dict[str, dict[str, Any]] = {}
+    for s in t_sessions:
+        if getattr(s, "status", None) == "trash":
+            continue
+        if getattr(s, "document_type", "quotation") == "covernote" or s.id == t.covernote_session_id:
+            continue
+        if getattr(s, "is_tenure_active", True) is False:
+            continue
+        cid = _match_session_company_id(s, companies_by_id, companies_by_norm)
+        if not cid:
+            continue
+        prev = quoted_by_comp.get(cid)
+        if prev is None or ((_as_utc(s.created_at) or _utcnow()) > (_as_utc(prev.get("uploaded_at")) or _utcnow())):
+            up_uid = getattr(s, "owner_id", None)
+            up_user = getattr(s, "owner", None) or (staff_map.get(up_uid) if up_uid else None)
+            quoted_by_comp[cid] = {
+                "session_id": s.id,
+                "uploaded_by_id": up_uid,
+                "uploaded_by_name": display_staff_name(up_user),
+                "uploaded_at": s.created_at,
+            }
+
+    for entry in comp_entries:
+        cid = None
+        if getattr(entry, "company_id", None) and entry.company_id in companies_by_id:
+            cid = entry.company_id
+        else:
+            cid = _match_company_id_by_name(getattr(entry, "company_name", None), companies_by_id, companies_by_norm)
+        if not cid or cid in quoted_by_comp:
+            continue
+        linked_sess = extra_sessions_by_id.get(entry.session_id) if getattr(entry, "session_id", None) else None
+        up_uid = getattr(linked_sess, "owner_id", None) if linked_sess else None
+        up_user = (
+            getattr(linked_sess, "owner", None) or (staff_map.get(up_uid) if up_uid else None)
+            if linked_sess
+            else None
+        )
+        quoted_by_comp[cid] = {
+            "session_id": getattr(entry, "session_id", None),
+            "uploaded_by_id": up_uid,
+            "uploaded_by_name": display_staff_name(up_user),
+            "uploaded_at": getattr(linked_sess, "created_at", None) or getattr(entry, "created_at", None),
+        }
+
+    # Resolve Cover Note / Policy Issued insurer
+    policy_comp_id: str | None = None
+    policy_issuer_name: str | None = None
+    policy_session_id: str | None = None
+    policy_issued_at: datetime | None = None
+
+    cn = covernote_sess
+    if cn is None:
+        for s in t_sessions:
+            if getattr(s, "status", None) != "trash" and getattr(s, "document_type", None) == "covernote":
+                cn = s
+                break
+
+    if cn is not None and getattr(cn, "status", None) != "trash":
+        policy_comp_id = _match_session_company_id(cn, companies_by_id, companies_by_norm)
+        cn_uid = getattr(cn, "owner_id", None)
+        cn_user = getattr(cn, "owner", None) or (staff_map.get(cn_uid) if cn_uid else None)
+        policy_issuer_name = display_staff_name(cn_user)
+        policy_session_id = cn.id
+        policy_issued_at = cn.created_at
+
+    is_closed = bool(
+        t.stage in ("Close - Win", "Close - Lose")
+        or t.status in ("hit", "miss")
+        or t.covernote_session_id
+        or (t.policy_number and str(t.policy_number).strip())
+    )
+    if policy_comp_id is None and (t.stage == "Close - Win" or t.status == "hit"):
+        if t.winning_company_id and t.winning_company_id in companies_by_id:
+            policy_comp_id = t.winning_company_id
+        elif getattr(t, "winning_company_name", None):
+            policy_comp_id = _match_company_id_by_name(t.winning_company_name, companies_by_id, companies_by_norm)
+        if policy_comp_id is None and len(comp_entries) > 0:
+            # Check manual winner rank=1 / rank field ONLY when status is hit & covernote wasn't linked yet
+            best = sorted(comp_entries, key=lambda e: (e.manual_rank or e.rank or 999))[0]
+            policy_comp_id = _match_company_id_by_name(
+                best.company_id or best.company_name, companies_by_id, companies_by_norm
+            )
+
+    _ = is_closed
+    return quoted_by_comp, policy_comp_id, policy_issuer_name, policy_session_id, policy_issued_at
+
+
+def resolve_quote_tasks_for_tenures_batch(
+    db: Session,
+    tenures: list[InsuranceTenure],
+    sessions_by_tenure: dict[str, list[SessionModel]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Strictly read-only batch resolver of required/assigned/uploaded/checked/policy tasks per tenure."""
+    if not tenures:
+        return {}
+
+    tenure_ids = [t.id for t in tenures]
+    companies, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    comp_order = {c.id: idx for idx, c in enumerate(companies)}
+    _, staff_map = _load_active_staff(db)
+
+    assign_by_comp: dict[str, str | None] = {
+        a.insurance_company_id: a.assigned_user_id
+        for a in db.scalars(select(InsurerStaffAssignment)).all()
+    }
+    active_windows = list(
+        db.scalars(
+            select(QuoteTemplateWindow)
+            .where(QuoteTemplateWindow.is_active.is_(True))
+            .order_by(QuoteTemplateWindow.policy_start_from.asc())
+        ).all()
+    )
+    tpl_rows = list(db.scalars(select(QuoteTaskTemplate)).all())
+    tpl_by_win_slot: dict[tuple[str | None, str, str], QuoteTaskTemplate] = {
+        (r.window_id, r.scenario, r.vehicle_bucket): r
+        for r in tpl_rows
+    }
+    special_rules = list(
+        db.scalars(
+            select(QuoteSpecialAccountRule).where(QuoteSpecialAccountRule.is_active.is_(True))
+        ).all()
+    )
+
+    explicit_rows = list(
+        db.scalars(
+            select(TenureQuoteTask).where(TenureQuoteTask.tenure_id.in_(tenure_ids))
+        ).all()
+    )
+    explicit_by_tenure: dict[str, list[TenureQuoteTask]] = defaultdict(list)
+    for row in explicit_rows:
+        explicit_by_tenure[row.tenure_id].append(row)
+
+    comp_entries_rows = list(
+        db.scalars(
+            select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id.in_(tenure_ids))
+        ).all()
+    )
+    comp_entries_by_tenure: dict[str, list[TenureComparisonEntry]] = defaultdict(list)
+    for ce in comp_entries_rows:
+        comp_entries_by_tenure[ce.tenure_id].append(ce)
+
+    if sessions_by_tenure is None:
+        auto_sess_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
+        for s in db.scalars(
+            select(SessionModel)
+            .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+            .where(SessionModel.tenure_id.in_(tenure_ids), SessionModel.status != "trash")
+        ).all():
+            if s.tenure_id:
+                auto_sess_by_tenure[s.tenure_id].append(s)
+        sessions_map_input = auto_sess_by_tenure
+    else:
+        sessions_map_input = sessions_by_tenure
+    loaded_sess_by_id: dict[str, SessionModel] = {}
+    for t_sess_list in sessions_map_input.values():
+        for s in t_sess_list:
+            loaded_sess_by_id[s.id] = s
+
+    needed_sess_ids: set[str] = set()
+    for t in tenures:
+        if t.covernote_session_id and t.covernote_session_id not in loaded_sess_by_id:
+            needed_sess_ids.add(t.covernote_session_id)
+    for ce_list in comp_entries_by_tenure.values():
+        for ce in ce_list:
+            if getattr(ce, "session_id", None) and ce.session_id not in loaded_sess_by_id:
+                needed_sess_ids.add(ce.session_id)
+
+    if needed_sess_ids:
+        for s in db.scalars(
+            select(SessionModel)
+            .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+            .where(SessionModel.id.in_(list(needed_sess_ids)))
+        ).all():
+            loaded_sess_by_id[s.id] = s
+
+    # Detect earlier historical tenures per vehicle for Renewal vs New Enquiry classification
+    tv_ids = list({t.tracked_vehicle_id for t in tenures if t.tracked_vehicle_id})
+    sibling_dates_by_tv: dict[str, list[tuple[str, datetime | None, datetime | None]]] = defaultdict(list)
+    if tv_ids:
+        sib_rows = db.execute(
+            select(
+                InsuranceTenure.id,
+                InsuranceTenure.tracked_vehicle_id,
+                InsuranceTenure.coverage_start_date,
+                InsuranceTenure.created_at,
+            ).where(
+                InsuranceTenure.tracked_vehicle_id.in_(tv_ids),
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded.is_(False),
+            )
+        ).all()
+        for tid_s, tvid_s, cov_s, crt_s in sib_rows:
+            if tvid_s:
+                sibling_dates_by_tv[tvid_s].append((tid_s, _as_utc(cov_s), _as_utc(crt_s)))
+
+    # Batch load any missing referenced users (assigners, uploaders, checkers, covernote issuers)
+    extra_uid_candidates: set[str] = set()
+    for rows in explicit_by_tenure.values():
+        for r in rows:
+            if r.assigned_user_id:
+                extra_uid_candidates.add(r.assigned_user_id)
+            if r.uploaded_by_id:
+                extra_uid_candidates.add(r.uploaded_by_id)
+    for uid in assign_by_comp.values():
+        if uid:
+            extra_uid_candidates.add(uid)
+    for s in loaded_sess_by_id.values():
+        if getattr(s, "owner_id", None):
+            extra_uid_candidates.add(s.owner_id)
+    for t in tenures:
+        if getattr(t, "checked_by_id", None):
+            extra_uid_candidates.add(t.checked_by_id)
+    missing_uids = [uid for uid in extra_uid_candidates if uid not in staff_map]
+    if missing_uids:
+        for u in db.scalars(select(User).where(User.id.in_(missing_uids))).all():
+            staff_map[u.id] = u
+
+    out: dict[str, dict[str, Any]] = {}
+    for t in tenures:
+        has_earlier = False
+        if not t.previous_tenure_id and t.tracked_vehicle_id:
+            t_start = _as_utc(t.coverage_start_date)
+            t_crt = _as_utc(t.created_at)
+            for sib_id, sib_start, sib_crt in sibling_dates_by_tv.get(t.tracked_vehicle_id, ()):
+                if sib_id == t.id:
+                    continue
+                if t_start and sib_start and sib_start < t_start:
+                    has_earlier = True
+                    break
+                if t_start == sib_start and t_crt and sib_crt and sib_crt < t_crt:
+                    has_earlier = True
+                    break
+
+        scenario = classify_tenure_scenario(t, has_earlier_tenure_for_vehicle=has_earlier)
+        bucket = classify_vehicle_bucket(getattr(t, "tracked_vehicle", None), t)
+        is_closed = bool(
+            t.stage in ("Close - Win", "Close - Lose")
+            or t.status in ("hit", "miss")
+            or t.covernote_session_id
+            or (t.policy_number and str(t.policy_number).strip())
+        )
+        is_checked_stage = bool(
+            getattr(t, "checked_at", None)
+            or t.stage in _CHECKED_OR_LATER_STAGES
+            or t.status == "hit"
+        )
+        checked_by_user = getattr(t, "checked_by", None) or (
+            staff_map.get(t.checked_by_id) if getattr(t, "checked_by_id", None) else None
+        )
+        checked_by_name = display_staff_name(checked_by_user)
+
+        t_sessions = sessions_map_input.get(t.id, [])
+        cn_sess = loaded_sess_by_id.get(t.covernote_session_id) if t.covernote_session_id else None
+        quoted_by_comp, policy_comp_id, policy_issuer_name, policy_session_id, policy_issued_at = (
+            _resolve_quoted_and_policy_for_tenure(
+                t,
+                t_sessions=t_sessions,
+                comp_entries=comp_entries_by_tenure.get(t.id, []),
+                covernote_sess=cn_sess,
+                companies_by_id=companies_by_id,
+                companies_by_norm=companies_by_norm,
+                staff_map=staff_map,
+                extra_sessions_by_id=loaded_sess_by_id,
+            )
+        )
+
+        # Resolve Policy Start-Date Window + Special Rule ONLY for open tenures
+        t_start_date = _to_date(getattr(t, "coverage_start_date", None))
+        matched_window: QuoteTemplateWindow | None = None
+        template_cids: list[str] = []
+        applied_rule_label: str | None = None
+
+        if not is_closed and t_start_date is not None:
+            for w in active_windows:
+                w_from = _to_date(w.policy_start_from)
+                w_to = _to_date(w.policy_start_to)
+                if w_from and w_to and w_from <= t_start_date <= w_to:
+                    matched_window = w
+                    break
+
+            if matched_window is not None:
+                tv_obj = getattr(t, "tracked_vehicle", None)
+                t_cust_id = getattr(t, "customer_id", None) or (
+                    getattr(tv_obj, "customer_id", None) if tv_obj else None
+                )
+                matched_special = _select_matching_special_rule(
+                    special_rules,
+                    window_id=matched_window.id,
+                    scenario=scenario,
+                    bucket=bucket,
+                    customer_id=t_cust_id,
+                    customer_name=getattr(t, "customer_name", None) or "",
+                )
+                if matched_special is not None:
+                    template_cids = list(matched_special.company_ids or [])
+                    applied_rule_label = f"Special: {matched_special.customer_name_pattern}"
+                else:
+                    tpl = tpl_by_win_slot.get((matched_window.id, scenario, bucket))
+                    if tpl and tpl.company_ids:
+                        template_cids = list(tpl.company_ids or [])
+                        applied_rule_label = matched_window.name
+            elif not active_windows:
+                # Fallback if legacy window_id=NULL templates exist on a bare DB
+                legacy_tpl = tpl_by_win_slot.get((None, scenario, bucket))
+                if legacy_tpl and legacy_tpl.company_ids:
+                    eff_from = _as_utc(legacy_tpl.effective_from)
+                    t_created = _as_utc(t.created_at)
+                    t_end = _as_utc(t.coverage_end_date)
+                    if eff_from is None or (t_created and t_created >= eff_from) or (t_end and t_end >= eff_from):
+                        template_cids = list(legacy_tpl.company_ids or [])
+                        applied_rule_label = "Default Template"
+
+        # Combine explicit DB rows + active window template slots + historical comparison/policy markers
+        raw_items: list[dict[str, Any]] = []
+        seen_cids: set[str] = set()
+        t_explicit = explicit_by_tenure.get(t.id, [])
+        has_explicit_template_rows = any(r.source == "template" for r in t_explicit)
+
+        for r in t_explicit:
+            comp = companies_by_id.get(r.company_id) or db.get(InsuranceCompany, r.company_id)
+            if not comp:
+                continue
+            seen_cids.add(comp.id)
+            eff_uid = r.assigned_user_id or (assign_by_comp.get(comp.id) if r.source != "seeded" else None)
+            raw_items.append({
+                "id": r.id,
+                "comp": comp,
+                "assigned_user_id": eff_uid,
+                "explicit_status": r.status,
+                "source": r.source or "template",
+                "stored_session_id": r.uploaded_session_id,
+                "stored_uploaded_by_id": r.uploaded_by_id,
+                "stored_uploaded_at": r.uploaded_at,
+            })
+
+        if not is_closed and not has_explicit_template_rows and template_cids:
+            for raw_cid in template_cids:
+                cid = str(raw_cid or "").strip()
+                if not cid or cid in seen_cids:
+                    continue
+                comp = companies_by_id.get(cid)
+                if not comp:
+                    continue
+                seen_cids.add(cid)
+                raw_items.append({
+                    "id": None,
+                    "comp": comp,
+                    "assigned_user_id": assign_by_comp.get(cid),
+                    "explicit_status": None,
+                    "source": "template",
+                    "stored_session_id": None,
+                    "stored_uploaded_by_id": None,
+                    "stored_uploaded_at": None,
+                })
+
+        # Add any insurers present in Comparison Workspace, Sessions, or Cover Note that aren't already listed
+        discovered_cids: list[str] = []
+        if policy_comp_id and policy_comp_id not in seen_cids:
+            discovered_cids.append(policy_comp_id)
+        for cid in sorted(quoted_by_comp.keys(), key=lambda x: comp_order.get(x, 999)):
+            if cid not in seen_cids and cid not in discovered_cids:
+                discovered_cids.append(cid)
+
+        for cid in discovered_cids:
+            comp = companies_by_id.get(cid)
+            if not comp:
+                continue
+            seen_cids.add(cid)
+            raw_items.append({
+                "id": None,
+                "comp": comp,
+                "assigned_user_id": None,  # Never invent default PIC on historical seeded items
+                "explicit_status": None,
+                "source": "seeded",
+                "stored_session_id": None,
+                "stored_uploaded_by_id": None,
+                "stored_uploaded_at": None,
+            })
+
+        tasks: list[dict[str, Any]] = []
+        for item in raw_items:
+            comp: InsuranceCompany = item["comp"]
+            cid = comp.id
+            eff_uid = item["assigned_user_id"]
+            eff_user = staff_map.get(eff_uid) if eff_uid else None
+            assigned_name = display_staff_name(eff_user)
+            qinfo = quoted_by_comp.get(cid)
+            explicit_st = item["explicit_status"]
+
+            if explicit_st == "skipped" and cid != policy_comp_id and qinfo is None:
+                eff_status = "skipped"
+                stage_label = "Skipped"
+                up_uid = item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = display_staff_name(up_user)
+                up_at = item["stored_uploaded_at"]
+                up_sid = item["stored_session_id"]
+                display_actor = None
+            elif cid == policy_comp_id:
+                eff_status = "policy_issued"
+                stage_label = "Policy"
+                up_uid = (qinfo or {}).get("uploaded_by_id") or item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = (qinfo or {}).get("uploaded_by_name") or display_staff_name(up_user)
+                up_at = policy_issued_at or (qinfo or {}).get("uploaded_at") or item["stored_uploaded_at"]
+                up_sid = policy_session_id or (qinfo or {}).get("session_id") or item["stored_session_id"]
+                display_actor = policy_issuer_name or up_name
+            elif qinfo is not None:
+                up_uid = qinfo.get("uploaded_by_id") or item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = qinfo.get("uploaded_by_name") or display_staff_name(up_user)
+                up_at = qinfo.get("uploaded_at") or item["stored_uploaded_at"]
+                up_sid = qinfo.get("session_id") or item["stored_session_id"]
+                if is_checked_stage:
+                    eff_status = "checked"
+                    stage_label = "Checked"
+                    display_actor = checked_by_name or up_name
+                else:
+                    eff_status = "uploaded"
+                    stage_label = "Uploaded"
+                    display_actor = up_name
+            elif explicit_st in ("uploaded", "checked", "policy_issued"):
+                eff_status = explicit_st
+                stage_label = (
+                    "Policy"
+                    if explicit_st == "policy_issued"
+                    else "Checked"
+                    if explicit_st == "checked"
+                    else "Uploaded"
+                )
+                up_uid = item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = display_staff_name(up_user)
+                up_at = item["stored_uploaded_at"]
+                up_sid = item["stored_session_id"]
+                display_actor = up_name or assigned_name
+            elif is_closed:
+                eff_status = "closed"
+                stage_label = "Closed"
+                up_uid = item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = display_staff_name(up_user)
+                up_at = item["stored_uploaded_at"]
+                up_sid = item["stored_session_id"]
+                display_actor = assigned_name
+            else:
+                eff_status = "pending"
+                stage_label = "To Quote"
+                up_uid = item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = display_staff_name(up_user)
+                up_at = item["stored_uploaded_at"]
+                up_sid = item["stored_session_id"]
+                display_actor = assigned_name
+
+            tasks.append({
+                "id": item["id"],
+                "company_id": cid,
+                "company_name": comp.name,
+                "short_name": get_insurer_short_name(comp.name),
+                "compact_name": get_insurer_compact_name(comp.name),
+                "assigned_user_id": eff_uid,
+                "assigned_user_name": assigned_name,
+                "status": eff_status,
+                "stage_label": stage_label,
+                "source": item["source"],
+                "uploaded_session_id": up_sid,
+                "uploaded_by_id": up_uid,
+                "uploaded_by_name": up_name,
+                "uploaded_at": up_at.isoformat() if up_at else None,
+                "checked_by_name": checked_by_name if eff_status in ("checked", "policy_issued") else None,
+                "policy_issued_by_name": policy_issuer_name if eff_status == "policy_issued" else None,
+                "display_actor": display_actor,
+            })
+
+        tasks.sort(
+            key=lambda x: (
+                _STATUS_ORDER.get(x["status"], 9),
+                comp_order.get(x["company_id"], 999),
+            )
+        )
+
+        pending_cnt = sum(1 for item in tasks if item["status"] == "pending")
+        uploaded_cnt = sum(1 for item in tasks if item["status"] == "uploaded")
+        checked_cnt = sum(1 for item in tasks if item["status"] == "checked")
+        policy_cnt = sum(1 for item in tasks if item["status"] == "policy_issued")
+        required_cnt = sum(1 for item in tasks if item["status"] in ("pending", "uploaded", "checked", "policy_issued"))
+        out[t.id] = {
+            "scenario": scenario,
+            "scenario_label": SCENARIO_LABELS[scenario],
+            "vehicle_bucket": bucket,
+            "bucket_label": BUCKET_LABELS[bucket],
+            "window_id": matched_window.id if matched_window else None,
+            "window_name": matched_window.name if matched_window else None,
+            "applied_rule_label": applied_rule_label,
+            "tasks": tasks,
+            "pending_count": pending_cnt,
+            "uploaded_count": uploaded_cnt,
+            "checked_count": checked_cnt,
+            "policy_issued_count": policy_cnt,
+            "total_required": required_cnt,
+        }
+
+    return out
+
+
+def materialize_template_tasks_for_tenure(
+    db: Session,
+    tenure: InsuranceTenure,
+) -> list[TenureQuoteTask]:
+    """Freeze active template tasks as TenureQuoteTask rows when none of source='template' exist yet."""
+    existing = list(
+        db.scalars(select(TenureQuoteTask).where(TenureQuoteTask.tenure_id == tenure.id)).all()
+    )
+    existing_by_cid = {r.company_id: r for r in existing}
+    if any(r.source == "template" for r in existing):
+        return existing
+
+    sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    resolved = resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id) or {}
+    created: list[TenureQuoteTask] = list(existing)
+    for item in resolved.get("tasks") or []:
+        if item.get("source") != "template":
+            continue
+        cid = item["company_id"]
+        if cid in existing_by_cid:
+            continue
+        st = item.get("status")
+        db_status = st if st in ("pending", "uploaded", "checked", "policy_issued", "skipped") else "pending"
+        row = TenureQuoteTask(
+            id=new_id(),
+            tenure_id=tenure.id,
+            company_id=cid,
+            assigned_user_id=item.get("assigned_user_id"),
+            status=db_status,
+            source="template",
+            uploaded_session_id=item.get("uploaded_session_id"),
+            uploaded_by_id=item.get("uploaded_by_id"),
+            uploaded_at=datetime.fromisoformat(item["uploaded_at"]) if item.get("uploaded_at") else None,
+        )
+        db.add(row)
+        existing_by_cid[cid] = row
+        created.append(row)
+    db.flush()
+    return created
+
+
+def upsert_tenure_quote_task(
+    db: Session,
+    tenure: InsuranceTenure,
+    company_id: str,
+    *,
+    assigned_user_id: str | None = ...,
+    status: str | None = None,
+    source: str = "custom",
+) -> dict[str, Any]:
+    """Add, reassign, un-skip, or update status of a per-ledger quote task."""
+    comp = db.get(InsuranceCompany, company_id)
+    if not comp:
+        raise AppError("Insurance company not found.", 404)
+    if assigned_user_id is not ... and assigned_user_id is not None:
+        u = db.get(User, assigned_user_id)
+        if not u:
+            raise AppError("Staff user not found.", 404)
+    if status is not None and status not in ("pending", "uploaded", "checked", "policy_issued", "skipped"):
+        raise AppError("Invalid quote task status.", 422)
+
+    materialize_template_tasks_for_tenure(db, tenure)
+
+    row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == company_id,
+        )
+    )
+    if row is None:
+        default_assign = db.scalar(
+            select(InsurerStaffAssignment.assigned_user_id).where(
+                InsurerStaffAssignment.insurance_company_id == company_id
+            )
+        )
+        row = TenureQuoteTask(
+            id=new_id(),
+            tenure_id=tenure.id,
+            company_id=company_id,
+            assigned_user_id=default_assign if assigned_user_id is ... else assigned_user_id,
+            status=status or "pending",
+            source="custom" if source not in ("template", "custom", "seeded") else source,
+        )
+        db.add(row)
+    else:
+        if assigned_user_id is not ...:
+            row.assigned_user_id = assigned_user_id
+        if status is not None:
+            row.status = status
+
+    db.commit()
+    sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    return resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id, {})
+
+
+def delete_tenure_quote_task(
+    db: Session,
+    tenure: InsuranceTenure,
+    company_id: str,
+) -> dict[str, Any]:
+    """Skip a template slot or remove a custom/seeded quote task for a tenure."""
+    materialize_template_tasks_for_tenure(db, tenure)
+    row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == company_id,
+        )
+    )
+    if row is not None:
+        if row.source == "template":
+            row.status = "skipped"
+        else:
+            db.delete(row)
+        db.commit()
+    sessions = list(
+        db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    return resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id, {})
+
+
+def mark_tenure_quote_task_uploaded(
+    db: Session,
+    tenure: InsuranceTenure,
+    session: SessionModel,
+) -> None:
+    """Freeze template tasks upon quote upload and mark the session's company uploaded if known."""
+    if getattr(session, "document_type", "quotation") == "covernote":
+        return
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    cid = _match_session_company_id(session, companies_by_id, companies_by_norm)
+    if not cid:
+        return
+    materialize_template_tasks_for_tenure(db, tenure)
+    row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == cid,
+        )
+    )
+    if row is not None:
+        row.status = "uploaded"
+        row.uploaded_session_id = session.id
+        row.uploaded_by_id = getattr(session, "owner_id", None)
+        row.uploaded_at = session.created_at or _utcnow()
+
+
+def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:
+    """Idempotently persist source='seeded' markers from existing Comparison entries, sessions, and covernotes."""
+    tenures = list(
+        db.scalars(
+            select(InsuranceTenure).where(
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded.is_(False),
+            )
+        ).all()
+    )
+    if not tenures:
+        return {"tenures_scanned": 0, "tasks_seeded": 0}
+
+    tenure_ids = [t.id for t in tenures]
+    companies, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    _ = companies
+
+    existing_pairs = set(
+        db.execute(select(TenureQuoteTask.tenure_id, TenureQuoteTask.company_id)).all()
+    )
+
+    sessions_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
+    sess_by_id: dict[str, SessionModel] = {}
+    for s in db.scalars(
+        select(SessionModel)
+        .options(selectinload(SessionModel.draft))
+        .where(SessionModel.tenure_id.in_(tenure_ids), SessionModel.status != "trash")
+    ).all():
+        sess_by_id[s.id] = s
+        if s.tenure_id:
+            sessions_by_tenure[s.tenure_id].append(s)
+
+    covernote_ids = {t.covernote_session_id for t in tenures if t.covernote_session_id and t.covernote_session_id not in sess_by_id}
+    if covernote_ids:
+        for s in db.scalars(select(SessionModel).options(selectinload(SessionModel.draft)).where(SessionModel.id.in_(list(covernote_ids)))).all():
+            sess_by_id[s.id] = s
+
+    comp_entries_by_tenure: dict[str, list[TenureComparisonEntry]] = defaultdict(list)
+    for ce in db.scalars(select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id.in_(tenure_ids))).all():
+        comp_entries_by_tenure[ce.tenure_id].append(ce)
+
+    seeded_count = 0
+    for t in tenures:
+        cn_sess = sess_by_id.get(t.covernote_session_id) if t.covernote_session_id else None
+        quoted_by_comp, policy_comp_id, _, policy_sid, policy_at = _resolve_quoted_and_policy_for_tenure(
+            t,
+            t_sessions=sessions_by_tenure.get(t.id, []),
+            comp_entries=comp_entries_by_tenure.get(t.id, []),
+            covernote_sess=cn_sess,
+            companies_by_id=companies_by_id,
+            companies_by_norm=companies_by_norm,
+            staff_map={},
+            extra_sessions_by_id=sess_by_id,
+        )
+        is_checked_stage = bool(
+            getattr(t, "checked_at", None) or t.stage in _CHECKED_OR_LATER_STAGES or t.status == "hit"
+        )
+        all_cids: list[str] = []
+        if policy_comp_id:
+            all_cids.append(policy_comp_id)
+        for cid in quoted_by_comp:
+            if cid not in all_cids:
+                all_cids.append(cid)
+
+        for cid in all_cids:
+            if (t.id, cid) in existing_pairs:
+                continue
+            qinfo = quoted_by_comp.get(cid)
+            if cid == policy_comp_id:
+                st = "policy_issued"
+                up_sid = policy_sid or (qinfo or {}).get("session_id")
+                up_uid = getattr(cn_sess, "owner_id", None) if cn_sess else (qinfo or {}).get("uploaded_by_id")
+                up_at = policy_at or (qinfo or {}).get("uploaded_at")
+            else:
+                st = "checked" if is_checked_stage else "uploaded"
+                up_sid = (qinfo or {}).get("session_id")
+                up_uid = (qinfo or {}).get("uploaded_by_id")
+                up_at = (qinfo or {}).get("uploaded_at")
+
+            db.add(
+                TenureQuoteTask(
+                    id=new_id(),
+                    tenure_id=t.id,
+                    company_id=cid,
+                    assigned_user_id=None,
+                    status=st,
+                    source="seeded",
+                    uploaded_session_id=up_sid,
+                    uploaded_by_id=up_uid,
+                    uploaded_at=up_at,
+                )
+            )
+            existing_pairs.add((t.id, cid))
+            seeded_count += 1
+
+    db.commit()
+    return {"tenures_scanned": len(tenures), "tasks_seeded": seeded_count}

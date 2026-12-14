@@ -248,21 +248,68 @@ def get_whatsapp_teaser_studio_state(
     subagent_wa = sub_info.get("whatsapp_number") if sub_info.get("mode") == "subagent" else None
     client_phone = tenure.get("phone")
 
+    from decimal import Decimal
+    from datetime import datetime as _dt
+
+    plate_disp = (tenure.get("vehicle_no") or "").strip() or "-"
+    owner_disp = (tenure.get("customer_name") or "").strip() or "-"
+    ic_disp = (tenure.get("formatted_ic") or tenure.get("ic_no") or "").strip() or "-"
+    cov_end_raw = tenure.get("coverage_end_date")
+    expiry_fmt = ""
+    if cov_end_raw:
+        try:
+            dt_end = _dt.fromisoformat(str(cov_end_raw).replace("Z", "+00:00"))
+            expiry_fmt = dt_end.strftime("%d/%m/%Y")
+        except Exception:
+            pass
+    if not expiry_fmt:
+        cp_fmt = str(tenure.get("coverage_period_formatted") or "")
+        if " - " in cp_fmt:
+            expiry_fmt = cp_fmt.split(" - ", 1)[-1].strip()
+    expiry_fmt = expiry_fmt or "-"
+
+    rt_12m = q2(to_decimal(tenure.get("road_tax"), ZERO))
+    rt_6m = q2(rt_12m / Decimal("2"))
+
+    def _build_rt_msg(period_label: str, est_amount: Decimal | None) -> str:
+        lines = [
+            f"Vehicle Registration Number : {plate_disp}",
+            f"Vehicle Owner Name : {owner_disp}",
+            f"Vehicle Owner ID : {ic_disp}",
+            f"Insurance Expiry : {expiry_fmt}",
+            f"Roadtax for {period_label}",
+        ]
+        if est_amount is not None:
+            lines.append(f"Estimated Roadtax RM{est_amount:.2f}")
+        return "\n".join(lines)
+
+    roadtax_presets = {
+        "12m": _build_rt_msg("12 months", rt_12m),
+        "6m": _build_rt_msg("6 months", rt_6m),
+        "max": _build_rt_msg("Maximum Period", None),
+    }
+
     return {
         "tenure": {
             "id": tenure.get("id") or tenure_id,
             "vehicle_no": tenure.get("vehicle_no") or "",
             "customer_name": tenure.get("customer_name") or "",
+            "customer_ic_no": ic_disp if ic_disp != "-" else "",
             "vehicle_model": tenure.get("vehicle_model") or "Motor Vehicle",
             "engine_cc": tenure.get("engine_cc") or "",
+            "coverage_end_date": cov_end_raw,
+            "insurance_expiry_formatted": expiry_fmt if expiry_fmt != "-" else "",
             "coverage_period_formatted": tenure.get("coverage_period_formatted") or "",
             "ncd_percentage": tenure.get("ncd_percentage"),
             "fixed_costs_total": q2(to_decimal(tenure.get("fixed_costs_total"), ZERO)),
-            "road_tax": q2(to_decimal(tenure.get("road_tax"), ZERO)),
+            "road_tax": rt_12m,
+            "road_tax_12m": rt_12m,
+            "road_tax_6m": rt_6m,
             "runner_fee": q2(to_decimal(tenure.get("runner_fee"), ZERO)),
             "include_road_tax": bool(tenure.get("include_road_tax", True)),
             "include_runner_fee": bool(tenure.get("include_runner_fee", True)),
         },
+        "roadtax_presets": roadtax_presets,
         "whatsapp_contacts": {
             "client_name": tenure.get("customer_name") or "",
             "client_phone": client_phone,

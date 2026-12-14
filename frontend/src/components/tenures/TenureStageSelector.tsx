@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CheckCircle, XCircle, Check, UploadSimple } from "@phosphor-icons/react";
+import { ArrowRight, Check, CheckCircle, UploadSimple, XCircle } from "@phosphor-icons/react";
 import { useToast } from "@/components/ui/toast";
 import type { TenureRow } from "./types";
 import { formatDateTimeSafe } from "./types";
@@ -17,26 +17,34 @@ export interface TenureStageSelectorProps {
   onOpenMissModal: (tenure: TenureRow) => void;
 }
 
+const NODES = [
+  { id: "Quotations", short: "Upload", full: "Upload Quotations" },
+  { id: "Checked", short: "Check", full: "Quotation Checked" },
+  { id: "Material to Client", short: "Material", full: "Material to Client" },
+  { id: "Issue Policy", short: "Policy", full: "Issue Policy (Auto-HIT)" },
+] as const;
+
 export function TenureStageSelector({
   tenure: t,
   compact = false,
   isOverdue = false,
   onPatchField,
   onOpenCovernoteUpload,
-  onOpenHitModal,
   onOpenRevertHitModal,
   onOpenMissModal,
 }: TenureStageSelectorProps) {
   const { toast } = useToast();
-  const isHit = t.stage === "Close - Win";
-  const isMiss = t.stage === "Close - Lose";
-  const canHit = t.stage === "Issue Policy";
+  const isHit = t.stage === "Close - Win" || t.status === "hit";
+  const isMiss = t.stage === "Close - Lose" || t.status === "miss";
+  const hasCn = Boolean(t.covernote_policy || t.is_covernote_issued);
+  const quoteCount = t.sourced_quotes?.length ?? 0;
+
   const daysBadge = (
     <span
-      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono shrink-0 ${
+      className={`inline-flex items-center px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] text-[10px] font-bold font-mono shrink-0 ${
         isOverdue
           ? "bg-rose-100 text-rose-800 border border-rose-200"
-          : "bg-neutral-100 text-neutral-700"
+          : "bg-[#f2f2f7] text-neutral-700 border border-[#e5e5ea]"
       }`}
       title={`Days in stage: ${t.days_in_stage || 0}`}
     >
@@ -44,242 +52,262 @@ export function TenureStageSelector({
     </span>
   );
 
-  const linearStages = [
-    { id: "Quotations", label: "Quotations", shortLabel: "Quotes" },
-    { id: "Checked", label: "Checked", shortLabel: "Checked" },
-    { id: "Material to Client", label: "Material to Client", shortLabel: "Sent" },
-    { id: "Issue Policy", label: "Issue Policy", shortLabel: "Policy" },
-  ];
-
-  const currentIdx = linearStages.findIndex((s) => s.id === t.stage);
-
   const getStageTimestamp = (stId: string) => {
-    if (stId === "Checked" && t.checked_at) {
-      return t.checked_at;
-    }
+    if (stId === "Checked" && t.checked_at) return t.checked_at;
     return t.stage_history?.[stId] || (t.stage === stId ? t.stage_updated_at : null);
   };
 
-  const getStageTooltip = (stId: string, label: string) => {
+  const getNodeTooltip = (stId: string, fullLabel: string) => {
     const ts = getStageTimestamp(stId);
     if (stId === "Checked") {
       if (ts) {
-        const lines = [label];
+        const lines = [fullLabel];
         if (t.checked_by_name) lines.push(`Checked by: ${t.checked_by_name}`);
         if (t.checked_company_name) lines.push(`Quotation: ${t.checked_company_name}`);
-        lines.push(`Checked at: ${formatDateTimeSafe(ts)}`);
+        lines.push(`Updated: ${formatDateTimeSafe(ts)}`);
         return lines.join("\n");
       }
-      return `${label}\nStatus: Not checked yet`;
+      return `${fullLabel}\nNot checked yet`;
     }
-    if (ts) {
-      return `${label}\nUpdated: ${formatDateTimeSafe(ts)}`;
+    if (stId === "Issue Policy") {
+      const hitTs = t.stage_history?.["Close - Win"] || ts;
+      if (hitTs) return `${fullLabel}\nIssued / HIT: ${formatDateTimeSafe(hitTs)}`;
+      return hasCn
+        ? `${fullLabel}\nClick to mark Issued & HIT`
+        : `${fullLabel}\nUpload Cover Note PDF to issue policy (auto-HIT)`;
     }
-    return `${label}\nStatus: Not reached yet`;
+    if (stId === "Quotations") {
+      if (quoteCount > 0) {
+        const lines = [
+          fullLabel,
+          `${quoteCount} quotation${quoteCount === 1 ? "" : "s"} uploaded`,
+        ];
+        if (ts) lines.push(`Updated: ${formatDateTimeSafe(ts)}`);
+        return lines.join("\n");
+      }
+      return `${fullLabel}\nNo quotations uploaded yet`;
+    }
+    if (ts) return `${fullLabel}\nUpdated: ${formatDateTimeSafe(ts)}`;
+    return `${fullLabel}\nNot reached yet`;
   };
+
+  // Determine active index & explicit node completion on the 4-node string
+  const activeIdx = isHit
+    ? 3
+    : NODES.findIndex((n) => n.id === t.stage);
+  const uploadDone = isHit || quoteCount > 0 || activeIdx > 0;
+  const checkDone = isHit || activeIdx > 1;
+  const materialDone = isHit || activeIdx > 2;
+  const policyDone = isHit;
+  const doneByIdx = [uploadDone, checkDone, materialDone, policyDone];
+  // Once >=1 quote PDF exists at Quotations, highlight Check as the active next milestone
+  const currentIdx =
+    isHit || isMiss
+      ? -1
+      : quoteCount > 0 && activeIdx <= 0
+        ? 1
+        : activeIdx;
+
+  const handleNodeClick = (nodeId: (typeof NODES)[number]["id"]) => {
+    if (isHit && nodeId !== "Issue Policy") {
+      onOpenRevertHitModal(t);
+      return;
+    }
+    if (nodeId === "Issue Policy") {
+      if (!hasCn) {
+        onOpenCovernoteUpload(t);
+        return;
+      }
+      void onPatchField(t.id, { stage: "Issue Policy" });
+      return;
+    }
+    if (hasCn && (nodeId === "Quotations" || nodeId === "Checked" || nodeId === "Material to Client")) {
+      toast(
+        `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink it in Comparison first.`,
+        "warning",
+      );
+      return;
+    }
+    void onPatchField(t.id, { stage: nodeId, ...(isMiss ? { status: "draft" } : {}) });
+  };
+
+  // Concept 1 Connected 4-Node String (preserved across all states so timestamps stay inspectable)
+  const milestoneString = (
+    <div className="flex items-center w-full gap-0.5">
+      {NODES.map((node, idx) => {
+        const completed = isHit ? true : doneByIdx[idx];
+        const current = currentIdx === idx;
+        const segmentDone = isHit ? true : doneByIdx[idx];
+
+        return (
+          <React.Fragment key={node.id}>
+            <button
+              type="button"
+              onClick={() => handleNodeClick(node.id)}
+              title={getNodeTooltip(node.id, node.full)}
+              className={`group inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                current
+                  ? "bg-[#1b1717] text-white font-bold shadow-2xs"
+                  : completed
+                    ? "bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
+                    : "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800"
+              }`}
+            >
+              {completed && !current ? (
+                <Check size={9} weight="bold" className="text-emerald-600 shrink-0" />
+              ) : (
+                <span
+                  className={`inline-block size-1.5 rounded-full shrink-0 ${
+                    current
+                      ? "bg-white"
+                      : "bg-neutral-300 group-hover:bg-neutral-500"
+                  }`}
+                />
+              )}
+              <span>
+                {node.id === "Quotations" && quoteCount > 0
+                  ? `${node.short} (${quoteCount})`
+                  : node.short}
+              </span>
+            </button>
+            {idx < NODES.length - 1 && (
+              <div
+                aria-hidden="true"
+                className={`h-[1.5px] flex-1 min-w-[6px] ${
+                  segmentDone ? "bg-emerald-400" : "bg-neutral-200"
+                }`}
+              />
+            )}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+
+  // Prominent Center Status Box
+  let centerTitle = "Awaiting Upload";
+  let centerSub = "Upload insurer PDFs to begin";
+  let boxClass = "border-[#e5e5ea] bg-[#fafafa] text-[#1b1717]";
 
   if (isHit) {
-    const hitTs = t.stage_history?.["Close - Win"] || t.stage_updated_at;
-    return (
-      <div className="flex items-center gap-1.5">
-        <span
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold shadow-2xs cursor-help"
-          title={`✓ HIT (Won)\nUpdated: ${formatDateTimeSafe(hitTs)}`}
-        >
-          <CheckCircle size={13} weight="fill" className="text-emerald-700" />
-          <span>✓ HIT (Won)</span>
-        </span>
-        <button
-          type="button"
-          onClick={() => onOpenRevertHitModal(t)}
-          className="text-[10px] text-neutral-400 hover:text-neutral-700 underline cursor-pointer"
-          title="Reset Hit status or check/replace Cover Note"
-        >
-          Revert
-        </button>
-        {daysBadge}
-      </div>
-    );
+    centerTitle = "Policy Issued · HIT";
+    centerSub = t.covernote_policy?.company || t.winning_company_name || "Won & Bound";
+    boxClass = "border-emerald-200 bg-emerald-50/75 text-emerald-950";
+  } else if (isMiss) {
+    centerTitle = "Deal Missed";
+    centerSub = t.miss_reason || "Marked lost";
+    boxClass = "border-rose-200 bg-rose-50/75 text-rose-950";
+  } else if (t.stage === "Issue Policy") {
+    centerTitle = "Policy Issue Pending";
+    centerSub = hasCn ? "Confirm Cover Note → HIT" : "Upload Cover Note PDF";
+    boxClass = "border-amber-200 bg-amber-50/75 text-amber-950";
+  } else if (t.stage === "Material to Client") {
+    centerTitle = "Material Sent → Policy Pending";
+    centerSub = "Awaiting client confirmation / Cover Note";
+    boxClass = "border-indigo-200 bg-indigo-50/75 text-indigo-950";
+  } else if (t.stage === "Checked") {
+    centerTitle = "Quotation Checked";
+    centerSub = "Ready to send Material to Client";
+    boxClass = "border-teal-200 bg-teal-50/75 text-teal-950";
+  } else if (quoteCount > 0) {
+    centerTitle = "Awaiting Quotation Check";
+    centerSub = `${quoteCount} quote${quoteCount === 1 ? "" : "s"} uploaded`;
+    boxClass = "border-amber-200 bg-amber-50/65 text-amber-950";
   }
 
-  if (isMiss) {
-    const missTs = t.stage_history?.["Close - Lose"] || t.stage_updated_at;
-    return (
-      <div className="flex items-center gap-1.5">
-        <span
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-100 text-rose-900 border border-rose-300 text-[11px] font-bold shadow-2xs cursor-help"
-          title={`✕ MISS (Lost)\nUpdated: ${formatDateTimeSafe(missTs)}`}
-        >
-          <XCircle size={13} weight="fill" className="text-rose-700" />
-          <span>✕ MISS (Lost)</span>
-        </span>
-        <button
-          type="button"
-          onClick={() => onPatchField(t.id, { stage: "Quotations", status: "draft" })}
-          className="text-[10px] text-neutral-400 hover:text-neutral-700 underline cursor-pointer"
-          title="Reopen quote"
-        >
-          Reopen
-        </button>
-        {daysBadge}
-      </div>
-    );
+  // Primary next-step action
+  let nextActionLabel: string | null = null;
+  let onNextAction: (() => void) | null = null;
+  if (!isHit && !isMiss) {
+    if (t.stage === "Quotations" || !t.stage) {
+      nextActionLabel = "Mark Checked";
+      onNextAction = () => handleNodeClick("Checked");
+    } else if (t.stage === "Checked") {
+      nextActionLabel = "Material Sent";
+      onNextAction = () => handleNodeClick("Material to Client");
+    } else if (t.stage === "Material to Client" || t.stage === "Issue Policy") {
+      nextActionLabel = "Issue Policy";
+      onNextAction = () => handleNodeClick("Issue Policy");
+    }
   }
-
-  const snakePassed = currentIdx > 1;
-  const snakeBorderColor = snakePassed ? "border-emerald-400" : "border-neutral-300";
-  const snakeArrowColor = snakePassed ? "text-emerald-500" : "text-neutral-400";
-
-  const renderStageButton = (st: (typeof linearStages)[number], idx: number) => {
-    const isActive = t.stage === st.id;
-    const isCompleted = currentIdx > idx;
-    const tooltipText = getStageTooltip(st.id, st.label);
-
-    return (
-      <button
-        key={st.id}
-        type="button"
-        onClick={() => {
-          if (st.id === "Issue Policy") {
-            const hasCn = Boolean(t.covernote_policy || t.is_covernote_issued);
-            if (!hasCn) {
-              onOpenCovernoteUpload(t);
-              return;
-            }
-            onPatchField(t.id, { stage: "Issue Policy" });
-          } else {
-            const isPolicyIssued = Boolean(
-              t.covernote_policy ||
-                t.is_covernote_issued ||
-                t.stage === "Issue Policy" ||
-                t.stage === "Close - Win" ||
-                t.status === "hit"
-            );
-            if (
-              isPolicyIssued &&
-              (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
-            ) {
-              toast(
-                `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink the Cover Note in Comparison first.`,
-                "warning"
-              );
-              return;
-            }
-            onPatchField(t.id, { stage: st.id });
-          }
-        }}
-        className={`${compact ? "px-1.5 py-0.5" : "px-2 py-0.5"} rounded transition-all cursor-pointer flex items-center gap-1 ${
-          isActive
-            ? st.id === "Checked"
-              ? "bg-teal-50 text-teal-900 shadow-2xs font-bold border border-teal-300"
-              : "bg-white text-neutral-900 shadow-2xs font-bold border border-neutral-300/80"
-            : isCompleted
-            ? "text-emerald-700 hover:text-emerald-900 font-medium"
-            : "text-neutral-400 hover:text-neutral-700"
-        }`}
-        title={
-          st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued)
-            ? "Official Cover Note PDF required to reach Issue Policy stage. Click to upload."
-            : Boolean(t.covernote_policy || t.is_covernote_issued) &&
-              (st.id === "Quotations" || st.id === "Checked" || st.id === "Material to Client")
-            ? "Cover Note is active. Unlink Cover Note in Marketing Comparison first to revert stage."
-            : tooltipText
-        }
-      >
-        {(isCompleted || (isActive && st.id === "Checked")) && (
-          <Check
-            size={10}
-            weight="bold"
-            className={isActive && st.id === "Checked" ? "text-teal-700 shrink-0" : "text-emerald-600 shrink-0"}
-          />
-        )}
-        <span>{compact ? st.shortLabel : st.label}</span>
-        {st.id === "Issue Policy" && !Boolean(t.covernote_policy || t.is_covernote_issued) && (
-          <UploadSimple size={10} className="text-amber-600 shrink-0" />
-        )}
-      </button>
-    );
-  };
 
   return (
-    <div className="inline-flex flex-col items-start gap-1.5">
-      {/* 2-Row Snake Stage Progress Bar */}
-      <div className="inline-flex flex-col items-start bg-neutral-100/90 py-1 px-1.5 rounded border border-neutral-200 text-[10px] font-semibold">
-        {/* Row 1: Quotations -> Checked + snake drop line */}
-        <div className="relative inline-flex items-center pl-3 pr-2 pb-[7px]">
-          {renderStageButton(linearStages[0], 0)}
-          <span className="text-neutral-300 px-0.5 select-none font-bold">→</span>
-          {renderStageButton(linearStages[1], 1)}
+    <div className={`flex flex-col gap-1.5 ${compact ? "min-w-[196px]" : "min-w-[224px]"}`}>
+      {milestoneString}
 
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute right-0 top-[calc((100%-7px)/2)] bottom-0 w-2 border-t-[1.5px] border-r-[1.5px] border-b-[1.5px] rounded-tr-[4px] rounded-br-[4px] ${snakeBorderColor}`}
-          />
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute left-[5px] right-[4px] bottom-0 border-b-[1.5px] ${snakeBorderColor}`}
-          />
+      {/* Center Status Box */}
+      <div
+        className={`flex items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border px-2.5 ${
+          compact ? "py-1" : "py-1.5"
+        } ${boxClass}`}
+      >
+        <div className="min-w-0">
+          <div className={`font-bold leading-tight truncate ${compact ? "text-[11px]" : "text-[11.5px]"}`}>
+            {centerTitle}
+          </div>
+          {!compact && (
+            <div className="text-[10px] opacity-75 truncate mt-0.5">
+              {centerSub}
+            </div>
+          )}
         </div>
-
-        {/* Row 2: Snake return arrow -> Material to Client -> Issue Policy */}
-        <div className="relative inline-flex items-center pl-3 pt-[1px]">
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute left-[2px] -top-[1.5px] h-[calc(50%+1.5px)] w-[7px] border-t-[1.5px] border-l-[1.5px] border-b-[1.5px] rounded-tl-[4px] rounded-bl-[4px] ${snakeBorderColor}`}
-          />
-          <svg
-            aria-hidden="true"
-            width="5"
-            height="7"
-            viewBox="0 0 5 7"
-            className={`pointer-events-none absolute left-[7px] top-[calc(50%-0.5px)] -translate-y-1/2 ${snakeArrowColor}`}
-          >
-            <path d="M0 0.5L4.5 3.5L0 6.5Z" fill="currentColor" />
-          </svg>
-          {renderStageButton(linearStages[2], 2)}
-          <span className="text-neutral-300 px-0.5 select-none font-bold">→</span>
-          {renderStageButton(linearStages[3], 3)}
-        </div>
+        {isHit ? (
+          <CheckCircle size={15} weight="fill" className="text-emerald-600 shrink-0" />
+        ) : isMiss ? (
+          <XCircle size={15} weight="fill" className="text-rose-600 shrink-0" />
+        ) : null}
       </div>
 
-      {/* Row 3: HIT & MISS Buttons */}
-      <div className="flex items-center gap-1.5">
-        {/* HIT Button: Only clickable if Policy is Issued */}
-        {canHit ? (
-          <button
-            type="button"
-            onClick={() => onOpenHitModal(t)}
-            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs cursor-pointer transition-colors flex items-center gap-1"
-            title="Policy is issued! Click to review policy details and mark as HIT (won)"
-          >
-            <CheckCircle size={11} weight="bold" />
-            <span>Hit</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled
-            className="px-2 py-1 rounded bg-neutral-100 text-neutral-400 border border-neutral-200 text-[10px] font-medium cursor-not-allowed opacity-60 flex items-center gap-1"
-            title="Policy must be in 'Issue Policy' stage before marking as Hit"
-          >
-            <svg className="w-2.5 h-2.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-            </svg>
-            <span>Hit</span>
-          </button>
-        )}
+      {/* Action Footer Row */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1">
+          {isHit ? (
+            <button
+              type="button"
+              onClick={() => onOpenRevertHitModal(t)}
+              className="rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-0.5 text-[10px] font-semibold text-neutral-600 hover:border-neutral-800 hover:text-neutral-900 cursor-pointer"
+              title="Reset Hit status or replace Cover Note"
+            >
+              Revert
+            </button>
+          ) : isMiss ? (
+            <button
+              type="button"
+              onClick={() => void onPatchField(t.id, { stage: "Quotations", status: "draft" })}
+              className="rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white px-2 py-0.5 text-[10px] font-semibold text-neutral-700 hover:border-neutral-800 hover:text-neutral-900 cursor-pointer"
+              title="Reopen deal back to active pipeline"
+            >
+              Reopen
+            </button>
+          ) : (
+            <>
+              {nextActionLabel && onNextAction && (
+                <button
+                  type="button"
+                  onClick={onNextAction}
+                  className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black text-white px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
+                >
+                  {t.stage === "Material to Client" && !hasCn ? (
+                    <UploadSimple size={10} weight="bold" />
+                  ) : (
+                    <ArrowRight size={10} weight="bold" />
+                  )}
+                  <span>{nextActionLabel}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenMissModal(t)}
+                className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer"
+                title="Mark deal missed / lost"
+              >
+                <XCircle size={10} weight="bold" />
+                <span>Miss</span>
+              </button>
+            </>
+          )}
+        </div>
 
-        {/* MISS Button: Always accessible anytime */}
-        <button
-          type="button"
-          onClick={() => onOpenMissModal(t)}
-          className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-200 hover:border-rose-300 font-bold text-[10px] cursor-pointer transition-colors flex items-center gap-0.5"
-          title="Deal lost / Miss (choose to keep client or drop)"
-        >
-          <XCircle size={11} weight="bold" />
-          <span>Miss</span>
-        </button>
         {daysBadge}
       </div>
     </div>

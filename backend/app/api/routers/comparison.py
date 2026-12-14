@@ -785,6 +785,33 @@ def update_fixed_costs(
     try:
         if payload.ncd_percentage is not None and (payload.ncd_percentage < 0 or payload.ncd_percentage > 100):
             raise HTTPException(status_code=422, detail="NCD percentage must be between 0 and 100%.")
+        tenure_obj = db.get(InsuranceTenure, tenure_id)
+        tv_obj = getattr(tenure_obj, "tracked_vehicle", None) if tenure_obj else None
+        before_fc = (
+            {
+                "road_tax": tenure_obj.road_tax,
+                "runner_fee": tenure_obj.runner_fee,
+                "include_road_tax": tenure_obj.include_road_tax,
+                "include_runner_fee": tenure_obj.include_runner_fee,
+                "windscreen_target": tenure_obj.windscreen_target,
+                "ncd_percentage": tenure_obj.ncd_percentage,
+                "coverage_start_date": tenure_obj.coverage_start_date,
+                "coverage_end_date": tenure_obj.coverage_end_date,
+                "customer_name": tenure_obj.customer_name,
+                "vehicle_no": tenure_obj.vehicle_no,
+                "car_brand": getattr(tv_obj, "car_brand", None) if tv_obj else None,
+                "car_model": getattr(tv_obj, "car_model", None) if tv_obj else None,
+                "engine_cc": getattr(tv_obj, "engine_cc", None) if tv_obj else None,
+                "engine_no": getattr(tv_obj, "engine_no", None) if tv_obj else None,
+                "chassis_no": getattr(tv_obj, "chassis_no", None) if tv_obj else None,
+                "manufacture_year": getattr(tv_obj, "manufacture_year", None) if tv_obj else None,
+                "coverage_type": getattr(tenure_obj, "coverage_type", None),
+                "quotation_discount": getattr(tenure_obj, "quotation_discount", None),
+                "motor_discount_pct": getattr(tenure_obj, "motor_discount_pct", None),
+            }
+            if tenure_obj is not None
+            else {}
+        )
         res = update_tenure_fixed_costs(
             db,
             tenure_id,
@@ -815,6 +842,39 @@ def update_fixed_costs(
             plate_change_mode=payload.plate_change_mode,
             user_id=user.id,
         )
+        if tenure_obj is not None:
+            db.refresh(tenure_obj)
+            tv_after = getattr(tenure_obj, "tracked_vehicle", None)
+            after_fc = {
+                "road_tax": tenure_obj.road_tax,
+                "runner_fee": tenure_obj.runner_fee,
+                "include_road_tax": tenure_obj.include_road_tax,
+                "include_runner_fee": tenure_obj.include_runner_fee,
+                "windscreen_target": tenure_obj.windscreen_target,
+                "ncd_percentage": tenure_obj.ncd_percentage,
+                "coverage_start_date": tenure_obj.coverage_start_date,
+                "coverage_end_date": tenure_obj.coverage_end_date,
+                "customer_name": tenure_obj.customer_name,
+                "vehicle_no": tenure_obj.vehicle_no,
+                "car_brand": getattr(tv_after, "car_brand", None) if tv_after else None,
+                "car_model": getattr(tv_after, "car_model", None) if tv_after else None,
+                "engine_cc": getattr(tv_after, "engine_cc", None) if tv_after else None,
+                "engine_no": getattr(tv_after, "engine_no", None) if tv_after else None,
+                "chassis_no": getattr(tv_after, "chassis_no", None) if tv_after else None,
+                "manufacture_year": getattr(tv_after, "manufacture_year", None) if tv_after else None,
+                "coverage_type": getattr(tenure_obj, "coverage_type", None),
+                "quotation_discount": getattr(tenure_obj, "quotation_discount", None),
+                "motor_discount_pct": getattr(tenure_obj, "motor_discount_pct", None),
+            }
+            from app.services.activity_change_log_service import record_serious_changes
+            fc_diffs = [(k, before_fc[k], after_fc[k]) for k in before_fc.keys() if before_fc[k] != after_fc[k]]
+            record_serious_changes(
+                db,
+                tenure=tenure_obj,
+                actor_id=user.id,
+                target_type="tenure",
+                changes=fc_diffs,
+            )
         record_audit_event(
             db,
             user.id,
@@ -824,8 +884,6 @@ def update_fixed_costs(
             payload.model_dump(exclude_none=True),
             request=request,
         )
-        from app.services.session_service import touch_tenure_sessions_activity
-        touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
         fc_fields = [k for k in payload.model_dump(exclude_none=True).keys()]
         publish_realtime_update(
@@ -878,6 +936,14 @@ def toggle_tenure_fees(
     if payload.motor_discount_pct is not None and (payload.motor_discount_pct < 0 or payload.motor_discount_pct > 100):
         raise HTTPException(status_code=422, detail="Motor discount percentage must be between 0 and 100%.")
 
+    before_toggle = {
+        "road_tax": tenure.road_tax,
+        "runner_fee": tenure.runner_fee,
+        "include_road_tax": tenure.include_road_tax is not False,
+        "include_runner_fee": tenure.include_runner_fee is not False,
+        "motor_discount_pct": getattr(tenure, "motor_discount_pct", None),
+    }
+
     try:
         res = update_tenure_fixed_costs(
             db,
@@ -888,6 +954,23 @@ def toggle_tenure_fees(
             include_runner_fee=inc_rf,
             motor_discount_pct=payload.motor_discount_pct,
         )
+        db.refresh(tenure)
+        after_toggle = {
+            "road_tax": tenure.road_tax,
+            "runner_fee": tenure.runner_fee,
+            "include_road_tax": tenure.include_road_tax is not False,
+            "include_runner_fee": tenure.include_runner_fee is not False,
+            "motor_discount_pct": getattr(tenure, "motor_discount_pct", None),
+        }
+        from app.services.activity_change_log_service import record_serious_changes
+        toggle_diffs = [(k, before_toggle[k], after_toggle[k]) for k in before_toggle.keys()]
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=user.id,
+            target_type="tenure",
+            changes=toggle_diffs,
+        )
         record_audit_event(
             db,
             user.id,
@@ -897,8 +980,6 @@ def toggle_tenure_fees(
             {"road_tax": str(rt), "runner_fee": str(rf), "include_road_tax": inc_rt, "include_runner_fee": inc_rf},
             request=request,
         )
-        from app.services.session_service import touch_tenure_sessions_activity
-        touch_tenure_sessions_activity(db, tenure_id, user)
         db.commit()
         toggle_changed = [
             k
@@ -977,6 +1058,18 @@ def upsert_entry(
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
+        existing_before = db.get(TenureComparisonEntry, payload.id) if payload.id else None
+        _TRACK_ENTRY_LOG_KEYS = (
+            "sum_insured", "valuation_type", "motor_premium", "basic_premium",
+            "excess", "discount", "towing_limit", "waiver_betterment",
+            "windscreen_sum_insured", "special_perils", "llp", "llop",
+            "extra_addons", "selected_bundle", "notes", "manual_rank", "is_hidden",
+        )
+        before_entry_vals = (
+            {k: getattr(existing_before, k, None) for k in _TRACK_ENTRY_LOG_KEYS}
+            if existing_before is not None
+            else {}
+        )
         res = save_comparison_entry(db, tenure_id, payload.model_dump())
         tenure_obj = db.get(InsuranceTenure, tenure_id)
         saved_entry = db.get(TenureComparisonEntry, payload.id) if payload.id else db.scalar(
@@ -987,6 +1080,22 @@ def upsert_entry(
             )
             .order_by(TenureComparisonEntry.updated_at.desc())
         )
+        if tenure_obj is not None and saved_entry is not None and existing_before is not None:
+            from app.services.activity_change_log_service import record_serious_changes
+            entry_diffs = [
+                (k, before_entry_vals.get(k), getattr(saved_entry, k, None))
+                for k in _TRACK_ENTRY_LOG_KEYS
+            ]
+            record_serious_changes(
+                db,
+                tenure=tenure_obj,
+                actor_id=user.id,
+                target_type="quotation",
+                changes=entry_diffs,
+                session_id=saved_entry.session_id,
+                entry_id=saved_entry.id,
+                company_name=saved_entry.company_name,
+            )
         verification_res = None
         if tenure_obj is not None and saved_entry is not None:
             from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values
@@ -1344,7 +1453,9 @@ async def upload_comparison_quote(
                 "Quotations",
                 update_stage_updated_at=(tenure.stage == "Quotations"),
             )
+            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
             from app.services.session_service import touch_tenure_sessions_activity
+            mark_tenure_quote_task_uploaded(db, tenure, queued.session)
             touch_tenure_sessions_activity(db, tenure_id, user)
             db.commit()
 
@@ -2088,6 +2199,16 @@ def patch_comparison_entry(
     from app.services.marketing_comparison.workspace_sync import sync_session_draft_from_comparison
 
     tenure = db.get(InsuranceTenure, tenure_id)
+    _PATCH_LOG_KEYS = (
+        "sum_insured", "valuation_type", "motor_premium", "basic_premium",
+        "excess", "towing_limit", "waiver_betterment", "betterment_display",
+        "windscreen_sum_insured", "special_perils", "llp", "llop", "llp_llop",
+        "extra_addons", "selected_bundle", "notes", "manual_rank", "is_hidden",
+    )
+    before_patch_snap = {
+        k: (dict(getattr(entry, k)) if isinstance(getattr(entry, k, None), dict) else getattr(entry, k, None))
+        for k in _PATCH_LOG_KEYS
+    }
     edited_fields: list[str] = []
     clear_field: str | None = payload.clear_override_field.strip() if payload.clear_override_field else None
 
@@ -2344,6 +2465,8 @@ def patch_comparison_entry(
             clear_field = "notes"
 
     if payload.basic_figure_amount is not None:
+        bf_dec = q2(payload.basic_figure_amount)
+        entry.basic_premium = bf_dec if bf_dec > ZERO else None
         edited_fields.append("basic_figure_amount")
         if entry.session_id:
             s = db.get(SessionModel, entry.session_id)
@@ -2809,10 +2932,29 @@ def patch_comparison_entry(
         explicit_winning_ref=tenure.winning_quotation_ref if tenure else None,
         auto_recommend_rank1=False,
     )
-    from app.services.session_service import touch_tenure_sessions_activity
+    from app.services.activity_change_log_service import record_serious_changes
     from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values
 
-    touch_tenure_sessions_activity(db, tenure_id, user)
+    llp_or_llop_changed = (
+        before_patch_snap.get("llp") != getattr(entry, "llp", None)
+        or before_patch_snap.get("llop") != getattr(entry, "llop", None)
+    )
+    patch_diffs = [
+        (k, before_patch_snap.get(k), getattr(entry, k, None))
+        for k in _PATCH_LOG_KEYS
+        if not (k == "llp_llop" and llp_or_llop_changed)
+    ]
+    if tenure is not None:
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=user.id,
+            target_type="quotation",
+            changes=patch_diffs,
+            session_id=entry.session_id,
+            entry_id=entry.id,
+            company_name=entry.company_name,
+        )
     verification_res = (
         safe_run_verification(db, verify_comparison_entry_values, tenure=tenure, entry=entry)
         if tenure is not None
@@ -3231,9 +3373,46 @@ def patch_tenure_covernote(
     if payload.policy_number is not None and len(payload.policy_number.strip()) > 120:
         raise HTTPException(status_code=422, detail="Policy number must be 120 characters or fewer.")
 
+    from app.services.activity_change_log_service import record_serious_changes
     from app.services.marketing_comparison.covernote_sync import sync_and_update_covernote
 
     data = payload.model_dump(exclude_unset=True)
+    tenure_cn = db.get(InsuranceTenure, tenure_id)
+    cn_sess_id = tenure_cn.covernote_session_id if tenure_cn else None
+    cn_comp_entry = (
+        db.scalar(
+            select(TenureComparisonEntry).where(
+                TenureComparisonEntry.tenure_id == tenure_id,
+                TenureComparisonEntry.company_id == tenure_cn.winning_company_id,
+            )
+        )
+        if (tenure_cn and tenure_cn.winning_company_id)
+        else None
+    )
+    before_cn_snap = (
+        {
+            "policy_number": tenure_cn.policy_number,
+            "winning_company_id": tenure_cn.winning_company_id,
+            "coverage_start_date": tenure_cn.coverage_start_date,
+            "coverage_end_date": tenure_cn.coverage_end_date,
+            "road_tax": tenure_cn.road_tax,
+            "runner_fee": tenure_cn.runner_fee,
+            "include_road_tax": tenure_cn.include_road_tax,
+            "include_runner_fee": tenure_cn.include_runner_fee,
+            "ncd_percentage": tenure_cn.ncd_percentage,
+            "won_premium": tenure_cn.won_premium,
+            "sum_insured": getattr(cn_comp_entry, "sum_insured", None) if cn_comp_entry else None,
+            "motor_premium": getattr(cn_comp_entry, "motor_premium", None) if cn_comp_entry else None,
+            "excess": getattr(cn_comp_entry, "excess", None) if cn_comp_entry else None,
+            "towing_limit": getattr(cn_comp_entry, "towing_limit", None) if cn_comp_entry else None,
+            "special_perils": getattr(cn_comp_entry, "special_perils", None) if cn_comp_entry else None,
+            "llp": getattr(cn_comp_entry, "llp", None) if cn_comp_entry else None,
+            "llop": getattr(cn_comp_entry, "llop", None) if cn_comp_entry else None,
+            "windscreen_sum_insured": getattr(cn_comp_entry, "windscreen_sum_insured", None) if cn_comp_entry else None,
+        }
+        if tenure_cn is not None
+        else {}
+    )
     try:
         res = sync_and_update_covernote(
             db,
@@ -3241,8 +3420,52 @@ def patch_tenure_covernote(
             data,
             user_id=user.id if getattr(user, "id", None) else None,
         )
-        from app.services.session_service import touch_tenure_sessions_activity
-        touch_tenure_sessions_activity(db, tenure_id, user)
+        if tenure_cn is not None:
+            db.refresh(tenure_cn)
+            cn_entry_after = (
+                db.scalar(
+                    select(TenureComparisonEntry).where(
+                        TenureComparisonEntry.tenure_id == tenure_id,
+                        TenureComparisonEntry.company_id == tenure_cn.winning_company_id,
+                    )
+                )
+                if tenure_cn.winning_company_id
+                else cn_comp_entry
+            )
+            after_cn_snap = {
+                "policy_number": tenure_cn.policy_number,
+                "winning_company_id": tenure_cn.winning_company_id,
+                "coverage_start_date": tenure_cn.coverage_start_date,
+                "coverage_end_date": tenure_cn.coverage_end_date,
+                "road_tax": tenure_cn.road_tax,
+                "runner_fee": tenure_cn.runner_fee,
+                "include_road_tax": tenure_cn.include_road_tax,
+                "include_runner_fee": tenure_cn.include_runner_fee,
+                "ncd_percentage": tenure_cn.ncd_percentage,
+                "won_premium": tenure_cn.won_premium,
+                "sum_insured": getattr(cn_entry_after, "sum_insured", None) if cn_entry_after else None,
+                "motor_premium": getattr(cn_entry_after, "motor_premium", None) if cn_entry_after else None,
+                "excess": getattr(cn_entry_after, "excess", None) if cn_entry_after else None,
+                "towing_limit": getattr(cn_entry_after, "towing_limit", None) if cn_entry_after else None,
+                "special_perils": getattr(cn_entry_after, "special_perils", None) if cn_entry_after else None,
+                "llp": getattr(cn_entry_after, "llp", None) if cn_entry_after else None,
+                "llop": getattr(cn_entry_after, "llop", None) if cn_entry_after else None,
+                "windscreen_sum_insured": getattr(cn_entry_after, "windscreen_sum_insured", None) if cn_entry_after else None,
+            }
+            cn_comp_name = (
+                tenure_cn.winning_company.name
+                if getattr(tenure_cn, "winning_company", None)
+                else (getattr(cn_entry_after, "company_name", None) or "Policy")
+            )
+            record_serious_changes(
+                db,
+                tenure=tenure_cn,
+                actor_id=user.id,
+                target_type="covernote",
+                changes=[(k, before_cn_snap.get(k), after_cn_snap.get(k)) for k in before_cn_snap.keys()],
+                session_id=tenure_cn.covernote_session_id or cn_sess_id,
+                company_name=cn_comp_name,
+            )
         db.commit()
         publish_realtime_update(
             scope="comparison",

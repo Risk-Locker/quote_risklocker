@@ -1,6 +1,7 @@
 export type TeaserQuoteMode = "single" | "multi";
 export type TeaserTemplateScope = "personal" | "team";
 export type TeaserTemplateQuoteScope = "single" | "multi" | "both";
+export type RoadtaxPresetKey = "12m" | "6m" | "max";
 
 export type TeaserOptions = {
   format: "executive_points" | "short_ping" | "conversational" | "value_pitch";
@@ -102,16 +103,22 @@ export type TeaserStudioState = {
     id: string;
     vehicle_no: string;
     customer_name: string;
+    customer_ic_no?: string;
     vehicle_model: string;
     engine_cc: string;
+    coverage_end_date?: string | null;
+    insurance_expiry_formatted?: string;
     coverage_period_formatted: string;
     ncd_percentage: number | null;
     fixed_costs_total: number;
     road_tax: number;
+    road_tax_12m?: number;
+    road_tax_6m?: number;
     runner_fee: number;
     include_road_tax: boolean;
     include_runner_fee: boolean;
   };
+  roadtax_presets?: Record<RoadtaxPresetKey, string>;
   whatsapp_contacts: {
     client_name: string;
     client_phone: string | null;

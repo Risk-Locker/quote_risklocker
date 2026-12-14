@@ -890,7 +890,7 @@ def _render_deterministic_bulk_report(
                 cell_links.append(f"[Workspace](/sessions/{r['session_id']})")
             if r["ledger_status"] == "Other Record Only" and (r.get("customer_name") or r.get("vehicle_no")):
                 q_term = quote(str(r.get("vehicle_no") or r.get("customer_name") or ""))
-                c_url = f"/client-records?search={q_term}"
+                c_url = f"/clients?search={q_term}"
                 if r.get("customer_id"):
                     c_url += f"&highlight_client={r['customer_id']}"
                 cell_links.append(f"[Client]({c_url})")
@@ -1011,7 +1011,7 @@ def _collect_verified_links(
             _add("session", f"Workspace: {tag}{yr_suffix}", f"/sessions/{eff_sid}")
 
         if customer and not tenure_id and not eff_sid:
-            c_href = f"/client-records?search={quote(customer)}"
+            c_href = f"/clients?search={quote(customer)}"
             if customer_id:
                 c_href += f"&highlight_client={customer_id}"
             _add("client", f"Client: {customer}", c_href)

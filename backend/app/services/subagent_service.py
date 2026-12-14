@@ -25,16 +25,21 @@ from app.services.identity_normalization_service import (
     normalize_government_id,
 )
 
-VALID_SUBAGENT_MODES = {"unassigned", "subagent", "individual"}
+VALID_SUBAGENT_MODES = {"unassigned", "subagent", "individual", "corporate"}
 CLOSED_TENURE_STAGES = ("Close - Win", "Close - Lose")
 
 
 def normalize_subagent_mode(mode: str | None) -> str:
     cleaned = (mode or "unassigned").strip().lower()
-    if cleaned == "direct":
+    if cleaned in ("direct", "individual_direct"):
         cleaned = "individual"
+    elif cleaned in ("corporate_direct", "company_direct", "company"):
+        cleaned = "corporate"
     if cleaned not in VALID_SUBAGENT_MODES:
-        raise AppError(f"Invalid subagent mode '{mode}'. Expected unassigned, subagent, or individual.", 422)
+        raise AppError(
+            f"Invalid subagent mode '{mode}'. Expected unassigned, subagent, individual, or corporate.",
+            422,
+        )
     return cleaned
 
 
@@ -96,10 +101,12 @@ def resolve_effective_mode(
     fallback_name: str | None = None,
 ) -> str:
     mode = (raw_mode or "unassigned").strip().lower()
-    if mode == "direct":
+    if mode in ("direct", "individual_direct"):
         mode = "individual"
-    if mode == "individual":
-        return "individual"
+    elif mode in ("corporate_direct", "company_direct"):
+        mode = "corporate"
+    if mode in ("individual", "corporate"):
+        return mode
     if subagent_id or ((fallback_name or "").strip() and mode == "subagent"):
         return "subagent"
     if (fallback_name or "").strip():
@@ -131,7 +138,7 @@ def serialize_subagent_assignment(
         sub_name, sub_wa = _subagent_name_for(t_sub_id, t_sub_obj, t_fallback_name, subagent_map)
         if not sub_name and not t_sub_id:
             t_mode = "unassigned"
-    elif t_mode == "individual":
+    elif t_mode in ("individual", "corporate"):
         sub_name, sub_wa = None, None
         t_sub_id = None
     else:
@@ -832,8 +839,8 @@ def inherit_subagent_for_new_tenure(
         tenure.subagent_mode = "subagent"
         tenure.subagent_id = None
         tenure.sub_agent_name = chosen_name
-    elif chosen_mode == "individual":
-        tenure.subagent_mode = "individual"
+    elif chosen_mode in ("individual", "corporate"):
+        tenure.subagent_mode = chosen_mode
         tenure.subagent_id = None
         tenure.sub_agent_name = None
 
@@ -1082,7 +1089,9 @@ def list_company_fleets(
                 continue
             elif sf == "individual" and comp_mode != "individual":
                 continue
-            elif sf not in ("unassigned", "individual") and comp_sub_id != sf:
+            elif sf == "corporate" and comp_mode != "corporate":
+                continue
+            elif sf not in ("unassigned", "individual", "corporate") and comp_sub_id != sf:
                 continue
 
         veh_items: list[dict[str, Any]] = []

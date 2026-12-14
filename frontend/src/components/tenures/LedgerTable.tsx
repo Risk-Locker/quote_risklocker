@@ -2,7 +2,14 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
-import type { LedgerDensity, LedgerSortColumn, VehicleGroup, TenureRow } from "./types";
+import type {
+  LedgerDensity,
+  LedgerSortColumn,
+  QuoteInsurerOption,
+  QuoteStaffOption,
+  VehicleGroup,
+  TenureRow,
+} from "./types";
 import { TenureRowComponent } from "./TenureRow";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { LedgerScrollRail } from "./LedgerScrollRail";
@@ -42,6 +49,15 @@ export interface LedgerTableProps {
   onOpenEditModal: (tenure: TenureRow) => void;
   onOpenSubagentAssign: (tenure: TenureRow) => void;
   onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
+  quoteStaffOptions?: QuoteStaffOption[];
+  quoteInsurerOptions?: QuoteInsurerOption[];
+  onUpsertQuoteTask?: (
+    tenureId: string,
+    companyId: string,
+    payload: { assigned_user_id?: string | null; status?: "pending" | "uploaded" | "skipped" }
+  ) => Promise<void>;
+  onRemoveQuoteTask?: (tenureId: string, companyId: string) => Promise<void>;
+  onOpenChangeLog?: (tenure: TenureRow) => void;
   hasActiveFilters?: boolean;
   onResetFilters?: () => void;
 }
@@ -55,43 +71,47 @@ const CUSTOMER_VEHICLE_SORT_OPTIONS: SortOption[] = [
 ];
 
 const SUBAGENT_SORT_OPTIONS: SortOption[] = [
-  { key: "subagent", label: "Subagent Name", shortBadge: "Name", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
-  { key: "subagent_status", label: "Assignment Status", shortBadge: "Status", ascLabel: "Assigned 1st", descLabel: "Unassigned 1st", defaultDir: "desc" },
+  { key: "subagent", label: "Channel / Subagent", shortBadge: "Channel", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
 ];
 
 const COVERAGE_SORT_OPTIONS: SortOption[] = [
-  { key: "coverage_end_date", label: "Expiry Date", shortBadge: "Expiry", ascLabel: "Soonest", descLabel: "Latest", defaultDir: "asc" },
-  { key: "coverage_start_date", label: "Start Date", shortBadge: "Start", ascLabel: "Earliest", descLabel: "Latest", defaultDir: "asc" },
-  { key: "policy_status", label: "Policy Status", shortBadge: "Status", ascLabel: "Issued 1st", descLabel: "Pending 1st", defaultDir: "asc" },
+  { key: "coverage_end_date", label: "Policy Expiry Date", shortBadge: "Expiry", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "asc" },
 ];
 
 const STAGE_SORT_OPTIONS: SortOption[] = [
-  { key: "stage_order", label: "Pipeline Order", shortBadge: "Pipe", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
-  { key: "days_in_stage", label: "Days in Stage", shortBadge: "Days", ascLabel: "Shortest", descLabel: "Longest", defaultDir: "desc" },
-  { key: "stage", label: "Stage Name (A–Z)", shortBadge: "A–Z", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
+  { key: "stage_order", label: "Timeline Stage", shortBadge: "Stage", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
 ];
 
 const EXCESS_SORT_OPTIONS: SortOption[] = [
-  { key: "analysis_excess", label: "Excess vs Last Policy", shortBadge: "Excess", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+  { key: "analysis_excess", label: "Excess vs Last Policy", shortBadge: "Excess", ascLabel: "Good 1st", descLabel: "Alert 1st", defaultDir: "desc" },
 ];
 
 const PREMIUM_SORT_OPTIONS: SortOption[] = [
-  { key: "analysis_premium", label: "Premium vs Last Policy", shortBadge: "Prem", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+  { key: "analysis_premium", label: "Basic Premium vs Last Policy", shortBadge: "Basic", ascLabel: "Good 1st", descLabel: "Alert 1st", defaultDir: "desc" },
 ];
 
 const NCD_SORT_OPTIONS: SortOption[] = [
-  { key: "analysis_ncd", label: "NCD vs Last Policy", shortBadge: "NCD", ascLabel: "Good (Green) 1st", descLabel: "Alert (Red) 1st", defaultDir: "desc" },
+  { key: "analysis_ncd", label: "NCD vs Last Policy", shortBadge: "NCD", ascLabel: "Good 1st", descLabel: "Alert 1st", defaultDir: "desc" },
 ];
 
 const QUOTES_SORT_OPTIONS: SortOption[] = [
   { key: "last_activity", label: "Latest Activity", shortBadge: "Recent", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
-  { key: "quote_amount", label: "Rank 1 Amount (RM)", shortBadge: "RM", ascLabel: "Lowest RM", descLabel: "Highest RM", defaultDir: "asc" },
-  { key: "insurer_name", label: "Insurer Name", shortBadge: "Insurer", ascLabel: "A → Z", descLabel: "Z → A", defaultDir: "asc" },
-  { key: "quote_count", label: "Quote Count", shortBadge: "Count", ascLabel: "Fewest", descLabel: "Most", defaultDir: "desc" },
 ];
 
 const CREATED_AT_SORT_OPTIONS: SortOption[] = [
-  { key: "created_at", label: "Ledger Created Date", shortBadge: "Date", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
+  { key: "created_at", label: "Ledger Created", shortBadge: "Date", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
+];
+
+const ALL_SORT_OPTIONS: SortOption[] = [
+  ...CUSTOMER_VEHICLE_SORT_OPTIONS,
+  ...SUBAGENT_SORT_OPTIONS,
+  ...COVERAGE_SORT_OPTIONS,
+  ...STAGE_SORT_OPTIONS,
+  ...EXCESS_SORT_OPTIONS,
+  ...PREMIUM_SORT_OPTIONS,
+  ...NCD_SORT_OPTIONS,
+  ...QUOTES_SORT_OPTIONS,
+  ...CREATED_AT_SORT_OPTIONS,
 ];
 
 export function LedgerTable({
@@ -128,6 +148,11 @@ export function LedgerTable({
   onOpenEditModal,
   onOpenSubagentAssign,
   onOpenWorkspace,
+  quoteStaffOptions = [],
+  quoteInsurerOptions = [],
+  onUpsertQuoteTask,
+  onRemoveQuoteTask,
+  onOpenChangeLog,
   hasActiveFilters = false,
   onResetFilters,
 }: LedgerTableProps) {
@@ -149,13 +174,15 @@ export function LedgerTable({
   const headerRowSpan = layout.showPolicyAnalysis ? 2 : 1;
 
   const orderedLeafKeys = useMemo(() => {
-    const keys = ["select", "vehicle", "subagent", "coverage", "stage"];
+    const keys = ["select", "vehicle", "subagent"];
+    if (layout.showToQuote) keys.push("to_quote");
+    keys.push("coverage", "stage");
     if (layout.showPolicyAnalysis) keys.push("excess", "premium", "ncd");
     if (layout.showQuotes) keys.push("quotes");
     if (layout.showCreatedAt) keys.push("created_at");
     keys.push("actions");
     return keys;
-  }, [layout.showPolicyAnalysis, layout.showQuotes, layout.showCreatedAt]);
+  }, [layout.showToQuote, layout.showPolicyAnalysis, layout.showQuotes, layout.showCreatedAt]);
 
   const measureMetrics = useCallback(() => {
     const tbl = tableRef.current;
@@ -263,7 +290,7 @@ export function LedgerTable({
         <th
           data-col-key="select"
           rowSpan={headerRowSpan}
-          className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f9f9fb] align-middle ${layout.isCompact ? "py-1.5 px-1" : "py-2.5 px-1"}`}
+          className={`${layout.widths.select} text-center sticky left-0 z-30 bg-[#f2f3f6] border-r border-[#dcdce2] align-middle ${layout.isCompact ? "py-1.5 px-1" : "py-2.5 px-1"}`}
         >
           <div className="flex items-center justify-center">
             <input
@@ -280,7 +307,7 @@ export function LedgerTable({
         <th
           data-col-key="vehicle"
           rowSpan={headerRowSpan}
-          className={`sticky ${vehicleStickyLeft} z-30 bg-[#f9f9fb] border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] align-middle ${layout.cellPadding} ${layout.widths.vehicle}`}
+          className={`sticky ${vehicleStickyLeft} z-30 bg-[#f2f3f6] border-r border-[#c8cad2] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] align-middle ${layout.cellPadding} ${layout.widths.vehicle}`}
         >
           <ColumnSortHeader
             label="Customer & Vehicle"
@@ -297,7 +324,7 @@ export function LedgerTable({
         <th
           data-col-key="subagent"
           rowSpan={headerRowSpan}
-          className={`align-middle ${layout.cellPadding} ${layout.widths.subagent}`}
+          className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.subagent}`}
         >
           <ColumnSortHeader
             label="Subagent"
@@ -307,31 +334,42 @@ export function LedgerTable({
             onSelectSort={onSort}
             onResetSort={onResetSort}
             compact={layout.isCompact}
-            title="Sort by Subagent Name or Assignment Status"
+            title="Sort by Channel / Subagent Name"
           />
         </th>
+
+        {layout.showToQuote && (
+          <th
+            data-col-key="to_quote"
+            rowSpan={headerRowSpan}
+            className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.toQuote}`}
+            title="Required & uploaded insurers with assigned staff PIC"
+          >
+            To Quote
+          </th>
+        )}
 
         <th
           data-col-key="coverage"
           rowSpan={headerRowSpan}
-          className={`align-middle ${layout.cellPadding} ${layout.widths.coverage}`}
+          className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.coverage}`}
         >
           <ColumnSortHeader
-            label="Period / Expiry"
+            label="Policy Period"
             options={COVERAGE_SORT_OPTIONS}
             sortBy={sortBy}
             sortDir={sortDir}
             onSelectSort={onSort}
             onResetSort={onResetSort}
             compact={layout.isCompact}
-            title="Sort by Expiry Date, Start Date, or Policy Status"
+            title="Sort by Policy Expiry Date"
           />
         </th>
 
         <th
           data-col-key="stage"
           rowSpan={headerRowSpan}
-          className={`align-middle ${layout.cellPadding} ${layout.widths.stage}`}
+          className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.stage}`}
         >
           <ColumnSortHeader
             label="Timeline & Stage"
@@ -341,14 +379,14 @@ export function LedgerTable({
             onSelectSort={onSort}
             onResetSort={onResetSort}
             compact={layout.isCompact}
-            title="Sort by Pipeline Order, Days in Stage, or Stage Name"
+            title="Sort by Timeline Stage"
           />
         </th>
 
         {layout.showPolicyAnalysis && (
           <th
             colSpan={3}
-            className={`text-center border-x border-neutral-200/80 border-b border-b-neutral-200/80 bg-[#f3f3f6] text-neutral-800 ${
+            className={`text-center border-r border-[#dcdce2] border-b border-b-[#d4d6dd] bg-[#eaecf1] text-[#27272c] ${
               layout.isCompact ? "py-1 px-2 text-[10px]" : "py-1.5 px-2 text-[10.5px]"
             }`}
             title="Rank 1 quotation vs Previous Policy comparison"
@@ -361,17 +399,17 @@ export function LedgerTable({
           <th
             data-col-key="quotes"
             rowSpan={headerRowSpan}
-            className={`align-middle ${layout.cellPadding} ${layout.widths.quotes}`}
+            className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.quotes}`}
           >
             <ColumnSortHeader
-              label="Latest Quote & Link"
+              label="Latest Quote & Workspace"
               options={QUOTES_SORT_OPTIONS}
               sortBy={sortBy}
               sortDir={sortDir}
               onSelectSort={onSort}
               onResetSort={onResetSort}
               compact={layout.isCompact}
-              title="Sort by Latest Activity, Amount, Insurer, or Quote Count"
+              title="Sort by Latest Activity"
             />
           </th>
         )}
@@ -380,7 +418,7 @@ export function LedgerTable({
           <th
             data-col-key="created_at"
             rowSpan={headerRowSpan}
-            className={`align-middle ${layout.cellPadding} ${layout.widths.createdAt}`}
+            className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.createdAt}`}
           >
             <ColumnSortHeader
               label="Ledger Created"
@@ -398,17 +436,17 @@ export function LedgerTable({
         <th
           data-col-key="actions"
           rowSpan={headerRowSpan}
-          className={`text-right sticky right-0 z-30 bg-[#f9f9fb] border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] align-middle ${layout.cellPadding} ${layout.widths.actions}`}
+          className={`text-right sticky right-0 z-30 bg-[#f2f3f6] border-l border-[#c8cad2] shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] align-middle ${layout.cellPadding} ${layout.widths.actions}`}
         >
           Actions
         </th>
       </tr>
 
       {layout.showPolicyAnalysis && (
-        <tr className="bg-[#f6f6f9] text-[10px] font-bold uppercase tracking-wider text-neutral-600">
+        <tr className="bg-[#eff0f4] text-[10px] font-bold uppercase tracking-wider text-[#3a3a42]">
           <th
             data-col-key="excess"
-            className={`text-center border-l border-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
           >
             <ColumnSortHeader
               label="Excess"
@@ -424,10 +462,10 @@ export function LedgerTable({
           </th>
           <th
             data-col-key="premium"
-            className={`text-center border-l border-neutral-200/60 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
           >
             <ColumnSortHeader
-              label="Premium"
+              label="Basic Premium"
               options={PREMIUM_SORT_OPTIONS}
               sortBy={sortBy}
               sortDir={sortDir}
@@ -435,12 +473,12 @@ export function LedgerTable({
               onResetSort={onResetSort}
               align="center"
               compact
-              title="Is Rank 1 Insurance Premium >= Previous Policy? (Yes = Red, No = Green)"
+              title="Basic Premium (pre-NCD, excl. add-ons & roadtax) vs Previous Policy"
             />
           </th>
           <th
             data-col-key="ncd"
-            className={`text-center border-l border-neutral-200/60 border-r border-r-neutral-200/80 ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
           >
             <ColumnSortHeader
               label="NCD"
@@ -464,18 +502,48 @@ export function LedgerTable({
     colMetrics.tableWidth > 0 &&
     colMetrics.leafWidths.length === orderedLeafKeys.length;
 
+  const activeSortOption = useMemo(
+    () => ALL_SORT_OPTIONS.find((opt) => opt.key === sortBy) ?? null,
+    [sortBy],
+  );
+  const isDefaultSort = sortBy === "last_activity" && sortDir === "desc";
+
   return (
-    <div className="bg-white border border-neutral-200/90 rounded-[var(--rl-radius)] overflow-clip shadow-2xs flex flex-col">
+    <div className="bg-white border border-[#d1d1d8] rounded-[var(--rl-radius)] overflow-clip shadow-xs flex flex-col">
       {/* Sticky Table Sub-Header & Pinned Column Bar */}
       <div
         ref={subHeaderRef}
-        className="sticky top-0 z-40 bg-[#f9f9fb] border-b border-neutral-200/80 shadow-2xs"
+        className="sticky top-0 z-40 bg-[#f2f3f6] border-b border-[#cfd0d7] shadow-2xs"
       >
         <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-bold text-neutral-800 text-[11px] uppercase tracking-wider">
               {category === "lost" ? "Lost Client Records" : "Active Renewal Policies"} ({totalTenures ?? tenures.length})
             </span>
+            {activeSortOption && (
+              <span className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#d1d1d8] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-neutral-800">
+                <span className="text-neutral-500">Sorted:</span>
+                <button
+                  type="button"
+                  onClick={() => onSort(activeSortOption.key, sortDir === "asc" ? "desc" : "asc")}
+                  title="Click to flip sort order"
+                  className="font-bold text-[#1b1717] hover:underline cursor-pointer"
+                >
+                  {activeSortOption.label} ({sortDir === "asc" ? "▲" : "▼"}{" "}
+                  {sortDir === "asc" ? activeSortOption.ascLabel : activeSortOption.descLabel})
+                </button>
+                {!isDefaultSort && onResetSort && (
+                  <button
+                    type="button"
+                    onClick={onResetSort}
+                    className="ml-1 rounded px-1 py-0.2 text-[10px] font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 cursor-pointer"
+                    title="Reset sort to Latest Activity (Newest)"
+                  >
+                    Reset
+                  </button>
+                )}
+              </span>
+            )}
             {layout.isCompact && (
               <span
                 className="px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-neutral-200/80 text-neutral-800 text-[10px] font-bold"
@@ -513,7 +581,7 @@ export function LedgerTable({
                     <col key={orderedLeafKeys[idx]} style={{ width: `${w}px` }} />
                   ))}
                 </colgroup>
-                <thead className="bg-[#f9f9fb] text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                <thead className="bg-[#f2f3f6] text-[11px] font-bold uppercase tracking-wider text-[#323238]">
                   {renderHeaderRows()}
                 </thead>
               </table>
@@ -527,15 +595,15 @@ export function LedgerTable({
         onScroll={handleBodyScroll}
         className="overflow-x-auto scrollbar-thin relative"
       >
-        <table ref={tableRef} className="w-full text-left text-xs whitespace-nowrap">
+        <table ref={tableRef} className="w-full text-left text-xs whitespace-nowrap border-collapse">
           <thead
             ref={theadRef}
-            className="bg-[#f9f9fb] border-b border-neutral-200/80 text-[11px] font-bold uppercase tracking-wider text-neutral-600"
+            className="bg-[#f2f3f6] border-b-2 border-[#cfd0d7] text-[11px] font-bold uppercase tracking-wider text-[#323238]"
           >
             {renderHeaderRows()}
           </thead>
 
-          <tbody className="divide-y divide-neutral-100">
+          <tbody className="divide-y divide-[#d4d6dd]">
             {loadingTenures ? (
               <tr>
                 <td colSpan={layout.columnCount} className="py-14 text-center text-neutral-400">
@@ -565,10 +633,11 @@ export function LedgerTable({
                 </td>
               </tr>
             ) : (
-              vehicleGroups.map((group) => (
+              vehicleGroups.map((group, rowIndex) => (
                 <TenureRowComponent
                   key={group.mainTenure.id}
                   group={group}
+                  rowIndex={rowIndex}
                   selectedTenureIds={selectedTenureIds}
                   onToggleSelectGroup={onToggleSelectGroup}
                   onDeleteTarget={onDeleteTarget}
@@ -587,6 +656,11 @@ export function LedgerTable({
                   onOpenEditModal={onOpenEditModal}
                   onOpenSubagentAssign={onOpenSubagentAssign}
                   onOpenWorkspace={onOpenWorkspace}
+                  quoteStaffOptions={quoteStaffOptions}
+                  quoteInsurerOptions={quoteInsurerOptions}
+                  onUpsertQuoteTask={onUpsertQuoteTask}
+                  onRemoveQuoteTask={onRemoveQuoteTask}
+                  onOpenChangeLog={onOpenChangeLog}
                 />
               ))
             )}

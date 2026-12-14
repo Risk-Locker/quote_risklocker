@@ -447,6 +447,8 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     checked_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     checked_session_id: Mapped[str | None] = mapped_column(ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
+    last_edited_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    last_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     comparison_addon_config: Mapped[dict] = mapped_column(JSON, default=dict, server_default=text("'{}'"), nullable=False)
 
     tracked_vehicle: Mapped["TrackedVehicle"] = relationship(back_populates="tenures")
@@ -461,6 +463,7 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     subagent: Mapped["Subagent | None"] = relationship(back_populates="tenures", foreign_keys=[subagent_id])
     created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_id])
     checked_by: Mapped["User | None"] = relationship(foreign_keys=[checked_by_id])
+    last_edited_by: Mapped["User | None"] = relationship(foreign_keys=[last_edited_by_id])
     comparison_entries: Mapped[list["TenureComparisonEntry"]] = relationship(back_populates="tenure", cascade="all, delete-orphan")
     previous_tenure: Mapped["InsuranceTenure | None"] = relationship(remote_side="InsuranceTenure.id", foreign_keys=[previous_tenure_id])
     superseded_by: Mapped["InsuranceTenure | None"] = relationship(remote_side="InsuranceTenure.id", foreign_keys=[superseded_by_tenure_id])
@@ -481,6 +484,7 @@ class TenureComparisonEntry(Base, TimestampMixin):
     sum_insured: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0.00, server_default=text("0.00"))
     valuation_type: Mapped[str] = mapped_column(String(20), nullable=False, default="market_value", server_default=text("'market_value'"))
     motor_premium: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0.00, server_default=text("0.00"))
+    basic_premium: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
     road_tax: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=0.00, server_default=text("0.00"))
     runner_fee: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=20.00, server_default=text("20.00"))
     include_road_tax: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
@@ -2281,6 +2285,176 @@ class SecurityThreatEvent(Base):
     evidence_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class InsurerStaffAssignment(Base, TimestampMixin):
+    __tablename__ = "insurer_staff_assignments"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    insurance_company_id: Mapped[str] = mapped_column(
+        ForeignKey("insurance_companies.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    assigned_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    company: Mapped["InsuranceCompany"] = relationship()
+    assigned_user: Mapped["User | None"] = relationship(foreign_keys=[assigned_user_id])
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_id])
+
+
+class QuoteTemplateWindow(Base, TimestampMixin):
+    __tablename__ = "quote_template_windows"
+    __table_args__ = (
+        CheckConstraint("policy_start_to >= policy_start_from", name="chk_qtw_date_range"),
+        Index("ix_quote_template_windows_dates", "is_active", "policy_start_from", "policy_start_to"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    policy_start_from: Mapped[date] = mapped_column(Date, nullable=False)
+    policy_start_to: Mapped[date] = mapped_column(Date, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_id])
+    templates: Mapped[list["QuoteTaskTemplate"]] = relationship(
+        back_populates="window", cascade="all, delete-orphan"
+    )
+
+
+class QuoteTaskTemplate(Base, TimestampMixin):
+    __tablename__ = "quote_task_templates"
+    __table_args__ = (
+        UniqueConstraint("window_id", "scenario", "vehicle_bucket", name="uq_quote_task_templates_window_scenario_bucket"),
+        CheckConstraint("scenario IN ('renewal', 'new')", name="chk_quote_task_templates_scenario"),
+        CheckConstraint(
+            "vehicle_bucket IN ('private_car', 'private_motor', 'commercial')",
+            name="chk_quote_task_templates_bucket",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    window_id: Mapped[str | None] = mapped_column(
+        ForeignKey("quote_template_windows.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    scenario: Mapped[str] = mapped_column(String(20), nullable=False)
+    vehicle_bucket: Mapped[str] = mapped_column(String(30), nullable=False)
+    company_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    window: Mapped["QuoteTemplateWindow | None"] = relationship(back_populates="templates")
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_id])
+
+
+class QuoteSpecialAccountRule(Base, TimestampMixin):
+    __tablename__ = "quote_special_account_rules"
+    __table_args__ = (
+        CheckConstraint("scenario IN ('all', 'renewal', 'new')", name="chk_quote_special_rules_scenario"),
+        CheckConstraint(
+            "vehicle_bucket IN ('private_car', 'private_motor', 'commercial', 'all')",
+            name="chk_quote_special_rules_bucket",
+        ),
+        Index("ix_quote_special_rules_window_customer", "is_active", "window_id", "customer_account_id"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    window_id: Mapped[str | None] = mapped_column(
+        ForeignKey("quote_template_windows.id", ondelete="CASCADE"), nullable=True
+    )
+    customer_account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("customer_accounts.id", ondelete="CASCADE"), nullable=True
+    )
+    customer_name_pattern: Mapped[str] = mapped_column(String(200), nullable=False)
+    scenario: Mapped[str] = mapped_column(String(20), nullable=False, default="all", server_default=text("'all'"))
+    vehicle_bucket: Mapped[str] = mapped_column(String(30), nullable=False)
+    company_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    window: Mapped["QuoteTemplateWindow | None"] = relationship(foreign_keys=[window_id])
+    customer_account: Mapped["CustomerAccount | None"] = relationship(foreign_keys=[customer_account_id])
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_id])
+
+
+class TenureQuoteTask(Base, TimestampMixin):
+    __tablename__ = "tenure_quote_tasks"
+    __table_args__ = (
+        UniqueConstraint("tenure_id", "company_id", name="uq_tenure_quote_tasks_tenure_company"),
+        CheckConstraint("status IN ('pending', 'uploaded', 'checked', 'policy_issued', 'skipped')", name="chk_tenure_quote_tasks_status"),
+        CheckConstraint("source IN ('template', 'custom', 'seeded')", name="chk_tenure_quote_tasks_source"),
+        Index("ix_tenure_quote_tasks_assigned_status", "assigned_user_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    tenure_id: Mapped[str] = mapped_column(
+        ForeignKey("insurance_tenures.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("insurance_companies.id", ondelete="CASCADE"), nullable=False
+    )
+    assigned_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", server_default=text("'pending'"))
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="template", server_default=text("'template'"))
+    uploaded_session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    uploaded_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    tenure: Mapped["InsuranceTenure"] = relationship(foreign_keys=[tenure_id])
+    company: Mapped["InsuranceCompany"] = relationship(foreign_keys=[company_id])
+    assigned_user: Mapped["User | None"] = relationship(foreign_keys=[assigned_user_id])
+    uploaded_by: Mapped["User | None"] = relationship(foreign_keys=[uploaded_by_id])
+
+
+class WorkspaceChangeLog(Base, TimestampMixin):
+    __tablename__ = "workspace_change_logs"
+    __table_args__ = (
+        CheckConstraint("target_type IN ('quotation', 'covernote', 'tenure')", name="chk_workspace_change_logs_target"),
+        Index("ix_workspace_change_logs_tenure_created", "tenure_id", "created_at"),
+        Index("ix_workspace_change_logs_session_created", "session_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_id)
+    tenure_id: Mapped[str] = mapped_column(
+        ForeignKey("insurance_tenures.id", ondelete="CASCADE"), nullable=False
+    )
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tenure_comparison_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    company_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    field_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    field_label: Mapped[str] = mapped_column(String(120), nullable=False)
+    before_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    tenure: Mapped["InsuranceTenure"] = relationship(foreign_keys=[tenure_id])
+    actor: Mapped["User | None"] = relationship(foreign_keys=[actor_id])
+
 
 
 

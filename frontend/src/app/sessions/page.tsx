@@ -34,7 +34,7 @@ import { MALAYSIA_TIME_ZONE, formatMalaysiaDateTime } from "@/lib/date-format";
 import { getVehicleDisplayName } from "@/lib/vehicle-utils";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { RealtimePresenceBanner } from "@/components/realtime/RealtimePresenceBanner";
-import { OpenInNewTabToggle, useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
+import { OpenInNewTabToggle, openUrlInNewTab, useOpenInNewTabPreference } from "@/hooks/useOpenInNewTabPreference";
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { StagingBatchesTab } from "@/components/sessions/StagingBatchesTab";
@@ -1013,8 +1013,7 @@ function SessionsPageContent() {
           await fetchSessions();
           if (pending) {
             if (pending.newTab) {
-              const win = window.open(pending.url, "_blank", "noopener,noreferrer");
-              if (!win) router.push(pending.url as Route);
+              openUrlInNewTab(pending.url);
             } else {
               router.push(pending.url as Route);
             }

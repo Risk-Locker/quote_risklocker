@@ -16,6 +16,7 @@ import { useAdminFollow } from "@/components/realtime/AdminFollowProvider";
 import { useToast } from "@/components/ui/toast";
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
 import { AssignLedgerModal } from "@/components/sessions/AssignLedgerModal";
+import { WorkspaceChangeLogDrawer } from "@/components/tenures/WorkspaceChangeLogDrawer";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
 import type { SubagentAssignmentState } from "@/components/subagents/types";
@@ -72,6 +73,7 @@ export function ReviewPhase({
   const [subagentOverride, setSubagentOverride] = useState<SubagentAssignmentState | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
   const [assignLedgerOpen, setAssignLedgerOpen] = useState(false);
+  const [changeLogOpen, setChangeLogOpen] = useState(false);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
   const autoPromptedSessionRef = useRef<string | null>(null);
 
@@ -636,6 +638,7 @@ export function ReviewPhase({
         tenureCheckedBy={state.effectiveCheckedBy}
         markingChecked={state.markingChecked}
         onMarkChecked={() => state.setMarkCheckedModalOpen(true)}
+        onOpenChangeLog={workspace?.tenure_id ? () => setChangeLogOpen(true) : undefined}
       />
 
       <section className="flex flex-col flex-1 min-h-0 gap-1 w-full px-1.5 py-1">
@@ -930,6 +933,13 @@ export function ReviewPhase({
           onAssigned={async () => {
             await reload();
           }}
+        />
+
+        <WorkspaceChangeLogDrawer
+          tenureId={changeLogOpen ? (workspace?.tenure_id ?? null) : null}
+          vehicleLabel={formValues.vehicle_no || null}
+          customerName={formValues.customer_name || null}
+          onClose={() => setChangeLogOpen(false)}
         />
       </section>
     </div>

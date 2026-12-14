@@ -24,8 +24,6 @@ import {
   Columns,
   ClockCounterClockwise,
   Robot,
-  UserCheck,
-  Buildings,
   ShieldCheck,
   Car,
   Stack,
@@ -69,9 +67,7 @@ const navSections: NavSection[] = [
       { href: "/ledger" as Route, label: "Motor Renewal Ledger", icon: CalendarBlank },
       { href: "/sessions" as Route, label: "Sessions", icon: ClockCounterClockwise },
       { href: "/upload/marketing-comparison" as Route, label: "Upload & Intake", icon: Upload },
-      { href: "/client-records" as Route, label: "Client Records", icon: Users },
-      { href: "/subagents" as Route, label: "Subagents", icon: UserCheck },
-      { href: "/companies" as Route, label: "Companies & Fleets", icon: Buildings },
+      { href: "/clients" as Route, label: "Clients & Subagents", icon: Users },
       { href: "/verification" as Route, label: "AI Verification", icon: ShieldCheck },
       { href: "/copilot" as Route, label: "AI Copilot", icon: Robot },
     ],
@@ -559,6 +555,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         const Icon = item.icon;
                         const isBuilder = item.href.startsWith("/builder");
                         const isUpload = item.href.startsWith("/upload");
+                        const isAccountsHub = item.href === "/clients";
                         const isNonMotorSessionsRoot = item.href === "/non-motor";
                         const isNonMotorCompare = item.href === "/non-motor/compare";
                         const active = !isSectionLocked && (
@@ -566,6 +563,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             ? pathname.startsWith("/builder")
                             : isUpload
                             ? pathname.startsWith("/upload")
+                            : isAccountsHub
+                            ? pathname.startsWith("/clients") ||
+                              pathname.startsWith("/client-records") ||
+                              pathname.startsWith("/companies") ||
+                              pathname.startsWith("/subagents")
                             : isNonMotorSessionsRoot
                             ? pathname === "/non-motor"
                             : isNonMotorCompare
@@ -673,6 +675,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const Icon = item.icon;
                     const isBuilder = item.href.startsWith("/builder");
                     const isUpload = item.href.startsWith("/upload");
+                    const isAccountsHub = item.href === "/client-records";
                     const isNonMotorSessionsRoot = item.href === "/non-motor";
                     const isNonMotorCompare = item.href === "/non-motor/compare";
                     const active = !isSectionLocked && (
@@ -680,6 +683,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         ? pathname.startsWith("/builder")
                         : isUpload
                         ? pathname.startsWith("/upload")
+                        : isAccountsHub
+                        ? pathname.startsWith("/client-records") ||
+                          pathname.startsWith("/companies") ||
+                          pathname.startsWith("/subagents")
                         : isNonMotorSessionsRoot
                         ? pathname === "/non-motor"
                         : isNonMotorCompare

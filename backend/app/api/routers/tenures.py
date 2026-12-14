@@ -677,7 +677,8 @@ def list_tenures(
     policy_status: str = Query("all", description="all, issued, or pending"),
     plate_filter: str = Query("all", description="all, plated, or unplated"),
     sub_agent: str | None = None,
-    subagent_filter: str | None = Query(default=None, description="all, unassigned, individual, or subagent UUID"),
+    subagent_filter: str | None = Query(default=None, description="all, unassigned, individual, corporate, or subagent UUID"),
+    pending_staff_id: str | None = Query(default=None, description="Filter to tenures with pending quote tasks assigned to this staff ID (or 'me')"),
     tenure_ids: str | None = Query(default=None, description="Comma-separated tenure UUIDs to isolate"),
     show_hidden: bool = False,
     show_discarded: bool = False,
@@ -703,6 +704,11 @@ def list_tenures(
     raw_tids = tenure_ids if isinstance(tenure_ids, str) else None
     parsed_tenure_ids = tuple(t.strip() for t in (raw_tids or "").split(",") if t.strip()) or None
     raw_sf = subagent_filter if isinstance(subagent_filter, str) else None
+    raw_pending_staff = pending_staff_id if isinstance(pending_staff_id, str) else None
+    target_pending_staff_id = (
+        user.id if (raw_pending_staff and raw_pending_staff.strip().lower() == "me")
+        else (raw_pending_staff.strip() if (raw_pending_staff and raw_pending_staff.strip().lower() not in ("all", "none")) else None)
+    )
     norm_plate_filter = normalize_plate_filter(plate_filter)
 
     spec = LedgerFilterSpec(
@@ -820,7 +826,16 @@ def list_tenures(
         )
     elif s_by == "created_by":
         creator_subq = (
-            select(func.lower(func.trim(User.email)))
+            select(
+                func.lower(
+                    func.trim(
+                        func.coalesce(
+                            func.nullif(func.trim(User.name), ""),
+                            User.email,
+                        )
+                    )
+                )
+            )
             .where(User.id == InsuranceTenure.created_by_id)
             .scalar_subquery()
         )
@@ -892,8 +907,9 @@ def list_tenures(
         )
         mode_rank = case(
             (or_(InsuranceTenure.subagent_id.is_not(None), func.nullif(func.trim(InsuranceTenure.sub_agent_name), "").is_not(None)), 0),
-            (InsuranceTenure.subagent_mode == "individual", 1),
-            else_=2,
+            (InsuranceTenure.subagent_mode == "corporate", 1),
+            (InsuranceTenure.subagent_mode == "individual", 2),
+            else_=3,
         ).asc()
         query = query.order_by(
             mode_rank,
@@ -907,9 +923,10 @@ def list_tenures(
             func.nullif(func.trim(InsuranceTenure.sub_agent_name), "").is_not(None),
         )
         status_rank = case(
-            (has_assigned, 2 if is_desc else 0),
-            (InsuranceTenure.subagent_mode == "individual", 1),
-            else_=(0 if is_desc else 2),
+            (has_assigned, 3 if is_desc else 0),
+            (InsuranceTenure.subagent_mode == "corporate", 2 if is_desc else 1),
+            (InsuranceTenure.subagent_mode == "individual", 1 if is_desc else 2),
+            else_=(0 if is_desc else 3),
         ).asc()
         query = query.order_by(
             status_rank,
@@ -1031,9 +1048,61 @@ def list_tenures(
         selectinload(InsuranceTenure.tracked_vehicle).selectinload(TrackedVehicle.plate_history),
         selectinload(InsuranceTenure.created_by),
         selectinload(InsuranceTenure.checked_by),
+        selectinload(InsuranceTenure.last_edited_by),
     )
 
-    if is_analysis_sort:
+    from app.services.quote_task_service import resolve_quote_tasks_for_tenures_batch
+
+    pre_quote_tasks_map: dict[str, dict[str, Any]] | None = None
+    if target_pending_staff_id:
+        all_candidates = list(db.scalars(query.options(*load_options)).all())
+        cand_ids = [t.id for t in all_candidates]
+        cand_sessions_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
+        if cand_ids:
+            cand_sess_rows = list(
+                db.scalars(
+                    select(SessionModel)
+                    .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+                    .where(
+                        SessionModel.tenure_id.in_(cand_ids),
+                        SessionModel.status != "trash",
+                    )
+                ).all()
+            )
+            for s in cand_sess_rows:
+                if s.tenure_id:
+                    cand_sessions_by_tenure[s.tenure_id].append(s)
+        cand_qtasks = resolve_quote_tasks_for_tenures_batch(db, all_candidates, cand_sessions_by_tenure)
+        all_matching = [
+            t for t in all_candidates
+            if any(
+                task.get("status") == "pending" and task.get("assigned_user_id") == target_pending_staff_id
+                for task in (cand_qtasks.get(t.id, {}).get("tasks") or [])
+            )
+        ]
+        total = len(all_matching)
+        pre_quote_tasks_map = {t.id: cand_qtasks[t.id] for t in all_matching if t.id in cand_qtasks}
+        if is_analysis_sort:
+            all_analysis_map = compute_policy_analysis_batch(db, all_matching)
+            metric_key = s_by.replace("analysis_", "")
+            all_matching.sort(
+                key=lambda row: (
+                    policy_analysis_sort_key(
+                        all_analysis_map.get(row.id),
+                        metric_key,  # type: ignore[arg-type]
+                        desc=is_desc,
+                    ),
+                    (row.customer_name or "").lower(),
+                    (row.vehicle_no or "").lower(),
+                    row.id,
+                )
+            )
+            tenures = all_matching[offset : offset + ps]
+            analysis_map = {t.id: all_analysis_map.get(t.id) for t in tenures}
+        else:
+            tenures = all_matching[offset : offset + ps]
+            analysis_map = compute_policy_analysis_batch(db, tenures)
+    elif is_analysis_sort:
         all_matching = list(db.scalars(query.options(*load_options)).all())
         all_analysis_map = compute_policy_analysis_batch(db, all_matching)
         metric_key = s_by.replace("analysis_", "")
@@ -1107,7 +1176,12 @@ def list_tenures(
         all_sessions = list(
             db.scalars(
                 select(SessionModel)
-                .options(selectinload(SessionModel.draft), selectinload(SessionModel.uploaded_file))
+                .options(
+                    selectinload(SessionModel.draft),
+                    selectinload(SessionModel.uploaded_file),
+                    selectinload(SessionModel.owner),
+                    selectinload(SessionModel.last_edited_by),
+                )
                 .where(
                     where_cond,
                     SessionModel.status != "trash",
@@ -1131,6 +1205,26 @@ def list_tenures(
                         prev_cn_by_parent_id[pt_id] = s
                         break
 
+    from app.services.activity_change_log_service import (
+        count_tenure_change_logs_batch,
+        latest_session_change_map_batch,
+    )
+    from app.services.company_names import display_staff_name, get_insurer_compact_name
+
+    page_session_ids = list({
+        s.id
+        for t_id in tenure_ids
+        for s in sessions_by_tenure.get(t_id, [])
+        if getattr(s, "id", None)
+    })
+    change_log_counts = count_tenure_change_logs_batch(db, tenure_ids)
+    latest_sess_changes = latest_session_change_map_batch(db, page_session_ids)
+    quote_tasks_map = (
+        {tid: pre_quote_tasks_map[tid] for tid in tenure_ids if tid in pre_quote_tasks_map}
+        if pre_quote_tasks_map is not None
+        else resolve_quote_tasks_for_tenures_batch(db, tenures, sessions_by_tenure)
+    )
+
     def _build_covernote_info(target_t: InsuranceTenure, target_cn_sess: SessionModel | None) -> dict[str, Any] | None:
         has_pol = bool(target_t.policy_number and target_t.policy_number.strip())
         if target_cn_sess:
@@ -1149,10 +1243,17 @@ def list_tenures(
             ws_val = _cn_val("windscreen_sum_insured") or _cn_val("windscreen")
             tow_val = _cn_val("towing_km") or _cn_val("towing") or _cn_val("towing_limit") or "Unlimited"
             cov_type = str(_cn_val("coverage_type") or "Comprehensive").title()
+            cn_comp_name = target_cn_sess.detected_company or (target_t.winning_company.name if target_t.winning_company else "Underwriter")
+            cn_edit = latest_sess_changes.get(target_cn_sess.id) or {}
+            cn_edit_name = cn_edit.get("actor_name") or display_staff_name(getattr(target_cn_sess, "last_edited_by", None))
+            cn_edit_at = cn_edit.get("edited_at") or (
+                target_cn_sess.last_edited_at.isoformat() if getattr(target_cn_sess, "last_edited_at", None) else None
+            )
 
             return {
                 "session_id": target_cn_sess.id,
-                "company": target_cn_sess.detected_company or (target_t.winning_company.name if target_t.winning_company else "Underwriter"),
+                "company": cn_comp_name,
+                "short_name": get_insurer_compact_name(cn_comp_name),
                 "policy_number": target_cn_sess.policy_number or target_t.policy_number,
                 "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (q2(target_t.won_premium) if target_t.won_premium is not None else None),
                 "sum_insured": _cn_val("sum_insured") or _cn_val("coverage_amount"),
@@ -1164,6 +1265,10 @@ def list_tenures(
                 "towing": tow_val,
                 "uploaded_file_id": target_cn_sess.uploaded_file_id,
                 "file_name": target_cn_sess.uploaded_file.original_filename if target_cn_sess.uploaded_file else f"{target_cn_sess.detected_company or 'Policy'}.pdf",
+                "uploaded_by_name": display_staff_name(getattr(target_cn_sess, "owner", None)),
+                "uploaded_at": target_cn_sess.created_at.isoformat() if target_cn_sess.created_at else None,
+                "last_edited_by_name": cn_edit_name,
+                "last_edited_at": cn_edit_at,
             }
         if has_pol or target_t.stage == "Close - Win" or target_t.status == "hit":
             s_date = target_t.coverage_start_date
@@ -1171,9 +1276,11 @@ def list_tenures(
             s_fmt = s_date.strftime("%d/%m/%Y") if s_date else ""
             e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
             cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
+            win_comp_name = target_t.winning_company.name if target_t.winning_company else "Underwriter"
             return {
                 "session_id": None,
-                "company": target_t.winning_company.name if target_t.winning_company else "Underwriter",
+                "company": win_comp_name,
+                "short_name": get_insurer_compact_name(win_comp_name),
                 "policy_number": target_t.policy_number,
                 "total_payable": q2(target_t.won_premium) if target_t.won_premium is not None else None,
                 "sum_insured": None,
@@ -1185,6 +1292,10 @@ def list_tenures(
                 "towing": "Unlimited",
                 "uploaded_file_id": None,
                 "file_name": None,
+                "uploaded_by_name": None,
+                "uploaded_at": None,
+                "last_edited_by_name": None,
+                "last_edited_at": None,
             }
         return None
 
@@ -1249,9 +1360,16 @@ def list_tenures(
                 else 999
             )
 
+            s_edit = latest_sess_changes.get(s.id) or {}
+            s_edit_name = s_edit.get("actor_name") or display_staff_name(getattr(s, "last_edited_by", None))
+            s_edit_at = s_edit.get("edited_at") or (
+                s.last_edited_at.isoformat() if getattr(s, "last_edited_at", None) else None
+            )
+
             sourced.append({
                 "session_id": s.id,
                 "company": comp,
+                "short_name": get_insurer_compact_name(comp),
                 "version": s.tenure_version,
                 "total_payable": tot,
                 "sum_insured": sum_ins,
@@ -1263,6 +1381,10 @@ def list_tenures(
                 "document_type": getattr(s, "document_type", "quotation"),
                 "policy_number": getattr(s, "policy_number", None),
                 "is_winner": is_win,
+                "uploaded_by_name": display_staff_name(getattr(s, "owner", None)),
+                "uploaded_at": s.created_at.isoformat() if s.created_at else None,
+                "last_edited_by_name": s_edit_name,
+                "last_edited_at": s_edit_at,
                 "_sort_rank": sort_rank,
                 "_sort_payable": sort_payable,
             })
@@ -1358,6 +1480,22 @@ def list_tenures(
                         or s_item.detected_company
                     )
                     break
+
+        upload_log = [
+            {
+                "session_id": s.id,
+                "company": s.detected_company or "Quote",
+                "short_name": get_insurer_compact_name(s.detected_company),
+                "document_type": getattr(s, "document_type", "quotation"),
+                "uploaded_by_name": display_staff_name(getattr(s, "owner", None)),
+                "uploaded_at": s.created_at.isoformat() if s.created_at else None,
+            }
+            for s in sorted(
+                sessions,
+                key=lambda row: (row.created_at.isoformat() if row.created_at else ""),
+            )
+            if getattr(s, "is_tenure_active", True) is not False or getattr(s, "document_type", "quotation") == "covernote" or s.id == t.covernote_session_id
+        ]
 
         items.append({
             "id": t.id,
@@ -1459,7 +1597,13 @@ def list_tenures(
             "created_at": t.created_at.isoformat(),
             "created_by_id": t.created_by_id,
             "created_by_email": t.created_by.email if t.created_by else None,
-            "created_by_name": t.created_by.name if t.created_by else None,
+            "created_by_name": display_staff_name(t.created_by),
+            "last_edited_by_id": getattr(t, "last_edited_by_id", None),
+            "last_edited_by_name": display_staff_name(getattr(t, "last_edited_by", None)),
+            "last_edited_at": t.last_edited_at.isoformat() if getattr(t, "last_edited_at", None) else None,
+            "change_log_count": change_log_counts.get(t.id, 0),
+            "quote_tasks": quote_tasks_map.get(t.id),
+            "upload_log": upload_log,
             "policy_analysis": strip_internal_policy_analysis_fields(analysis_map.get(t.id)),
         })
 
@@ -1501,8 +1645,18 @@ def update_tenure_ledger_fields(
         "won_premium": str(tenure.won_premium) if tenure.won_premium is not None else None,
         "road_tax": str(tenure.road_tax) if tenure.road_tax is not None else None,
         "runner_fee": str(tenure.runner_fee) if tenure.runner_fee is not None else None,
+        "include_road_tax": tenure.include_road_tax is not False,
+        "include_runner_fee": tenure.include_runner_fee is not False,
+        "ncd_percentage": str(tenure.ncd_percentage) if getattr(tenure, "ncd_percentage", None) is not None else None,
+        "windscreen_target": str(tenure.windscreen_target) if getattr(tenure, "windscreen_target", None) is not None else None,
+        "motor_discount_pct": str(tenure.motor_discount_pct) if getattr(tenure, "motor_discount_pct", None) is not None else None,
+        "quotation_discount": str(tenure.quotation_discount) if getattr(tenure, "quotation_discount", None) is not None else None,
+        "coverage_start_date": tenure.coverage_start_date.isoformat()[:10] if tenure.coverage_start_date else None,
+        "coverage_end_date": tenure.coverage_end_date.isoformat()[:10] if tenure.coverage_end_date else None,
+        "coverage_type": getattr(tenure, "coverage_type", None),
         "winning_company_id": tenure.winning_company_id,
         "winning_quotation_ref": tenure.winning_quotation_ref,
+        "subagent_mode": getattr(tenure, "subagent_mode", None),
         "sub_agent_name": tenure.sub_agent_name,
         "client_payment_received": tenure.client_payment_received,
         "agency_payment_done": tenure.agency_payment_done,
@@ -1522,16 +1676,23 @@ def update_tenure_ledger_fields(
                 status_code=400,
                 detail="Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
             )
-        tenure.stage = payload.stage
-        if payload.stage == "Close - Win":
-            tenure.status = "hit"
-        elif payload.stage == "Close - Lose":
-            tenure.status = "miss"
-        elif payload.stage == "Checked":
-            tenure.checked_at = now
-            tenure.checked_by_id = user.id
         from app.services.insurance_tenure_service import record_stage_timestamp
-        record_stage_timestamp(tenure, payload.stage, now=now)
+
+        if payload.stage == "Issue Policy" and (payload.status is None or payload.status == "hit"):
+            record_stage_timestamp(tenure, "Issue Policy", now=now)
+            tenure.stage = "Close - Win"
+            tenure.status = "hit"
+            record_stage_timestamp(tenure, "Close - Win", now=now)
+        else:
+            tenure.stage = payload.stage
+            if payload.stage == "Close - Win":
+                tenure.status = "hit"
+            elif payload.stage == "Close - Lose":
+                tenure.status = "miss"
+            elif payload.stage == "Checked":
+                tenure.checked_at = now
+                tenure.checked_by_id = user.id
+            record_stage_timestamp(tenure, payload.stage, now=now)
 
     if payload.status is not None and payload.status != tenure.status:
         tenure.status = payload.status
@@ -1980,8 +2141,18 @@ def update_tenure_ledger_fields(
         "won_premium": str(tenure.won_premium) if tenure.won_premium is not None else None,
         "road_tax": str(tenure.road_tax) if tenure.road_tax is not None else None,
         "runner_fee": str(tenure.runner_fee) if tenure.runner_fee is not None else None,
+        "include_road_tax": tenure.include_road_tax is not False,
+        "include_runner_fee": tenure.include_runner_fee is not False,
+        "ncd_percentage": str(tenure.ncd_percentage) if getattr(tenure, "ncd_percentage", None) is not None else None,
+        "windscreen_target": str(tenure.windscreen_target) if getattr(tenure, "windscreen_target", None) is not None else None,
+        "motor_discount_pct": str(tenure.motor_discount_pct) if getattr(tenure, "motor_discount_pct", None) is not None else None,
+        "quotation_discount": str(tenure.quotation_discount) if getattr(tenure, "quotation_discount", None) is not None else None,
+        "coverage_start_date": tenure.coverage_start_date.isoformat()[:10] if tenure.coverage_start_date else None,
+        "coverage_end_date": tenure.coverage_end_date.isoformat()[:10] if tenure.coverage_end_date else None,
+        "coverage_type": getattr(tenure, "coverage_type", None),
         "winning_company_id": tenure.winning_company_id,
         "winning_quotation_ref": tenure.winning_quotation_ref,
+        "subagent_mode": getattr(tenure, "subagent_mode", None),
         "sub_agent_name": tenure.sub_agent_name,
         "client_payment_received": tenure.client_payment_received,
         "agency_payment_done": tenure.agency_payment_done,
@@ -1993,6 +2164,21 @@ def update_tenure_ledger_fields(
         "is_main": tenure.is_main,
     }
     diff = build_field_diff(before_snapshot, after_snapshot)
+    from app.services.activity_change_log_service import SERIOUS_FIELD_LABELS, record_serious_changes
+    serious_ledger_diffs = [
+        (k, before_snapshot[k], after_snapshot[k])
+        for k in SERIOUS_FIELD_LABELS.keys()
+        if k in before_snapshot and before_snapshot[k] != after_snapshot[k]
+    ]
+    if serious_ledger_diffs:
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=user.id,
+            target_type="tenure",
+            changes=serious_ledger_diffs,
+            now=now,
+        )
     if diff or dates_changed:
         record_audit_event(
             db,
@@ -2536,4 +2722,127 @@ def lapse_tenure(
         "success": True,
         "tenure": get_tenure_timeline(db, lapsed.id),
     }
+
+
+class TenureQuoteTaskUpsertRequest(BaseModel):
+    company_id: str = Field(..., min_length=1)
+    assigned_user_id: str | None = None
+    status: Literal["pending", "uploaded", "skipped"] | None = None
+
+
+class TenureQuoteTaskPatchRequest(BaseModel):
+    assigned_user_id: str | None = None
+    update_assigned_user: bool = False
+    status: Literal["pending", "uploaded", "skipped"] | None = None
+
+
+@router.get("/{tenure_id}/change-log")
+def get_tenure_change_log_route(
+    tenure_id: str,
+    limit: int = Query(default=80, ge=1, le=200),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Read-only serious field change log for a tenure across ledger, comparison, and workspaces."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+    from app.services.activity_change_log_service import list_tenure_change_logs
+
+    return {
+        "tenure_id": tenure_id,
+        "items": list_tenure_change_logs(db, tenure_id, limit=limit),
+    }
+
+
+@router.post("/{tenure_id}/quote-tasks")
+def upsert_tenure_quote_task_route(
+    tenure_id: str,
+    payload: TenureQuoteTaskUpsertRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Add or update a custom/template quote task for a tenure."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+    from app.services.quote_task_service import upsert_tenure_quote_task
+
+    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom"}
+    if "assigned_user_id" in payload.model_fields_set:
+        kwargs["assigned_user_id"] = payload.assigned_user_id
+    res = upsert_tenure_quote_task(db, tenure, payload.company_id, **kwargs)
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Quote task updated",
+        extra_scopes=("comparison",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {"tenure_id": tenure_id, "quote_tasks": res}
+
+
+@router.patch("/{tenure_id}/quote-tasks/{company_id}")
+def patch_tenure_quote_task_route(
+    tenure_id: str,
+    company_id: str,
+    payload: TenureQuoteTaskPatchRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Reassign staff or toggle status on a tenure quote task."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+    from app.services.quote_task_service import upsert_tenure_quote_task
+
+    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom"}
+    if payload.update_assigned_user or "assigned_user_id" in payload.model_fields_set:
+        kwargs["assigned_user_id"] = payload.assigned_user_id
+    res = upsert_tenure_quote_task(db, tenure, company_id, **kwargs)
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Quote task updated",
+        extra_scopes=("comparison",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {"tenure_id": tenure_id, "quote_tasks": res}
+
+
+@router.delete("/{tenure_id}/quote-tasks/{company_id}")
+def delete_tenure_quote_task_route(
+    tenure_id: str,
+    company_id: str,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Skip a template insurer task or remove a custom quote task for a tenure."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+    from app.services.quote_task_service import delete_tenure_quote_task
+
+    res = delete_tenure_quote_task(db, tenure, company_id)
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Quote task removed",
+        extra_scopes=("comparison",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {"tenure_id": tenure_id, "quote_tasks": res}
 

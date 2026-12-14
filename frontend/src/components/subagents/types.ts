@@ -1,4 +1,4 @@
-export type SubagentMode = "unassigned" | "subagent" | "individual";
+export type SubagentMode = "unassigned" | "subagent" | "individual" | "corporate";
 export type SubagentScope = "company" | "vehicle" | "tenure" | "unassigned";
 
 export interface SubagentItem {

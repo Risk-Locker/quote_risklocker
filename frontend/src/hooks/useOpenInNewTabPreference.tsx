@@ -43,6 +43,19 @@ export function useOpenInNewTabPreference() {
   return { openInNewTab, setOpenInNewTab };
 }
 
+export function openUrlInNewTab(url: string): boolean {
+  if (typeof window === "undefined") return false;
+  const a = document.createElement("a");
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return true;
+}
+
 export function openTargetRoute(
   url: string,
   options: {
@@ -52,12 +65,7 @@ export function openTargetRoute(
   }
 ): boolean {
   if (options.openInNewTab) {
-    const win = window.open(url, "_blank", "noopener,noreferrer");
-    if (!win) {
-      options.onBlocked?.(url);
-      return false;
-    }
-    return true;
+    return openUrlInNewTab(url);
   }
   if (options.router) {
     options.router.push(url);

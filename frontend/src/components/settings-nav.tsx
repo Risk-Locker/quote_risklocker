@@ -14,6 +14,7 @@ const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
   { href: "/settings/system-checks" as Route, label: "System Checks" },
   { href: "/settings/storage" as Route, label: "Storage" },
   { href: "/settings/workflow" as Route, label: "Workflow" },
+  { href: "/settings/quote-assignments" as Route, label: "Quote Assignments" },
 ];
 
 export function SettingsNav() {

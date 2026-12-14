@@ -1,108 +1,134 @@
 "use client";
 
 import React from "react";
-import { ArrowsClockwise, XCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, ListChecks } from "@phosphor-icons/react";
 import type { StageSummary } from "./types";
-import { STAGE_CONFIGS, STAGE_ORDER } from "./types";
 
 export interface LedgerKpiCardsProps {
   summary: StageSummary | null;
   loadingSummary: boolean;
+  category: "active" | "lost" | "all";
   stageFilter: string;
-  onSelectStage: (stage: string) => void;
-  onClearStageFilter: () => void;
+  pendingStaffId: string;
+  activeTenuresTotal: number;
+  issuedCount: number;
+  onSelectSmartView: (viewId: string) => void;
+}
+
+interface SmartViewTab {
+  id: string;
+  label: string;
+  count?: number;
+  active: boolean;
+  accent?: "emerald" | "rose" | "amber";
 }
 
 export function LedgerKpiCards({
   summary,
   loadingSummary,
+  category,
   stageFilter,
-  onSelectStage,
-  onClearStageFilter,
+  pendingStaffId,
+  activeTenuresTotal,
+  issuedCount,
+  onSelectSmartView,
 }: LedgerKpiCardsProps) {
-  const getStageCount = (stage: string): number => {
-    if (!summary) return 0;
-    switch (stage) {
-      case "Quotations":
-        return summary.quotations || 0;
-      case "Checked":
-        return summary.checked || 0;
-      case "Material to Client":
-        return summary.material_to_client || 0;
-      case "Issue Policy":
-        return summary.issue_policy || 0;
-      case "Close - Win":
-        return summary.close_win || 0;
-      case "Close - Lose":
-        return summary.close_lose || 0;
-      case "Others":
-        return summary.others || 0;
-      default:
-        return 0;
-    }
-  };
+  const isMyPending = pendingStaffId === "me";
+  const tabs: SmartViewTab[] = [
+    {
+      id: "all",
+      label: "All Active",
+      count: activeTenuresTotal || summary?.total,
+      active: category === "active" && stageFilter === "all" && !isMyPending,
+    },
+    {
+      id: "my_pending",
+      label: "My Pending Quotes",
+      active: isMyPending,
+      accent: "amber",
+    },
+    {
+      id: "Quotations",
+      label: "Quotations & Check",
+      count: summary?.quotations ?? 0,
+      active: category === "active" && stageFilter === "Quotations" && !isMyPending,
+    },
+    {
+      id: "Checked",
+      label: "Checked",
+      count: summary?.checked ?? 0,
+      active: category === "active" && stageFilter === "Checked" && !isMyPending,
+    },
+    {
+      id: "Material to Client",
+      label: "Material to Client",
+      count: summary?.material_to_client ?? 0,
+      active: category === "active" && stageFilter === "Material to Client" && !isMyPending,
+    },
+    {
+      id: "Close - Win",
+      label: "HIT · Issued",
+      count: summary?.close_win ?? issuedCount,
+      active: category === "active" && stageFilter === "Close - Win" && !isMyPending,
+      accent: "emerald",
+    },
+    {
+      id: "Close - Lose",
+      label: "Lost",
+      count: (summary?.close_lose ?? 0) + (summary?.others ?? 0),
+      active: category === "lost",
+      accent: "rose",
+    },
+  ];
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-neutral-900 uppercase tracking-wider">
-            6-Stage Pipeline Overview
-          </span>
-          {loadingSummary && (
-            <ArrowsClockwise className="w-3.5 h-3.5 animate-spin text-neutral-400" />
-          )}
-        </div>
-        {stageFilter !== "all" && (
-          <button
-            type="button"
-            onClick={onClearStageFilter}
-            className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
-          >
-            <span>Clear Filter ({stageFilter})</span>
-            <XCircle className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
-
-      {/* 6 KPI Cards Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        {STAGE_ORDER.map((stageKey) => {
-          const conf = STAGE_CONFIGS[stageKey] || STAGE_CONFIGS.Quotations;
-          const count = getStageCount(stageKey);
-          const isSelected = stageFilter === stageKey;
+    <div className="flex items-center justify-between gap-3 border-b border-[#e5e5ea] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <nav className="flex items-center gap-1 min-w-max" aria-label="Ledger smart views">
+        {tabs.map((tab) => {
+          const activeClass =
+            tab.accent === "emerald"
+              ? "border-emerald-600 text-emerald-950 font-bold"
+              : tab.accent === "rose"
+                ? "border-rose-600 text-rose-900 font-bold"
+                : tab.accent === "amber"
+                  ? "border-amber-600 text-amber-950 font-bold"
+                  : "border-[#1b1717] text-[#1b1717] font-bold";
 
           return (
             <button
-              key={stageKey}
+              key={tab.id}
               type="button"
-              onClick={() => onSelectStage(stageKey)}
-              className={`p-2.5 rounded-[var(--rl-radius-sm)] border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[74px] ${
-                conf.bg
-              } ${conf.border} ${
-                isSelected
-                  ? "ring-2 ring-neutral-900 shadow-sm font-bold scale-[1.02]"
-                  : "hover:shadow-xs hover:border-neutral-400"
+              onClick={() => onSelectSmartView(tab.id)}
+              className={`relative inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
+                tab.active
+                  ? activeClass
+                  : "border-transparent text-[#6e6e73] hover:text-[#1b1717] font-medium"
               }`}
-              title={`Click to filter by ${conf.label}`}
             >
-              <div className="text-[11px] font-semibold text-neutral-700 leading-tight truncate">
-                {conf.label}
-              </div>
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-extrabold text-neutral-900 font-mono">
-                  {count}
+              {tab.id === "my_pending" && <ListChecks size={14} weight="bold" className="text-amber-600 shrink-0" />}
+              <span>{tab.label}</span>
+              {typeof tab.count === "number" && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10.5px] font-mono font-semibold ${
+                    tab.active
+                      ? "bg-[#1b1717]/10 text-[#1b1717]"
+                      : "bg-[#f2f2f7] text-[#6e6e73]"
+                  }`}
+                >
+                  {tab.count}
                 </span>
-                {conf.isLost && (
-                  <span className="text-[9px] font-bold text-rose-600 uppercase tracking-wider">
-                    Lost
-                  </span>
-                )}
-              </div>
+              )}
             </button>
           );
         })}
-      </div>
+      </nav>
+
+      {loadingSummary && (
+        <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[#8e8e93] shrink-0">
+          <ArrowsClockwise size={13} className="animate-spin" />
+          <span className="hidden sm:inline">Syncing</span>
+        </div>
+      )}
     </div>
   );
 }

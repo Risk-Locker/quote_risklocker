@@ -3,7 +3,13 @@
 import React from "react";
 import { Trash } from "@phosphor-icons/react";
 import { getVehicleDisplayName } from "@/lib/vehicle-utils";
-import type { LedgerDensity, VehicleGroup, TenureRow } from "./types";
+import type {
+  LedgerDensity,
+  QuoteInsurerOption,
+  QuoteStaffOption,
+  VehicleGroup,
+  TenureRow,
+} from "./types";
 import { STAGE_CONFIGS } from "./types";
 import { TenureStageSelector } from "./TenureStageSelector";
 import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
@@ -12,10 +18,12 @@ import { CoveragePeriodCell } from "./row-cells/CoveragePeriodCell";
 import { PolicyAnalysisCells } from "./row-cells/PolicyAnalysisCells";
 import { QuotesActivityCell } from "./row-cells/QuotesActivityCell";
 import { CreatedAtCell, SubagentCell } from "./row-cells/PicCell";
+import { ToQuoteCell } from "./row-cells/ToQuoteCell";
 import { RowActionsCell } from "./row-cells/RowActionsCell";
 
 export interface TenureRowProps {
   group: VehicleGroup;
+  rowIndex?: number;
   selectedTenureIds: string[];
   onToggleSelectGroup: (ids: string[], isSelected: boolean) => void;
   onDeleteTarget: (target: { id: string; vehicleNo: string; allIds: string[] }) => void;
@@ -34,10 +42,20 @@ export interface TenureRowProps {
   onOpenEditModal: (tenure: TenureRow) => void;
   onOpenSubagentAssign: (tenure: TenureRow) => void;
   onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
+  quoteStaffOptions?: QuoteStaffOption[];
+  quoteInsurerOptions?: QuoteInsurerOption[];
+  onUpsertQuoteTask?: (
+    tenureId: string,
+    companyId: string,
+    payload: { assigned_user_id?: string | null; status?: "pending" | "uploaded" | "skipped" }
+  ) => Promise<void>;
+  onRemoveQuoteTask?: (tenureId: string, companyId: string) => Promise<void>;
+  onOpenChangeLog?: (tenure: TenureRow) => void;
 }
 
 export function TenureRowComponent({
   group,
+  rowIndex = 0,
   selectedTenureIds,
   onToggleSelectGroup,
   onDeleteTarget,
@@ -56,6 +74,11 @@ export function TenureRowComponent({
   onOpenEditModal,
   onOpenSubagentAssign,
   onOpenWorkspace,
+  quoteStaffOptions = [],
+  quoteInsurerOptions = [],
+  onUpsertQuoteTask,
+  onRemoveQuoteTask,
+  onOpenChangeLog,
 }: TenureRowProps) {
   const mainTenure = group.mainTenure;
   const layout = resolveLedgerColumns(density, hiddenColumns);
@@ -79,26 +102,31 @@ export function TenureRowComponent({
   const isHighlighted =
     highlightedTenureId === mainTenure.id || Boolean(highlightedTenureIds?.has(mainTenure.id));
   const isLost = stageConf.isLost;
+  const isAltRow = rowIndex % 2 === 1;
   const stickyBg = isHighlighted
     ? "bg-emerald-50/95"
     : isLost
       ? "bg-[#fff7f7]"
-      : "bg-white group-hover:bg-neutral-50/90";
+      : isAltRow
+        ? "bg-[#f8f9fb] group-hover:bg-[#eef1f6]"
+        : "bg-white group-hover:bg-[#eef1f6]";
 
   return (
     <tr
       id={`tenure-row-${mainTenure.id}`}
-      className={`hover:bg-neutral-50/80 transition-colors group ${
+      className={`transition-colors group ${
         isHighlighted
           ? "bg-emerald-50/90 ring-2 ring-emerald-500/80 ring-inset shadow-md transition-all duration-1000"
           : isLost
-            ? "bg-rose-50/20"
-            : ""
+            ? "bg-rose-50/25 hover:bg-rose-50/45"
+            : isAltRow
+              ? "bg-[#f8f9fb] hover:bg-[#eef1f6]"
+              : "bg-white hover:bg-[#eef1f6]"
       }`}
     >
       {/* 0. Select Checkbox & Delete (Sticky) */}
       <td
-        className={`${layout.widths.select} text-center sticky left-0 z-20 ${stickyBg} ${
+        className={`${layout.widths.select} text-center sticky left-0 z-20 border-r border-[#e1e3ea] ${stickyBg} ${
           layout.isCompact ? "py-1.5 px-1" : "py-2.5 px-1"
         }`}
       >
@@ -131,18 +159,19 @@ export function TenureRowComponent({
 
       {/* 1. Customer & Vehicle (Sticky) */}
       <td
-        className={`sticky ${vehicleStickyLeft} z-20 border-r border-neutral-200/90 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] ${stickyBg} ${layout.cellPadding} ${layout.widths.vehicle}`}
+        className={`sticky ${vehicleStickyLeft} z-20 border-r border-[#c8cad2] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] ${stickyBg} ${layout.cellPadding} ${layout.widths.vehicle}`}
       >
         <VehicleCustomerCell
           group={group}
           mainTenure={mainTenure}
           isCompact={layout.isCompact}
           search={search}
+          onOpenChangeLog={onOpenChangeLog}
         />
       </td>
 
       {/* 2. Subagent */}
-      <td className={`${layout.cellPadding} ${layout.widths.subagent}`}>
+      <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.subagent}`}>
         <SubagentCell
           tenure={mainTenure}
           isCompact={layout.isCompact}
@@ -151,13 +180,27 @@ export function TenureRowComponent({
         />
       </td>
 
-      {/* 3. Period / Expiry */}
-      <td className={`${layout.cellPadding} ${layout.widths.coverage}`}>
+      {/* 2b. To Quote */}
+      {layout.showToQuote && (
+        <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.toQuote}`}>
+          <ToQuoteCell
+            tenure={mainTenure}
+            isCompact={layout.isCompact}
+            staffOptions={quoteStaffOptions}
+            insurerOptions={quoteInsurerOptions}
+            onUpsertTask={onUpsertQuoteTask ?? (async () => {})}
+            onRemoveTask={onRemoveQuoteTask ?? (async () => {})}
+          />
+        </td>
+      )}
+
+      {/* 3. Policy Period */}
+      <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.coverage}`}>
         <CoveragePeriodCell tenure={mainTenure} isCompact={layout.isCompact} />
       </td>
 
       {/* 4. Timeline & Stage */}
-      <td className={`${layout.cellPadding} ${layout.widths.stage}`}>
+      <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.stage}`}>
         <TenureStageSelector
           tenure={mainTenure}
           compact={layout.isCompact}
@@ -180,27 +223,28 @@ export function TenureRowComponent({
         />
       )}
 
-      {/* 6. Latest Quote & Link */}
+      {/* 6. Latest Quote & Workspace */}
       {layout.showQuotes && (
-        <td className={`${layout.cellPadding} ${layout.widths.quotes}`}>
+        <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.quotes}`}>
           <QuotesActivityCell
             tenure={mainTenure}
             isCompact={layout.isCompact}
             search={search}
             onOpenWorkspace={onOpenWorkspace}
+            onOpenChangeLog={onOpenChangeLog}
           />
         </td>
       )}
 
       {/* 6. Ledger Created */}
       {layout.showCreatedAt && (
-        <td className={`${layout.cellPadding} ${layout.widths.createdAt}`}>
-          <CreatedAtCell createdAt={mainTenure.created_at} />
+        <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.createdAt}`}>
+          <CreatedAtCell createdAt={mainTenure.created_at} uploadLog={mainTenure.upload_log} />
         </td>
       )}
 
       {/* 7. Actions (Sticky Right) */}
-      <td className={`text-right sticky right-0 z-20 border-l border-neutral-200/80 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] ${stickyBg} ${layout.cellPadding} ${layout.widths.actions}`}>
+      <td className={`text-right sticky right-0 z-20 border-l border-[#c8cad2] shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] ${stickyBg} ${layout.cellPadding} ${layout.widths.actions}`}>
         <RowActionsCell
           tenure={mainTenure}
           isCompact={layout.isCompact}

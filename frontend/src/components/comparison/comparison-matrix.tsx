@@ -49,6 +49,8 @@ import {
   WarningCircle,
   Warning,
   Clock,
+  ClockCounterClockwise,
+  DotsSixVertical,
   Sparkle,
   CloudArrowUp,
   ClipboardText,
@@ -65,6 +67,7 @@ import { SubagentBadgeButton } from "@/components/subagents/SubagentBadgeButton"
 import { SubagentAssignDialog } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentDirectory } from "@/components/subagents/useSubagentDirectory";
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
+import { openUrlInNewTab } from "@/hooks/useOpenInNewTabPreference";
 import { DeepRedetectProgressBanner } from "@/components/redetect/DeepRedetectProgressBanner";
 import { useDeepRedetect } from "@/components/redetect/useDeepRedetect";
 import { Dialog } from "@/components/ui/dialog";
@@ -101,6 +104,14 @@ import {
 import { SourcePdfViewerPane } from "./components/SourcePdfViewerPane";
 import { ComparisonRemarksBox } from "./components/ComparisonRemarksBox";
 import { UnderwriterQuoteCard } from "./components/UnderwriterQuoteCard";
+import { YetToUploadQuoteCard } from "./components/YetToUploadQuoteCard";
+import { WorkspaceChangeLogDrawer } from "@/components/tenures/WorkspaceChangeLogDrawer";
+import type {
+  QuoteInsurerOption,
+  QuoteStaffOption,
+  QuoteTaskItem,
+  TenureQuoteTasks,
+} from "@/components/tenures/types";
 import { CustomerVehicleLedgerPane } from "./components/CustomerVehicleLedgerPane";
 import { PreviousPolicyValuationPane } from "./components/PreviousPolicyValuationPane";
 import { PolicyYoyDeltaPane } from "./components/PolicyYoyDeltaPane";
@@ -353,6 +364,10 @@ export function ComparisonMatrix({
         }>;
       }>;
     };
+    change_log_count?: number;
+    quote_tasks?: TenureQuoteTasks | null;
+    available_staff?: QuoteStaffOption[];
+    available_insurers?: QuoteInsurerOption[];
   } | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -361,6 +376,13 @@ export function ComparisonMatrix({
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [whatsappConfirmed, setWhatsappConfirmed] = useState(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+  const [manualModalDefaults, setManualModalDefaults] = useState<{
+    companyName?: string | null;
+    tab?: "upload" | "manual";
+  }>({});
+  const [changeLogOpen, setChangeLogOpen] = useState(false);
+  const [busyQuoteTaskCompanyId, setBusyQuoteTaskCompanyId] = useState<string | null>(null);
+  const [addingSlotCompanyId, setAddingSlotCompanyId] = useState("");
   const [isFastQuoteModalOpen, setIsFastQuoteModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<ComparisonEntry | null>(null);
   const [roundingMode, setRoundingMode] = useState<RoundingMode>(() => {
@@ -580,10 +602,7 @@ export function ComparisonMatrix({
 
   const navigateComparisonWorkspaceUrl = (url: string, openInNewTab: boolean) => {
     if (openInNewTab) {
-      const win = window.open(url, "_blank", "noopener,noreferrer");
-      if (!win) {
-        router.push(url as never);
-      }
+      openUrlInNewTab(url);
     } else {
       router.push(url as never);
     }
@@ -2197,6 +2216,35 @@ export function ComparisonMatrix({
 
   const isReadOnly = !realtime.canEdit;
 
+  const totalSubgridRows =
+    21 +
+    (showBundleRow ? 1 : 0) +
+    (data?.active_dynamic_addons?.length || 0) +
+    (!isReadOnly ? 1 : 0);
+
+  const handleUpsertQuoteTask = async (
+    companyId: string,
+    payload: { assigned_user_id?: string | null; status?: "pending" | "uploaded" | "skipped" }
+  ) => {
+    if (!tenureId) return;
+    setBusyQuoteTaskCompanyId(companyId);
+    try {
+      await api(`/tenures/${tenureId}/quote-tasks`, {
+        method: "POST",
+        body: JSON.stringify({ company_id: companyId, ...payload }),
+      });
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Quote Slot Update Failed", err?.message || String(err));
+    } finally {
+      setBusyQuoteTaskCompanyId(null);
+    }
+  };
+
+  const handleSkipQuoteTask = async (companyId: string) => {
+    await handleUpsertQuoteTask(companyId, { status: "skipped" });
+  };
+
   const renderUnderwriterCard = (
     entry: ComparisonEntry,
     group: {
@@ -2270,6 +2318,7 @@ export function ComparisonMatrix({
         showBundleRow={showBundleRow}
         hasAnyBundles={hasAnyBundles}
         onUpdateAddonConfig={isReadOnly ? undefined : handleUpdateAddonConfig}
+        subgridRowCount={totalSubgridRows}
       />
     );
   };
@@ -2866,6 +2915,22 @@ export function ComparisonMatrix({
               <Button
                 variant="secondary"
                 size="sm"
+                onClick={() => setChangeLogOpen(true)}
+                icon={<ClockCounterClockwise weight="bold" size={15} className="text-[#1b1717]" />}
+                className="border-transparent bg-white hover:bg-neutral-50 text-[#1b1717] font-semibold text-xs shadow-2xs"
+                title="View serious workspace & ledger edit change log"
+              >
+                <span>Change Log</span>
+                {(data.change_log_count ?? 0) > 0 && (
+                  <span className="ml-1 rounded-full bg-[#1b1717] text-white px-1.5 py-0.2 text-[10px] font-bold">
+                    {data.change_log_count}
+                  </span>
+                )}
+              </Button>
+
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => window.print()}
                 icon={<Printer weight="bold" size={15} className="text-[#1b1717]" />}
                 className="border-transparent bg-white hover:bg-neutral-50 text-[#1b1717] font-semibold text-xs shadow-2xs"
@@ -2904,6 +2969,7 @@ export function ComparisonMatrix({
                 onMouseLeave={() => realtime.canEdit && !isManualModalOpen && realtime.reportHoverFocus(null)}
                 onClick={() => {
                   setEditingEntry(null);
+                  setManualModalDefaults({});
                   setIsManualModalOpen(true);
                 }}
                 icon={<Plus weight="bold" size={14} />}
@@ -3415,8 +3481,50 @@ export function ComparisonMatrix({
             />
           );
 
-          const regularGroups = companyGroups.filter((g) => !g.isRef);
-          const refGroups = companyGroups.filter((g) => g.isRef);
+          const getGroupRankForOrder = (group: (typeof companyGroups)[number]) => {
+            const activeIds = getActiveEntryIdsForGroup(group);
+            const activeEntry =
+              group.entries.find((e) => activeIds.includes(e.id)) ?? group.entries[0];
+            if (!activeEntry) return 9999;
+            return visibleRanksMap[activeEntry.id] ?? activeEntry.manual_rank ?? activeEntry.rank ?? 9999;
+          };
+
+          const regularGroups = companyGroups
+            .filter((g) => !g.isRef)
+            .sort((a, b) => getGroupRankForOrder(a) - getGroupRankForOrder(b));
+          const refGroups = companyGroups
+            .filter((g) => g.isRef)
+            .sort((a, b) => getGroupRankForOrder(a) - getGroupRankForOrder(b));
+
+          const uploadedCompanyKeys = new Set<string>();
+          for (const grp of companyGroups) {
+            if (grp.companyId) uploadedCompanyKeys.add(grp.companyId);
+            const nm = (grp.companyName || "").trim().toLowerCase();
+            if (nm) uploadedCompanyKeys.add(nm);
+            const sh = formatShortInsurerName(grp.companyName || "").trim().toLowerCase();
+            if (sh) uploadedCompanyKeys.add(sh);
+          }
+
+          const allQuoteTasks: QuoteTaskItem[] = data.quote_tasks?.tasks || [];
+          const pendingQuoteTasks = allQuoteTasks.filter((t) => {
+            if (t.status !== "pending") return false;
+            if (uploadedCompanyKeys.has(t.company_id)) return false;
+            const cName = (t.company_name || "").trim().toLowerCase();
+            const sName = (t.short_name || "").trim().toLowerCase();
+            return !uploadedCompanyKeys.has(cName) && !uploadedCompanyKeys.has(sName);
+          });
+
+          const assignedSlotCompanyIds = new Set(
+            allQuoteTasks.filter((t) => t.status !== "skipped").map((t) => t.company_id)
+          );
+          const addableInsurers = (data.available_insurers || []).filter(
+            (ins) =>
+              !assignedSlotCompanyIds.has(ins.id) &&
+              !uploadedCompanyKeys.has(ins.id) &&
+              !uploadedCompanyKeys.has(ins.name.trim().toLowerCase()) &&
+              !uploadedCompanyKeys.has((ins.short_name || "").trim().toLowerCase())
+          );
+
           const renderGroupCards = (group: (typeof companyGroups)[number]) => {
             const activeIds = getActiveEntryIdsForGroup(group);
             const activeEntries = group.entries.filter(
@@ -3432,28 +3540,90 @@ export function ComparisonMatrix({
             );
           };
 
+          const spanAllStyle = { gridRow: `span ${totalSubgridRows} / span ${totalSubgridRows}` };
+
           const centerPane = (
-            <div id="tour-comparison-matrix" className="min-w-0 overflow-x-auto pb-4 px-1 print:overflow-visible print:w-full">
-              <div className="flex gap-5 min-w-max print:min-w-0 print:flex-wrap">
-                {regularGroups.map(renderGroupCards)}
-
-                {regularGroups.length > 0 && refGroups.length > 0 && (
-                  <div
-                    className="w-px self-stretch bg-amber-300/80 mx-1 my-2 shrink-0 flex flex-col items-center no-print print:hidden"
-                    title="Referred Cases (Ref) — side-by-side comparison cards separated from regular quotes"
-                  >
-                    <span className="mt-2 rounded bg-amber-100 border border-amber-300 px-1 py-0.5 text-[9px] font-bold uppercase text-amber-900">
-                      REF
+            <div
+              id="tour-comparison-matrix"
+              className="min-w-0 rounded-2xl border border-[#e5e5ea] bg-[#fafafa]/70 p-3.5 shadow-2xs print:border-0 print:bg-transparent print:p-0 print:shadow-none print:w-full"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#e5e5ea] text-[11px] no-print print:hidden">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold uppercase tracking-wider text-[#1b1717]">
+                    Comparison Matrix
+                  </span>
+                  <span className="rounded bg-white border border-[#e5e5ea] px-1.5 py-0.5 text-[10px] font-semibold text-[#6e6e73]">
+                    Rank #1 → #{Math.max(1, visibleDisplayEntries.length)} (Left to Right)
+                  </span>
+                  {pendingQuoteTasks.length > 0 && (
+                    <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                      {pendingQuoteTasks.length} Yet to Upload
                     </span>
-                  </div>
-                )}
+                  )}
+                </div>
+                <span className="hidden xl:inline text-[10px] text-[#8e8e93]">
+                  Drag vertical handles between panes to resize
+                </span>
+              </div>
 
-                {refGroups.map(renderGroupCards)}
+              <div className="overflow-x-auto pb-2 print:overflow-visible print:w-full">
+                <div
+                  className="grid grid-flow-col auto-cols-max gap-x-5 gap-y-0 min-w-max items-stretch print:flex print:flex-wrap print:min-w-0"
+                  style={{ gridTemplateRows: `repeat(${totalSubgridRows}, auto)` }}
+                >
+                  {regularGroups.map(renderGroupCards)}
 
-                {/* Empty State: Marketing Comparison Table Dropzone */}
-                {companyGroups.length === 0 && (
-                  <>
-                    <div className="flex-1 min-w-[340px] max-w-[540px] p-8 rounded-2xl border-2 border-dashed border-[#e5e5ea] bg-white text-center flex flex-col items-center justify-center gap-4">
+                  {regularGroups.length > 0 && refGroups.length > 0 && (
+                    <div
+                      style={spanAllStyle}
+                      className="w-px self-stretch bg-amber-300/80 mx-1 my-2 shrink-0 flex flex-col items-center no-print print:hidden"
+                      title="Referred Cases (Ref) — side-by-side comparison cards separated from regular quotes"
+                    >
+                      <span className="mt-2 rounded bg-amber-100 border border-amber-300 px-1 py-0.5 text-[9px] font-bold uppercase text-amber-900">
+                        REF
+                      </span>
+                    </div>
+                  )}
+
+                  {refGroups.map(renderGroupCards)}
+
+                  {pendingQuoteTasks.map((task) => (
+                    <YetToUploadQuoteCard
+                      key={`pending-slot-${task.company_id}`}
+                      task={task}
+                      staffOptions={data.available_staff || []}
+                      isReadOnly={isReadOnly}
+                      busy={busyQuoteTaskCompanyId === task.company_id}
+                      gridRowSpanStyle={spanAllStyle}
+                      onUploadPdf={(t) => {
+                        setEditingEntry(null);
+                        setManualModalDefaults({
+                          companyName: t.company_name,
+                          tab: "upload",
+                        });
+                        setIsManualModalOpen(true);
+                      }}
+                      onManualEntry={(t) => {
+                        setEditingEntry(null);
+                        setManualModalDefaults({
+                          companyName: t.company_name,
+                          tab: "manual",
+                        });
+                        setIsManualModalOpen(true);
+                      }}
+                      onReassignStaff={async (cid, uid) => {
+                        await handleUpsertQuoteTask(cid, { assigned_user_id: uid });
+                      }}
+                      onSkipTask={handleSkipQuoteTask}
+                    />
+                  ))}
+
+                  {/* Empty State: Marketing Comparison Table Dropzone */}
+                  {companyGroups.length === 0 && pendingQuoteTasks.length === 0 && (
+                    <div
+                      style={spanAllStyle}
+                      className="flex-1 min-w-[340px] max-w-[540px] p-8 rounded-2xl border-2 border-dashed border-[#e5e5ea] bg-white text-center flex flex-col items-center justify-center gap-4"
+                    >
                       <div className="size-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
                         <Columns size={28} weight="duotone" />
                       </div>
@@ -3485,6 +3655,7 @@ export function ComparisonMatrix({
                               type="button"
                               onClick={() => {
                                 setEditingEntry(null);
+                                setManualModalDefaults({});
                                 setIsManualModalOpen(true);
                               }}
                               className="py-2 px-3 rounded-xl bg-[#1b1717] hover:bg-black text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -3505,38 +3676,76 @@ export function ComparisonMatrix({
                         </Button>
                       </div>
                     </div>
-                  </>
-                )}
+                  )}
 
-                {/* "+ Add Insurer Quote" Action Card */}
-                {!isReadOnly && (
-                  <div className="w-[240px] shrink-0 rounded-2xl border-2 border-dashed border-[#e5e5ea] p-4 flex flex-col items-center justify-center text-center gap-2.5 bg-white group no-print print:hidden">
-                    <button
-                      type="button"
-                      onClick={() => setIsFastQuoteModalOpen(true)}
-                      className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-amber-300 cursor-pointer"
+                  {/* "+ Add Insurer Quote" & Add Custom Required Slot Action Card */}
+                  {!isReadOnly && (
+                    <div
+                      style={spanAllStyle}
+                      className="w-[240px] shrink-0 rounded-2xl border-2 border-dashed border-[#e5e5ea] p-4 flex flex-col items-center justify-center text-center gap-2.5 bg-white group no-print print:hidden"
                     >
-                      <Lightning size={16} weight="fill" className="text-amber-600" />
-                      <span>+ Fast Quote (30s)</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsFastQuoteModalOpen(true)}
+                        className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-amber-300 cursor-pointer"
+                      >
+                        <Lightning size={16} weight="fill" className="text-amber-600" />
+                        <span>+ Fast Quote (30s)</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingEntry(null);
-                        setIsManualModalOpen(true);
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-[#f5f5f7] hover:bg-neutral-200/70 text-[#1b1717] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors border border-[#e5e5ea] cursor-pointer"
-                    >
-                      <Plus size={15} weight="bold" />
-                      <span>Standard Entry</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingEntry(null);
+                          setManualModalDefaults({});
+                          setIsManualModalOpen(true);
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-[#f5f5f7] hover:bg-neutral-200/70 text-[#1b1717] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors border border-[#e5e5ea] cursor-pointer"
+                      >
+                        <Plus size={15} weight="bold" />
+                        <span>Standard Entry</span>
+                      </button>
 
-                    <p className="text-[10px] text-[#8e8e93] leading-tight">
-                      Enter portal figures or unreadable scans in seconds
-                    </p>
-                  </div>
-                )}
+                      <p className="text-[10px] text-[#8e8e93] leading-tight">
+                        Enter portal figures or upload insurer quotation PDFs
+                      </p>
+
+                      {addableInsurers.length > 0 && (
+                        <div className="w-full pt-2.5 mt-1 border-t border-[#e5e5ea] space-y-1.5 text-left">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                            + Add Required Insurer Slot
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={addingSlotCompanyId}
+                              onChange={(e) => setAddingSlotCompanyId(e.target.value)}
+                              className="flex-1 min-w-0 rounded-lg border border-[#e5e5ea] bg-white px-2 py-1 text-[11px] font-medium text-[#1b1717]"
+                            >
+                              <option value="">Choose insurer...</option>
+                              {addableInsurers.map((ins) => (
+                                <option key={ins.id} value={ins.id}>
+                                  {ins.short_name || ins.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!addingSlotCompanyId || busyQuoteTaskCompanyId === addingSlotCompanyId}
+                              onClick={async () => {
+                                if (!addingSlotCompanyId) return;
+                                await handleUpsertQuoteTask(addingSlotCompanyId, { status: "pending" });
+                                setAddingSlotCompanyId("");
+                              }}
+                              className="rounded-lg bg-[#1b1717] text-white px-2.5 py-1 text-[11px] font-bold hover:bg-black disabled:opacity-40 cursor-pointer shrink-0"
+                            >
+                              Add
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           );
@@ -3727,14 +3936,23 @@ export function ComparisonMatrix({
                     {idx > 0 && (
                       <Separator
                         onPointerDown={() => setIsPanelDragging(true)}
-                        className="w-2.5 mx-0.5 self-stretch flex items-start justify-center group cursor-col-resize select-none"
-                        title={panes[idx - 1]?.separatorTitle || "Drag to resize column"}
+                        className="relative w-3.5 mx-0.5 self-stretch flex items-start justify-center group cursor-col-resize select-none"
+                        title={panes[idx - 1]?.separatorTitle || "Drag border handle to resize"}
                       >
                         <div
-                          className={`sticky top-[45vh] w-1 h-16 rounded-full transition-colors ${
-                            isPanelDragging ? "bg-[#1b1717]" : "bg-[#d1d1d6] group-hover:bg-[#1b1717]"
+                          className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] transition-colors ${
+                            isPanelDragging ? "bg-[#1b1717]" : "bg-[#dcdce2] group-hover:bg-[#1b1717]"
                           }`}
                         />
+                        <div
+                          className={`relative z-10 sticky top-[44vh] h-11 w-4 rounded-full border shadow-xs flex items-center justify-center transition-colors ${
+                            isPanelDragging
+                              ? "border-[#1b1717] bg-[#1b1717] text-white"
+                              : "border-[#d1d1d6] bg-white text-[#6e6e73] group-hover:border-[#1b1717] group-hover:bg-[#1b1717] group-hover:text-white"
+                          }`}
+                        >
+                          <DotsSixVertical size={12} weight="bold" />
+                        </div>
                       </Separator>
                     )}
                     <Panel
@@ -3929,9 +4147,12 @@ export function ComparisonMatrix({
         onClose={() => {
           setIsManualModalOpen(false);
           setEditingEntry(null);
+          setManualModalDefaults({});
         }}
         onSave={handleSaveEntry}
         initialData={editingEntry ? { ...editingEntry, vehicle_age: editingEntry.vehicle_age ?? data?.vehicle_age } : null}
+        defaultCompanyName={manualModalDefaults.companyName}
+        defaultTab={manualModalDefaults.tab}
         tenureId={tenureId}
         tenureStartDate={tenure?.coverage_start_date}
         vehicleType={tenure?.vehicle_type}
@@ -4176,6 +4397,13 @@ export function ComparisonMatrix({
           onNotify={triggerStatus}
         />
       )}
+
+      <WorkspaceChangeLogDrawer
+        tenureId={changeLogOpen ? tenureId : null}
+        vehicleLabel={tenure?.vehicle_no}
+        customerName={tenure?.customer_name}
+        onClose={() => setChangeLogOpen(false)}
+      />
     </div>
   );
 }

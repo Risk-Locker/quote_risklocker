@@ -126,7 +126,9 @@ export function SubagentAssignDialog({
         toast(
           mode === "subagent"
             ? `Assigned ${res.subagent_name} to ${target.companyName || "company"} (${res.updated_vehicles_count} vehicle(s))`
-            : `Updated ${target.companyName || "company"} to ${mode === "individual" ? "Individual" : "Unassigned"}`,
+            : mode === "corporate"
+              ? `Updated ${target.companyName || "company"} to Corporate (Direct)`
+              : `Updated ${target.companyName || "company"} to ${mode === "individual" ? "Individual (Direct)" : "Unassigned"}`,
           "success"
         );
         onOpenChange(false);
@@ -157,9 +159,11 @@ export function SubagentAssignDialog({
         toast(
           sa.mode === "subagent"
             ? `Assigned ${sa.subagent_name}${effectiveScope === "company" ? ` across ${target.companyName || "company"}` : ""}`
-            : sa.mode === "individual"
-              ? "Marked as Individual (No Subagent)"
-              : "Cleared subagent assignment",
+            : sa.mode === "corporate"
+              ? `Marked as Corporate (Direct)${effectiveScope === "company" ? ` across ${target.companyName || "company"}` : ""}`
+              : sa.mode === "individual"
+                ? "Marked as Individual (Direct)"
+                : "Cleared channel / subagent assignment",
           "success"
         );
         onOpenChange(false);
@@ -223,11 +227,11 @@ export function SubagentAssignDialog({
       onOpenChange={(next) => {
         if (!saving) onOpenChange(next);
       }}
-      title="Assign Subagent"
+      title="Assign Channel & Subagent"
       description={
         [target.vehicleNo, target.customerName || target.companyName]
           .filter(Boolean)
-          .join(" · ") || "Select an existing subagent, mark as Individual, or create a new subagent."
+          .join(" · ") || "Choose Corporate (Direct), Individual (Direct), or assign a Subagent."
       }
       maxWidth="md"
     >
@@ -306,8 +310,32 @@ export function SubagentAssignDialog({
               />
             </div>
 
-            {/* Option list: Individual + stored Subagents */}
-            <div className="max-h-[250px] overflow-y-auto rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] divide-y divide-[#f2f2f7]">
+            {/* Option list: Corporate (Direct), Individual (Direct), + stored Subagents */}
+            <div className="max-h-[280px] overflow-y-auto rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] divide-y divide-[#f2f2f7]">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void commitAssignment("corporate", null)}
+                className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#f5f5f7] transition-colors cursor-pointer disabled:opacity-50 ${
+                  target.currentMode === "corporate" ? "bg-[#f5f5f7]" : "bg-white"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="size-7 rounded-[var(--rl-radius-sm)] bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+                    <Buildings size={14} weight="bold" className="text-indigo-700" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#1b1717]">Corporate (Direct)</div>
+                    <div className="text-[11px] text-[#6e6e73]">
+                      Company handles directly — no external subagent
+                    </div>
+                  </div>
+                </div>
+                {target.currentMode === "corporate" && (
+                  <Check size={14} weight="bold" className="text-emerald-600 shrink-0" />
+                )}
+              </button>
+
               <button
                 type="button"
                 disabled={saving}
@@ -321,9 +349,9 @@ export function SubagentAssignDialog({
                     <User size={14} weight="bold" className="text-neutral-700" />
                   </div>
                   <div className="min-w-0">
-                    <div className="font-bold text-[#1b1717]">Individual (No Subagent)</div>
+                    <div className="font-bold text-[#1b1717]">Individual (Direct)</div>
                     <div className="text-[11px] text-[#6e6e73]">
-                      Direct customer — no subagent assigned
+                      Personal direct client — no external subagent
                     </div>
                   </div>
                 </div>

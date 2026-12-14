@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `UC-001` | Any | Enter wrong password at `/login` | Clear error banner shown; user stays blocked on `/login` | No session cookie issued |
 | `UC-002` | Staff / Admin | Sign in via Google OAuth + copy-pasted Outlook OTP (including across Chrome, Safari, Firefox, Edge, Brave, mobile browsers, and after switching browsers with a prior evicted session cookie) and refresh | User completes OTP cleanly (`GET /api/auth/otp/status` active, stale session cookie never triggers 403), lands on portal, and stays signed in across reloads | Protected pages load cleanly (`0` 500s, `0` false `device_changed` revokes) |
-| `UC-003` | Staff | Try opening Admin/Super-Admin pages (`/settings/users`, `/settings/security`, `/builder/*`, `/extraction/*`) | Denied cleanly (`403`); Studio/Admin nav links stay hidden | Staff still access `/sessions`, `/comparison`, `/ledger`, `/client-records`, `/verification` |
+| `UC-003` | Staff | Try opening Admin/Super-Admin pages (`/settings/users`, `/settings/security`, `/builder/*`, `/extraction/*`) | Denied cleanly (`403`); Studio/Admin nav links stay hidden | Staff still access `/sessions`, `/comparison`, `/ledger`, `/clients`, `/verification` |
 | `UC-004` | Unauth | Send a write request without a valid login session or security token | Rejected (`401`/`403`) | Zero data written to DB |
 | `UC-005` | Super Admin | Change a user's password or role in `/settings/users` | That user's active sessions & live sync streams revoke immediately | Affected user must re-login |
 | `UC-006` | Super Admin | Open `/settings/security` | Live session telemetry, login alerts, and forensic mutation diffs load | No raw secrets exposed |
@@ -30,7 +30,7 @@
 | `UC-013` | Staff | Upload **20 quotations + 10 cover notes** mixed together in `/upload/fleet` | Every file goes to its exact right vehicle/tenure (creates new or matches existing) | Zero cross-customer mixing; zero failed worker flushes |
 | `UC-014` | Staff | Upload 3–5 competing insurer quotes together via `/upload/marketing-comparison` | All quotes attach to the same vehicle tenure and appear side-by-side in `/comparison` | Shared identity stays consistent across all columns |
 | `UC-015` | Staff | Upload an `.exe`, a fake/spoofed `.pdf` text file, or a 0-byte PDF | Immediately rejected with clear error (`400`) | Zero junk sessions or DB rows created |
-| `UC-016` | Staff | Upload using **Sandbox Test Mode** (`/sessions/sandbox/...`) | Session flagged `is_test=true` with no Ledger link | **Zero** impact on `/ledger`, `/client-records`, or Hit/Miss stats |
+| `UC-016` | Staff | Upload using **Sandbox Test Mode** (`/sessions/sandbox/...`) | Session flagged `is_test=true` with no Ledger link | **Zero** impact on `/ledger`, `/clients`, or Hit/Miss stats |
 | `UC-017` | Staff | Use `/upload/batches/[runId]` staging: split pages, delete unwanted page, confirm batch | Deleted page excluded from extraction; remaining pages process cleanly | Can restore deleted page via Staging Re-Extract |
 | `UC-018` | Staff | Upload when an existing vehicle already has an active deal for the same renewal window | New quote attaches to that existing tenure instead of creating a duplicate deal | Existing Road Tax / Runner Fee / Subagent preserved |
 | `UC-019` | Staff | Upload a second identical Cover Note for an already `Close - Win` period | System prevents/deduplicates overlapping active `Close - Win` tenure | Never creates two overlapping won deals for the same dates |
@@ -150,14 +150,14 @@
 
 ---
 
-## I. Client Dossiers, Company Fleets & Subagents (`/client-records`, `/companies`, `/subagents`) (`UC-091` – `UC-098`)
+## I. Client Dossiers, Company Fleets & Subagents (`/clients`, redirects `/client-records`, `/companies`, `/subagents`) (`UC-091` – `UC-098`)
 
 | ID | Role | User Action (Plain English) | Expected Result | Domino Check (What Must Not Break) |
 | :--- | :--- | :--- | :--- | :--- |
-| `UC-091` | Staff | Search `/client-records` by **12-digit New BRN** AND by **Old SSM BRN** | Both searches find the exact same consolidated company dossier | Zero duplicate `CustomerAccount` rows |
+| `UC-091` | Staff | Search `/clients` by **12-digit New BRN** AND by **Old SSM BRN** | Both searches find the exact same consolidated company dossier | Zero duplicate `CustomerAccount` rows |
 | `UC-092` | Staff | Open a client dossier detail panel | Shows all vehicles, historical & active tenures, and subagent assignment | Values match Ledger |
-| `UC-093` | Staff | Save a custom filter view and delete it in `/client-records` | Saved view persists across reloads and deletes cleanly | Owner-scoped isolation (`uq_record_saved_view_owner_name`) |
-| `UC-094` | Staff | Bulk archive & export Excel/CSV in `/client-records` | Archives selected rows cleanly; exported file matches DB truth | Archived rows excluded from default view |
+| `UC-093` | Staff | Save a custom filter view and delete it in `/clients` | Saved view persists across reloads and deletes cleanly | Owner-scoped isolation (`uq_record_saved_view_owner_name`) |
+| `UC-094` | Staff | Bulk archive & export Excel/CSV in `/clients` | Archives selected rows cleanly; exported file matches DB truth | Archived rows excluded from default view |
 | `UC-095` | Staff / Admin | Create a Company Fleet account or click **Merge Duplicate** (`dry_run` preview -> Merge) in `/companies` | Deduplicates across New+Old BRN / loose match key; previews affected tenures/vehicles/sessions/findings cleanly before merging | Subagent assignment, dual BRNs & all FKs preserved |
 | `UC-096` | Staff | Assign a Subagent at Company, Vehicle, or Tenure level (`3-state assignment`) | Hierarchy (`subagent` / `individual` / `unassigned`) saves & inherits properly | Check constraint enforced (`chk_*_subagent_mode`) |
 | `UC-097` | Staff | Create and edit a Subagent in `/subagents` | Phone/WhatsApp formatting and commission rate save cleanly | Immediately available in Ledger & Review dropdowns |
@@ -233,3 +233,17 @@
 | `UC-138` | Non-Motor Staff | Browse `/non-motor`, `/non-motor/ledger`, `/non-motor/compare`, `/non-motor/intake` | Displays live isolated `rl_nonmotor` DB status banner, 3-year account ledgers, `Differences Only` toggle, inline value edit & docked PDF citation pane | Zero writes to Motor `postgres` DB |
 | `UC-139` | Dev / Admin | Open `/settings/backups` and click **Run Backup Now** | Displays local dump ring buffer, weekly restore drill status, OneDrive sync status & on-demand staging status; triggers live backup cleanly | `DISABLE_OUTBOUND_EMAILS=true` suppresses Staging emails |
 | `UC-140` | CI / Security | Run AST portal isolation test (`test_portal_isolation_boundary.py`) | Verifies `backend/app/non_motor/` imports 0 Motor tables/services and Motor imports 0 `app.non_motor` modules | Both `migrations/` and `migrations_non_motor/` replay cleanly |
+
+---
+
+## N. Quote Assignments, Noise-Free Change Log, Comparison Alignment & Unified Accounts Hub (`UC-141` – `UC-146`)
+
+| ID | Role | User Action (Plain English) | Expected Result | Domino Check (What Must Not Break) |
+| :--- | :--- | :--- | :--- | :--- |
+| `UC-141` | Admin | Configure Default Insurer Staff Ownership, Policy Start-Date Quote Windows (`From -> To`), & Special Client Rules (e.g., `CSH BAKERY` Commercial → `QBE & Kurnia`) in `/settings/quote-assignments` | Rejects overlapping active windows (`422`); saves mappings & only auto-populates open tenures starting inside active windows | Historical closed deals keep Comparison/Cover Note markers |
+| `UC-142` | Staff | Open `/ledger`, click `My Pending Quotes`, inspect `To Quote` lifecycle (`Pending` -> `Uploaded` -> `Checked` -> `Policy`), reassign/add/skip a slot, verify Concept 1 Timeline auto-HIT on `Issue Policy`, and inspect pre-NCD `Basic Premium` badges | Deals inside active date window show pending/uploaded/checked/policy badges; deals outside active date windows stay blank until enabled; uploading automatically marks slot `Uploaded` | No `GET` commits; existing Hit/Miss/Revert preserved |
+| `UC-143` | Staff | Toggle Road Tax OFF -> ON (flip-flop) vs edit a serious quote field (e.g., Excess or Motor Premium), then open `Change Log` from `/ledger`, `/comparison`, or `/sessions/[id]` | Flip-flop cancels cleanly leaving no noisy log or fake `Last edited` user; serious net edit logs Before -> After with actor name | Does not block real workspace saves |
+| `UC-144` | Staff | Open `/comparison`, check left-to-right Rank #1→#N serial card ordering, horizontal CSS Subgrid row alignment, bordered resize handles, and dashed `Yet to Upload` slots | Rank #1 is always extreme left; every row aligns across cards; clicking `Upload Quote PDF` on a dashed slot pre-fills the insurer | Manual Rank & Ref separation remain intact |
+| `UC-145` | Staff | Inside `/comparison` **WhatsApp Teaser** (`1. Quotation & Roadtax`), click `Roadtax - 12 months`, `Roadtax - 6 months`, and `Roadtax - Maximum Period` | Generates formatted message using backend `Decimal` roadtax (`12m` & `6m`), with **no** `Estimated Roadtax` price line on `Maximum Period` | Quote teaser confirmation & AI styles still work |
+| `UC-146` | Staff / Admin | Open **Clients & Subagents** (`/clients`, or visit `/client-records`, `/companies`, `/subagents` redirects), assign `Corporate (Direct)` vs `Individual (Direct)` vs `Subagent`, and open right-hand Fleet / Portfolio drawer | Hairline Smart Views load with zero KPI boxes; 3-channel `subagent_mode` persists cleanly and slides open vehicles/terms without page hopping | `chk_*_subagent_mode` accepts all 4 states cleanly |
+

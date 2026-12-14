@@ -1656,6 +1656,88 @@ def settings_workflow_policy_put(
     }
 
 
+class InsurerStaffAssignmentItem(BaseModel):
+    insurance_company_id: str
+    assigned_user_id: str | None = None
+
+
+class QuoteTaskTemplateItem(BaseModel):
+    scenario: str
+    vehicle_bucket: str
+    company_ids: list[str] = Field(default_factory=list)
+
+
+class QuoteTemplateWindowItem(BaseModel):
+    id: str | None = None
+    name: str
+    policy_start_from: str
+    policy_start_to: str
+    is_active: bool = True
+    notes: str | None = None
+    templates: list[QuoteTaskTemplateItem] = Field(default_factory=list)
+
+
+class QuoteSpecialAccountRuleItem(BaseModel):
+    id: str | None = None
+    window_id: str | None = None
+    customer_account_id: str | None = None
+    customer_name_pattern: str = ""
+    scenario: str = "all"
+    vehicle_bucket: str = "commercial"
+    company_ids: list[str] = Field(default_factory=list)
+    is_active: bool = True
+    notes: str | None = None
+
+
+class QuoteAssignmentsUpdateRequest(BaseModel):
+    insurer_assignments: list[InsurerStaffAssignmentItem] = Field(default_factory=list)
+    windows: list[QuoteTemplateWindowItem] | None = None
+    special_rules: list[QuoteSpecialAccountRuleItem] | None = None
+    templates: list[QuoteTaskTemplateItem] = Field(default_factory=list)
+
+
+@router.get("/settings/quote-assignments")
+def settings_quote_assignments_get(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Return insurer staff ownership and forward-only quote task template matrix (read-only)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.quote_task_service import get_quote_assignments_settings
+
+    return {
+        **get_quote_assignments_settings(db),
+        "can_edit": user.role in {Role.DEV.value, Role.ADMIN.value},
+    }
+
+
+@router.put("/settings/quote-assignments")
+def settings_quote_assignments_put(
+    payload: QuoteAssignmentsUpdateRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Update insurer staff ownership and forward-only quote task templates (Admin/Dev only)."""
+    require_role(user, Role.DEV, Role.ADMIN)
+    from app.services.quote_task_service import save_quote_assignments_settings
+    from app.services.realtime_hub import publish_realtime_update
+
+    result = save_quote_assignments_settings(db, user, payload.model_dump())
+    publish_realtime_update(
+        scope="ledger",
+        resource_id="quote-assignments",
+        actor=user,
+        summary="Quote assignments updated",
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        extra_scopes=("comparison",),
+    )
+    return {
+        **result,
+        "can_edit": True,
+    }
+
+
 @router.get("/settings/gemini/model-config")
 def get_gemini_model_config(
     db: Session = Depends(get_db),

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { CaretDown, CaretUp, PencilSimple, Trash } from "@phosphor-icons/react";
 import type {
+  RoadtaxPresetKey,
   TeaserOptions,
   TeaserQuoteMode,
   TeaserStudioState,
@@ -15,11 +16,13 @@ type TeaserControlsPaneProps = {
   selectedEntryIds: string[];
   activeTemplateId: string | null;
   activeBuiltinId: TeaserOptions["format"];
+  activeRoadtaxPreset: RoadtaxPresetKey | null;
   options: TeaserOptions;
   deletingTemplateId: string | null;
   onToggleEntry: (entryId: string) => void;
   onSelectAllVisible: () => void;
   onSelectRecommended: () => void;
+  onSelectRoadtaxPreset: (key: RoadtaxPresetKey) => void;
   onSelectBuiltin: (styleId: TeaserOptions["format"]) => void;
   onSelectSavedTemplate: (tpl: WhatsAppTeaserTemplate) => void;
   onEditTemplate: (tpl: WhatsAppTeaserTemplate) => void;
@@ -33,11 +36,13 @@ export function TeaserControlsPane({
   selectedEntryIds,
   activeTemplateId,
   activeBuiltinId,
+  activeRoadtaxPreset,
   options,
   deletingTemplateId,
   onToggleEntry,
   onSelectAllVisible,
   onSelectRecommended,
+  onSelectRoadtaxPreset,
   onSelectBuiltin,
   onSelectSavedTemplate,
   onEditTemplate,
@@ -46,14 +51,16 @@ export function TeaserControlsPane({
 }: TeaserControlsPaneProps) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const recommendedCount = studio.entries.filter((e) => e.is_recommended).length;
+  const rt12m = studio.tenure.road_tax_12m ?? studio.tenure.road_tax ?? 0;
+  const rt6m = studio.tenure.road_tax_6m ?? 0;
 
   return (
     <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-[var(--rl-border)] overflow-y-auto p-4 grid gap-4 content-start bg-[#fafafa]">
-      {/* 1. Quotations Included */}
+      {/* 1. Quotation & Roadtax */}
       <section className="grid gap-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-            1. Quotations
+            1. Quotation &amp; Roadtax
           </span>
           <div className="flex items-center gap-1.5 text-[11px]">
             <button
@@ -80,7 +87,7 @@ export function TeaserControlsPane({
 
         <div className="flex flex-wrap gap-1.5">
           {studio.entries.map((e) => {
-            const active = selectedEntryIds.includes(e.id);
+            const active = !activeRoadtaxPreset && selectedEntryIds.includes(e.id);
             return (
               <button
                 key={e.id}
@@ -108,6 +115,56 @@ export function TeaserControlsPane({
             );
           })}
         </div>
+
+        {/* Roadtax Quick Message Buttons */}
+        {studio.roadtax_presets && (
+          <div className="pt-1.5 border-t border-[var(--rl-border)]/80 space-y-1.5">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
+              Roadtax Messages
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectRoadtaxPreset("12m")}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-all cursor-pointer ${
+                  activeRoadtaxPreset === "12m"
+                    ? "border-[#1b1717] bg-[#1b1717] text-white shadow-2xs"
+                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-neutral-400"
+                }`}
+              >
+                <span>Roadtax - 12 months</span>
+                <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "12m" ? "text-emerald-300" : "text-neutral-500"}`}>
+                  RM {rt12m.toFixed(2)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectRoadtaxPreset("6m")}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-all cursor-pointer ${
+                  activeRoadtaxPreset === "6m"
+                    ? "border-[#1b1717] bg-[#1b1717] text-white shadow-2xs"
+                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-neutral-400"
+                }`}
+              >
+                <span>Roadtax - 6 months</span>
+                <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "6m" ? "text-emerald-300" : "text-neutral-500"}`}>
+                  RM {rt6m.toFixed(2)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectRoadtaxPreset("max")}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-all cursor-pointer ${
+                  activeRoadtaxPreset === "max"
+                    ? "border-[#1b1717] bg-[#1b1717] text-white shadow-2xs"
+                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-neutral-400"
+                }`}
+              >
+                <span>Roadtax - Maximum Period</span>
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 2. Message Style & Saved Templates */}

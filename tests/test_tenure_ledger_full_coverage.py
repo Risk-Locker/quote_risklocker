@@ -186,7 +186,7 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
     db_session.add(user)
     db_session.flush()
 
-    # 1. Vehicle A: Ready comparison (Excess 0 vs 0 -> No/Green, Prem lower -> No/Green, NCD 55 vs 45 -> Yes/Green)
+    # 1. Vehicle A: Excess 0 vs 0 (Nil/Green), Basic Prem lower (Decreased/Green), NCD 55 vs 45 (Increased/Green)
     prev_a = resolve_or_create_tenure(
         db_session,
         vehicle_no="PAA 1001",
@@ -202,6 +202,7 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
         company="Etiqa",
         document_type="covernote",
         fields={
+            "basic_premium": {"value": "2800.00"},
             "motor_premium": {"value": "1580.00"},
             "excess_amount": {"value": "0.00"},
             "ncd_percent": {"value": "45"},
@@ -239,6 +240,7 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
             tenure_id=curr_a.id,
             session_id=q_a1.id,
             company_name="Allianz",
+            basic_premium=Decimal("2500.00"),
             motor_premium=Decimal("1420.00"),
             road_tax=Decimal("90.00"),
             runner_fee=Decimal("20.00"),
@@ -254,6 +256,7 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
             tenure_id=curr_a.id,
             session_id=q_a2.id,
             company_name="Zurich",
+            basic_premium=Decimal("2400.00"),
             motor_premium=Decimal("1300.00"),
             road_tax=Decimal("0.00"),
             runner_fee=Decimal("20.00"),
@@ -263,8 +266,8 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
         )
     )
 
-    # 2. Vehicle B: Bad flags across all 3 (Excess 400 vs 400 -> Yes/Red, Prem 1600 vs 1500 -> Yes/Red, NCD 0 vs 55 -> No/Red)
-    # Also verify Road Tax + Runner Fee on previous policy do NOT pollute motor_premium comparison
+    # 2. Vehicle B: Bad alerts across all 3 (Excess 200 vs 100 -> Increased/Red, Basic Prem 3200 vs 3000 -> Increased/Red, NCD 0 vs 55 -> Decreased/Red)
+    # Also verify Road Tax + Runner Fee + motor_premium on previous policy do NOT pollute Basic Premium comparison
     prev_b = resolve_or_create_tenure(
         db_session,
         vehicle_no="PBB 2002",
@@ -280,9 +283,10 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
         company="AXA",
         document_type="covernote",
         fields={
+            "basic_premium": {"value": "3000.00"},
             "motor_premium": {"value": "1500.00"},
             "total_amount": {"value": "1700.00"},
-            "voluntary_excess": {"value": "400.00"},
+            "voluntary_excess": {"value": "100.00"},
             "ncd_percent": {"value": "55"},
         },
     )
@@ -310,11 +314,12 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
             tenure_id=curr_b.id,
             session_id=q_b1.id,
             company_name="MSIG",
+            basic_premium=Decimal("3200.00"),
             motor_premium=Decimal("1600.00"),
             road_tax=Decimal("0.00"),
             runner_fee=Decimal("20.00"),
             total_payable=Decimal("1620.00"),
-            excess=Decimal("400.00"),
+            excess=Decimal("200.00"),
             rank=1,
         )
     )
@@ -362,15 +367,15 @@ def test_policy_analysis_rules_and_fallbacks(db_session: Session):
     pa_a = by_plate["PAA1001"]["policy_analysis"]
     assert pa_a["status"] == "ready"
     assert pa_a["rank1_company"] == "Allianz"
-    assert pa_a["excess"] == {"flag": False, "tone": "good", "current": "0.00", "previous": "0.00", "delta": "0.00"}
-    assert pa_a["premium"] == {"flag": False, "tone": "good", "current": "1420.00", "previous": "1580.00", "delta": "-160.00"}
-    assert pa_a["ncd"] == {"flag": True, "tone": "good", "current": "55", "previous": "45", "delta": "10"}
+    assert pa_a["excess"] == {"flag": False, "state": "nil", "label": "Nil", "tone": "good", "current": "0.00", "previous": "0.00", "delta": "0.00"}
+    assert pa_a["premium"] == {"flag": False, "state": "decreased", "label": "Decreased", "tone": "good", "current": "2500.00", "previous": "2800.00", "delta": "-300.00"}
+    assert pa_a["ncd"] == {"flag": True, "state": "increased", "label": "Increased", "tone": "good", "current": "55", "previous": "45", "delta": "10"}
 
     pa_b = by_plate["PBB2002"]["policy_analysis"]
     assert pa_b["status"] == "ready"
-    assert pa_b["excess"] == {"flag": True, "tone": "bad", "current": "400.00", "previous": "400.00", "delta": "0.00"}
-    assert pa_b["premium"] == {"flag": True, "tone": "bad", "current": "1600.00", "previous": "1500.00", "delta": "100.00"}
-    assert pa_b["ncd"] == {"flag": False, "tone": "bad", "current": "0", "previous": "55", "delta": "-55"}
+    assert pa_b["excess"] == {"flag": True, "state": "increased", "label": "Increased", "tone": "bad", "current": "200.00", "previous": "100.00", "delta": "100.00"}
+    assert pa_b["premium"] == {"flag": True, "state": "increased", "label": "Increased", "tone": "bad", "current": "3200.00", "previous": "3000.00", "delta": "200.00"}
+    assert pa_b["ncd"] == {"flag": False, "state": "decreased", "label": "Decreased", "tone": "bad", "current": "0", "previous": "55", "delta": "-55"}
 
     assert by_plate["PCC3003"]["policy_analysis"]["status"] == "no_quotes"
     assert by_plate["PDD4004"]["policy_analysis"]["status"] == "prev_na"
@@ -787,4 +792,432 @@ def test_patch_ledger_fields_full_parity_and_comparison_sync():
         assert fresh_t is not None and fresh_t.include_road_tax is False
 
     db.close()
+
+
+def test_noise_free_change_log_quote_tasks_auto_hit_and_corporate_channel():
+    """Verify noise-free WorkspaceChangeLog, forward-only Quote Assignments, Issue->HIT, and corporate channel."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import comparison as comparison_router, system as system_router, tenures as tenures_router
+    from app.core.errors import register_error_handlers
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    admin_user = User(id=new_id(), email="mira@risklocker.local", name="Mira", password_hash="x", role="admin", status="active")
+    staff_sabrina = User(id=new_id(), email="sabrina@risklocker.local", name="Sabrina", password_hash="x", role="staff", status="active")
+    comp_qbe = InsuranceCompany(id=new_id(), name="QBE Insurance (Malaysia) Berhad", slug="qbe", status="active")
+    comp_stmb = InsuranceCompany(id=new_id(), name="Syarikat Takaful Malaysia Am Berhad", slug="stmb", status="active")
+    comp_liberty = InsuranceCompany(id=new_id(), name="Liberty General Insurance Berhad", slug="liberty", status="active")
+    db.add_all([admin_user, staff_sabrina, comp_qbe, comp_stmb, comp_liberty])
+    db.flush()
+
+    # Open future renewal vehicle (Private Car)
+    prev_car = resolve_or_create_tenure(
+        db,
+        vehicle_no="WXY 8888",
+        customer_name="Synergy Tech Sdn Bhd",
+        start_date=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2026, 1, 31, tzinfo=timezone.utc),
+    )
+    open_renewal = resolve_or_create_tenure(
+        db,
+        vehicle_no="WXY 8888",
+        customer_name="Synergy Tech Sdn Bhd",
+        start_date=datetime(2027, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2028, 1, 31, tzinfo=timezone.utc),
+    )
+    open_renewal.previous_tenure_id = prev_car.id
+    open_renewal.created_by_id = admin_user.id
+
+    # Closed policy (should NOT receive pending template tasks)
+    closed_pol = resolve_or_create_tenure(
+        db,
+        vehicle_no="WZZ 9999",
+        customer_name="Closed Client",
+        start_date=datetime(2027, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2028, 1, 31, tzinfo=timezone.utc),
+    )
+    closed_pol.stage = "Close - Win"
+    closed_pol.status = "hit"
+    closed_pol.policy_number = "POL-777"
+
+    # Comparison entry & session for change-log testing
+    sess_qbe = _make_quote_session(db, owner_id=admin_user.id, tenure_id=open_renewal.id, company="QBE Insurance (Malaysia) Berhad")
+    sess_qbe.company_id = comp_qbe.id
+    entry_qbe = TenureComparisonEntry(
+        id=new_id(),
+        tenure_id=open_renewal.id,
+        session_id=sess_qbe.id,
+        company_id=comp_qbe.id,
+        company_name="QBE Insurance (Malaysia) Berhad",
+        sum_insured=Decimal("80000.00"),
+        motor_premium=Decimal("1200.00"),
+        basic_premium=Decimal("2000.00"),
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+        total_payable=Decimal("1310.00"),
+        excess=Decimal("0.00"),
+        rank=1,
+    )
+    db.add(entry_qbe)
+    db.commit()
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(system_router.router, prefix="/api")
+    app.include_router(tenures_router.router, prefix="/api")
+    app.include_router(comparison_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_user] = lambda: admin_user
+
+    with TestClient(app) as client:
+        # 1. Flip-flop noise cancellation: toggle Road Tax ON -> OFF -> ON results in 0 serious logs & no editor stamped
+        r_off = client.post(f"/api/comparison/{open_renewal.id}/toggle-fees", json={"include_road_tax": False})
+        assert r_off.status_code == 200, r_off.text
+        r_on = client.post(f"/api/comparison/{open_renewal.id}/toggle-fees", json={"include_road_tax": True})
+        assert r_on.status_code == 200, r_on.text
+
+        logs_empty = client.get(f"/api/tenures/{open_renewal.id}/change-log")
+        assert logs_empty.status_code == 200
+        assert logs_empty.json()["items"] == []
+
+        # 2. Real serious edit (excess 0 -> 250) creates clean log with staff name (never email)
+        r_ex = client.patch(f"/api/comparison/{open_renewal.id}/entries/{entry_qbe.id}", json={"excess": 250.0, "llp": "Included"})
+        assert r_ex.status_code == 200, r_ex.text
+
+        logs_real = client.get(f"/api/tenures/{open_renewal.id}/change-log").json()["items"]
+        assert len(logs_real) == 2
+        assert all(it["actor_name"] == "Mira" and "@" not in it["actor_name"] for it in logs_real)
+        assert {it["field_key"] for it in logs_real} == {"excess", "llp"}
+
+        # 2b. Before any admin template or manual task exists, To Quote shows only already-uploaded quotes (never fake pending tasks)
+        r_pre = client.get("/api/tenures?year=2027&anchor=starting")
+        assert r_pre.status_code == 200
+        pre_by_plate = {it["vehicle_no"]: it for it in r_pre.json()["items"]}
+        pre_tasks = pre_by_plate["WXY8888"]["quote_tasks"]["tasks"]
+        assert len(pre_tasks) == 1
+        assert pre_tasks[0]["compact_name"] == "QBE"
+        assert pre_tasks[0]["status"] == "uploaded"
+        assert pre_tasks[0]["assigned_user_id"] is None
+
+        # 3. Quote Assignments Settings (insurer staff ownership + Renewal Private Car template)
+        r_qa = client.put(
+            "/api/settings/quote-assignments",
+            json={
+                "insurer_assignments": [
+                    {"insurance_company_id": comp_qbe.id, "assigned_user_id": admin_user.id},
+                    {"insurance_company_id": comp_stmb.id, "assigned_user_id": staff_sabrina.id},
+                ],
+                "templates": [
+                    {
+                        "scenario": "renewal",
+                        "vehicle_bucket": "private_car",
+                        "company_ids": [comp_qbe.id, comp_stmb.id],
+                    }
+                ],
+            },
+        )
+        assert r_qa.status_code == 200, r_qa.text
+
+        # 4. Ledger serialization includes real names, upload_log, quote_tasks, and pending_staff_id filter
+        r_ledger = client.get("/api/tenures?year=2027&anchor=starting")
+        assert r_ledger.status_code == 200
+        by_plate = {it["vehicle_no"]: it for it in r_ledger.json()["items"]}
+        row_open = by_plate["WXY8888"]
+        assert row_open["created_by_name"] == "Mira"
+        assert row_open["last_edited_by_name"] == "Mira"
+        assert row_open["change_log_count"] == 2
+        assert len(row_open["upload_log"]) == 1
+        assert row_open["upload_log"][0]["short_name"] == "QBE"
+        tasks_map = {t["company_id"]: t for t in row_open["quote_tasks"]["tasks"]}
+        assert tasks_map[comp_qbe.id]["status"] == "uploaded"
+        assert tasks_map[comp_stmb.id]["status"] == "pending"
+        assert tasks_map[comp_stmb.id]["assigned_user_name"] == "Sabrina"
+
+        # Closed tenure gets 0 template tasks
+        assert by_plate["WZZ9999"]["quote_tasks"]["tasks"] == []
+
+        # Pending staff filter for Sabrina matches WXY8888
+        r_sab = client.get(f"/api/tenures?year=2027&anchor=starting&pending_staff_id={staff_sabrina.id}")
+        assert [it["vehicle_no"] for it in r_sab.json()["items"]] == ["WXY8888"]
+
+        # 5. Per-tenure add/reassign/skip custom quote task persists in fresh DB session
+        r_add = client.post(
+            f"/api/tenures/{open_renewal.id}/quote-tasks",
+            json={"company_id": comp_liberty.id, "assigned_user_id": admin_user.id},
+        )
+        assert r_add.status_code == 200
+        r_me = client.get("/api/tenures?year=2027&anchor=starting&pending_staff_id=me")
+        assert [it["vehicle_no"] for it in r_me.json()["items"]] == ["WXY8888"]
+
+        r_del = client.delete(f"/api/tenures/{open_renewal.id}/quote-tasks/{comp_stmb.id}")
+        assert r_del.status_code == 200
+        assert any(t["company_id"] == comp_stmb.id and t["status"] == "skipped" for t in r_del.json()["quote_tasks"]["tasks"])
+
+        # 6. 3-Channel corporate assignment + Auto-HIT on Issue Policy + explicit Revert to Issue Policy
+        r_corp = client.patch(
+            f"/api/tenures/{open_renewal.id}/subagent",
+            json={"mode": "corporate", "scope": "tenure"},
+        )
+        assert r_corp.status_code == 200, r_corp.text
+        r_corp_list = client.get("/api/tenures?year=2027&anchor=starting&subagent_filter=corporate")
+        assert [it["vehicle_no"] for it in r_corp_list.json()["items"]] == ["WXY8888"]
+
+        r_issue = client.patch(f"/api/tenures/{open_renewal.id}/ledger-fields", json={"stage": "Issue Policy"})
+        assert r_issue.status_code == 200
+        assert r_issue.json()["stage"] == "Close - Win"
+
+        r_rev = client.patch(f"/api/tenures/{open_renewal.id}/ledger-fields", json={"stage": "Issue Policy", "status": "draft"})
+        assert r_rev.status_code == 200
+        assert r_rev.json()["stage"] == "Issue Policy"
+
+    db.close()
+
+
+def test_date_window_special_rules_and_historical_seeding():
+    """Verify policy start-date windows, non-overlapping validation, CSH Bakery special rule, and HIT seeding."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import system as system_router, tenures as tenures_router
+    from app.core.errors import register_error_handlers
+    from app.services.quote_task_service import seed_historical_quote_tasks_from_comparison
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    admin_goh = User(id=new_id(), email="goh@risklocker.local", name="Goh", password_hash="x", role="admin", status="active")
+    staff_faridah = User(id=new_id(), email="faridah@risklocker.local", name="Faridah", password_hash="x", role="staff", status="active")
+    staff_nina = User(id=new_id(), email="nina@risklocker.local", name="Nina", password_hash="x", role="staff", status="active")
+
+    c_etiqa = InsuranceCompany(id=new_id(), name="Etiqa General Insurance Berhad", slug="etiqa", status="active")
+    c_stmb = InsuranceCompany(id=new_id(), name="Syarikat Takaful Malaysia Am Berhad", slug="takaful-malaysia", status="active")
+    c_lib = InsuranceCompany(id=new_id(), name="Liberty General Insurance Berhad", slug="liberty", status="active")
+    c_qbe = InsuranceCompany(id=new_id(), name="QBE Insurance (Malaysia) Berhad", slug="qbe", status="active")
+    c_kurnia = InsuranceCompany(id=new_id(), name="Kurnia Insurans", slug="kurnia", status="active")
+    c_amgen = InsuranceCompany(id=new_id(), name="AmGeneral Insurance Berhad", slug="amassurance", status="active")
+    db.add_all([admin_goh, staff_faridah, staff_nina, c_etiqa, c_stmb, c_lib, c_qbe, c_kurnia, c_amgen])
+    db.flush()
+
+    # 1. Renewal car inside active Dec 2026 - Mar 2027 window
+    prev_car = resolve_or_create_tenure(
+        db,
+        vehicle_no="JAA 1111",
+        customer_name="Ali Car",
+        start_date=datetime(2026, 1, 15, tzinfo=timezone.utc),
+        end_date=datetime(2027, 1, 14, tzinfo=timezone.utc),
+    )
+    ren_car = resolve_or_create_tenure(
+        db,
+        vehicle_no="JAA 1111",
+        customer_name="Ali Car",
+        start_date=datetime(2027, 1, 15, tzinfo=timezone.utc),
+        end_date=datetime(2028, 1, 14, tzinfo=timezone.utc),
+    )
+    ren_car.previous_tenure_id = prev_car.id
+
+    # 2. New enquiry inside window (no prior tenure)
+    new_car = resolve_or_create_tenure(
+        db,
+        vehicle_no="JBB 2222",
+        customer_name="Bala New",
+        start_date=datetime(2027, 2, 10, tzinfo=timezone.utc),
+        end_date=datetime(2028, 2, 9, tzinfo=timezone.utc),
+    )
+
+    # 3. CSH Bakery commercial lorry vs private car inside window
+    csh_lorry = resolve_or_create_tenure(
+        db,
+        vehicle_no="JQC 826",
+        customer_name="CSH BAKERY & CONFECTIONERY SDN BHD",
+        start_date=datetime(2027, 1, 20, tzinfo=timezone.utc),
+        end_date=datetime(2028, 1, 19, tzinfo=timezone.utc),
+    )
+    tv_lorry = db.get(TrackedVehicle, csh_lorry.tracked_vehicle_id)
+    assert tv_lorry is not None
+    tv_lorry.vehicle_type = "Lorry"
+    tv_lorry.engine_cc = "3000 KG"
+
+    csh_car = resolve_or_create_tenure(
+        db,
+        vehicle_no="VR 2168",
+        customer_name="CSH BAKERY & CONFECTIONERY SDN BHD",
+        start_date=datetime(2027, 1, 20, tzinfo=timezone.utc),
+        end_date=datetime(2028, 1, 19, tzinfo=timezone.utc),
+    )
+    tv_csh_car = db.get(TrackedVehicle, csh_car.tracked_vehicle_id)
+    assert tv_csh_car is not None
+    tv_csh_car.vehicle_type = "Car"
+
+    # 4. Open renewal OUTSIDE window (April 2027 > March 14, 2027) -> must stay empty
+    future_out = resolve_or_create_tenure(
+        db,
+        vehicle_no="JCC 3333",
+        customer_name="Future Client",
+        start_date=datetime(2027, 4, 1, tzinfo=timezone.utc),
+        end_date=datetime(2028, 3, 31, tzinfo=timezone.utc),
+    )
+
+    # 5. Historical HIT deal with AmGen Cover Note uploaded by Faridah + Etiqa comparison quote by Nina
+    hist_hit = resolve_or_create_tenure(
+        db,
+        vehicle_no="JDD 4444",
+        customer_name="Done Policy Client",
+        start_date=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 1, 31, tzinfo=timezone.utc),
+    )
+    hist_hit.status = "hit"
+    hist_hit.stage = "Close - Win"
+    cn_sess = _make_quote_session(
+        db,
+        owner_id=staff_faridah.id,
+        tenure_id=hist_hit.id,
+        company="AmGeneral Insurance Berhad",
+        document_type="covernote",
+    )
+    cn_sess.company_id = c_amgen.id
+    hist_hit.covernote_session_id = cn_sess.id
+    q_etiqa_sess = _make_quote_session(
+        db,
+        owner_id=staff_nina.id,
+        tenure_id=hist_hit.id,
+        company="Etiqa General Insurance Berhad",
+    )
+    q_etiqa_sess.company_id = c_etiqa.id
+    db.add(
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=hist_hit.id,
+            session_id=q_etiqa_sess.id,
+            company_id=c_etiqa.id,
+            company_name="Etiqa General Insurance Berhad",
+            total_payable=Decimal("900.00"),
+            rank=1,
+        )
+    )
+    db.commit()
+
+    seed_stats = seed_historical_quote_tasks_from_comparison(db)
+    assert seed_stats["tasks_seeded"] >= 2
+
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(system_router.router, prefix="/api")
+    app.include_router(tenures_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_user] = lambda: admin_goh
+
+    with TestClient(app) as client:
+        # Reject overlapping active date windows
+        r_bad = client.put(
+            "/api/settings/quote-assignments",
+            json={
+                "insurer_assignments": [],
+                "windows": [
+                    {
+                        "name": "W1",
+                        "policy_start_from": "2026-12-14",
+                        "policy_start_to": "2027-03-14",
+                        "is_active": True,
+                        "templates": [],
+                    },
+                    {
+                        "name": "W2",
+                        "policy_start_from": "2027-03-01",
+                        "policy_start_to": "2027-06-01",
+                        "is_active": True,
+                        "templates": [],
+                    },
+                ],
+                "special_rules": [],
+            },
+        )
+        assert r_bad.status_code == 422
+
+        # Save real date window + special rule + staff ownership
+        r_save = client.put(
+            "/api/settings/quote-assignments",
+            json={
+                "insurer_assignments": [
+                    {"insurance_company_id": c_amgen.id, "assigned_user_id": staff_faridah.id},
+                    {"insurance_company_id": c_etiqa.id, "assigned_user_id": staff_nina.id},
+                ],
+                "windows": [
+                    {
+                        "name": "Dec 2026 - Mar 2027",
+                        "policy_start_from": "2026-12-14",
+                        "policy_start_to": "2027-03-14",
+                        "is_active": True,
+                        "templates": [
+                            {"scenario": "renewal", "vehicle_bucket": "private_car", "company_ids": [c_etiqa.id, c_stmb.id, c_lib.id]},
+                            {"scenario": "renewal", "vehicle_bucket": "private_motor", "company_ids": [c_stmb.id, c_lib.id]},
+                            {"scenario": "renewal", "vehicle_bucket": "commercial", "company_ids": [c_qbe.id, c_stmb.id, c_lib.id]},
+                            {"scenario": "new", "vehicle_bucket": "private_car", "company_ids": [c_stmb.id, c_lib.id]},
+                            {"scenario": "new", "vehicle_bucket": "private_motor", "company_ids": [c_stmb.id, c_lib.id]},
+                            {"scenario": "new", "vehicle_bucket": "commercial", "company_ids": [c_stmb.id, c_lib.id]},
+                        ],
+                    }
+                ],
+                "special_rules": [
+                    {
+                        "customer_name_pattern": "CSH BAKERY",
+                        "scenario": "all",
+                        "vehicle_bucket": "commercial",
+                        "company_ids": [c_qbe.id, c_kurnia.id],
+                        "is_active": True,
+                    }
+                ],
+            },
+        )
+        assert r_save.status_code == 200, r_save.text
+
+        r_2027 = client.get("/api/tenures?year=2027&anchor=starting")
+        assert r_2027.status_code == 200
+        by_plate_27 = {it["vehicle_no"]: it for it in r_2027.json()["items"]}
+
+        # Renewal private car -> Etiqa (assigned to Nina), STMB, Liberty
+        assert {t["compact_name"] for t in by_plate_27["JAA1111"]["quote_tasks"]["tasks"]} == {"Etiqa", "STMB", "Liberty"}
+        etiqa_task = next(t for t in by_plate_27["JAA1111"]["quote_tasks"]["tasks"] if t["compact_name"] == "Etiqa")
+        assert etiqa_task["assigned_user_name"] == "Nina"
+        assert etiqa_task["status"] == "pending"
+
+        # New enquiry car -> STMB, Liberty only
+        assert {t["compact_name"] for t in by_plate_27["JBB2222"]["quote_tasks"]["tasks"]} == {"STMB", "Liberty"}
+
+        # CSH Bakery commercial lorry -> QBE & Kurnia ONLY; CSH car -> standard car template
+        assert {t["compact_name"] for t in by_plate_27["JQC826"]["quote_tasks"]["tasks"]} == {"QBE", "Kurnia"}
+        assert "Special: CSH BAKERY" in (by_plate_27["JQC826"]["quote_tasks"]["applied_rule_label"] or "")
+        assert {t["compact_name"] for t in by_plate_27["VR2168"]["quote_tasks"]["tasks"]} == {"STMB", "Liberty"}
+
+        # Outside window (April 1, 2027) -> empty To Quote
+        assert by_plate_27["JCC3333"]["quote_tasks"]["tasks"] == []
+
+        # Historical HIT policy (2026) -> AmGen policy_issued (Faridah) + Etiqa checked (Nina)
+        r_2026 = client.get("/api/tenures?year=2026&anchor=starting")
+        assert r_2026.status_code == 200
+        by_plate_26 = {it["vehicle_no"]: it for it in r_2026.json()["items"]}
+        hit_tasks = {t["compact_name"]: t for t in by_plate_26["JDD4444"]["quote_tasks"]["tasks"]}
+        assert hit_tasks["AmGen"]["status"] == "policy_issued"
+        assert hit_tasks["AmGen"]["policy_issued_by_name"] == "Faridah"
+        assert hit_tasks["Etiqa"]["status"] == "checked"
+        assert hit_tasks["Etiqa"]["display_actor"] == "Nina"
+
+    db.close()
+
 

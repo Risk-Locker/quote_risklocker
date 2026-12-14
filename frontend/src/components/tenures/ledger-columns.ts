@@ -11,6 +11,7 @@ const COMPACT_AUTO_HIDDEN: readonly LedgerOptionalColumn[] = ["created_at"];
 
 export interface LedgerColumnLayout {
   isCompact: boolean;
+  showToQuote: boolean;
   showPolicyAnalysis: boolean;
   showQuotes: boolean;
   showCreatedAt: boolean;
@@ -25,6 +26,7 @@ export interface LedgerColumnLayout {
     select: string;
     vehicle: string;
     subagent: string;
+    toQuote: string;
     coverage: string;
     stage: string;
     analysisSub: string;
@@ -36,26 +38,28 @@ export interface LedgerColumnLayout {
 
 const COMPACT_WIDTHS: LedgerColumnLayout["widths"] = {
   select: "w-9 min-w-[36px] max-w-[36px]",
-  vehicle: "min-w-[168px] max-w-[168px]",
-  subagent: "min-w-[136px] max-w-[168px]",
-  coverage: "min-w-[114px]",
-  stage: "min-w-[185px]",
-  analysisSub: "min-w-[50px] w-[54px]",
-  quotes: "min-w-[160px] max-w-[160px]",
-  createdAt: "min-w-[130px]",
-  actions: "w-[78px] min-w-[78px] max-w-[78px]",
+  vehicle: "min-w-[176px] max-w-[205px]",
+  subagent: "min-w-[100px] max-w-[126px]",
+  toQuote: "min-w-[124px] max-w-[152px]",
+  coverage: "min-w-[98px] max-w-[116px]",
+  stage: "min-w-[210px]",
+  analysisSub: "min-w-[74px] w-[78px]",
+  quotes: "min-w-[185px] max-w-[225px]",
+  createdAt: "min-w-[140px] max-w-[175px]",
+  actions: "w-[104px] min-w-[104px] max-w-[104px]",
 };
 
 const COMFORTABLE_WIDTHS: LedgerColumnLayout["widths"] = {
   select: "w-10 min-w-[40px] max-w-[40px]",
-  vehicle: "min-w-[205px]",
-  subagent: "min-w-[155px] max-w-[195px]",
-  coverage: "min-w-[155px]",
-  stage: "min-w-[235px]",
-  analysisSub: "min-w-[54px] w-[58px]",
-  quotes: "min-w-[215px]",
-  createdAt: "min-w-[140px]",
-  actions: "w-[88px] min-w-[88px] max-w-[88px]",
+  vehicle: "min-w-[205px] max-w-[240px]",
+  subagent: "min-w-[112px] max-w-[140px]",
+  toQuote: "min-w-[138px] max-w-[174px]",
+  coverage: "min-w-[110px] max-w-[128px]",
+  stage: "min-w-[242px]",
+  analysisSub: "min-w-[84px] w-[90px]",
+  quotes: "min-w-[225px] max-w-[280px]",
+  createdAt: "min-w-[155px] max-w-[195px]",
+  actions: "w-[116px] min-w-[116px] max-w-[116px]",
 };
 
 /** Left offset of the sticky Customer & Vehicle column; must equal the select column width. */
@@ -71,6 +75,7 @@ export function resolveLedgerColumns(
   const isHidden = (col: LedgerOptionalColumn) =>
     hiddenColumns.includes(col) || (isCompact && COMPACT_AUTO_HIDDEN.includes(col));
 
+  const showToQuote = !isHidden("to_quote");
   const showPolicyAnalysis = !isHidden("policy_analysis");
   const showQuotes = !isHidden("last_activity");
   const showCreatedAt = !isHidden("created_at");
@@ -81,14 +86,15 @@ export function resolveLedgerColumns(
 
   return {
     isCompact,
+    showToQuote,
     showPolicyAnalysis,
     showQuotes,
     showCreatedAt,
     // select + customer/vehicle + subagent + coverage + stage + actions = 6 fixed columns
-    columnCount: 6 + Number(showQuotes) + Number(showCreatedAt) + (showPolicyAnalysis ? 3 : 0),
-    visibleGroupCount: 6 + Number(showQuotes) + Number(showCreatedAt) + Number(showPolicyAnalysis),
+    columnCount: 6 + Number(showToQuote) + Number(showQuotes) + Number(showCreatedAt) + (showPolicyAnalysis ? 3 : 0),
+    visibleGroupCount: 6 + Number(showToQuote) + Number(showQuotes) + Number(showCreatedAt) + Number(showPolicyAnalysis),
     compactCollapsed,
-    cellPadding: isCompact ? "py-1.5 px-2" : "py-3 px-3",
+    cellPadding: isCompact ? "py-1.5 px-2" : "py-2.5 px-2.5",
     widths: isCompact ? COMPACT_WIDTHS : COMFORTABLE_WIDTHS,
   };
 }

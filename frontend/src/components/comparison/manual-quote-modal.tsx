@@ -34,6 +34,8 @@ interface ManualQuoteModalProps {
   vehicleType?: string | null;
   dynamicAddonCatalog?: DynamicAddonDefinition[];
   onUploadSuccess?: () => void;
+  defaultCompanyName?: string | null;
+  defaultTab?: "upload" | "manual";
 }
 
 const COMMON_INSURERS = [
@@ -60,9 +62,11 @@ export function ManualQuoteModal({
   vehicleType,
   dynamicAddonCatalog = DEFAULT_DYNAMIC_ADDON_CATALOG,
   onUploadSuccess,
+  defaultCompanyName,
+  defaultTab,
 }: ManualQuoteModalProps) {
   const isMotoOrLorry = isMotorcycleOrLorryType(vehicleType);
-  const [activeTab, setActiveTab] = useState<"upload" | "manual">("upload");
+  const [activeTab, setActiveTab] = useState<"upload" | "manual">(defaultTab || "upload");
 
   // Manual Form States
   const [companyName, setCompanyName] = useState("AmAssurance");
@@ -154,9 +158,27 @@ export function ManualQuoteModal({
       }
       setSourceQuotationNo(initialData.source_quotation_no || initialData.quotation_ref || "");
     } else {
-      setActiveTab("manual");
-      setCompanyName("AmAssurance");
-      setCustomCompany("");
+      const targetTab = defaultTab || "upload";
+      setActiveTab(targetTab);
+      if (defaultCompanyName && defaultCompanyName.trim()) {
+        const lowerDef = defaultCompanyName.trim().toLowerCase();
+        const matched = COMMON_INSURERS.find(
+          (ins) =>
+            ins.toLowerCase() === lowerDef ||
+            ins.toLowerCase().includes(lowerDef) ||
+            lowerDef.includes(ins.toLowerCase().split(" ")[0])
+        );
+        if (matched) {
+          setCompanyName(matched);
+          setCustomCompany("");
+        } else {
+          setCompanyName(defaultCompanyName.trim());
+          setCustomCompany("");
+        }
+      } else {
+        setCompanyName("AmAssurance");
+        setCustomCompany("");
+      }
       setSumInsured("");
       setValuationType("agreed_value");
       setMotorPremium("");
@@ -184,7 +206,7 @@ export function ManualQuoteModal({
       setUploadError("");
       setUploadProgress("");
     }
-  }, [initialData, isOpen, tenureId]);
+  }, [initialData, isOpen, tenureId, defaultCompanyName, defaultTab, isMotoOrLorry]);
 
   // Dynamic Mathematical Rate & Sum Insured Coupling
   const handleSumInsuredChange = (newSiStr: string) => {
@@ -483,6 +505,16 @@ export function ManualQuoteModal({
         {/* Tab 1: Upload Document */}
         {activeTab === "upload" && !initialData && (
           <div className="p-6 space-y-4">
+            {defaultCompanyName && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950 flex items-center justify-between">
+                <span>
+                  Uploading quotation for slot: <strong className="font-bold">{defaultCompanyName}</strong>
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">
+                  To Quote
+                </span>
+              </div>
+            )}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">

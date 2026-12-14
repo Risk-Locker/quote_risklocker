@@ -9,6 +9,7 @@ import { LedgerFiltersBar } from "./LedgerFiltersBar";
 import { LedgerTable } from "./LedgerTable";
 import { LedgerCalendarView } from "./LedgerCalendarView";
 import { LedgerModalsContainer } from "./LedgerModals";
+import { WorkspaceChangeLogDrawer } from "./WorkspaceChangeLogDrawer";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -18,6 +19,7 @@ import {
   type SubagentAssignTarget,
 } from "@/components/subagents/SubagentAssignDialog";
 import { useSubagentWorkspaceGate } from "@/components/subagents/useSubagentWorkspaceGate";
+import { openUrlInNewTab } from "@/hooks/useOpenInNewTabPreference";
 import type {
   LedgerSortColumn,
   YoYStatItem,
@@ -69,6 +71,7 @@ export function TenureTimelineLedger() {
 
   // Subagent modal & Quotation Workspace gate state
   const [subagentDialogOpen, setSubagentDialogOpen] = useState(false);
+  const [activeChangeLogTenure, setActiveChangeLogTenure] = useState<TenureRow | null>(null);
   const [subagentTarget, setSubagentTarget] = useState<SubagentAssignTarget | null>(null);
   const [subagentGateMessage, setSubagentGateMessage] = useState<string | null>(null);
   const [promptedSubagentTenureId, setPromptedSubagentTenureId] = useState<string | null>(null);
@@ -80,10 +83,7 @@ export function TenureTimelineLedger() {
   const navigateWorkspaceUrl = useCallback(
     (url: string, openInNewTab: boolean) => {
       if (openInNewTab) {
-        const win = window.open(url, "_blank", "noopener,noreferrer");
-        if (!win) {
-          router.push(url as never);
-        }
+        openUrlInNewTab(url);
       } else {
         router.push(url as never);
       }
@@ -334,24 +334,38 @@ export function TenureTimelineLedger() {
           </button>
         </div>
       )}
-      {/* 1. TOP STAGE KPI BANNER: 5 SUMMARY CARDS */}
+      {/* 1. SMART VIEWS BAR */}
       <LedgerKpiCards
         summary={state.summary}
         loadingSummary={state.loadingSummary}
+        category={state.category}
         stageFilter={state.stageFilter}
-        onSelectStage={(stageKey) => {
-          if (state.stageFilter === stageKey) {
+        pendingStaffId={state.pendingStaffId}
+        activeTenuresTotal={state.activeTenuresTotal}
+        issuedCount={state.issuedCount}
+        onSelectSmartView={(viewId) => {
+          if (viewId === "all") {
+            state.setPendingStaffId("all");
+            state.setStageFilter("all");
+            state.setCategory("active");
+          } else if (viewId === "my_pending") {
+            if (state.pendingStaffId === "me") {
+              state.setPendingStaffId("all");
+            } else {
+              state.setPendingStaffId("me");
+              state.setCategory("active");
+              state.setStageFilter("all");
+            }
+          } else if (viewId === "Close - Lose") {
+            state.setPendingStaffId("all");
+            state.setCategory("lost");
             state.setStageFilter("all");
           } else {
-            state.setStageFilter(stageKey);
-            if (stageKey === "Close - Lose" || stageKey === "Others") {
-              state.setCategory("lost");
-            } else if (state.category === "lost") {
-              state.setCategory("active");
-            }
+            state.setPendingStaffId("all");
+            state.setCategory("active");
+            state.setStageFilter(state.stageFilter === viewId ? "all" : viewId);
           }
         }}
-        onClearStageFilter={() => state.setStageFilter("all")}
       />
 
       {/* 2. DATE RANGES, TABS, SEARCH & BULK ACTIONS CONTROLS */}
@@ -392,6 +406,9 @@ export function TenureTimelineLedger() {
         subagents={state.subagents}
         subagentFilter={state.subagentFilter}
         onSelectSubagentFilter={state.setSubagentFilter}
+        pendingStaffId={state.pendingStaffId}
+        onSelectPendingStaffId={state.setPendingStaffId}
+        quoteStaffOptions={state.quoteStaffOptions}
         viewMode={state.viewMode}
         onSelectViewMode={state.setViewMode}
         showHidden={state.showHidden}
@@ -475,6 +492,11 @@ export function TenureTimelineLedger() {
           onOpenEditModal={(tenure) => modals.setEditingTenure(tenure)}
           onOpenSubagentAssign={(tenure) => openSubagentDialogForTenure(tenure, null)}
           onOpenWorkspace={handleOpenWorkspace}
+          quoteStaffOptions={state.quoteStaffOptions}
+          quoteInsurerOptions={state.quoteInsurerOptions}
+          onUpsertQuoteTask={state.addOrUpdateQuoteTask}
+          onRemoveQuoteTask={state.removeQuoteTask}
+          onOpenChangeLog={setActiveChangeLogTenure}
           hasActiveFilters={state.hasActiveFilters}
           onResetFilters={state.resetFilters}
         />
@@ -553,6 +575,13 @@ export function TenureTimelineLedger() {
         }
         confirmVariant={state.pendingBulkAction === "delete" ? "danger" : "primary"}
         loading={state.deletingBulk || state.confirmingBulk}
+      />
+
+      <WorkspaceChangeLogDrawer
+        tenureId={activeChangeLogTenure?.id ?? null}
+        vehicleLabel={activeChangeLogTenure?.vehicle_no}
+        customerName={activeChangeLogTenure?.customer_name}
+        onClose={() => setActiveChangeLogTenure(null)}
       />
     </div>
   );

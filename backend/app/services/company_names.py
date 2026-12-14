@@ -99,3 +99,70 @@ def get_insurer_short_name(raw_name: str | None) -> str:
         return "RHB"
     first = re.split(r"[\s(]", raw_name)[0].strip()
     return first or "QBE"
+
+
+def get_insurer_compact_name(raw_name: str | None) -> str:
+    """Return concise operational short name (e.g. 'STMB', 'Sompo', 'Tune', 'AmGen', 'Liberty')."""
+    if not raw_name or not str(raw_name).strip():
+        return "Quote"
+    raw = str(raw_name).strip()
+    upper = raw.upper()
+    if "MMIP" in upper or "MOTOR INSURANCE POOL" in upper:
+        return "MMIP"
+    if "QBE" in upper:
+        return "QBE"
+    if "ETIQA" in upper:
+        return "Etiqa"
+    if "TAKAFUL" in upper or "STMB" in upper:
+        return "STMB"
+    if "LONPAC" in upper:
+        return "Lonpac"
+    if "SOMPO" in upper:
+        return "Sompo"
+    if "TUNE" in upper:
+        return "Tune"
+    if "KURNIA" in upper:
+        return "Kurnia"
+    if "AMASSURANCE" in upper or "AMGEN" in upper:
+        return "AmGen"
+    if "ALLIANZ" in upper:
+        return "Allianz"
+    if "ZURICH" in upper:
+        return "Zurich"
+    if "LIBERTY" in upper:
+        return "Liberty"
+    if "MSIG" in upper:
+        return "MSIG"
+    if "CHUBB" in upper:
+        return "Chubb"
+    if "GENERALI" in upper or "AXA" in upper:
+        return "Generali"
+    if "RHB" in upper:
+        return "RHB"
+    if "TOKIO" in upper:
+        return "Tokio Marine"
+    if "PACIFIC" in upper or "P&O" in upper:
+        return "P&O"
+    if "AIG" in upper:
+        return "AIG"
+    return get_insurer_short_name(raw)
+
+
+def display_staff_name(user: Any | None) -> str | None:
+    """Resolve human staff name for display — never return a raw email string."""
+    if user is None:
+        return None
+    raw_name = (getattr(user, "name", None) or "").strip()
+    if raw_name and "@" not in raw_name:
+        return raw_name
+    raw_email = (getattr(user, "email", None) or "").strip()
+    if not raw_email and "@" in raw_name:
+        raw_email = raw_name
+    if not raw_email:
+        return None
+    local = raw_email.split("@", 1)[0].strip()
+    if not local:
+        return None
+    parts = [p for p in re.split(r"[._\-+]+", local) if p]
+    return " ".join(p.capitalize() for p in parts) if parts else local.capitalize()
+

@@ -26,16 +26,78 @@ export type LedgerSortColumn =
   | "created_at";
 
 export type LedgerDensity = "comfortable" | "compact";
-export type LedgerOptionalColumn = "policy_analysis" | "last_activity" | "created_at";
+export type LedgerOptionalColumn = "to_quote" | "policy_analysis" | "last_activity" | "created_at";
 export type LedgerAnchor = "all" | "expiring" | "starting";
 export type PlateFilter = "all" | "plated" | "unplated";
 
 export interface PolicyAnalysisMetric {
   flag: boolean | null;
+  state?: "nil" | "maintained" | "decreased" | "increased";
+  label?: string;
   tone: "good" | "bad" | "neutral";
   current: string | null;
   previous: string | null;
   delta: string | null;
+}
+
+export interface QuoteTaskItem {
+  id: string | null;
+  company_id: string;
+  company_name: string;
+  short_name: string;
+  compact_name: string;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
+  status: "pending" | "uploaded" | "checked" | "policy_issued" | "skipped" | "closed" | string;
+  stage_label?: string | null;
+  source: "template" | "custom" | "seeded" | "uploaded" | string;
+  uploaded_session_id: string | null;
+  uploaded_by_id: string | null;
+  uploaded_by_name: string | null;
+  uploaded_at: string | null;
+  checked_by_name?: string | null;
+  policy_issued_by_name?: string | null;
+  display_actor?: string | null;
+}
+
+export interface TenureQuoteTasks {
+  scenario: "renewal" | "new" | string;
+  scenario_label: string;
+  vehicle_bucket: "private_car" | "private_motor" | "commercial" | string;
+  bucket_label: string;
+  window_id?: string | null;
+  window_name?: string | null;
+  applied_rule_label?: string | null;
+  tasks: QuoteTaskItem[];
+  pending_count: number;
+  uploaded_count: number;
+  checked_count?: number;
+  policy_issued_count?: number;
+  total_required: number;
+}
+
+export interface UploadLogItem {
+  session_id: string;
+  company: string;
+  short_name: string;
+  document_type: string;
+  uploaded_by_name: string | null;
+  uploaded_at: string | null;
+}
+
+export interface QuoteStaffOption {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export interface QuoteInsurerOption {
+  id: string;
+  name: string;
+  short_name: string;
+  compact_name: string;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
 }
 
 export interface PolicyAnalysisData {
@@ -93,6 +155,7 @@ export interface PicItem {
 export interface CovernotePolicyInfo {
   session_id: string | null;
   company: string;
+  short_name?: string | null;
   policy_number?: string | null;
   total_payable?: number | string | null;
   sum_insured?: number | string | null;
@@ -104,6 +167,10 @@ export interface CovernotePolicyInfo {
   towing?: string | null;
   uploaded_file_id?: string | null;
   file_name?: string | null;
+  uploaded_by_name?: string | null;
+  uploaded_at?: string | null;
+  last_edited_by_name?: string | null;
+  last_edited_at?: string | null;
   is_previous_year_policy?: boolean;
   previous_policy_year?: number | null;
 }
@@ -158,6 +225,7 @@ export interface TenureRow {
   sourced_quotes: Array<{
     session_id: string;
     company: string;
+    short_name?: string | null;
     version: number;
     total_payable: string | null;
     sum_insured: string | null;
@@ -166,7 +234,13 @@ export interface TenureRow {
     coverage_start_date?: string | null;
     coverage_end_date?: string | null;
     coverage_period_formatted?: string | null;
+    document_type?: string;
+    policy_number?: string | null;
     is_winner?: boolean;
+    uploaded_by_name?: string | null;
+    uploaded_at?: string | null;
+    last_edited_by_name?: string | null;
+    last_edited_at?: string | null;
   }>;
   generated_quotations: Array<{
     session_id: string;
@@ -213,6 +287,12 @@ export interface TenureRow {
   created_by_id?: string | null;
   created_by_email?: string | null;
   created_by_name?: string | null;
+  last_edited_by_id?: string | null;
+  last_edited_by_name?: string | null;
+  last_edited_at?: string | null;
+  change_log_count?: number;
+  quote_tasks?: TenureQuoteTasks | null;
+  upload_log?: UploadLogItem[];
   is_test?: boolean;
   subagent_id?: string | null;
   subagent_mode?: SubagentMode;
@@ -380,8 +460,8 @@ export function formatDateSafe(dateStr?: string | null): string {
   return dateStr;
 }
 
-export function formatDateTimeSafe(dateStr?: string | null): string {
-  return formatMalaysiaDateTime(dateStr, "—");
+export function formatDateTimeSafe(dateStr?: string | null, fallback = "—"): string {
+  return formatMalaysiaDateTime(dateStr, fallback);
 }
 
 export function formatRelativeTime(dateStr?: string | null): string {
