@@ -2053,13 +2053,7 @@ export function ComparisonMatrix({
   const hasAnyBundles = Object.values(companyAddonCatalogs).some(
     (c) => (c?.bundles?.length ?? 0) > 0
   );
-  const hasAnySelectedBundle =
-    entries.some((e) => Boolean(e.selected_bundle)) ||
-    Boolean(data.covernote_policy?.selected_bundle);
-  const showBundleRow =
-    tenureAddonConfig.show_bundle_row === false
-      ? false
-      : Boolean(tenureAddonConfig.show_bundle_row) || hasAnySelectedBundle;
+  const showBundleRow = Boolean(tenureAddonConfig.show_bundle_row);
 
   const getCompanyCatalogFor = (companyId?: string | null, companyName?: string | null): CompanyAddonCatalog | null => {
     if (companyId && companyAddonCatalogs[companyId]) {

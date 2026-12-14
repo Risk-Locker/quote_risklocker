@@ -1887,6 +1887,7 @@ def patch_comparison_addon_config(
     from sqlalchemy.orm.attributes import flag_modified
     from app.services.marketing_comparison.covernote_sync import sync_and_update_covernote
     from app.services.marketing_comparison.dynamic_addons import (
+        is_allowed_comparison_addon_key,
         normalize_addon_key,
         slugify_custom_addon_key,
     )
@@ -1899,16 +1900,20 @@ def patch_comparison_addon_config(
         raise HTTPException(status_code=404, detail="Tenure not found")
 
     cfg = dict(getattr(tenure, "comparison_addon_config", None) or {})
-    pinned = [normalize_addon_key(k) for k in (cfg.get("pinned_keys") or []) if normalize_addon_key(k)]
-    hidden = [normalize_addon_key(k) for k in (cfg.get("hidden_keys") or []) if normalize_addon_key(k)]
+    pinned = [normalize_addon_key(k) for k in (cfg.get("pinned_keys") or []) if is_allowed_comparison_addon_key(k, allow_custom=True)]
+    hidden = [normalize_addon_key(k) for k in (cfg.get("hidden_keys") or []) if is_allowed_comparison_addon_key(k, allow_custom=True)]
     custom_list = [dict(c) for c in (cfg.get("custom_addons") or []) if isinstance(c, dict) and c.get("key")]
 
     if payload.pin_key:
         pk = normalize_addon_key(payload.pin_key)
-        if pk:
-            if pk not in pinned:
-                pinned.append(pk)
-            hidden = [hk for hk in hidden if hk != pk]
+        if not is_allowed_comparison_addon_key(pk, allow_custom=True):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Add-on '{payload.pin_key}' is not an allowed comparison unique add-on.",
+            )
+        if pk not in pinned:
+            pinned.append(pk)
+        hidden = [hk for hk in hidden if hk != pk]
     if payload.unpin_key:
         uk = normalize_addon_key(payload.unpin_key)
         pinned = [pk for pk in pinned if pk != uk]
@@ -2189,7 +2194,10 @@ def patch_comparison_entry(
                         status_code=422,
                         detail=f"Add-on '{ak}' is not offered in {entry.company_name}'s published catalog.",
                     )
-        entry.extra_addons = {**dict(getattr(entry, "extra_addons", None) or {}), **cleaned_ea}
+        entry.extra_addons = {
+            **sanitize_extra_addons_map(getattr(entry, "extra_addons", None) or {}),
+            **cleaned_ea,
+        }
         flag_modified(entry, "extra_addons")
         edited_fields.append("extra_addons")
 
@@ -2666,7 +2674,7 @@ def patch_comparison_entry(
                 "llp": entry.llp or "Not Included",
                 "llop": entry.llop or "Not Included",
                 "llp_llop": entry.llp_llop or "Not Included",
-                "extra_addons": getattr(entry, "extra_addons", None) or {},
+                "extra_addons": sanitize_extra_addons_map(getattr(entry, "extra_addons", None) or {}),
                 "extra_addon_labels": {
                     normalize_addon_key(ca["key"]): str(ca["label"])
                     for ca in ((getattr(tenure, "comparison_addon_config", None) or {}).get("custom_addons") or [])
@@ -2846,7 +2854,7 @@ def patch_comparison_entry(
         "llp": entry.llp,
         "llop": entry.llop,
         "llp_llop": entry.llp_llop,
-        "extra_addons": getattr(entry, "extra_addons", None) or {},
+        "extra_addons": sanitize_extra_addons_map(getattr(entry, "extra_addons", None) or {}),
         "selected_bundle": getattr(entry, "selected_bundle", None),
         "review_flags": get_entry_review_flags(entry),
         "redetect_conflicts": get_entry_redetect_conflicts(entry),

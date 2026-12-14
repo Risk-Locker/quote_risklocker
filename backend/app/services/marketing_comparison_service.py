@@ -21,6 +21,7 @@ from app.domain.motor.money import INF, ZERO, q2, q_rate, to_decimal
 from app.services.marketing_comparison.dynamic_addons import (
     DYNAMIC_ADDON_DEFINITIONS,
     build_tenure_addon_catalog_payload,
+    sanitize_extra_addons_map,
 )
 
 from collections import defaultdict
@@ -1918,7 +1919,9 @@ def _build_marketing_comparison_payload(
         entry_perils = []
         entry_detailed_perils = []
         entry_b_res: dict[str, Any] = {}
-        entry_extra_addons = dict(getattr(e, "extra_addons", None) or {})
+        entry_extra_addons = sanitize_extra_addons_map(
+            dict(getattr(e, "extra_addons", None) or {}), allow_custom=True
+        )
         entry_selected_bundle = (
             dict(e.selected_bundle) if isinstance(getattr(e, "selected_bundle", None), dict) else None
         )
@@ -1930,7 +1933,7 @@ def _build_marketing_comparison_payload(
             entry_detailed_perils = entry_b_res.get("detailed_perils") or []
             if not is_field_overridden(e, "extra_addons"):
                 merged_dyn = {**dict(entry_b_res.get("extra_addons") or {}), **entry_extra_addons}
-                entry_extra_addons = merged_dyn
+                entry_extra_addons = sanitize_extra_addons_map(merged_dyn, allow_custom=True)
             if not is_field_overridden(e, "selected_bundle") and entry_selected_bundle is None and isinstance(entry_b_res.get("selected_bundle"), dict):
                 entry_selected_bundle = dict(entry_b_res["selected_bundle"])
         entry_confirmed = get_confirmed_review_fields(e)
@@ -3077,9 +3080,10 @@ def save_comparison_entry(
     elif "llp_llop" in payload:
         entry.llp_llop = _safe_str(payload["llp_llop"]) or None
     if "extra_addons" in payload and isinstance(payload["extra_addons"], dict):
-        from app.services.marketing_comparison.dynamic_addons import sanitize_extra_addons_map
-
-        entry.extra_addons = {**dict(getattr(entry, "extra_addons", None) or {}), **sanitize_extra_addons_map(payload["extra_addons"])}
+        entry.extra_addons = {
+            **sanitize_extra_addons_map(getattr(entry, "extra_addons", None) or {}),
+            **sanitize_extra_addons_map(payload["extra_addons"]),
+        }
         flag_modified(entry, "extra_addons")
     if "selected_bundle" in payload:
         sb_in = payload.get("selected_bundle")

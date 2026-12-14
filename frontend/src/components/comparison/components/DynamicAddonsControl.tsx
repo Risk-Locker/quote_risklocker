@@ -13,6 +13,10 @@ export const DEFAULT_DYNAMIC_ADDON_CATALOG: DynamicAddonDefinition[] = [
   { key: "respray", label: "Full Respray" },
   { key: "ev_battery", label: "EV Battery" },
   { key: "ev_other", label: "EV Protection" },
+  { key: "cart", label: "CART" },
+  { key: "key_care", label: "Key Care" },
+  { key: "accessories", label: "Vehicle Accessories" },
+  { key: "telematics", label: "Drive-Less Save-More" },
 ];
 
 export interface DynamicAddonsControlProps {

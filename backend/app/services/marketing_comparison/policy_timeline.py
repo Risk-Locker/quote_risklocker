@@ -42,7 +42,10 @@ from app.services.marketing_comparison.benefits_extractor import (
     _safe_str,
 )
 from app.services.marketing_comparison.covernote_classifier import is_covernote_document
-from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_DEFINITIONS
+from app.services.marketing_comparison.dynamic_addons import (
+    DYNAMIC_ADDON_DEFINITIONS,
+    sanitize_extra_addons_map,
+)
 from app.services.marketing_comparison.ncd_evaluator import (
     check_has_betterment_peril,
     evaluate_betterment_rules,
@@ -500,7 +503,10 @@ def build_tenure_policy_card(
         llp = best_entry.llp if best_entry.llp is not None else b_res.get("llp")
         llop = best_entry.llop if best_entry.llop is not None else b_res.get("llop")
         llp_llop = best_entry.llp_llop if best_entry.llp_llop is not None else b_res.get("llp_llop")
-        extra_addons = dict(best_entry.extra_addons or {}) or dict(b_res.get("extra_addons") or {})
+        extra_addons = sanitize_extra_addons_map(
+            dict(best_entry.extra_addons or {}) or dict(b_res.get("extra_addons") or {}),
+            allow_custom=True,
+        )
         selected_bundle = (
             dict(best_entry.selected_bundle)
             if isinstance(getattr(best_entry, "selected_bundle", None), dict)
@@ -523,7 +529,7 @@ def build_tenure_policy_card(
         llp = b_res.get("llp")
         llop = b_res.get("llop")
         llp_llop = b_res.get("llp_llop")
-        extra_addons = dict(b_res.get("extra_addons") or {})
+        extra_addons = sanitize_extra_addons_map(dict(b_res.get("extra_addons") or {}), allow_custom=True)
         selected_bundle = b_res.get("selected_bundle")
         if not is_comp_private and not bet_manual_set:
             waiver_bet, bet_rate, bet_disp, bet_is_auto = (False, None, "Not Applicable", True)

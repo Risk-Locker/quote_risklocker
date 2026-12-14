@@ -909,3 +909,206 @@ def test_redetect_preserves_manual_override_and_surfaces_conflict_notices(hermet
     assert r_revert.status_code == 200
     assert "towing_limit" not in (r_revert.json().get("redetect_conflicts") or {})
 
+
+def test_unique_addon_allowlist_blocks_noise_and_hides_bundle_row_by_default(hermetic_db: Session):
+    """Comparison extra_addons & catalogs strictly enforce the 10 unique add-ons, clean legacy dirty keys, and keep bundle row hidden by default."""
+    from sqlalchemy import select
+    from app.models.tables import (
+        BenefitCatalog,
+        BenefitCatalogRevision,
+        BenefitConcept,
+        CatalogOffering,
+        DraftBenefitSelection,
+        utcnow,
+    )
+    from app.services.marketing_comparison.dynamic_addons import extract_dynamic_addons_with_meta
+
+    env = _seed_per_insurer_addon_env(hermetic_db)
+
+    # Seed noisy/common concepts (must NEVER appear) + the newly retained unique concepts
+    noisy_concepts = [
+        ("legal-costs-defense", "Legal Defense Costs"),
+        ("agreed-value-market-value", "Agreed Value Settlement"),
+        ("all-drivers", "All Drivers Excess Waiver"),
+        ("accidental-death", "Personal Accident Cover"),
+        ("cashback-no-claim", "Non-Claim Cashback"),
+        ("ncd-relief", "NCD Relief"),
+        ("legal-liability-to-pillion", "Legal Liability to Pillion"),
+        ("attached-trailers", "Attached Trailers Cover"),
+        ("car-detailing-cleanup", "Car Detailing & Cleaning"),
+    ]
+    unique_concepts = [
+        ("key-replacement", "Key Care Replacement"),
+        ("vehicle-accessories", "Vehicle Accessories Cover"),
+        ("payd-telematics", "Drive-Less Save-More"),
+        ("e-hailing-extension", "E-Hailing Cover"),
+    ]
+
+    cat_s = hermetic_db.scalar(
+        select(BenefitCatalog).where(BenefitCatalog.company_id == env.stmb.id)
+    )
+    rev_s = hermetic_db.scalar(
+        select(BenefitCatalogRevision).where(BenefitCatalogRevision.catalog_id == cat_s.id)
+    )
+    cat_a = hermetic_db.scalar(
+        select(BenefitCatalog).where(BenefitCatalog.company_id == env.amgen.id)
+    )
+    rev_a = hermetic_db.scalar(
+        select(BenefitCatalogRevision).where(BenefitCatalogRevision.catalog_id == cat_a.id)
+    )
+    assert rev_s is not None and rev_a is not None
+
+    concepts_map: dict[str, BenefitConcept] = {}
+    for idx, (ck, lbl) in enumerate(noisy_concepts + unique_concepts):
+        c = BenefitConcept(
+            id=new_id(),
+            concept_key=ck,
+            label=lbl,
+            description=lbl,
+            status="active",
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        hermetic_db.add(c)
+        hermetic_db.flush()
+        concepts_map[ck] = c
+        off = CatalogOffering(
+            id=new_id(),
+            catalog_revision_id=(rev_a.id if ck == "e-hailing-extension" else rev_s.id),
+            concept_id=c.id,
+            offering_key=f"off-{ck}",
+            offering_kind="base" if ck in ("key-replacement", "payd-telematics") else "optional",
+            role="included" if ck in ("key-replacement", "payd-telematics") else "addon_option",
+            status="active",
+            sort_order=50 + idx,
+        )
+        hermetic_db.add(off)
+    hermetic_db.flush()
+
+    # Pollute DB entry_s.extra_addons with legacy noisy keys + valid 'srcc'
+    env.entry_s.extra_addons = {
+        "legal-costs-defense": "Yes",
+        "all-drivers": "Yes",
+        "agreed-value-market-value": "Yes",
+        "cashback-no-claim": "Yes",
+        "accidental-death": "Yes",
+        "ncd-relief": "Yes",
+        "srcc": "Yes",
+    }
+    # Activate key-replacement, vehicle-accessories, and a noisy legal-costs-defense selection on STMB draft
+    sels = [
+        DraftBenefitSelection(
+            id=new_id(),
+            draft_id=env.draft_s.id,
+            concept_id=concepts_map["legal-costs-defense"].id,
+            selection_key="catalog:legal-costs-defense",
+            item_kind="catalog",
+            state="current",
+            cost_status="included",
+            sort_order=1,
+        ),
+        DraftBenefitSelection(
+            id=new_id(),
+            draft_id=env.draft_s.id,
+            concept_id=concepts_map["key-replacement"].id,
+            selection_key="catalog:key-replacement",
+            item_kind="catalog",
+            state="current",
+            cost_status="paid",
+            sort_order=2,
+        ),
+        DraftBenefitSelection(
+            id=new_id(),
+            draft_id=env.draft_s.id,
+            concept_id=concepts_map["vehicle-accessories"].id,
+            selection_key="catalog:vehicle-accessories",
+            item_kind="catalog",
+            state="current",
+            cost_status="paid",
+            sort_order=3,
+        ),
+    ]
+    hermetic_db.add_all(sels)
+    hermetic_db.commit()
+
+    # Direct extraction check on selections + text (must include key_care & accessories, never noisy items)
+    all_c_by_id = {c.id: c for c in concepts_map.values()}
+    ext_map, _ = extract_dynamic_addons_with_meta(
+        selections=sels,
+        concepts_by_id=all_c_by_id,
+        disabled_domains=set(),
+        ext_lines=[],
+        combined_text=(
+            "Legal Defense Costs Included\n"
+            "All Drivers Excess Waiver Included\n"
+            "Non-Claim Cashback Included\n"
+            "NCD Relief Included\n"
+            "Accessories: RM 0.00\n"
+            "Drive-Less Save-More Telematics Included\n"
+        ),
+        end_tokens=set(),
+        draft_fields={},
+        offered_keys={"cart", "key_care", "accessories", "telematics"},
+    )
+    assert ext_map == {"key_care": "Yes", "accessories": "Yes", "telematics": "Yes"}
+
+    # Full get_marketing_comparison must exclude all noisy keys & strip dirty persisted DB keys on read
+    comp = get_marketing_comparison(hermetic_db, env.tenure.id)
+    stmb_offered = set(comp["company_addon_catalogs"][env.stmb.id]["offered_keys"])
+    amgen_offered = set(comp["company_addon_catalogs"][env.amgen.id]["offered_keys"])
+    for noisy_ck, _ in noisy_concepts:
+        assert noisy_ck not in stmb_offered
+        assert noisy_ck not in amgen_offered
+    assert {"cart", "key_care", "accessories", "telematics"}.issubset(stmb_offered)
+    assert "ehailing" in amgen_offered
+
+    catalog_keys = {d["key"] for d in comp["dynamic_addon_catalog"]}
+    for noisy_ck, _ in noisy_concepts:
+        assert noisy_ck not in catalog_keys
+
+    entry_s_payload = next(e for e in comp["entries"] if e["id"] == env.entry_s.id)
+    assert entry_s_payload["extra_addons"] == {
+        "srcc": "Yes",
+        "key_care": "Yes",
+        "accessories": "Yes",
+    }
+    active_keys = [a["key"] for a in comp["active_dynamic_addons"]]
+    assert set(active_keys) == {"srcc", "key_care", "accessories"}
+
+    # Trying to pin a disallowed common add-on returns 422
+    r_bad_pin = env.client.patch(
+        f"/api/comparison/{env.tenure.id}/addon-config",
+        json={"pin_key": "legal-costs-defense"},
+    )
+    assert r_bad_pin.status_code == 422
+
+    # Selecting a bundle updates towing_limit while keeping show_bundle_row False unless explicitly toggled
+    plan2 = next(t for t in env.stmb_bundle["tiers"] if t["tier_key"] == "plan_2")
+    r_bun = env.client.patch(
+        f"/api/comparison/{env.tenure.id}/entries/{env.entry_s.id}",
+        json={
+            "selected_bundle": {
+                "bundle_id": env.stmb_bundle["id"],
+                "bundle_key": "stmb-motor-pa-plus",
+                "bundle_name": "Motor PA Plus",
+                "tier_id": plan2["id"],
+                "tier_key": "plan_2",
+                "tier_label": "Plan 2",
+            },
+            "expected_version": entry_s_payload["version"],
+        },
+    )
+    assert r_bun.status_code == 200
+    assert r_bun.json()["towing_limit"] == "Unlimited"
+
+    comp_after_bundle = get_marketing_comparison(hermetic_db, env.tenure.id)
+    assert comp_after_bundle["tenure_addon_config"]["show_bundle_row"] is False
+
+    r_show_bundle = env.client.patch(
+        f"/api/comparison/{env.tenure.id}/addon-config",
+        json={"show_bundle_row": True},
+    )
+    assert r_show_bundle.status_code == 200
+    assert r_show_bundle.json()["tenure_addon_config"]["show_bundle_row"] is True
+
+
