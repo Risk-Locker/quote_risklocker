@@ -24,7 +24,7 @@ DYNAMIC_ADDON_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "key": "ehailing",
         "label": "E-Hailing",
         "peril_tag": "E-HAILING",
-        "concept_keys": ("ehailing", "e-hailing", "private-hire-car-e-hailing"),
+        "concept_keys": ("ehailing", "e-hailing", "e-hailing-extension", "private-hire-car-e-hailing"),
         "default_title": "Private Hire Car (E-Hailing)",
         "positive_re": re.compile(
             r"\b(?:e[\s\-]?hailing|ehailing|private\s+hire\s+car(?:\s*\(?\s*e[\s\-]?hailing\)?)?)\b",
@@ -62,7 +62,7 @@ DYNAMIC_ADDON_DEFINITIONS: tuple[dict[str, Any], ...] = (
             re.IGNORECASE,
         ),
         "negative_re": re.compile(
-            r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed))\b",
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
             re.IGNORECASE,
         ),
     },
@@ -77,7 +77,7 @@ DYNAMIC_ADDON_DEFINITIONS: tuple[dict[str, Any], ...] = (
             re.IGNORECASE,
         ),
         "negative_re": re.compile(
-            r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed))\b",
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
             re.IGNORECASE,
         ),
     },
@@ -92,7 +92,7 @@ DYNAMIC_ADDON_DEFINITIONS: tuple[dict[str, Any], ...] = (
             re.IGNORECASE,
         ),
         "negative_re": re.compile(
-            r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed))\b",
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
             re.IGNORECASE,
         ),
     },
@@ -100,14 +100,89 @@ DYNAMIC_ADDON_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "key": "ev_other",
         "label": "EV Protection",
         "peril_tag": "EV CHARGE",
-        "concept_keys": ("ev-home-wall-charger", "ev-wall-charger", "ev-charger-liability", "ev-charging-cable"),
+        "concept_keys": (
+            "ev-home-wall-charger",
+            "ev-wall-charger",
+            "ev-charger-liability",
+            "ev-home-charger-liability",
+            "ev-charging-cable",
+            "ev-charging-bodily-injury",
+            "ev-home-content-fire",
+            "lonpac-ev-smart-pack",
+        ),
         "default_title": "EV Wall Charger / Protection",
         "positive_re": re.compile(
-            r"\b(?:ev\s+(?:home\s+)?wall\s+charger|wall\s+charger|charging\s+cable|charger\s+liability)\b",
+            r"\b(?:ev\s+(?:home\s+)?wall\s+charger|wall\s+charger|charging\s+cable|charger\s+liability|ev\s+smart\s+pack)\b",
             re.IGNORECASE,
         ),
         "negative_re": re.compile(
-            r"\b(?:not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed))\b",
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
+            re.IGNORECASE,
+        ),
+    },
+    {
+        "key": "cart",
+        "label": "CART",
+        "peril_tag": "CART",
+        "concept_keys": (
+            "repair-allowance",
+            "cart",
+            "compensation-for-assessed-repair-time",
+            "loss-of-use",
+        ),
+        "default_title": "Compensation for Assessed Repair Time (CART)",
+        "positive_re": re.compile(
+            r"\b(?:compensation\s+for\s+assessed\s+repair\s+time|assessed\s+repair\s+time|cart|loss\s+of\s+use)\b",
+            re.IGNORECASE,
+        ),
+        "negative_re": re.compile(
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
+            re.IGNORECASE,
+        ),
+        "endorsement_codes": ("112",),
+    },
+    {
+        "key": "key_care",
+        "label": "Key Care",
+        "peril_tag": "KEY CARE",
+        "concept_keys": ("key-replacement", "key-care", "key_care", "key-care-replacement"),
+        "default_title": "Key Care Replacement",
+        "positive_re": re.compile(
+            r"\b(?:key\s+care|key\s+replacement|replacement\s+of\s+key|smart\s+key\s+(?:care|cover|replacement))\b",
+            re.IGNORECASE,
+        ),
+        "negative_re": re.compile(
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
+            re.IGNORECASE,
+        ),
+    },
+    {
+        "key": "accessories",
+        "label": "Vehicle Accessories",
+        "peril_tag": "ACCESSORIES",
+        "concept_keys": ("vehicle-accessories", "accessories", "non-factory-accessories"),
+        "default_title": "Vehicle Accessories Cover",
+        "positive_re": re.compile(
+            r"\b(?:vehicle\s+accessories|non[\s\-]?standard\s+accessories|accessories\s+cover(?:age)?|additional\s+accessories)\b",
+            re.IGNORECASE,
+        ),
+        "negative_re": re.compile(
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
+            re.IGNORECASE,
+        ),
+    },
+    {
+        "key": "telematics",
+        "label": "Drive-Less Save-More",
+        "peril_tag": "TELEMATICS",
+        "concept_keys": ("payd-telematics", "telematics", "drive-less-save-more", "pay-as-you-drive"),
+        "default_title": "Drive-Less Save-More (Telematics)",
+        "positive_re": re.compile(
+            r"\b(?:drive[\s\-]+less\s+save[\s\-]+more|pay\s+as\s+you\s+drive|payd\s+telematics|mileage[\s\-]+based\s+discount)\b",
+            re.IGNORECASE,
+        ),
+        "negative_re": re.compile(
+            r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
             re.IGNORECASE,
         ),
     },
@@ -141,6 +216,33 @@ CORE_EXCLUDED_CONCEPT_KEYS: frozenset[str] = frozenset(
         "waiver-betterment",
         "betterment-protection",
         "betterment-waiver",
+        # Redundant, common, standard, PA/bundle, NCD relief, pillion, commercial & minor allowances
+        "agreed-value-market-value",
+        "agreed-value",
+        "all-drivers",
+        "cashback-no-claim",
+        "legal-costs-defense",
+        "accidental-death",
+        "personal-accident",
+        "smart-driver-pa",
+        "motor-pa-plus",
+        "oto-360",
+        "private-car-365",
+        "driver-passenger-protector",
+        "takaful-cash-care-pa",
+        "motorshield-bundle",
+        "sompo-motor-nhancer",
+        "auto-buddy-malaysia",
+        "motor-easy",
+        "commercial-driver-crew-pa",
+        "ncd-relief",
+        "legal-liability-to-pillion",
+        "own-damage",
+        "third-party-bi",
+        "third-party-property",
+        "repair-workmanship-warranty",
+        "natural-falling-objects",
+        "document-replacement",
     }
 )
 
@@ -154,18 +256,20 @@ _LEGACY_KEY_ALIASES: dict[str, str] = {
     **_CONCEPT_KEY_TO_LEGACY_KEY,
     "strike_riot": "srcc",
     "e_hailing": "ehailing",
+    "e_hailing_extension": "ehailing",
     "child-safety": "child_seat",
     "child_safety": "child_seat",
     "full_respray": "respray",
     "ev_charge": "ev_other",
     "ev-charge": "ev_other",
+    "repair_allowance": "cart",
+    "key-care": "key_care",
+    "key_replacement": "key_care",
+    "vehicle_accessories": "accessories",
+    "payd_telematics": "telematics",
 }
 
 _VALID_ADDON_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_\-:]{0,80}$")
-_NEGATION_RE = re.compile(
-    r"\b(?:does\s+not\s+cover|not\s+covered|not\s+included|tidak\s+termasuk|tiada|exclud(?:ing|ed)|without)\b",
-    re.IGNORECASE,
-)
 
 
 def normalize_addon_key(raw_key: str | None) -> str:
@@ -202,13 +306,25 @@ def normalize_dynamic_addon_flag(val: Any) -> str:
     return "Yes"
 
 
+def is_allowed_comparison_addon_key(raw_key: str | None, *, allow_custom: bool = True) -> bool:
+    """Return True iff raw_key resolves to one of the approved unique add-ons or an explicit custom:* key."""
+    clean_k = normalize_addon_key(raw_key)
+    if not clean_k or not _VALID_ADDON_KEY_RE.match(clean_k):
+        return False
+    if clean_k in CORE_EXCLUDED_CONCEPT_KEYS:
+        return False
+    if clean_k.startswith("custom:"):
+        return allow_custom
+    return clean_k in DYNAMIC_ADDON_BY_KEY
+
+
 def sanitize_extra_addons_map(
     raw: Any,
     *,
     allowed_keys: set[str] | None = None,
     allow_custom: bool = True,
 ) -> dict[str, str]:
-    """Normalize add-on keys & values to 'Yes' | 'No', respecting allowed catalog/custom keys."""
+    """Normalize add-on keys & values to 'Yes' | 'No', strictly enforcing the unique add-on allowlist."""
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
@@ -216,16 +332,11 @@ def sanitize_extra_addons_map(
         if v is None:
             continue
         clean_k = normalize_addon_key(str(k or ""))
-        if not clean_k or not _VALID_ADDON_KEY_RE.match(clean_k):
-            continue
-        if clean_k in CORE_EXCLUDED_CONCEPT_KEYS:
+        if not is_allowed_comparison_addon_key(clean_k, allow_custom=allow_custom):
             continue
         is_custom = clean_k.startswith("custom:")
-        if is_custom and not allow_custom:
+        if allowed_keys is not None and not is_custom and clean_k not in allowed_keys:
             continue
-        if allowed_keys is not None and not is_custom:
-            if clean_k not in allowed_keys and clean_k not in DYNAMIC_ADDON_BY_KEY:
-                continue
         out[clean_k] = normalize_dynamic_addon_flag(v)
     return out
 
@@ -264,21 +375,6 @@ def _line_has_positive_addon(text: str, defn: dict[str, Any]) -> bool:
         if neg_re.search(line):
             continue
         return True
-    return False
-
-
-def _text_has_phrase_positive(text: str, phrases: Sequence[str]) -> bool:
-    if not text or not phrases:
-        return False
-    clean_phrases = [p.strip() for p in phrases if p and len(p.strip()) >= 3]
-    if not clean_phrases:
-        return False
-    patterns = [re.compile(rf"\b{re.escape(p)}\b", re.IGNORECASE) for p in clean_phrases]
-    for line in text.splitlines():
-        if _NEGATION_RE.search(line):
-            continue
-        if any(pat.search(line) for pat in patterns):
-            return True
     return False
 
 
@@ -455,13 +551,6 @@ def load_company_addon_and_bundle_catalogs_batch(
                 offerings_by_rev.get(rid, []),
                 key=lambda x: (int(getattr(x, "sort_order", 0) or 0), str(getattr(x, "offering_key", "") or "")),
             ):
-                off_kind = str(getattr(off, "offering_kind", "") or "").lower()
-                off_role = str(getattr(off, "role", "") or "").lower()
-                is_opt = (off_kind in {"optional", "upgrade"} or off_role in {"addon_option", "bundle_component"}) and not (
-                    off_role == "included" and off_kind != "optional"
-                )
-                if not is_opt:
-                    continue
                 concept = concepts_by_id.get(str(off.concept_id)) if off.concept_id else None
                 if not concept or str(getattr(concept, "status", "active") or "active") != "active":
                     continue
@@ -469,7 +558,7 @@ def load_company_addon_and_bundle_catalogs_batch(
                     continue
                 raw_ck = (concept.concept_key or "").strip().lower()
                 norm_k = normalize_addon_key(raw_ck)
-                if not norm_k or norm_k in CORE_EXCLUDED_CONCEPT_KEYS:
+                if not norm_k or norm_k in CORE_EXCLUDED_CONCEPT_KEYS or norm_k not in DYNAMIC_ADDON_BY_KEY:
                     continue
                 if norm_k not in offered_items:
                     lbl = (
@@ -599,7 +688,7 @@ def extract_dynamic_addons_with_meta(
             if mv is None:
                 continue
             nk = normalize_addon_key(str(mk))
-            if nk and nk not in CORE_EXCLUDED_CONCEPT_KEYS:
+            if is_allowed_comparison_addon_key(nk, allow_custom=True):
                 manual_norm[nk] = normalize_dynamic_addon_flag(mv)
 
     # 1. Explicit manual overrides on draft_fields["extra_addons"]
@@ -663,24 +752,14 @@ def extract_dynamic_addons_with_meta(
                 if any(ck in skey_low for ck in c_keys) or _line_has_positive_addon(lbl.lower(), defn):
                     norm_k = defn["key"]
                     break
-        if not norm_k or norm_k in CORE_EXCLUDED_CONCEPT_KEYS:
+        if not norm_k or norm_k in CORE_EXCLUDED_CONCEPT_KEYS or norm_k not in DYNAMIC_ADDON_BY_KEY:
             continue
         if norm_k in disabled_domains or manual_norm.get(norm_k) == "No":
             continue
 
-        sel_src = str(ev_dict.get("source") or "").strip().lower()
-        is_box2_or_offered = (
-            getattr(sel, "cost_status", None) == "paid"
-            or getattr(sel, "price", None) is not None
-            or getattr(sel, "source_line_id", None) is not None
-            or sel_src in {"comparison_sync", "extracted_addon", "extracted_upgrade", "extraction", "extracted", "gemini_multimodal"}
-            or norm_k in DYNAMIC_ADDON_BY_KEY
-            or (offered_keys is not None and norm_k in offered_keys)
-        )
-        if is_box2_or_offered:
-            result[norm_k] = "Yes"
+        result[norm_k] = "Yes"
 
-    # 3. Legacy definitions on ext_lines / combined_text / endorsements (gated by offered_keys when catalog present)
+    # 3. Approved 10 unique add-on definitions on ext_lines / combined_text / endorsements (gated by offered_keys when catalog present)
     for defn in DYNAMIC_ADDON_DEFINITIONS:
         key = defn["key"]
         if key in result or key in disabled_domains or manual_norm.get(key) == "No":
@@ -703,21 +782,6 @@ def extract_dynamic_addons_with_meta(
         ecodes = defn.get("endorsement_codes") or ()
         if ecodes and any(ec in end_tokens for ec in ecodes):
             result[key] = "Yes"
-
-    # 4. DB catalog offerings (e.g. CART, NCD Protector, Key Care, Gas Kit, Accessories, etc.) on ext_lines / combined_text
-    if offered_items:
-        ext_blob = "\n".join(
-            f"{getattr(el, 'raw_label', '') or ''} {getattr(el, 'normalized_label', '') or ''}"
-            for el in (ext_lines or [])
-        )
-        for key, item in offered_items.items():
-            if key in result or key in disabled_domains or manual_norm.get(key) == "No":
-                continue
-            if key in DYNAMIC_ADDON_BY_KEY:
-                continue
-            phrases = item.get("match_phrases") or []
-            if _text_has_phrase_positive(ext_blob, phrases) or _text_has_phrase_positive(combined_text, phrases):
-                result[key] = "Yes"
 
     return result, custom_defs
 
@@ -766,13 +830,13 @@ def build_tenure_addon_catalog_payload(
     pinned_keys = [
         normalize_addon_key(k)
         for k in (cfg.get("pinned_keys") or [])
-        if normalize_addon_key(k)
+        if is_allowed_comparison_addon_key(k, allow_custom=True)
     ]
     pinned_keys = list(dict.fromkeys(pinned_keys))
     hidden_keys = {
         normalize_addon_key(k)
         for k in (cfg.get("hidden_keys") or [])
-        if normalize_addon_key(k)
+        if is_allowed_comparison_addon_key(k, allow_custom=True)
     }
     show_bundle_row = bool(cfg.get("show_bundle_row", False))
 
@@ -842,18 +906,20 @@ def build_tenure_addon_catalog_payload(
                 if cname and cname not in existing["offered_company_names"]:
                     existing["offered_company_names"].append(cname)
 
-    # Include legacy definitions as fallback when no published DB catalog exists (or if active on entries)
+    # Gather active unique/custom add-on keys across entries + covernote
     active_on_any: set[str] = set()
     for ed in entry_dicts:
         if ed.get("is_hidden"):
             continue
         for k, v in (ed.get("extra_addons") or {}).items():
-            if normalize_dynamic_addon_flag(v) == "Yes":
-                active_on_any.add(normalize_addon_key(k))
+            nk = normalize_addon_key(k)
+            if is_allowed_comparison_addon_key(nk, allow_custom=True) and normalize_dynamic_addon_flag(v) == "Yes":
+                active_on_any.add(nk)
     if covernote_policy:
         for k, v in (covernote_policy.get("extra_addons") or {}).items():
-            if normalize_dynamic_addon_flag(v) == "Yes":
-                active_on_any.add(normalize_addon_key(k))
+            nk = normalize_addon_key(k)
+            if is_allowed_comparison_addon_key(nk, allow_custom=True) and normalize_dynamic_addon_flag(v) == "Yes":
+                active_on_any.add(nk)
 
     if not has_any_db_catalog:
         for idx, d in enumerate(DYNAMIC_ADDON_DEFINITIONS):
@@ -898,8 +964,10 @@ def build_tenure_addon_catalog_payload(
             "_sort": 500 + idx,
         }
 
-    # Ensure any unknown key already active on an entry/covernote still has a catalog entry
+    # Ensure any allowed unique/custom key active on an entry/covernote still has a catalog entry
     for ak in sorted(active_on_any | set(pinned_keys)):
+        if not is_allowed_comparison_addon_key(ak, allow_custom=True):
+            continue
         if ak and ak not in catalog_by_key:
             fallback_lbl = (
                 DYNAMIC_ADDON_BY_KEY[ak]["label"]
@@ -919,9 +987,15 @@ def build_tenure_addon_catalog_payload(
                 "_sort": 600,
             }
 
+    def_order = {d["key"]: idx for idx, d in enumerate(DYNAMIC_ADDON_DEFINITIONS)}
     catalog_list = sorted(
         catalog_by_key.values(),
-        key=lambda item: (1 if item.get("is_custom") else 0, int(item.get("_sort", 0) or 0), item["label"].lower()),
+        key=lambda item: (
+            1 if item.get("is_custom") else 0,
+            def_order.get(item["key"], 999),
+            int(item.get("_sort", 0) or 0),
+            item["label"].lower(),
+        ),
     )
     dynamic_addon_catalog = [
         {k: v for k, v in item.items() if k != "_sort"}
@@ -949,10 +1023,6 @@ def build_tenure_addon_catalog_payload(
             row["is_custom"] = True
         active_dynamic_addons.append(row)
 
-    has_any_selected_bundle = any(
-        bool(ed.get("selected_bundle")) for ed in entry_dicts if not ed.get("is_hidden")
-    ) or bool((covernote_policy or {}).get("selected_bundle"))
-
     return {
         "active_dynamic_addons": active_dynamic_addons,
         "dynamic_addon_catalog": dynamic_addon_catalog,
@@ -963,6 +1033,6 @@ def build_tenure_addon_catalog_payload(
             "custom_addons": [
                 {"key": ck, "label": clbl} for ck, clbl in custom_addons_map.items()
             ],
-            "show_bundle_row": bool(show_bundle_row or has_any_selected_bundle),
+            "show_bundle_row": bool(show_bundle_row),
         },
     }

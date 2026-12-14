@@ -240,22 +240,16 @@ def _extract_entry_perils(entry: dict[str, Any]) -> list[str]:
         else:
             _add(pname)
 
-    from app.services.marketing_comparison.dynamic_addons import DYNAMIC_ADDON_BY_KEY
+    from app.services.marketing_comparison.dynamic_addons import (
+        DYNAMIC_ADDON_BY_KEY,
+        sanitize_extra_addons_map,
+    )
 
-    sb = entry.get("selected_bundle")
-    if isinstance(sb, dict) and sb.get("bundle_name"):
-        t_lbl = str(sb.get("tier_label") or "").strip()
-        _add(f"{sb['bundle_name']} ({t_lbl})" if t_lbl and t_lbl.lower() != "default" else str(sb["bundle_name"]))
-
-    extra = entry.get("extra_addons") or {}
+    extra = sanitize_extra_addons_map(entry.get("extra_addons") or {}, allow_custom=True)
     if isinstance(extra, dict):
         label_map = {
             "strike_riot": "Strike, Riot & Civil Commotion",
-            "llop": "Legal Liability of Passengers",
-            "llp": "Legal Liability to Passengers",
-            "pa": "Personal Accident",
             "ehailing": "E-Hailing Cover",
-            "named_drivers": "All/Named Drivers",
             "key_care": "Key Care",
             "cart": "Compensation for Assessed Repair Time (CART)",
         }

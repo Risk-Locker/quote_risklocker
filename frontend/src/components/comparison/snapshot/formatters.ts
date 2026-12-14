@@ -331,7 +331,7 @@ export function buildCardSpecRows(
     });
   }
 
-  if (showBundleRow || Boolean(card.selected_bundle)) {
+  if (showBundleRow) {
     const sb = card.selected_bundle;
     const bundleText = sb
       ? sb.tier_label && sb.tier_label.toLowerCase() !== "default"

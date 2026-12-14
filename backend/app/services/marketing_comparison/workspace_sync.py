@@ -63,7 +63,7 @@ _CONCEPT_MATCHERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("betterment",),
     ),
     "ehailing": (
-        ("ehailing", "e-hailing", "private-hire-car-e-hailing"),
+        ("ehailing", "e-hailing", "e-hailing-extension", "private-hire-car-e-hailing"),
         ("e-hailing", "ehailing", "e hailing", "private hire car"),
     ),
     "srcc": (
@@ -83,8 +83,33 @@ _CONCEPT_MATCHERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("ev battery", "battery depletion", "out of charge"),
     ),
     "ev_other": (
-        ("ev-home-wall-charger", "ev-wall-charger", "ev-charger-liability"),
-        ("wall charger", "ev wall charger", "charger liability"),
+        (
+            "ev-home-wall-charger",
+            "ev-wall-charger",
+            "ev-charger-liability",
+            "ev-home-charger-liability",
+            "ev-charging-cable",
+            "ev-charging-bodily-injury",
+            "ev-home-content-fire",
+            "lonpac-ev-smart-pack",
+        ),
+        ("wall charger", "ev wall charger", "charger liability", "ev smart pack"),
+    ),
+    "cart": (
+        ("repair-allowance", "cart", "compensation-for-assessed-repair-time", "loss-of-use"),
+        ("assessed repair time", "cart", "loss of use"),
+    ),
+    "key_care": (
+        ("key-replacement", "key-care", "key_care", "key-care-replacement"),
+        ("key care", "key replacement", "replacement of key"),
+    ),
+    "accessories": (
+        ("vehicle-accessories", "accessories", "non-factory-accessories"),
+        ("vehicle accessories", "non-standard accessories", "accessories cover"),
+    ),
+    "telematics": (
+        ("payd-telematics", "telematics", "drive-less-save-more", "pay-as-you-drive"),
+        ("drive-less save-more", "drive less save more", "pay as you drive", "telematics"),
     ),
 }
 
