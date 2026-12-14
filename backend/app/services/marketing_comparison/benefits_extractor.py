@@ -38,14 +38,30 @@ from app.services.marketing_comparison.towing_evaluator import (
     resolve_insurer_towing_limit,
 )
 
+def _get_loaded_attr(obj: Any, attr: str, default: Any = None) -> Any:
+    """Read an attribute without triggering SQLAlchemy lazy loading for unloaded fields."""
+    if obj is None:
+        return default
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        state = sa_inspect(obj)
+        if attr in state.unloaded:
+            return default
+    except Exception:
+        pass
+    val = getattr(obj, attr, default)
+    return default if val is None else val
+
+
 def _get_operative_ext_text_and_pds_pages(ext_rec: Any) -> tuple[str, set[int]]:
     """Return non-PDS operative document text and excluded PDS page numbers."""
     if not ext_rec:
         return "", set()
     return extract_operative_text_from_record(
-        page_text=getattr(ext_rec, "page_text", None),
-        raw_text=getattr(ext_rec, "raw_text", None),
-        ocr_text=getattr(ext_rec, "ocr_text", None),
+        page_text=_get_loaded_attr(ext_rec, "page_text"),
+        raw_text=_get_loaded_attr(ext_rec, "raw_text"),
+        ocr_text=_get_loaded_attr(ext_rec, "ocr_text"),
     )
 
 
@@ -275,10 +291,10 @@ def _extract_ncd_from_draft(
 
     # Fallback to extraction record candidates & raw/ocr text on session object
     if s_obj:
-        up_file = getattr(s_obj, "uploaded_file", None)
-        ext_rec = getattr(up_file, "extraction_record", None) if up_file else None
+        up_file = _get_loaded_attr(s_obj, "uploaded_file")
+        ext_rec = _get_loaded_attr(up_file, "extraction_record") if up_file else None
         if ext_rec:
-            cands = getattr(ext_rec, "candidates", None) or {}
+            cands = _get_loaded_attr(ext_rec, "candidates", {}) or {}
             if isinstance(cands, dict):
                 valid_tiers = {Decimal("0"), Decimal("15"), Decimal("20"), Decimal("25"), Decimal("30"), Decimal("38.33"), Decimal("45"), Decimal("55")}
                 ranked_cands: list[tuple[int, int, Decimal, Decimal]] = []
@@ -303,7 +319,7 @@ def _extract_ncd_from_draft(
                     ranked_cands.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
                     return ranked_cands[0][3]
 
-            text_to_search = (getattr(ext_rec, "ocr_text", "") or "") + "\n" + (getattr(ext_rec, "raw_text", "") or "")
+            text_to_search = (_get_loaded_attr(ext_rec, "ocr_text", "") or "") + "\n" + (_get_loaded_attr(ext_rec, "raw_text", "") or "")
             if text_to_search:
                 patterns = [
                     r"(?i)less\s*[:\-]?\s*(?:ncd|ncb|dtt)\s*\(?\s*([0-9]{1,2}(?:\.[0-9]+)?)\s*%\s*\)?",
@@ -330,7 +346,13 @@ def detect_runner_fee_from_id(ic_or_passport: str | None = None) -> Decimal:
     return Decimal("20.00")
 
 
-def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj: Any = None) -> tuple[float, str]:
+def _extract_exact_basic_figure(
+    f: dict[str, Any],
+    company_name: str = "",
+    s_obj: Any = None,
+    *,
+    allow_heavy_ocr_scan: bool = True,
+) -> tuple[float, str]:
     """Extract exact basic figure and term label:
     - For Etiqa, STMB: exact term "Basic Contribution"
     - For Berjaya Sompo, QBE, AmAssurance, Tune Protect, Lonpac, and others: exact term "Basic Premium"
@@ -403,37 +425,57 @@ def _extract_exact_basic_figure(f: dict[str, Any], company_name: str = "", s_obj
     # 3. Fallback: Extraction record candidates on session object
     if s_obj:
         try:
-            up_file = getattr(s_obj, "uploaded_file", None)
-            ext_rec = getattr(up_file, "extraction_record", None) if up_file else None
+            up_file = _get_loaded_attr(s_obj, "uploaded_file")
+            ext_rec = _get_loaded_attr(up_file, "extraction_record") if up_file else None
             if ext_rec:
                 operative_txt, pds_pages = _get_operative_ext_text_and_pds_pages(ext_rec)
                 # 3a. 2D Spatial Words Alignment on extraction_record (excluding PDS pages)
-                words = getattr(ext_rec, "words", None) or []
+                words = _get_loaded_attr(ext_rec, "words", []) if allow_heavy_ocr_scan else []
                 if isinstance(words, list) and words:
+                    words_by_page: dict[int, list[tuple[Decimal, Decimal, Decimal, str]]] = {}
+                    anchors: list[tuple[int, Decimal, Decimal]] = []
                     for w in words:
-                        w_page = int(w.get("page", 1))
+                        if not isinstance(w, dict):
+                            continue
+                        try:
+                            w_page = int(w.get("page", 1))
+                        except (ValueError, TypeError):
+                            w_page = 1
                         if w_page in pds_pages:
                             continue
-                        t = str(w.get("text", "")).lower().strip(" :*")
-                        if t in ("basic", "premium asas", "caruman asas", "sumbangan asas"):
-                            w_top = to_decimal(w.get("top"), ZERO)
-                            row_words = [
-                                rw for rw in words
-                                if int(rw.get("page", 1)) == w_page
-                                and abs(to_decimal(rw.get("top"), ZERO) - w_top) <= Decimal("5")
-                                and to_decimal(rw.get("x0"), ZERO) > to_decimal(w.get("x1"), ZERO)
-                            ]
-                            row_str = " ".join(str(rw.get("text", "")) for rw in row_words)
-                            row_str_no_date = re.sub(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b", "", row_str)
-                            row_str_no_date = re.sub(r"\(\d+(?:\.\d+)?\s*%\)|\d+(?:\.\d+)?\s*%", "", row_str_no_date)
-                            m = re.findall(r"[\d,]+\.\d{2}", row_str_no_date)
-                            if m:
-                                for amt_str in reversed(m):
-                                    spatial_val = _to_float(amt_str)
-                                    if is_valid_bp(spatial_val):
-                                        return spatial_val, term_label
+                        raw_txt = str(w.get("text", ""))
+                        w_top = to_decimal(w.get("top"), ZERO)
+                        w_x0 = to_decimal(w.get("x0"), ZERO)
+                        w_x1 = to_decimal(w.get("x1"), ZERO)
+                        words_by_page.setdefault(w_page, []).append((w_top, w_x0, w_x1, raw_txt))
+                        if raw_txt.lower().strip(" :*") in (
+                            "basic",
+                            "premium asas",
+                            "caruman asas",
+                            "sumbangan asas",
+                        ):
+                            anchors.append((w_page, w_top, w_x1))
 
-                cands = getattr(ext_rec, "candidates", None) or {}
+                    top_tol = Decimal("5")
+                    for w_page, w_top, w_x1 in anchors:
+                        row_texts = [
+                            rw_txt
+                            for rw_top, rw_x0, _rw_x1, rw_txt in words_by_page.get(w_page, ())
+                            if abs(rw_top - w_top) <= top_tol and rw_x0 > w_x1
+                        ]
+                        if not row_texts:
+                            continue
+                        row_str = " ".join(row_texts)
+                        row_str_no_date = re.sub(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b", "", row_str)
+                        row_str_no_date = re.sub(r"\(\d+(?:\.\d+)?\s*%\)|\d+(?:\.\d+)?\s*%", "", row_str_no_date)
+                        m = re.findall(r"[\d,]+\.\d{2}", row_str_no_date)
+                        if m:
+                            for amt_str in reversed(m):
+                                spatial_val = _to_float(amt_str)
+                                if is_valid_bp(spatial_val):
+                                    return spatial_val, term_label
+
+                cands = _get_loaded_attr(ext_rec, "candidates", {}) or {}
                 if isinstance(cands, dict):
                     for ck in (
                         "basic_premium_vehicle",
@@ -739,12 +781,12 @@ def _extract_vehicle_sum_insured(
 
     # Ground-truth fallback: scan PDF text blocks or OCR text for vehicle agreed value or sum insured
     if s_obj:
-        up_file = getattr(s_obj, "uploaded_file", None)
-        ext_rec = getattr(up_file, "extraction_record", None) if up_file else None
+        up_file = _get_loaded_attr(s_obj, "uploaded_file")
+        ext_rec = _get_loaded_attr(up_file, "extraction_record") if up_file else None
         if ext_rec:
             operative_txt, pds_pages = _get_operative_ext_text_and_pds_pages(ext_rec)
             # Check blocks first (e.g. Sompo: 'RM 161,000.00 \n VCC655 \n Vehicle Agreed Value'), skipping PDS pages
-            blocks = getattr(ext_rec, "blocks", []) or []
+            blocks = _get_loaded_attr(ext_rec, "blocks", []) or []
             for b in blocks:
                 if isinstance(b, dict) and b.get("page") is not None and int(b["page"]) in pds_pages:
                     continue
@@ -1482,8 +1524,9 @@ def _resolve_comparison_benefits(
     elif is_covernote_session:
         peril_tokens = list(structured_tokens)
         p1_txt = ""
-        if ext_rec and isinstance(getattr(ext_rec, "page_text", None), list) and ext_rec.page_text:
-            first_pg = ext_rec.page_text[0]
+        ext_rec_pages = _get_loaded_attr(ext_rec, "page_text", None) if ext_rec else None
+        if isinstance(ext_rec_pages, list) and ext_rec_pages:
+            first_pg = ext_rec_pages[0]
             if isinstance(first_pg, dict):
                 p1_txt = str(first_pg.get("text") or "")
         elif operative_txt:

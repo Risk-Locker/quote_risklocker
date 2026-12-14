@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.audit import record_audit_event
 from app.core.errors import AppError
 from app.extraction.entity_classifier import is_commercial_heavy_vehicle, is_motorcycle_vehicle_info
 from app.models.tables import (
@@ -210,6 +211,19 @@ def _clean_company_ids(raw_cids: Any, companies_by_id: dict[str, InsuranceCompan
     return clean
 
 
+def _batch_populate_missing_staff(
+    db: Session,
+    staff_map: dict[str, User],
+    candidate_ids: Any,
+) -> None:
+    missing = [str(uid) for uid in candidate_ids if uid and str(uid) not in staff_map]
+    if not missing:
+        return
+    unique_missing = list(dict.fromkeys(missing))
+    for u in db.scalars(select(User).where(User.id.in_(unique_missing))).all():
+        staff_map[u.id] = u
+
+
 def _serialize_window_slots(
     window_id: str | None,
     tpl_map: dict[tuple[str | None, str, str], QuoteTaskTemplate],
@@ -220,9 +234,7 @@ def _serialize_window_slots(
     for scenario in SCENARIOS:
         for bucket in VEHICLE_BUCKETS:
             tpl = tpl_map.get((window_id, scenario, bucket))
-            upd_user = None
-            if tpl and tpl.updated_by_id:
-                upd_user = staff_map.get(tpl.updated_by_id) or db.get(User, tpl.updated_by_id)
+            upd_user = staff_map.get(tpl.updated_by_id) if (tpl and tpl.updated_by_id) else None
             slots.append({
                 "scenario": scenario,
                 "scenario_label": SCENARIO_LABELS[scenario],
@@ -234,6 +246,45 @@ def _serialize_window_slots(
                 "updated_by_name": display_staff_name(upd_user),
             })
     return slots
+
+
+def get_quote_assignment_directory(db: Session) -> dict[str, list[dict[str, Any]]]:
+    """Lightweight read-only insurers + staff directory for comparison/ledger UI selectors."""
+    companies, _, _ = _build_company_lookup(db)
+    staff_users, staff_map = _load_active_staff(db)
+    assign_rows = list(db.scalars(select(InsurerStaffAssignment)).all())
+    assign_by_comp = {a.insurance_company_id: a for a in assign_rows}
+    _batch_populate_missing_staff(
+        db,
+        staff_map,
+        (a.assigned_user_id for a in assign_rows if a.assigned_user_id),
+    )
+
+    insurers_out = []
+    for c in companies:
+        row = assign_by_comp.get(c.id)
+        uid = row.assigned_user_id if row else None
+        assigned_user = staff_map.get(uid) if uid else None
+        insurers_out.append({
+            "id": c.id,
+            "name": c.name,
+            "short_name": get_insurer_short_name(c.name),
+            "compact_name": get_insurer_compact_name(c.name),
+            "assigned_user_id": uid,
+            "assigned_user_name": display_staff_name(assigned_user),
+        })
+
+    return {
+        "insurers": insurers_out,
+        "staff": [
+            {
+                "id": u.id,
+                "name": display_staff_name(u) or "Staff",
+                "role": u.role,
+            }
+            for u in staff_users
+        ],
+    }
 
 
 def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
@@ -256,6 +307,26 @@ def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
     template_rows = list(db.scalars(select(QuoteTaskTemplate)).all())
     tpl_map = {(r.window_id, r.scenario, r.vehicle_bucket): r for r in template_rows}
 
+    special_rows = list(
+        db.scalars(
+            select(QuoteSpecialAccountRule).order_by(
+                QuoteSpecialAccountRule.customer_name_pattern.asc(),
+                QuoteSpecialAccountRule.created_at.asc(),
+            )
+        ).all()
+    )
+
+    _batch_populate_missing_staff(
+        db,
+        staff_map,
+        [
+            *(a.assigned_user_id for a in assign_rows if a.assigned_user_id),
+            *(w.updated_by_id for w in windows if w.updated_by_id),
+            *(t.updated_by_id for t in template_rows if t.updated_by_id),
+            *(sr.updated_by_id for sr in special_rows if sr.updated_by_id),
+        ],
+    )
+
     # Count open tenures per window using pure date bounds so counts are transparent & DB-portable
     open_start_dates = [
         _to_date(dt)
@@ -276,8 +347,6 @@ def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
         row = assign_by_comp.get(c.id)
         uid = row.assigned_user_id if row else None
         assigned_user = staff_map.get(uid) if uid else None
-        if uid and assigned_user is None:
-            assigned_user = db.get(User, uid)
         insurers_out.append({
             "id": c.id,
             "name": c.name,
@@ -289,11 +358,7 @@ def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
 
     windows_out: list[dict[str, Any]] = []
     for w in windows:
-        upd_user = (
-            staff_map.get(w.updated_by_id) or db.get(User, w.updated_by_id)
-            if w.updated_by_id
-            else None
-        )
+        upd_user = staff_map.get(w.updated_by_id) if w.updated_by_id else None
         w_from = _to_date(w.policy_start_from)
         w_to = _to_date(w.policy_start_to)
         matching_cnt = (
@@ -314,21 +379,9 @@ def get_quote_assignments_settings(db: Session) -> dict[str, Any]:
             "templates": _serialize_window_slots(w.id, tpl_map, staff_map, db),
         })
 
-    special_rows = list(
-        db.scalars(
-            select(QuoteSpecialAccountRule).order_by(
-                QuoteSpecialAccountRule.customer_name_pattern.asc(),
-                QuoteSpecialAccountRule.created_at.asc(),
-            )
-        ).all()
-    )
     special_out: list[dict[str, Any]] = []
     for sr in special_rows:
-        upd_user = (
-            staff_map.get(sr.updated_by_id) or db.get(User, sr.updated_by_id)
-            if sr.updated_by_id
-            else None
-        )
+        upd_user = staff_map.get(sr.updated_by_id) if sr.updated_by_id else None
         win = window_map.get(sr.window_id) if sr.window_id else None
         special_out.append({
             "id": sr.id,
@@ -656,18 +709,18 @@ def save_quote_assignments_settings(
             if srid not in kept_sr_ids:
                 db.delete(sr_obj)
 
-    db.add(
-        AuditEvent(
-            actor_id=user.id,
-            action="settings.quote_assignments.update",
-            entity_type="app_settings",
-            entity_id="quote_assignments",
-            details={
-                "insurer_count": len(payload.get("insurer_assignments") or []),
-                "window_count": len(payload.get("windows") or []),
-                "special_rule_count": len(payload.get("special_rules") or []),
-            },
-        )
+    record_audit_event(
+        db,
+        user.id,
+        "settings.quote_assignments.update",
+        "app_settings",
+        None,
+        {
+            "setting_key": "quote_assignments",
+            "insurer_count": len(payload.get("insurer_assignments") or []),
+            "window_count": len(payload.get("windows") or []),
+            "special_rule_count": len(payload.get("special_rules") or []),
+        },
     )
     db.commit()
     return get_quote_assignments_settings(db)
@@ -1310,18 +1363,52 @@ def upsert_tenure_quote_task(
         )
     )
     if row is None:
+        resolved_map = resolve_quote_tasks_for_tenures_batch(db, [tenure])
+        existing_resolved = next(
+            (
+                item
+                for item in (resolved_map.get(tenure.id, {}).get("tasks") or [])
+                if item.get("company_id") == company_id
+            ),
+            None,
+        )
+        resolved_st = existing_resolved.get("status") if existing_resolved else None
+        resolved_src = existing_resolved.get("source") if existing_resolved else None
+        effective_status = (
+            status
+            if status is not None
+            else (
+                resolved_st
+                if resolved_st in ("pending", "uploaded", "checked", "policy_issued", "skipped")
+                else "pending"
+            )
+        )
+        effective_source = (
+            resolved_src
+            if resolved_src in ("template", "custom", "seeded")
+            else ("custom" if source not in ("template", "custom", "seeded") else source)
+        )
         default_assign = db.scalar(
             select(InsurerStaffAssignment.assigned_user_id).where(
                 InsurerStaffAssignment.insurance_company_id == company_id
             )
         )
+        parsed_up_at = None
+        if existing_resolved and existing_resolved.get("uploaded_at"):
+            try:
+                parsed_up_at = datetime.fromisoformat(str(existing_resolved["uploaded_at"]))
+            except Exception:
+                parsed_up_at = None
         row = TenureQuoteTask(
             id=new_id(),
             tenure_id=tenure.id,
             company_id=company_id,
             assigned_user_id=default_assign if assigned_user_id is ... else assigned_user_id,
-            status=status or "pending",
-            source="custom" if source not in ("template", "custom", "seeded") else source,
+            status=effective_status,
+            source=effective_source,
+            uploaded_session_id=existing_resolved.get("uploaded_session_id") if existing_resolved else None,
+            uploaded_by_id=existing_resolved.get("uploaded_by_id") if existing_resolved else None,
+            uploaded_at=parsed_up_at,
         )
         db.add(row)
     else:
@@ -1391,7 +1478,7 @@ def mark_tenure_quote_task_uploaded(
             TenureQuoteTask.company_id == cid,
         )
     )
-    if row is not None:
+    if row is not None and row.status not in ("checked", "policy_issued"):
         row.status = "uploaded"
         row.uploaded_session_id = session.id
         row.uploaded_by_id = getattr(session, "owner_id", None)

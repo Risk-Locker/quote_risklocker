@@ -238,3 +238,169 @@ def test_client_dossier_with_raw_string_fields(db_session: Session):
     assert legacy_client["stats"]["hits"] == 1
     assert legacy_client["stats"]["won_premium_total"] == 3250.0
 
+
+def test_individual_channel_persists_and_server_side_subagent_filter(db_session: Session):
+    """Individual channel assignment persists without CustomerAccount link and supports server-side subagent_filter."""
+    from datetime import datetime, timezone
+    from app.models.tables import CustomerAccount, InsuranceTenure, Subagent
+    from app.services.insurance_tenure_service import resolve_or_create_tenure
+    from app.services.subagent_service import assign_tenure_subagent
+
+    user_id = new_id()
+    sub = Subagent(id=new_id(), name="Channel Partner Alpha")
+    corp_cust = CustomerAccount(
+        id=new_id(),
+        entity_type="corporate",
+        id_type="brn_new",
+        id_number="202101009999",
+        canonical_name="ALPHA FLEET SDN BHD",
+        subagent_mode="corporate",
+    )
+    ind_cust = CustomerAccount(
+        id=new_id(),
+        entity_type="individual",
+        id_type="nric",
+        id_number="900101105555",
+        canonical_name="TAN AH KOW",
+        subagent_mode="unassigned",
+    )
+    db_session.add_all([sub, corp_cust, ind_cust])
+    db_session.flush()
+
+    # Client 1: Unlinked Individual (no customer_id on tenure/session)
+    t_unlinked = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VIND101",
+        customer_name="Unlinked Individual Client",
+        start_date=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 1, 31, tzinfo=timezone.utc),
+    )
+    # Client 2: Linked Individual
+    t_linked_ind = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VIND202",
+        customer_name="TAN AH KOW",
+        start_date=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 2, 28, tzinfo=timezone.utc),
+    )
+    t_linked_ind.customer_id = ind_cust.id
+    # Client 3: Corporate under subagent
+    t_corp = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VCOR303",
+        customer_name="ALPHA FLEET SDN BHD",
+        start_date=datetime(2026, 4, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 3, 31, tzinfo=timezone.utc),
+    )
+    t_corp.customer_id = corp_cust.id
+
+    def _add_sess(tid: str, plate: str, cust_name: str, cid: str | None, tvid: str | None):
+        f_id = new_id()
+        dr = QuotationDraft(
+            id=new_id(),
+            owner_id=user_id,
+            uploaded_file_id=f_id,
+            fields={"customer_name": {"value": cust_name}, "vehicle_no": {"value": plate}},
+        )
+        db_session.add(dr)
+        db_session.flush()
+        db_session.add(
+            SessionModel(
+                id=new_id(),
+                owner_id=user_id,
+                uploaded_file_id=f_id,
+                draft_id=dr.id,
+                tenure_id=tid,
+                customer_id=cid,
+                tracked_vehicle_id=tvid,
+                detected_company="Etiqa",
+                quotation_status="pending",
+            )
+        )
+
+    _add_sess(t_unlinked.id, "VIND101", "Unlinked Individual Client", None, t_unlinked.tracked_vehicle_id)
+    _add_sess(t_linked_ind.id, "VIND202", "TAN AH KOW", ind_cust.id, t_linked_ind.tracked_vehicle_id)
+    _add_sess(t_corp.id, "VCOR303", "ALPHA FLEET SDN BHD", corp_cust.id, t_corp.tracked_vehicle_id)
+    db_session.commit()
+
+    # Assign unlinked individual -> "individual"
+    assign_tenure_subagent(db_session, t_unlinked.id, mode="individual", scope="vehicle")
+    # Assign linked individual -> subagent, then reset second check later
+    assign_tenure_subagent(db_session, t_linked_ind.id, mode="individual", scope="vehicle")
+
+    res_ind = get_client_dossiers(db=db_session, subagent_filter="individual")
+    names_ind = {c["customer_name"] for c in res_ind["clients"]}
+    assert "Unlinked Individual Client" in names_ind
+    assert "TAN AH KOW" in names_ind
+    assert "ALPHA FLEET SDN BHD" not in names_ind
+
+    # Reset linked individual back to unassigned -> CustomerAccount syncs too
+    assign_tenure_subagent(db_session, t_linked_ind.id, mode="unassigned", scope="vehicle")
+    res_unassigned = get_client_dossiers(db=db_session, client_type="individual", subagent_filter="unassigned")
+    assert [c["customer_name"] for c in res_unassigned["clients"]] == ["TAN AH KOW"]
+    assert res_unassigned["summary"]["total_unassigned_individual_clients"] == 1
+
+    # Assign t_unlinked to subagent and verify server-side filter by subagent UUID
+    assign_tenure_subagent(db_session, t_unlinked.id, mode="subagent", subagent_id=sub.id, scope="vehicle")
+    res_sub = get_client_dossiers(db=db_session, subagent_filter=sub.id)
+    assert len(res_sub["clients"]) == 1
+    assert res_sub["clients"][0]["subagent_id"] == sub.id
+    assert res_sub["clients"][0]["subagent_name"] == "Channel Partner Alpha"
+
+
+def test_multi_tenure_individual_reset_does_not_fallback_to_old_year(db_session: Session):
+    """Resetting the latest tenure to unassigned must not fall back to an older year's channel."""
+    from datetime import datetime, timezone
+
+    from app.services.insurance_tenure_service import resolve_or_create_tenure
+    from app.services.subagent_service import assign_tenure_subagent
+
+    user_id = new_id()
+    t_old = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VMULTI88",
+        customer_name="MULTI YEAR PERSON",
+        start_date=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2026, 1, 31, tzinfo=timezone.utc),
+    )
+    t_new = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VMULTI88",
+        customer_name="MULTI YEAR PERSON",
+        start_date=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 1, 31, tzinfo=timezone.utc),
+    )
+
+    for tid in (t_old.id, t_new.id):
+        f_id = new_id()
+        dr = QuotationDraft(
+            id=new_id(),
+            owner_id=user_id,
+            uploaded_file_id=f_id,
+            fields={"customer_name": {"value": "MULTI YEAR PERSON"}, "vehicle_no": {"value": "VMULTI88"}},
+        )
+        db_session.add(dr)
+        db_session.flush()
+        db_session.add(
+            SessionModel(
+                id=new_id(),
+                owner_id=user_id,
+                uploaded_file_id=f_id,
+                draft_id=dr.id,
+                tenure_id=tid,
+                tracked_vehicle_id=t_new.tracked_vehicle_id,
+                detected_company="Etiqa",
+                quotation_status="pending",
+            )
+        )
+    db_session.commit()
+
+    assign_tenure_subagent(db_session, t_old.id, mode="individual", scope="tenure")
+    assign_tenure_subagent(db_session, t_new.id, mode="unassigned", scope="vehicle")
+
+    res = get_client_dossiers(db=db_session, client_type="individual", subagent_filter="unassigned")
+    assert [c["customer_name"] for c in res["clients"]] == ["MULTI YEAR PERSON"]
+    assert res["clients"][0]["subagent_mode"] == "unassigned"
+    assert res["summary"]["total_unassigned_individual_clients"] == 1
+
+

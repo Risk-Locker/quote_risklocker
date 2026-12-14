@@ -2983,9 +2983,9 @@ export function ComparisonMatrix({
         </div>
 
         {/* Dedicated Pricing Display & Fixed Fee Controls Toolbar */}
-        <div className="rounded-2xl border border-[#e5e5ea] bg-white p-3.5 shadow-xs flex flex-col xl:flex-row items-start justify-between gap-3 no-print print:hidden">
+        <div className="rounded-2xl border border-[#e5e5ea] bg-white p-3.5 shadow-xs flex flex-col 2xl:flex-row items-stretch 2xl:items-start justify-between gap-3 no-print print:hidden">
           {/* Left: Pricing & Currency Rounding Mode + Fee Quick Toggles */}
-          <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1">
             {/* Sub-Group A: Pricing Mode */}
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#1b1717] shrink-0">
@@ -3199,7 +3199,7 @@ export function ComparisonMatrix({
           </div>
 
           {/* Right: Matrix Utilities, Undo/Redo, Layout Controls & Audit Diagnostics */}
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
             {realtime.canEdit && (
               <div className="flex items-center gap-1 p-0.5 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7]">
                 <button

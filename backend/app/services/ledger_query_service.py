@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
+import uuid
 
-from sqlalchemy import and_, exists, extract, func, or_, select
+from sqlalchemy import and_, exists, extract, false, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.models.tables import (
@@ -381,12 +382,25 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
         elif sf_lower in ("corporate", "corporate_direct", "company_direct"):
             query = query.where(InsuranceTenure.subagent_mode == "corporate")
         else:
-            query = query.where(InsuranceTenure.subagent_id == sf_clean)
+            try:
+                norm_subagent_id = str(uuid.UUID(sf_clean))
+            except (ValueError, TypeError, AttributeError):
+                query = query.where(false())
+            else:
+                query = query.where(InsuranceTenure.subagent_id == norm_subagent_id)
 
     if spec.tenure_ids:
-        clean_ids = tuple(str(tid).strip() for tid in spec.tenure_ids if str(tid).strip())
-        if clean_ids:
-            query = query.where(InsuranceTenure.id.in_(clean_ids))
+        raw_ids = [str(tid).strip() for tid in spec.tenure_ids if str(tid).strip()]
+        valid_ids: list[str] = []
+        for tid in raw_ids:
+            try:
+                valid_ids.append(str(uuid.UUID(tid)))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        if valid_ids:
+            query = query.where(InsuranceTenure.id.in_(tuple(valid_ids)))
+        elif raw_ids:
+            query = query.where(false())
 
     if search and str(search).strip():
         raw_q = str(search).strip()

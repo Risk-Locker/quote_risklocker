@@ -322,6 +322,7 @@ def settings_ai_prompt_put(
 ) -> dict:
     """Set (or clear) the global AI system-prompt override. Admin/dev only."""
     require_role(user, Role.DEV, Role.ADMIN)
+    from app.core.audit import record_audit_event
     from app.models.tables import AppSetting
 
     text = str(payload.text or "").strip()
@@ -333,13 +334,14 @@ def settings_ai_prompt_put(
         db.add(setting)
     else:
         setting.value = {"text": text}
-    db.add(AuditEvent(
-        actor_id=user.id,
-        action="settings.ai_prompt.update",
-        entity_type="app_settings",
-        entity_id="ai_system_prompt",
-        details={"characters": len(text), "active": bool(text)},
-    ))
+    record_audit_event(
+        db,
+        user.id,
+        "settings.ai_prompt.update",
+        "app_settings",
+        None,
+        {"setting_key": "ai_system_prompt", "characters": len(text), "active": bool(text)},
+    )
     db.commit()
     return {"override": text, "is_override_active": bool(text)}
 

@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import type { Route } from "next";
-import { API_BASE, CLIENT_TAB_ID, api } from "@/lib/api";
+import { API_BASE, CLIENT_TAB_ID, api, getCsrfToken } from "@/lib/api";
 import { hasPortalAdmin, useAuth } from "@/lib/auth";
 import { subscribeUserActivity, type UserActivityItem } from "@/hooks/useRealtimeSync";
 
@@ -347,21 +347,22 @@ export function AdminFollowProvider({ children }: { children: React.ReactNode })
 
     const sendLeaveBeacon = () => {
       try {
+        const csrf = getCsrfToken();
+        if (!csrf) return;
         const body = JSON.stringify({ tab_id: CLIENT_TAB_ID });
-        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-          const blob = new Blob([body], { type: "text/plain;charset=UTF-8" });
-          navigator.sendBeacon(`${API_BASE}/realtime/activity/leave`, blob);
-        } else {
-          void fetch(`${API_BASE}/realtime/activity/leave`, {
-            method: "POST",
-            credentials: "include",
-            keepalive: true,
-            headers: { "Content-Type": "application/json" },
-            body,
-          });
-        }
+        void fetch(`${API_BASE}/realtime/activity/leave`, {
+          method: "POST",
+          credentials: "include",
+          keepalive: true,
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf,
+            "X-Client-Tab-Id": CLIENT_TAB_ID,
+          },
+          body,
+        });
       } catch {
-        // Ignore beacon failures
+        // Ignore leave failures
       }
     };
 

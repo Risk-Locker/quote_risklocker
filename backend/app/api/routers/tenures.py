@@ -12,7 +12,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import current_user, require_motor_portal_user, settings_dep
@@ -1053,16 +1053,76 @@ def list_tenures(
 
     from app.services.quote_task_service import resolve_quote_tasks_for_tenures_batch
 
+    def _hydrate_tenures_ordered(target_ids: list[str]) -> list[InsuranceTenure]:
+        if not target_ids:
+            return []
+        rows_by_id = {
+            row.id: row
+            for row in db.scalars(
+                select(InsuranceTenure)
+                .options(*load_options)
+                .where(InsuranceTenure.id.in_(target_ids))
+            ).all()
+        }
+        return [rows_by_id[tid] for tid in target_ids if tid in rows_by_id]
+
     pre_quote_tasks_map: dict[str, dict[str, Any]] | None = None
     if target_pending_staff_id:
-        all_candidates = list(db.scalars(query.options(*load_options)).all())
+        pending_cand_query = query.options(
+            load_only(
+                InsuranceTenure.id,
+                InsuranceTenure.previous_tenure_id,
+                InsuranceTenure.tenure_chain_id,
+                InsuranceTenure.tracked_vehicle_id,
+                InsuranceTenure.customer_id,
+                InsuranceTenure.customer_name,
+                InsuranceTenure.vehicle_no,
+                InsuranceTenure.covernote_session_id,
+                InsuranceTenure.policy_number,
+                InsuranceTenure.coverage_start_date,
+                InsuranceTenure.coverage_end_date,
+                InsuranceTenure.created_at,
+                InsuranceTenure.stage,
+                InsuranceTenure.status,
+                InsuranceTenure.business_type,
+                InsuranceTenure.checked_at,
+                InsuranceTenure.checked_by_id,
+                InsuranceTenure.winning_company_id,
+                InsuranceTenure.ncd_percentage,
+                InsuranceTenure.ncd_source,
+            ),
+            selectinload(InsuranceTenure.tracked_vehicle).load_only(
+                TrackedVehicle.id,
+                TrackedVehicle.vehicle_type,
+                TrackedVehicle.car_model,
+            ),
+        )
+        all_candidates = list(db.scalars(pending_cand_query).all())
         cand_ids = [t.id for t in all_candidates]
         cand_sessions_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
         if cand_ids:
             cand_sess_rows = list(
                 db.scalars(
                     select(SessionModel)
-                    .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+                    .options(
+                        load_only(
+                            SessionModel.id,
+                            SessionModel.tenure_id,
+                            SessionModel.status,
+                            SessionModel.document_type,
+                            SessionModel.is_tenure_active,
+                            SessionModel.detected_company,
+                            SessionModel.created_at,
+                            SessionModel.owner_id,
+                            SessionModel.uploaded_file_id,
+                        ),
+                        selectinload(SessionModel.draft).load_only(
+                            QuotationDraft.id,
+                            QuotationDraft.uploaded_file_id,
+                            QuotationDraft.fields,
+                        ),
+                        selectinload(SessionModel.owner),
+                    )
                     .where(
                         SessionModel.tenure_id.in_(cand_ids),
                         SessionModel.status != "trash",
@@ -1097,13 +1157,31 @@ def list_tenures(
                     row.id,
                 )
             )
-            tenures = all_matching[offset : offset + ps]
+            page_slice = all_matching[offset : offset + ps]
+            tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
             analysis_map = {t.id: all_analysis_map.get(t.id) for t in tenures}
         else:
-            tenures = all_matching[offset : offset + ps]
+            page_slice = all_matching[offset : offset + ps]
+            tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
             analysis_map = compute_policy_analysis_batch(db, tenures)
     elif is_analysis_sort:
-        all_matching = list(db.scalars(query.options(*load_options)).all())
+        analysis_cand_query = query.options(
+            load_only(
+                InsuranceTenure.id,
+                InsuranceTenure.previous_tenure_id,
+                InsuranceTenure.tenure_chain_id,
+                InsuranceTenure.tracked_vehicle_id,
+                InsuranceTenure.covernote_session_id,
+                InsuranceTenure.coverage_start_date,
+                InsuranceTenure.coverage_end_date,
+                InsuranceTenure.created_at,
+                InsuranceTenure.ncd_percentage,
+                InsuranceTenure.ncd_source,
+                InsuranceTenure.customer_name,
+                InsuranceTenure.vehicle_no,
+            )
+        )
+        all_matching = list(db.scalars(analysis_cand_query).all())
         all_analysis_map = compute_policy_analysis_batch(db, all_matching)
         metric_key = s_by.replace("analysis_", "")
         all_matching.sort(
@@ -1118,7 +1196,8 @@ def list_tenures(
                 row.id,
             )
         )
-        tenures = all_matching[offset : offset + ps]
+        page_slice = all_matching[offset : offset + ps]
+        tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
         analysis_map = {t.id: all_analysis_map.get(t.id) for t in tenures}
     else:
         paged_query = query.options(*load_options).offset(offset).limit(ps)
@@ -1177,7 +1256,11 @@ def list_tenures(
             db.scalars(
                 select(SessionModel)
                 .options(
-                    selectinload(SessionModel.draft),
+                    selectinload(SessionModel.draft).load_only(
+                        QuotationDraft.id,
+                        QuotationDraft.uploaded_file_id,
+                        QuotationDraft.fields,
+                    ),
                     selectinload(SessionModel.uploaded_file),
                     selectinload(SessionModel.owner),
                     selectinload(SessionModel.last_edited_by),
@@ -2513,6 +2596,18 @@ def get_tenure_subagents_alias(
     """Retrieve active subagents directory for ledger filtering & assignment."""
     from app.services.subagent_service import list_subagents
     return {"subagents": list_subagents(db)}
+
+
+@router.get("/quote-assignment-directory")
+def get_quote_assignment_directory_route(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Return lightweight read-only insurer & staff directory for /ledger To Quote selectors."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.quote_task_service import get_quote_assignment_directory
+
+    return get_quote_assignment_directory(db)
 
 
 @router.get("/{tenure_id}")

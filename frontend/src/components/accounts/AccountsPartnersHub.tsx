@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -68,6 +68,9 @@ interface ClientsDossierResponse {
     total_unique_clients: number;
     total_corporate_clients: number;
     total_individual_clients: number;
+    total_unassigned_clients?: number;
+    total_unassigned_individual_clients?: number;
+    total_unassigned_corporate_clients?: number;
   };
 }
 
@@ -133,6 +136,19 @@ export function AccountsPartnersHub() {
   const [editingSubagent, setEditingSubagent] = useState<SubagentItem | null>(null);
   const [deleteSubagentTarget, setDeleteSubagentTarget] = useState<SubagentItem | null>(null);
 
+  const needsClientsList = activeTab === "all" || activeTab === "individuals" || activeTab === "unassigned";
+  const needsCompaniesList = activeTab === "corporate" || activeTab === "unassigned";
+
+  const clientsTypeParam = activeTab === "individuals" || activeTab === "unassigned" ? "individual" : "all";
+  const clientsSubagentFilter = activeTab === "unassigned" ? "unassigned" : channelFilter;
+  const companiesSubagentFilter = activeTab === "unassigned" ? "unassigned" : channelFilter;
+  const companiesOnlyCommercial = Boolean(onlyCommercial && activeTab === "corporate");
+
+  const clientsReqIdRef = useRef(0);
+  const companiesReqIdRef = useRef(0);
+  const lastClientsQueryKeyRef = useRef<string | null>(null);
+  const lastCompaniesQueryKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 240);
     return () => clearTimeout(t);
@@ -140,7 +156,7 @@ export function AccountsPartnersHub() {
 
   useEffect(() => {
     setClientPage(1);
-  }, [debouncedSearch, activeTab]);
+  }, [debouncedSearch, clientsTypeParam, clientsSubagentFilter]);
 
   useEffect(() => {
     const t = (searchParams.get("tab") || "").toLowerCase();
@@ -170,56 +186,83 @@ export function AccountsPartnersHub() {
     }
   };
 
-  const loadClients = useCallback(async () => {
+  const loadClients = useCallback(async (force = false) => {
+    const qs = new URLSearchParams();
+    if (debouncedSearch) qs.set("search", debouncedSearch);
+    if (clientsTypeParam === "individual") qs.set("client_type", "individual");
+    if (clientsSubagentFilter !== "all") qs.set("subagent_filter", clientsSubagentFilter);
+    qs.set("page", String(clientPage));
+    qs.set("page_size", "100");
+    const queryKey = qs.toString();
+    if (!force && lastClientsQueryKeyRef.current === queryKey) {
+      return;
+    }
+
+    const reqId = ++clientsReqIdRef.current;
     setLoadingClients(true);
     try {
-      const qs = new URLSearchParams();
-      if (debouncedSearch) qs.set("search", debouncedSearch);
-      if (activeTab === "individuals") qs.set("client_type", "individual");
-      qs.set("page", String(clientPage));
-      qs.set("page_size", "100");
-      const res = await api<ClientsDossierResponse>(`/insights/clients?${qs.toString()}`);
+      const res = await api<ClientsDossierResponse>(`/insights/clients?${queryKey}`);
+      if (reqId !== clientsReqIdRef.current) return;
+      lastClientsQueryKeyRef.current = queryKey;
       setClients(res.clients || []);
       if (res.pagination) setClientsPagination(res.pagination);
       if (res.summary) setClientsSummary(res.summary);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to load client accounts", "error");
+      if (reqId === clientsReqIdRef.current) {
+        toast(err instanceof Error ? err.message : "Failed to load client accounts", "error");
+      }
     } finally {
-      setLoadingClients(false);
+      if (reqId === clientsReqIdRef.current) {
+        setLoadingClients(false);
+      }
     }
-  }, [debouncedSearch, activeTab, clientPage, toast]);
+  }, [debouncedSearch, clientsTypeParam, clientsSubagentFilter, clientPage, toast]);
 
-  const loadCompanies = useCallback(async () => {
+  const loadCompanies = useCallback(async (force = false) => {
+    const qs = new URLSearchParams();
+    if (debouncedSearch) qs.set("search", debouncedSearch);
+    if (companiesSubagentFilter !== "all") {
+      qs.set("subagent_filter", companiesSubagentFilter);
+    }
+    if (companiesOnlyCommercial) {
+      qs.set("only_commercial", "true");
+    }
+    const queryStr = qs.toString();
+    if (!force && lastCompaniesQueryKeyRef.current === queryStr) {
+      return;
+    }
+
+    const reqId = ++companiesReqIdRef.current;
     setLoadingCompanies(true);
     try {
-      const qs = new URLSearchParams();
-      if (debouncedSearch) qs.set("search", debouncedSearch);
-      if (activeTab === "unassigned") {
-        qs.set("subagent_filter", "unassigned");
-      } else if (channelFilter !== "all") {
-        qs.set("subagent_filter", channelFilter);
-      }
-      if (onlyCommercial && activeTab === "corporate") {
-        qs.set("only_commercial", "true");
-      }
-      const queryStr = qs.toString();
       const res = await api<CompanyFleetsResponse>(`/subagents/companies${queryStr ? `?${queryStr}` : ""}`);
+      if (reqId !== companiesReqIdRef.current) return;
+      lastCompaniesQueryKeyRef.current = queryStr;
       setCompaniesData(res);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to load corporate fleets", "error");
+      if (reqId === companiesReqIdRef.current) {
+        toast(err instanceof Error ? err.message : "Failed to load corporate fleets", "error");
+      }
     } finally {
-      setLoadingCompanies(false);
+      if (reqId === companiesReqIdRef.current) {
+        setLoadingCompanies(false);
+      }
     }
-  }, [debouncedSearch, activeTab, channelFilter, onlyCommercial, toast]);
+  }, [debouncedSearch, companiesSubagentFilter, companiesOnlyCommercial, toast]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadClients(), loadCompanies(), reloadSubagents()]);
+    await Promise.all([loadClients(true), loadCompanies(true), reloadSubagents()]);
   }, [loadClients, loadCompanies, reloadSubagents]);
 
   useEffect(() => {
+    if (!needsClientsList && clientsSummary !== null) return;
     void loadClients();
+  }, [loadClients, needsClientsList, clientsSummary]);
+
+  useEffect(() => {
+    if (!needsCompaniesList && companiesData !== null) return;
     void loadCompanies();
-  }, [loadClients, loadCompanies]);
+  }, [loadCompanies, needsCompaniesList, companiesData]);
 
   const realtime = useRealtimeSync({
     scope: "clients",
@@ -288,6 +331,11 @@ export function AccountsPartnersHub() {
     setAssignOpen(true);
   };
 
+  const unassignedCount =
+    (summary?.unassigned_companies ?? 0) +
+    unlinkedCommercial.length +
+    (clientsSummary?.total_unassigned_individual_clients ?? 0);
+
   const smartTabs: Array<{ id: AccountsSmartTab; label: string; count?: number; alert?: boolean }> = [
     { id: "all", label: "All Clients", count: clientsSummary?.total_unique_clients ?? clientsPagination.total_clients ?? clients.length },
     { id: "corporate", label: "Corporate & Fleets", count: summary?.total_companies ?? companies.length },
@@ -296,10 +344,196 @@ export function AccountsPartnersHub() {
     {
       id: "unassigned",
       label: "Needs Assignment",
-      count: (summary?.unassigned_companies ?? 0) + unlinkedCommercial.length,
-      alert: (summary?.unassigned_companies ?? 0) + unlinkedCommercial.length > 0,
+      count: unassignedCount,
+      alert: unassignedCount > 0,
     },
   ];
+
+  const renderClientDossiersCard = (sectionTitle?: string, emptyLabel?: string) => (
+    <div className="rounded-xl border border-[#e5e5ea] bg-white overflow-hidden">
+      {sectionTitle && (
+        <div className="px-4 py-2.5 border-b border-[#e5e5ea] bg-[#fafafa] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#1b1717]">
+            <UserCircle size={15} weight="bold" />
+            <span>{sectionTitle}</span>
+            <span className="rounded-full bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.2 text-[10px] font-mono text-[#6e6e73]">
+              {clientsPagination.total_clients || filteredClients.length}
+            </span>
+          </div>
+        </div>
+      )}
+      {loadingClients ? (
+        <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6e6e73]">
+          <CircleNotch size={18} className="animate-spin" />
+          <span>Loading accounts directory...</span>
+        </div>
+      ) : filteredClients.length === 0 ? (
+        <div className="p-10 text-center space-y-2.5">
+          <Users size={28} className="mx-auto text-neutral-300" />
+          <div className="text-sm font-bold text-[#1b1717]">{emptyLabel || "No Client Accounts Found"}</div>
+          <p className="text-xs text-[#6e6e73]">
+            Clients appear automatically when quotations or renewals are uploaded.
+          </p>
+          <Button
+            size="sm"
+            onClick={() => router.push("/upload?mode=comparison" as Route)}
+            className="bg-[#1b1717] text-white"
+          >
+            New Quotation Deal
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-[#f9f9fb] border-b border-[#e5e5ea] text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                <tr>
+                  <th className="px-4 py-2.5">Account Name</th>
+                  <th className="px-4 py-2.5">Entity</th>
+                  <th className="px-4 py-2.5">ID / BRN &amp; Contact</th>
+                  <th className="px-4 py-2.5">Vehicles</th>
+                  <th className="px-4 py-2.5">Channel / Subagent</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f2f2f7]">
+                {filteredClients.map((c) => {
+                  const isCorporate = c.client_type === "corporate";
+                  const isSpot = highlightedClientId === c.client_id;
+                  const canAssign = (isCorporate && Boolean(c.customer_account_id)) || Boolean(c.latest_tenure_id);
+                  const matchedCompany = isCorporate && c.customer_account_id
+                    ? companies.find((co) => co.id === c.customer_account_id)
+                    : null;
+
+                  return (
+                    <tr
+                      id={`client-row-${c.client_id}`}
+                      key={c.client_id}
+                      className={`hover:bg-[#fafafa] transition-colors ${
+                        isSpot ? "bg-emerald-50/70" : ""
+                      }`}
+                    >
+                      <td className="px-4 py-2.5 align-top max-w-[260px]">
+                        <div className="font-bold text-[#1b1717] break-words line-clamp-2">{c.name}</div>
+                        {c.coverage_preference_notes && (
+                          <div className="text-[10.5px] text-[#6e6e73] mt-0.5 line-clamp-1">
+                            Habit: {c.coverage_preference_notes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 align-top whitespace-nowrap">
+                        {isCorporate ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.5 text-[10px] font-bold text-[#1b1717]">
+                            <Buildings size={11} weight="bold" />
+                            Corporate
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
+                            <UserCircle size={11} weight="bold" />
+                            Individual
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 align-top text-[11px] text-[#6e6e73]">
+                        {c.id_number && <div className="font-mono text-[#1b1717]">{c.id_number}</div>}
+                        <div className="flex flex-wrap gap-2">
+                          {c.phone && <span>{c.phone}</span>}
+                          {c.email && <span>{c.email}</span>}
+                          {!c.id_number && !c.phone && !c.email && <span>—</span>}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 align-top whitespace-nowrap">
+                        <span className="font-mono font-bold text-[#1b1717]">{c.active_vehicles_count}</span>
+                        <span className="text-[10.5px] text-[#6e6e73] ml-1">
+                          ({c.total_policies} term{c.total_policies === 1 ? "" : "s"})
+                        </span>
+                        {c.latest_expiry_month && (
+                          <div className="text-[10px] text-[#6e6e73]">Latest: {c.latest_expiry_month}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 align-top">
+                        <SubagentBadgeButton
+                          compact
+                          mode={c.subagent_mode || "unassigned"}
+                          subagentName={c.subagent_name}
+                          whatsappNumber={c.subagent_whatsapp}
+                          isBusinessAccount={isCorporate}
+                          scope={isCorporate ? "company" : "vehicle"}
+                          disabled={!canAssign}
+                          onClick={() => openClientChannelAssign(c)}
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {matchedCompany && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setInspectCompanyId(matchedCompany.id)}
+                            >
+                              Fleet →
+                            </Button>
+                          )}
+                          {c.customer_account_id && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setEditingClient(c)}
+                              title="Edit Customer Profile"
+                            >
+                              <PencilSimple size={14} />
+                            </Button>
+                          )}
+                          {c.latest_tenure_id && (
+                            <Link
+                              href={`/comparison?tenure_id=${c.latest_tenure_id}` as Route}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white hover:bg-neutral-50 px-2 py-1 text-[11px] font-bold text-[#1b1717]"
+                            >
+                              <span>Matrix</span>
+                              <ArrowSquareOut size={12} weight="bold" />
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {clientsPagination.total_pages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e5e5ea] bg-[#fafafa] px-4 py-2.5 text-xs text-[#6e6e73]">
+              <span>
+                Page <strong className="text-[#1b1717]">{clientsPagination.page}</strong> of{" "}
+                <strong className="text-[#1b1717]">{clientsPagination.total_pages}</strong> &middot;{" "}
+                {clientsPagination.total_clients} clients
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={clientPage <= 1 || loadingClients}
+                  onClick={() => setClientPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={clientPage >= clientsPagination.total_pages || loadingClients}
+                  onClick={() => setClientPage((p) => Math.min(clientsPagination.total_pages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="grid w-full max-w-7xl mx-auto gap-4 pb-12">
@@ -657,284 +891,134 @@ export function AccountsPartnersHub() {
           )}
         </div>
       ) : activeTab === "corporate" || activeTab === "unassigned" ? (
-        /* VIEW B: Corporate Fleets / Unassigned Fleets Table with Slide-over Inspect */
-        <div className="rounded-xl border border-[#e5e5ea] bg-white overflow-hidden">
-          {loadingCompanies ? (
-            <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6e6e73]">
-              <CircleNotch size={18} className="animate-spin" />
-              <span>Loading corporate fleet accounts...</span>
-            </div>
-          ) : companies.length === 0 ? (
-            <div className="p-10 text-center space-y-2.5">
-              <Buildings size={28} className="mx-auto text-neutral-300" />
-              <div className="text-sm font-bold text-[#1b1717]">
-                {activeTab === "unassigned" ? "No companies pending assignment" : "No matching corporate accounts"}
-              </div>
-              <p className="text-xs text-[#6e6e73]">
-                Create a corporate account or clear search filters.
-              </p>
-              <Button size="sm" onClick={() => setAddCompanyOpen(true)} icon={<Plus size={14} weight="bold" />}>
-                Add Company
-              </Button>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#f9f9fb] border-b border-[#e5e5ea] text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
-                  <tr>
-                    <th className="px-4 py-2.5">Company / Fleet Account</th>
-                    <th className="px-4 py-2.5">BRN &amp; Contact</th>
-                    <th className="px-4 py-2.5">Fleet Size</th>
-                    <th className="px-4 py-2.5">Channel / Subagent</th>
-                    <th className="px-4 py-2.5 text-right">Inspect</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f2f2f7]">
-                  {companies.map((c) => (
-                    <tr key={c.id} className="hover:bg-[#fafafa] transition-colors">
-                      <td className="px-4 py-2.5 align-top">
-                        <button
-                          type="button"
-                          onClick={() => setInspectCompanyId(c.id)}
-                          className="font-bold text-[#1b1717] hover:underline text-left cursor-pointer"
-                        >
-                          {c.name}
-                        </button>
-                      </td>
-                      <td className="px-4 py-2.5 align-top text-[11px] text-[#6e6e73]">
-                        {c.id_number && <div className="font-mono text-[#1b1717]">{c.id_number}</div>}
-                        <div className="flex flex-wrap gap-2">
-                          {c.phone && <span>{c.phone}</span>}
-                          {c.email && <span>{c.email}</span>}
-                          {!c.id_number && !c.phone && !c.email && <span>—</span>}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 align-top">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="inline-flex items-center gap-1 rounded bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.5 text-[11px] font-semibold text-[#1b1717]">
-                            <Car size={11} weight="bold" />
-                            {c.vehicles_count}
-                          </span>
-                          {c.commercial_vehicles_count > 0 && (
-                            <Badge variant="warning">
-                              <Truck size={10} className="mr-1" />
-                              {c.commercial_vehicles_count} commercial
-                            </Badge>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 align-top">
-                        <SubagentBadgeButton
-                          compact
-                          mode={c.subagent_mode}
-                          subagentName={c.subagent_name}
-                          whatsappNumber={c.subagent_whatsapp}
-                          isBusinessAccount={true}
-                          scope="company"
-                          onClick={() => {
-                            setAssignTarget({
-                              companyId: c.id,
-                              companyName: c.name,
-                              companyVehiclesCount: c.vehicles_count,
-                              isBusinessAccount: true,
-                              currentMode: c.subagent_mode,
-                              currentSubagentId: c.subagent_id,
-                              currentScope: "company",
-                            });
-                            setAssignOpen(true);
-                          }}
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setInspectCompanyId(c.id)}
-                        >
-                          Inspect Fleet →
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        /* VIEW B: Corporate Fleets + (on Needs Assignment) Unassigned Individual Clients */
+        <div className="grid gap-4">
+          {(activeTab === "corporate" || loadingCompanies || companies.length > 0 || filteredClients.length === 0) && (
+            <div className="rounded-xl border border-[#e5e5ea] bg-white overflow-hidden">
+              {activeTab === "unassigned" && (
+                <div className="px-4 py-2.5 border-b border-[#e5e5ea] bg-[#fafafa] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#1b1717]">
+                    <Buildings size={15} weight="bold" />
+                    <span>Corporate &amp; Fleet Accounts Pending Assignment</span>
+                    <span className="rounded-full bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.2 text-[10px] font-mono text-[#6e6e73]">
+                      {companies.length}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {loadingCompanies ? (
+                <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6e6e73]">
+                  <CircleNotch size={18} className="animate-spin" />
+                  <span>Loading corporate fleet accounts...</span>
+                </div>
+              ) : companies.length === 0 ? (
+                <div className="p-10 text-center space-y-2.5">
+                  <Buildings size={28} className="mx-auto text-neutral-300" />
+                  <div className="text-sm font-bold text-[#1b1717]">
+                    {activeTab === "unassigned" ? "No companies pending assignment" : "No matching corporate accounts"}
+                  </div>
+                  <p className="text-xs text-[#6e6e73]">
+                    Create a corporate account or clear search filters.
+                  </p>
+                  <Button size="sm" onClick={() => setAddCompanyOpen(true)} icon={<Plus size={14} weight="bold" />}>
+                    Add Company
+                  </Button>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#f9f9fb] border-b border-[#e5e5ea] text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                      <tr>
+                        <th className="px-4 py-2.5">Company / Fleet Account</th>
+                        <th className="px-4 py-2.5">BRN &amp; Contact</th>
+                        <th className="px-4 py-2.5">Fleet Size</th>
+                        <th className="px-4 py-2.5">Channel / Subagent</th>
+                        <th className="px-4 py-2.5 text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#f2f2f7]">
+                      {companies.map((c) => (
+                        <tr key={c.id} className="hover:bg-[#fafafa] transition-colors">
+                          <td className="px-4 py-2.5 align-top">
+                            <button
+                              type="button"
+                              onClick={() => setInspectCompanyId(c.id)}
+                              className="font-bold text-[#1b1717] hover:underline text-left cursor-pointer"
+                            >
+                              {c.name}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-[11px] text-[#6e6e73]">
+                            {c.id_number && <div className="font-mono text-[#1b1717]">{c.id_number}</div>}
+                            <div className="flex flex-wrap gap-2">
+                              {c.phone && <span>{c.phone}</span>}
+                              {c.email && <span>{c.email}</span>}
+                              {!c.id_number && !c.phone && !c.email && <span>—</span>}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 align-top">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-flex items-center gap-1 rounded bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.5 text-[11px] font-semibold text-[#1b1717]">
+                                <Car size={11} weight="bold" />
+                                {c.vehicles_count}
+                              </span>
+                              {c.commercial_vehicles_count > 0 && (
+                                <Badge variant="warning">
+                                  <Truck size={10} className="mr-1" />
+                                  {c.commercial_vehicles_count} commercial
+                                </Badge>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 align-top">
+                            <SubagentBadgeButton
+                              compact
+                              mode={c.subagent_mode}
+                              subagentName={c.subagent_name}
+                              whatsappNumber={c.subagent_whatsapp}
+                              isBusinessAccount={true}
+                              scope="company"
+                              onClick={() => {
+                                setAssignTarget({
+                                  companyId: c.id,
+                                  companyName: c.name,
+                                  companyVehiclesCount: c.vehicles_count,
+                                  isBusinessAccount: true,
+                                  currentMode: c.subagent_mode,
+                                  currentSubagentId: c.subagent_id,
+                                  currentScope: "company",
+                                });
+                                setAssignOpen(true);
+                              }}
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setInspectCompanyId(c.id)}
+                            >
+                              Inspect Fleet →
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
+
+          {activeTab === "unassigned" &&
+            renderClientDossiersCard(
+              "Individual Clients Pending Assignment",
+              "No individual clients pending assignment",
+            )}
         </div>
       ) : (
         /* VIEW C: Unified All Accounts / Individuals Hairline Table */
-        <div className="rounded-xl border border-[#e5e5ea] bg-white overflow-hidden">
-          {loadingClients ? (
-            <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6e6e73]">
-              <CircleNotch size={18} className="animate-spin" />
-              <span>Loading accounts directory...</span>
-            </div>
-          ) : filteredClients.length === 0 ? (
-            <div className="p-10 text-center space-y-2.5">
-              <Users size={28} className="mx-auto text-neutral-300" />
-              <div className="text-sm font-bold text-[#1b1717]">No Client Accounts Found</div>
-              <p className="text-xs text-[#6e6e73]">
-                Clients appear automatically when quotations or renewals are uploaded.
-              </p>
-              <Button
-                size="sm"
-                onClick={() => router.push("/upload?mode=comparison" as Route)}
-                className="bg-[#1b1717] text-white"
-              >
-                New Quotation Deal
-              </Button>
-            </div>
-          ) : (
-            <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#f9f9fb] border-b border-[#e5e5ea] text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">
-                  <tr>
-                    <th className="px-4 py-2.5">Account Name</th>
-                    <th className="px-4 py-2.5">Entity</th>
-                    <th className="px-4 py-2.5">ID / BRN &amp; Contact</th>
-                    <th className="px-4 py-2.5">Vehicles</th>
-                    <th className="px-4 py-2.5">Channel / Subagent</th>
-                    <th className="px-4 py-2.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f2f2f7]">
-                  {filteredClients.map((c) => {
-                    const isCorporate = c.client_type === "corporate";
-                    const isSpot = highlightedClientId === c.client_id;
-                    const canAssign = (isCorporate && Boolean(c.customer_account_id)) || Boolean(c.latest_tenure_id);
-                    const matchedCompany = isCorporate && c.customer_account_id
-                      ? companies.find((co) => co.id === c.customer_account_id)
-                      : null;
-
-                    return (
-                      <tr
-                        id={`client-row-${c.client_id}`}
-                        key={c.client_id}
-                        className={`hover:bg-[#fafafa] transition-colors ${
-                          isSpot ? "bg-emerald-50/70" : ""
-                        }`}
-                      >
-                        <td className="px-4 py-2.5 align-top max-w-[260px]">
-                          <div className="font-bold text-[#1b1717] break-words line-clamp-2">{c.name}</div>
-                          {c.coverage_preference_notes && (
-                            <div className="text-[10.5px] text-[#6e6e73] mt-0.5 line-clamp-1">
-                              Habit: {c.coverage_preference_notes}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 align-top whitespace-nowrap">
-                          {isCorporate ? (
-                            <span className="inline-flex items-center gap-1 rounded bg-neutral-100 border border-[#e5e5ea] px-1.5 py-0.5 text-[10px] font-bold text-[#1b1717]">
-                              <Buildings size={11} weight="bold" />
-                              Corporate
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
-                              <UserCircle size={11} weight="bold" />
-                              Individual
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 align-top text-[11px] text-[#6e6e73]">
-                          {c.id_number && <div className="font-mono text-[#1b1717]">{c.id_number}</div>}
-                          <div className="flex flex-wrap gap-2">
-                            {c.phone && <span>{c.phone}</span>}
-                            {c.email && <span>{c.email}</span>}
-                            {!c.id_number && !c.phone && !c.email && <span>—</span>}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 align-top whitespace-nowrap">
-                          <span className="font-mono font-bold text-[#1b1717]">{c.active_vehicles_count}</span>
-                          <span className="text-[10.5px] text-[#6e6e73] ml-1">
-                            ({c.total_policies} term{c.total_policies === 1 ? "" : "s"})
-                          </span>
-                          {c.latest_expiry_month && (
-                            <div className="text-[10px] text-[#6e6e73]">Latest: {c.latest_expiry_month}</div>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 align-top">
-                          <SubagentBadgeButton
-                            compact
-                            mode={c.subagent_mode || "unassigned"}
-                            subagentName={c.subagent_name}
-                            whatsappNumber={c.subagent_whatsapp}
-                            isBusinessAccount={isCorporate}
-                            scope={isCorporate ? "company" : "vehicle"}
-                            disabled={!canAssign}
-                            onClick={() => openClientChannelAssign(c)}
-                          />
-                        </td>
-                        <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            {matchedCompany && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => setInspectCompanyId(matchedCompany.id)}
-                              >
-                                Fleet →
-                              </Button>
-                            )}
-                            {c.customer_account_id && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => setEditingClient(c)}
-                                title="Edit Customer Profile"
-                              >
-                                <PencilSimple size={14} />
-                              </Button>
-                            )}
-                            {c.latest_tenure_id && (
-                              <Link
-                                href={`/comparison?tenure_id=${c.latest_tenure_id}` as Route}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[#e5e5ea] bg-white hover:bg-neutral-50 px-2 py-1 text-[11px] font-bold text-[#1b1717]"
-                              >
-                                <span>Matrix</span>
-                                <ArrowSquareOut size={12} weight="bold" />
-                              </Link>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {clientsPagination.total_pages > 1 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e5e5ea] bg-[#fafafa] px-4 py-2.5 text-xs text-[#6e6e73]">
-                <span>
-                  Page <strong className="text-[#1b1717]">{clientsPagination.page}</strong> of{" "}
-                  <strong className="text-[#1b1717]">{clientsPagination.total_pages}</strong> &middot;{" "}
-                  {clientsPagination.total_clients} clients
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={clientPage <= 1 || loadingClients}
-                    onClick={() => setClientPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={clientPage >= clientsPagination.total_pages || loadingClients}
-                    onClick={() => setClientPage((p) => Math.min(clientsPagination.total_pages, p + 1))}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
-            </>
-          )}
-        </div>
+        renderClientDossiersCard()
       )}
 
       {/* Slide-over Drawers */}

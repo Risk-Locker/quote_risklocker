@@ -416,6 +416,7 @@ def insights_clients(
     search: str | None = Query(None),
     status: str | None = Query(None),
     client_type: str | None = Query(None),
+    subagent_filter: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -426,6 +427,7 @@ def insights_clients(
         search=search,
         status=status,
         client_type=client_type,
+        subagent_filter=subagent_filter,
         page=page,
         page_size=page_size,
     )

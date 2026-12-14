@@ -110,7 +110,7 @@ When you change one part of RiskLocker, these 7 connected chains move together l
 | **Core Ops** | `/sessions/[id]`, `/sessions/[id]/review`, `/sessions/[id]/preview` | Review extracted fields/benefits & Preview/Download final PDF | `sessions.py`, `templates.py`, `catalogs.py` |
 | **Core Ops** | `/sessions/sandbox/[id]`, `/sessions/sandbox/[id]/review`, `/sessions/sandbox/[id]/preview` | Isolated test sandbox sessions (never touch live Ledger/Clients) | `sessions.py`, `templates.py` |
 | **Core Ops** | `/comparison` | Side-by-side multi-insurer comparison matrix, JPJ calculator, YoY & winner pick | `comparison.py`, `tenures.py`, `insights.py` |
-| **Core Ops** | `/ledger` | Motor Renewal Pipeline (monthly tracking, Hit/Miss/Revert, Cover Note close) | `tenures.py`, `insights.py` |
+| **Core Ops** | `/ledger` | Motor Renewal Pipeline (monthly tracking, Hit/Miss/Revert, Cover Note close; uses staff-safe `GET /api/tenures/quote-assignment-directory`) | `tenures.py`, `insights.py` |
 | **Core Ops** | `/insights` | Operational analytics & team renewal calendar | `insights.py`, `tenures.py` |
 | **CRM & Gate** | `/clients` (redirects from `/client-records`, `/companies?tab=corporate`, `/subagents?tab=subagents`) | Unified Attio-style **Clients & Subagents** CRM hub (Corporate Fleets, Individuals, Subagents, Needs Assignment + slide-over fleet/portfolio drawers) | `insights.py`, `tenures.py`, `subagents.py` |
 | **CRM & Gate** | `/verification` | Pre-Ledger AI Verification Gate (conflict holds, audit runs, resolution) | `verification.py`, `verification_audit.py` |

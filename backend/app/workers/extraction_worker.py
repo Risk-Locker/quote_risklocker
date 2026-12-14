@@ -1900,6 +1900,16 @@ def process_extraction_job(
             materialize_comparison_entries(db, str(tenure_id_out))
         except Exception as _mat_exc:
             logger.warning("Post-extraction comparison materialization note for tenure %s: %s", tenure_id_out, _mat_exc)
+        try:
+            from app.models.tables import InsuranceTenure as _TenureTbl
+            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
+
+            linked_tenure = db.get(_TenureTbl, str(tenure_id_out))
+            if linked_tenure is not None:
+                mark_tenure_quote_task_uploaded(db, linked_tenure, session)
+                db.commit()
+        except Exception as _qt_exc:
+            logger.warning("Post-extraction quote task update note for tenure %s: %s", tenure_id_out, _qt_exc)
 
     try:
         from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update

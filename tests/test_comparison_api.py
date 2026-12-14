@@ -2157,6 +2157,197 @@ def test_whatsapp_teaser_roadtax_presets_and_comparison_quote_tasks(client: Test
     assert "Estimated Roadtax" not in presets["max"]
 
 
+def test_get_loaded_attr_prevents_lazy_load_while_extracting_basic_figure(db_session: Session):
+    """Ensure _extract_exact_basic_figure respects deferred/unloaded OCR columns without lazy SQL."""
+    from decimal import Decimal
+    from sqlalchemy import inspect as sa_inspect, select
+    from sqlalchemy.orm import defer
+    from app.models.tables import Batch, ExtractionRecord, StorageStatus, UploadedFile
+    from app.services.marketing_comparison.benefits_extractor import (
+        _extract_exact_basic_figure,
+        _get_loaded_attr,
+    )
+
+    user = db_session.query(User).first()
+    if user is None:
+        user = User(id=new_id(), email="attrcheck@risklocker.local", role="staff")
+        db_session.add(user)
+        db_session.flush()
+
+    batch = Batch(id=new_id(), owner_id=user.id, name="Test Batch")
+    up_file = UploadedFile(
+        id=new_id(),
+        batch_id=batch.id,
+        owner_id=user.id,
+        original_filename="quote.pdf",
+        content_type="application/pdf",
+        size_bytes=123,
+        storage_status=StorageStatus.AVAILABLE.value,
+        storage_path="test/quote.pdf",
+    )
+    ext = ExtractionRecord(
+        id=new_id(),
+        uploaded_file_id=up_file.id,
+        raw_text="Basic Premium: RM 1,450.00",
+        ocr_text="",
+        words=[
+            {"page": 1, "text": "Basic", "top": 120, "x0": 20, "x1": 60},
+            {"page": 1, "text": "1,450.00", "top": 120, "x0": 120, "x1": 180},
+        ],
+        candidates={"basic_premium": [{"value": "1,450.00", "page": 1}]},
+    )
+    draft = QuotationDraft(
+        id=new_id(),
+        uploaded_file_id=up_file.id,
+        owner_id=user.id,
+        fields={},
+        status="ready",
+    )
+    sess = SessionModel(
+        id=new_id(),
+        owner_id=user.id,
+        uploaded_file_id=up_file.id,
+        draft_id=draft.id,
+        status="active",
+        detected_company="Berjaya Sompo",
+    )
+    db_session.add_all([batch, up_file, draft, ext, sess])
+    db_session.commit()
+    ext_id = ext.id
+    db_session.expunge_all()
+
+    deferred_ext = db_session.scalar(
+        select(ExtractionRecord)
+        .options(defer(ExtractionRecord.words), defer(ExtractionRecord.blocks))
+        .where(ExtractionRecord.id == ext_id)
+    )
+    assert deferred_ext is not None
+    assert "words" in sa_inspect(deferred_ext).unloaded
+
+    # _get_loaded_attr must NOT trigger lazy-loading of deferred words
+    assert _get_loaded_attr(deferred_ext, "words", []) == []
+    assert "words" in sa_inspect(deferred_ext).unloaded
+
+    bp_from_draft, label_takaful = _extract_exact_basic_figure(
+        {"basic_contribution": {"value": "2,123.45"}},
+        "Etiqa",
+        s_obj=None,
+    )
+    assert bp_from_draft == Decimal("2123.45")
+    assert label_takaful == "Basic Contribution"
+
+    wrapped_sess = SimpleNamespace(uploaded_file=SimpleNamespace(extraction_record=deferred_ext))
+    bp_from_cand, label_sompo = _extract_exact_basic_figure({}, "Berjaya Sompo", s_obj=wrapped_sess)
+    assert bp_from_cand == Decimal("1450.00")
+    assert label_sompo == "Basic Premium"
+    assert "words" in sa_inspect(deferred_ext).unloaded
+
+    db_session.expunge_all()
+    loaded_ext = db_session.scalar(select(ExtractionRecord).where(ExtractionRecord.id == ext_id))
+    assert loaded_ext is not None
+    assert _get_loaded_attr(loaded_ext, "words", [])
+    bp_from_words, _ = _extract_exact_basic_figure(
+        {},
+        "Berjaya Sompo",
+        s_obj=SimpleNamespace(uploaded_file=SimpleNamespace(extraction_record=loaded_ext)),
+        allow_heavy_ocr_scan=True,
+    )
+    assert bp_from_words == Decimal("1450.00")
+
+
+def test_toggle_fees_and_fixed_costs_return_fresh_change_log_count(client: TestClient, db_session: Session):
+    """Mutation responses must include updated post-commit change_log_count immediately."""
+    from decimal import Decimal
+
+    vehicle = TrackedVehicle(id=new_id(), vehicle_no="WCL7777", car_model="Perodua Ativa")
+    db_session.add(vehicle)
+    db_session.flush()
+
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=vehicle.id,
+        vehicle_no="WCL7777",
+        customer_name="CHANGE LOG TEST",
+        coverage_start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+        expiry_month="2027-05",
+        status="draft",
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("20.00"),
+        include_road_tax=True,
+        include_runner_fee=True,
+    )
+    db_session.add(tenure)
+    db_session.commit()
+
+    # 1. Toggle fees -> POST response itself must already reflect change_log_count == 1
+    r_toggle = client.post(
+        f"/api/comparison/{tenure.id}/toggle-fees",
+        json={"include_road_tax": False},
+    )
+    assert r_toggle.status_code == 200, r_toggle.text
+    toggle_body = r_toggle.json()
+    assert toggle_body["change_log_count"] == 1
+    assert toggle_body["tenure"]["change_log_count"] == 1
+
+    # Immediate GET must match identically
+    r_get_1 = client.get(f"/api/comparison/{tenure.id}")
+    assert r_get_1.status_code == 200
+    assert r_get_1.json()["change_log_count"] == 1
+
+    # 2. Update road_tax via fixed-costs -> POST change_log_count matches immediate GET cleanly
+    r_fc = client.post(
+        f"/api/comparison/{tenure.id}/fixed-costs",
+        json={"road_tax": 120.0},
+    )
+    assert r_fc.status_code == 200, r_fc.text
+    fc_body = r_fc.json()
+    r_get_2 = client.get(f"/api/comparison/{tenure.id}")
+    assert r_get_2.status_code == 200
+    assert fc_body["change_log_count"] >= 2
+    assert fc_body["change_log_count"] == r_get_2.json()["change_log_count"]
+    assert fc_body["tenure"]["change_log_count"] == r_get_2.json()["change_log_count"]
+
+    # 3. Flip road tax back -> subsequent POST reflects updated DB count (matches immediate GET)
+    r_toggle_back = client.post(
+        f"/api/comparison/{tenure.id}/toggle-fees",
+        json={"include_road_tax": True},
+    )
+    assert r_toggle_back.status_code == 200
+    r_get_3 = client.get(f"/api/comparison/{tenure.id}")
+    assert r_get_3.status_code == 200
+    assert r_toggle_back.json()["change_log_count"] == r_get_3.json()["change_log_count"]
+
+    # 4. Upsert entry mutating extra_addons must deepcopy snapshot before saving and log change
+    r_add_entry = client.post(
+        f"/api/comparison/{tenure.id}/entry",
+        json={
+            "company_name": "Etiqa",
+            "sum_insured": 65000.0,
+            "motor_premium": 1850.0,
+            "extra_addons": {"windscreen": "1000"},
+        },
+    )
+    assert r_add_entry.status_code == 200, r_add_entry.text
+    created_entry = next(e for e in r_add_entry.json()["entries"] if e["company_name"] == "Etiqa")
+    baseline_count = r_add_entry.json()["change_log_count"]
+
+    r_edit_addons = client.post(
+        f"/api/comparison/{tenure.id}/entry",
+        json={
+            "id": created_entry["id"],
+            "company_name": "Etiqa",
+            "sum_insured": 65000.0,
+            "motor_premium": 1850.0,
+            "extra_addons": {"windscreen": "1500", "cart": "RM50/day"},
+        },
+    )
+    assert r_edit_addons.status_code == 200, r_edit_addons.text
+    assert r_edit_addons.json()["change_log_count"] > baseline_count
+    logs = client.get(f"/api/tenures/{tenure.id}/change-log").json()["items"]
+    assert any(item["field_key"] == "extra_addons" for item in logs)
+
+
 
 
 

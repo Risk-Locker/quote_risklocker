@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { API_BASE, CLIENT_TAB_ID, api } from "@/lib/api";
+import { API_BASE, CLIENT_TAB_ID, api, getCsrfToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 export type RealtimeScope = "ledger" | "comparison" | "workspace" | "sessions" | "clients" | "upload_runs" | "subagents";
@@ -689,19 +689,20 @@ export function useRealtimeSync({
 
     const releaseViaBeacon = () => {
       try {
+        const csrf = getCsrfToken();
+        if (!csrf) return;
         const body = JSON.stringify({ scope, resource_id: resourceId });
-        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-          const blob = new Blob([body], { type: "text/plain;charset=UTF-8" });
-          navigator.sendBeacon(`${API_BASE}/realtime/lock/release`, blob);
-        } else {
-          void fetch(`${API_BASE}/realtime/lock/release`, {
-            method: "POST",
-            credentials: "include",
-            keepalive: true,
-            headers: { "Content-Type": "application/json" },
-            body,
-          });
-        }
+        void fetch(`${API_BASE}/realtime/lock/release`, {
+          method: "POST",
+          credentials: "include",
+          keepalive: true,
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf,
+            "X-Client-Tab-Id": CLIENT_TAB_ID,
+          },
+          body,
+        });
       } catch {
         // Ignore beacon failures on unload
       }
