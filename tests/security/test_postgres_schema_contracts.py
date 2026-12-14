@@ -194,3 +194,35 @@ def test_migration_120_rls_and_check_constraints_contract():
         finally:
             trans.rollback()
 
+
+@postgres_required
+@pytest.mark.postgres
+def test_migration_133_rls_and_basic_premium_contract():
+    """Verify migration 133 enforces RLS and revokes anon/authenticated on migrations 131-132 tables."""
+    from app.db.session import _sqlalchemy_url
+
+    engine = create_engine(_sqlalchemy_url(POSTGRES_URL), poolclass=NullPool)
+    tables_131_132 = (
+        "insurer_staff_assignments",
+        "quote_special_account_rules",
+        "quote_task_templates",
+        "quote_template_windows",
+        "tenure_quote_tasks",
+        "workspace_change_logs",
+    )
+    with engine.connect() as conn:
+        for tbl in tables_131_132:
+            rls_enabled = conn.execute(
+                text("SELECT relrowsecurity FROM pg_class WHERE relname = :tbl"),
+                {"tbl": tbl},
+            ).scalar()
+            assert rls_enabled is True, f"RLS must be enabled on {tbl}"
+            privs = conn.execute(
+                text(
+                    "SELECT grantee, privilege_type FROM information_schema.role_table_grants "
+                    "WHERE table_name = :tbl AND grantee IN ('anon', 'authenticated')"
+                ),
+                {"tbl": tbl},
+            ).all()
+            assert privs == [], f"Expected 0 anon/authenticated grants on {tbl}, found {privs}"
+

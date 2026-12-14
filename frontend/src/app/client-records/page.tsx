@@ -1,45 +1,18 @@
-"use client";
-
-import React, { Suspense, useEffect } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { redirect } from "next/navigation";
 import type { Route } from "next";
-import { AppShell } from "@/components/app-shell";
 
-function ClientRecordsRedirectInner() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-
-  useEffect(() => {
-    const qs = new URLSearchParams();
-    const tab = searchParams.get("tab");
-    if (tab) qs.set("tab", tab);
-    const s = searchParams.get("search");
-    if (s) qs.set("search", s);
-    const hc = searchParams.get("highlight_client");
-    if (hc) qs.set("highlight_client", hc);
-    const queryStr = qs.toString();
-    router.replace((queryStr ? `/clients?${queryStr}` : "/clients") as Route);
-  }, [router, searchParams]);
-
-  return (
-    <div className="p-12 text-center text-xs text-[#6e6e73]">
-      Redirecting to Clients &amp; Subagents...
-    </div>
-  );
-}
-
-export default function ClientRecordsRedirectPage() {
-  return (
-    <AppShell>
-      <Suspense
-        fallback={
-          <div className="p-12 text-center text-xs text-[#6e6e73]">
-            Loading Clients &amp; Subagents...
-          </div>
-        }
-      >
-        <ClientRecordsRedirectInner />
-      </Suspense>
-    </AppShell>
-  );
+export default async function ClientRecordsRedirectPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = await searchParams;
+  const qs = new URLSearchParams();
+  for (const key of ["tab", "search", "highlight_client"] as const) {
+    const raw = sp[key];
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    if (val) qs.set(key, val);
+  }
+  const queryStr = qs.toString();
+  redirect((queryStr ? `/clients?${queryStr}` : "/clients") as Route);
 }

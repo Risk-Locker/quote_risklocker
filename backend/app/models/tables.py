@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID as _UUID, uuid4
 
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Numeric, SmallInteger, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 
 @compiles(UUID, "sqlite")
@@ -950,6 +950,18 @@ class AuditEvent(Base, TimestampMixin):
     geo_city: Mapped[str | None] = mapped_column(String(120), nullable=True)
     geo_country: Mapped[str | None] = mapped_column(String(80), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    @validates("entity_id")
+    def _validate_entity_id(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        raw = str(value).strip()
+        if not raw:
+            return None
+        try:
+            return str(_UUID(raw))
+        except (ValueError, AttributeError, TypeError):
+            return None
 
 
 class Notification(Base, TimestampMixin):

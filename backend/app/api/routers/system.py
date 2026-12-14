@@ -1500,13 +1500,14 @@ def settings_gemini_set_workload_scope(
         manual_setting.value = m_val
         flag_modified(manual_setting, "value")
 
-    db.add(AuditEvent(
-        actor_id=user.id,
-        action="settings.gemini.workload_scope",
-        entity_type="app_settings",
-        entity_id="gemini_key_workload_scopes",
-        details={"key_id": key_id, "workload_scope": scope},
-    ))
+    record_audit_event(
+        db,
+        user.id,
+        "settings.gemini.workload_scope",
+        "app_settings",
+        None,
+        {"setting_key": "gemini_key_workload_scopes", "key_id": key_id, "workload_scope": scope},
+    )
     db.commit()
 
     pool.set_account_workload_scope(key_id, scope)
@@ -1555,13 +1556,14 @@ def settings_copilot_policy_put(
         setting.value = normalized
         flag_modified(setting, "value")
 
-    db.add(AuditEvent(
-        actor_id=user.id,
-        action="settings.copilot_policy.update",
-        entity_type="app_settings",
-        entity_id="copilot_quota_policy",
-        details=normalized,
-    ))
+    record_audit_event(
+        db,
+        user.id,
+        "settings.copilot_policy.update",
+        "app_settings",
+        None,
+        {**normalized, "setting_key": "copilot_quota_policy"},
+    )
     db.commit()
     return get_fleet_gateway().get_copilot_governance_summary(db)
 
@@ -1631,13 +1633,14 @@ def settings_workflow_policy_put(
         setting.value = next_val
         flag_modified(setting, "value")
 
-    db.add(AuditEvent(
-        actor_id=user.id,
-        action="settings.workflow_policy.update",
-        entity_type="app_settings",
-        entity_id="subagent_workflow_policy",
-        details=next_val,
-    ))
+    record_audit_event(
+        db,
+        user.id,
+        "settings.workflow_policy.update",
+        "app_settings",
+        None,
+        {**next_val, "setting_key": "subagent_workflow_policy"},
+    )
     db.commit()
     db.refresh(setting)
 
@@ -1701,13 +1704,13 @@ def settings_quote_assignments_get(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    """Return insurer staff ownership and forward-only quote task template matrix (read-only)."""
-    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    """Return insurer staff ownership and forward-only quote task template matrix (Admin/Dev only)."""
+    require_role(user, Role.DEV, Role.ADMIN)
     from app.services.quote_task_service import get_quote_assignments_settings
 
     return {
         **get_quote_assignments_settings(db),
-        "can_edit": user.role in {Role.DEV.value, Role.ADMIN.value},
+        "can_edit": True,
     }
 
 

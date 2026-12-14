@@ -30,6 +30,10 @@ function cookieValue(name: string): string | undefined {
   return undefined;
 }
 
+export function getCsrfToken(): string | undefined {
+  return cookieValue("risklocker_csrf");
+}
+
 function requestHeaders(path: string, options: RequestInit): Headers {
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData) && options.body !== undefined && !headers.has("Content-Type")) {

@@ -404,7 +404,7 @@ export default function SettingsQuoteAssignmentsPage() {
         assigned_user_id: staffMap[ins.id] || null,
       }));
       const windows = windowsDraft.map((w) => ({
-        id: w.id.startsWith("new-win-") ? null : w.id,
+        id: w.id,
         name: w.name.trim(),
         policy_start_from: w.policy_start_from,
         policy_start_to: w.policy_start_to,
@@ -418,7 +418,7 @@ export default function SettingsQuoteAssignmentsPage() {
       }));
       const special_rules = specialRulesDraft.map((r) => ({
         id: r.id.startsWith("new-rule-") ? null : r.id,
-        window_id: r.window_id && r.window_id.startsWith("new-win-") ? null : r.window_id || null,
+        window_id: r.window_id || null,
         customer_account_id: r.customer_account_id || null,
         customer_name_pattern: r.customer_name_pattern.trim(),
         scenario: r.scenario,

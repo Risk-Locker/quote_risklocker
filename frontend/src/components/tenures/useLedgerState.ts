@@ -671,7 +671,7 @@ export function useLedgerState() {
       const res = await api<{
         insurers: QuoteInsurerOption[];
         staff: QuoteStaffOption[];
-      }>("/settings/quote-assignments");
+      }>("/tenures/quote-assignment-directory");
       setQuoteInsurerOptions(res.insurers || []);
       setQuoteStaffOptions(res.staff || []);
     } catch {

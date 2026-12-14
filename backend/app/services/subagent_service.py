@@ -654,6 +654,9 @@ def assign_tenure_subagent(
     else:
         _apply_assignment_to_tenure(tenure, norm_mode, sa)
         updated_tenures = 1
+        if cust is not None and not is_biz:
+            cust.subagent_mode = norm_mode
+            cust.subagent_id = sa.id if sa else None
         if veh is not None:
             veh.subagent_mode = norm_mode
             veh.subagent_id = sa.id if sa else None

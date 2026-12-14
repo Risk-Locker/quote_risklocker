@@ -1221,3 +1221,419 @@ def test_date_window_special_rules_and_historical_seeding():
     db.close()
 
 
+def test_policy_analysis_uses_persisted_basic_premium_without_loading_ocr_words(db_session: Session):
+    """Persisted basic_premium on TenureComparisonEntry avoids querying ExtractionRecord blobs."""
+    from sqlalchemy import event
+    from app.models.tables import ExtractionRecord
+    from app.services.policy_analysis_service import compute_policy_analysis_batch
+
+    user = User(id=new_id(), email="fastanalysis@risklocker.local", role="staff", name="Fast", status="active")
+    db_session.add(user)
+    db_session.flush()
+
+    prev_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WAA8811",
+        customer_name="Fast Test Co",
+        start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2025, 12, 31, tzinfo=timezone.utc),
+    )
+    curr_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WAA8811",
+        customer_name="Fast Test Co",
+        start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+    curr_t.previous_tenure_id = prev_t.id
+
+    prev_q = _make_quote_session(
+        db_session,
+        owner_id=user.id,
+        tenure_id=prev_t.id,
+        company="Etiqa",
+        fields={"voluntary_excess": {"value": "100.00"}},
+    )
+    curr_q = _make_quote_session(
+        db_session,
+        owner_id=user.id,
+        tenure_id=curr_t.id,
+        company="Allianz",
+        fields={},
+    )
+    # Attach ExtractionRecord with contradictory OCR words to prove persisted basic_premium wins without touching extraction_records
+    db_session.add(
+        ExtractionRecord(
+            id=new_id(),
+            uploaded_file_id=curr_q.uploaded_file_id,
+            raw_text="",
+            ocr_text="",
+            words=[
+                {"page": 1, "text": "Basic", "top": 100, "x0": 10, "x1": 50},
+                {"page": 1, "text": "9999.99", "top": 100, "x0": 100, "x1": 160},
+            ],
+        )
+    )
+    db_session.add_all([
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=prev_t.id,
+            session_id=prev_q.id,
+            company_name="Etiqa",
+            basic_premium=Decimal("2600.00"),
+            motor_premium=Decimal("1200.00"),
+            total_payable=Decimal("1220.00"),
+            excess=Decimal("100.00"),
+            rank=1,
+        ),
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=curr_t.id,
+            session_id=curr_q.id,
+            company_name="Allianz",
+            basic_premium=Decimal("2400.00"),
+            motor_premium=Decimal("1100.00"),
+            total_payable=Decimal("1120.00"),
+            excess=Decimal("0.00"),
+            rank=1,
+        ),
+    ])
+    db_session.commit()
+    db_session.expire_all()
+
+    executed_sql: list[str] = []
+
+    def _capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed_sql.append(statement)
+
+    event.listen(db_session.bind, "before_cursor_execute", _capture_sql)
+    try:
+        analysis = compute_policy_analysis_batch(db_session, [curr_t])
+    finally:
+        event.remove(db_session.bind, "before_cursor_execute", _capture_sql)
+
+    assert analysis[curr_t.id]["premium"]["current"] == "2400.00"
+    assert analysis[curr_t.id]["premium"]["previous"] == "2600.00"
+    assert analysis[curr_t.id]["premium"]["state"] == "decreased"
+    assert not any("extraction_records" in sql.lower() for sql in executed_sql)
+
+
+def test_list_tenures_hydrated_for_analysis_sort_and_pending_staff_and_directory(db_session: Session):
+    """Verify analysis sorting, pending_staff_id filtering, full hydration, and lightweight quote directory."""
+    from app.models.tables import CustomerAccount, InsurerStaffAssignment, QuoteTaskTemplate, QuoteTemplateWindow
+    from app.services.quote_task_service import get_quote_assignment_directory
+
+    staff = User(id=new_id(), email="worker@risklocker.local", role="staff", name="Worker One", status="active")
+    comp = InsuranceCompany(id=new_id(), name="Etiqa General Insurance", slug="etiqa", status="active")
+    sub = Subagent(id=new_id(), name="Direct Channel Partner")
+    cust = CustomerAccount(
+        id=new_id(),
+        entity_type="corporate",
+        id_type="brn_new",
+        id_number="202001000123",
+        canonical_name="HYDRATED FLEET SDN BHD",
+    )
+    db_session.add_all([staff, comp, sub, cust])
+    db_session.flush()
+
+    db_session.add(
+        InsurerStaffAssignment(
+            id=new_id(),
+            insurance_company_id=comp.id,
+            assigned_user_id=staff.id,
+        )
+    )
+    win = QuoteTemplateWindow(
+        id=new_id(),
+        name="2026 Window",
+        policy_start_from=datetime(2026, 1, 1, tzinfo=timezone.utc).date(),
+        policy_start_to=datetime(2026, 12, 31, tzinfo=timezone.utc).date(),
+        is_active=True,
+    )
+    db_session.add(win)
+    db_session.flush()
+    db_session.add(
+        QuoteTaskTemplate(
+            id=new_id(),
+            window_id=win.id,
+            scenario="renewal",
+            vehicle_bucket="private_car",
+            company_ids=[comp.id],
+        )
+    )
+
+    prev_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VHY1001",
+        customer_name="HYDRATED FLEET SDN BHD",
+        start_date=datetime(2025, 4, 1, tzinfo=timezone.utc),
+        end_date=datetime(2026, 3, 31, tzinfo=timezone.utc),
+    )
+    curr_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VHY1001",
+        customer_name="HYDRATED FLEET SDN BHD",
+        start_date=datetime(2026, 4, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 3, 31, tzinfo=timezone.utc),
+    )
+    curr_t.previous_tenure_id = prev_t.id
+    curr_t.customer_id = cust.id
+    curr_t.subagent_id = sub.id
+    curr_t.subagent_mode = "subagent"
+    curr_t.tracked_vehicle.customer_id = cust.id
+    curr_t.tracked_vehicle.car_model = "Proton X70"
+
+    db_session.add_all([
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=prev_t.id,
+            company_name="Etiqa",
+            basic_premium=Decimal("1800.00"),
+            motor_premium=Decimal("900.00"),
+            total_payable=Decimal("920.00"),
+            excess=Decimal("0.00"),
+            rank=1,
+        ),
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=curr_t.id,
+            company_name="Allianz",
+            basic_premium=Decimal("2100.00"),
+            motor_premium=Decimal("1000.00"),
+            total_payable=Decimal("1020.00"),
+            excess=Decimal("0.00"),
+            rank=1,
+        ),
+    ])
+    db_session.commit()
+
+    directory = get_quote_assignment_directory(db_session)
+    assert any(i["id"] == comp.id and i["assigned_user_id"] == staff.id for i in directory["insurers"])
+    assert any(s["id"] == staff.id for s in directory["staff"])
+
+    res_sort = list_tenures(
+        year=2026,
+        anchor="starting",
+        sort_by="analysis_premium",
+        sort_dir="desc",
+        db=db_session,
+        user=staff,
+    )
+    assert len(res_sort["items"]) == 1
+    it_sort = res_sort["items"][0]
+    assert it_sort["vehicle_no"] == "VHY1001"
+    assert it_sort["subagent"]["subagent_name"] == "Direct Channel Partner"
+    assert it_sort["company_vehicles_count"] == 1
+
+    res_pending = list_tenures(
+        year=2026,
+        anchor="starting",
+        pending_staff_id=staff.id,
+        sort_by="analysis_premium",
+        sort_dir="desc",
+        db=db_session,
+        user=staff,
+    )
+    assert len(res_pending["items"]) == 1
+    it_pending = res_pending["items"][0]
+    assert it_pending["subagent"]["subagent_name"] == "Direct Channel Partner"
+    assert it_pending["quote_tasks"]["tasks"][0]["assigned_user_id"] == staff.id
+
+
+def test_batch2_historical_reassign_quote_task_new_window_and_upload_hook(db_session: Session):
+    """Verify historical quote task preservation on reassign, new-win-* rule linking, and post-extraction upload hook."""
+    from app.models.tables import CustomerAccount, QuoteSpecialAccountRule, QuoteTemplateWindow, TenureQuoteTask
+    from app.services.quote_task_service import (
+        mark_tenure_quote_task_uploaded,
+        save_quote_assignments_settings,
+        upsert_tenure_quote_task,
+    )
+
+    admin = User(id=new_id(), email="admin2@risklocker.local", role="admin", name="Admin", status="active")
+    staff = User(id=new_id(), email="staff2@risklocker.local", role="staff", name="Faridah", status="active")
+    comp_allianz = InsuranceCompany(id=new_id(), name="Allianz General", slug="allianz", status="active")
+    comp_etiqa = InsuranceCompany(id=new_id(), name="Etiqa General", slug="etiqa", status="active")
+    cust = CustomerAccount(
+        id=new_id(),
+        entity_type="corporate",
+        id_type="brn_new",
+        id_number="202001007777",
+        canonical_name="TEST WINDOW RULE SDN BHD",
+    )
+    db_session.add_all([admin, staff, comp_allianz, comp_etiqa, cust])
+    db_session.flush()
+
+    # 1. Save new window ("new-win-1") + special rule linking "new-win-1" in one call
+    saved_cfg = save_quote_assignments_settings(
+        db_session,
+        admin,
+        {
+            "insurer_assignments": [
+                {"insurance_company_id": comp_etiqa.id, "assigned_user_id": staff.id},
+            ],
+            "windows": [
+                {
+                    "id": "new-win-1",
+                    "name": "Q4 Window",
+                    "policy_start_from": "2026-10-01",
+                    "policy_start_to": "2026-12-31",
+                    "is_active": True,
+                    "templates": [
+                        {"scenario": "new", "vehicle_bucket": "private_car", "company_ids": [comp_etiqa.id]},
+                    ],
+                }
+            ],
+            "special_rules": [
+                {
+                    "id": "new-rule-1",
+                    "window_id": "new-win-1",
+                    "customer_account_id": cust.id,
+                    "customer_name_pattern": "TEST WINDOW RULE SDN BHD",
+                    "scenario": "all",
+                    "vehicle_bucket": "commercial",
+                    "company_ids": [comp_allianz.id],
+                    "is_active": True,
+                }
+            ],
+        },
+    )
+    created_win_id = saved_cfg["windows"][0]["id"]
+    assert not created_win_id.startswith("new-win-")
+    assert saved_cfg["special_rules"][0]["window_id"] == created_win_id
+
+    # 2. Historical policy_issued / seeded task reassigned -> preserves status="policy_issued" & source="seeded"
+    hist_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WHI9001",
+        customer_name="Historical Client",
+        start_date=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 1, 31, tzinfo=timezone.utc),
+    )
+    cn_sess = _make_quote_session(
+        db_session,
+        owner_id=admin.id,
+        tenure_id=hist_t.id,
+        company="Allianz",
+        document_type="covernote",
+    )
+    hist_t.stage = "Close - Win"
+    hist_t.status = "hit"
+    hist_t.covernote_session_id = cn_sess.id
+    hist_t.winning_company_id = comp_allianz.id
+    db_session.commit()
+
+    updated_hist = upsert_tenure_quote_task(
+        db_session,
+        hist_t,
+        comp_allianz.id,
+        assigned_user_id=staff.id,
+    )
+    allianz_task = next(t for t in updated_hist["tasks"] if t["company_id"] == comp_allianz.id)
+    assert allianz_task["status"] == "policy_issued"
+    assert allianz_task["source"] == "seeded"
+    assert allianz_task["assigned_user_id"] == staff.id
+
+    db_task = db_session.query(TenureQuoteTask).filter_by(tenure_id=hist_t.id, company_id=comp_allianz.id).one()
+    assert (db_task.status, db_task.source) == ("policy_issued", "seeded")
+
+    # 3. Post-extraction upload completion marks pending template task as uploaded, without downgrading checked/policy_issued
+    open_t = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="WOP9002",
+        customer_name="Open Template Client",
+        start_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 10, 31, tzinfo=timezone.utc),
+    )
+    q_etiqa = _make_quote_session(
+        db_session,
+        owner_id=staff.id,
+        tenure_id=open_t.id,
+        company="Etiqa General",
+    )
+    mark_tenure_quote_task_uploaded(db_session, open_t, q_etiqa)
+    db_session.commit()
+    et_row = db_session.query(TenureQuoteTask).filter_by(tenure_id=open_t.id, company_id=comp_etiqa.id).one()
+    assert et_row.status == "uploaded"
+    assert et_row.uploaded_session_id == q_etiqa.id
+
+    et_row.status = "checked"
+    db_session.commit()
+    mark_tenure_quote_task_uploaded(db_session, open_t, q_etiqa)
+    db_session.commit()
+    assert et_row.status == "checked"
+
+
+def test_quote_assignment_rbac_split_staff_vs_admin():
+    """Staff cannot read /settings/quote-assignments (403) but can read /tenures/quote-assignment-directory (200)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.deps import current_user, get_db
+    from app.api.routers import system as system_router
+    from app.api.routers import tenures as tenures_router
+    from app.core.errors import register_error_handlers
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    try:
+        admin = User(id=new_id(), email="admin_rbac@example.com", role="admin", name="Admin RBAC", status="active")
+        staff = User(id=new_id(), email="staff_rbac@example.com", role="staff", name="Staff RBAC", status="active")
+        comp = InsuranceCompany(id=new_id(), name="QBE", slug="qbe", status="active")
+        db.add_all([admin, staff, comp])
+        db.commit()
+
+        active_user = {"u": staff}
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(system_router.router, prefix="/api")
+        app.include_router(tenures_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: active_user["u"]
+
+        with TestClient(app) as client:
+            r_staff_settings = client.get("/api/settings/quote-assignments")
+            assert r_staff_settings.status_code == 403
+
+            r_staff_dir = client.get("/api/tenures/quote-assignment-directory")
+            assert r_staff_dir.status_code == 200, r_staff_dir.text
+            body = r_staff_dir.json()
+            assert any(i["name"] == "QBE" for i in body["insurers"])
+            assert any(s["name"] == "Staff RBAC" for s in body["staff"])
+
+            active_user["u"] = admin
+            r_admin_settings = client.get("/api/settings/quote-assignments")
+            assert r_admin_settings.status_code == 200
+
+            # AuditEvent validates non-UUID entity_id to None (PostgreSQL UUID-safe)
+            from app.models.tables import AuditEvent
+
+            ev_raw = AuditEvent(entity_type="app_settings", action="test", entity_id="non-uuid-key", details={})
+            assert ev_raw.entity_id is None
+
+            r_put = client.put(
+                "/api/settings/quote-assignments",
+                json={"insurer_assignments": [], "windows": [], "special_rules": []},
+            )
+            assert r_put.status_code == 200, r_put.text
+            latest_ev = db.query(AuditEvent).order_by(AuditEvent.created_at.desc()).first()
+            assert latest_ev is not None
+            assert latest_ev.entity_id is None
+            assert latest_ev.details.get("setting_key") == "quote_assignments"
+
+            # Malformed non-UUID subagent_filter safely returns empty list without PostgreSQL DataError
+            r_bad_sub = client.get("/api/tenures?subagent_filter=not-a-uuid")
+            assert r_bad_sub.status_code == 200, r_bad_sub.text
+            assert r_bad_sub.json()["items"] == []
+    finally:
+        db.close()
+
+
+

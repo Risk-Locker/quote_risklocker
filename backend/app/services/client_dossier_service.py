@@ -7,10 +7,10 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.extraction.entity_classifier import is_business_registration, is_corporate_name
-from app.models.tables import CustomerAccount, InsuranceTenure, Session as SessionModel, Subagent, TrackedVehicle, VehicleOwnership
+from app.models.tables import CustomerAccount, InsuranceTenure, QuotationDraft, Session as SessionModel, Subagent, TrackedVehicle, VehicleOwnership
 from app.services.subagent_service import resolve_effective_mode
 from app.services.vehicle_tracking_service import is_same_customer, is_valid_malaysian_plate, normalize_plate
 
@@ -90,6 +90,7 @@ def get_client_dossiers(
     search: str | None = None,
     status: str | None = None,
     client_type: str | None = None,
+    subagent_filter: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
@@ -98,15 +99,76 @@ def get_client_dossiers(
         select(SessionModel)
         .where(SessionModel.is_test.is_(False))
         .options(
-            joinedload(SessionModel.draft),
-            joinedload(SessionModel.tenure).joinedload(InsuranceTenure.subagent),
-            joinedload(SessionModel.customer).joinedload(CustomerAccount.subagent),
-            joinedload(SessionModel.tracked_vehicle).joinedload(TrackedVehicle.ownerships),
+            load_only(
+                SessionModel.id,
+                SessionModel.uploaded_file_id,
+                SessionModel.detected_company,
+                SessionModel.quotation_status,
+                SessionModel.miss_reason,
+                SessionModel.closed_at,
+                SessionModel.created_at,
+                SessionModel.tenure_id,
+                SessionModel.customer_id,
+                SessionModel.tracked_vehicle_id,
+                SessionModel.is_test,
+            ),
+            selectinload(SessionModel.draft).load_only(
+                QuotationDraft.id,
+                QuotationDraft.uploaded_file_id,
+                QuotationDraft.fields,
+            ),
+            selectinload(SessionModel.tenure)
+            .load_only(
+                InsuranceTenure.id,
+                InsuranceTenure.vehicle_no,
+                InsuranceTenure.coverage_start_date,
+                InsuranceTenure.coverage_end_date,
+                InsuranceTenure.expiry_month,
+                InsuranceTenure.status,
+                InsuranceTenure.subagent_id,
+                InsuranceTenure.subagent_mode,
+                InsuranceTenure.sub_agent_name,
+            )
+            .selectinload(InsuranceTenure.subagent),
+            selectinload(SessionModel.customer)
+            .load_only(
+                CustomerAccount.id,
+                CustomerAccount.canonical_name,
+                CustomerAccount.entity_type,
+                CustomerAccount.is_fleet,
+                CustomerAccount.id_type,
+                CustomerAccount.id_number,
+                CustomerAccount.phone,
+                CustomerAccount.email,
+                CustomerAccount.address,
+                CustomerAccount.subagent_id,
+                CustomerAccount.subagent_mode,
+            )
+            .selectinload(CustomerAccount.subagent),
+            selectinload(SessionModel.tracked_vehicle)
+            .load_only(
+                TrackedVehicle.id,
+                TrackedVehicle.vehicle_no,
+                TrackedVehicle.is_provisional,
+                TrackedVehicle.chassis_no,
+                TrackedVehicle.subagent_id,
+                TrackedVehicle.subagent_mode,
+            )
+            .options(
+                selectinload(TrackedVehicle.subagent),
+                selectinload(TrackedVehicle.ownerships).load_only(
+                    VehicleOwnership.id,
+                    VehicleOwnership.vehicle_id,
+                    VehicleOwnership.customer_name,
+                    VehicleOwnership.is_current,
+                    VehicleOwnership.sequence_order,
+                ),
+            ),
         )
         .order_by(SessionModel.created_at.desc())
     )
 
-    all_sessions = list(db.scalars(stmt).unique().all())
+    all_sessions = list(db.scalars(stmt).all())
 
     from app.services.identity_normalization_service import (
         normalize_canonical_name,
@@ -161,6 +223,9 @@ def get_client_dossiers(
     total_lost_premium = 0.0
     global_hits = 0
     global_misses = 0
+    total_unassigned_clients = 0
+    total_unassigned_individual_clients = 0
+    total_unassigned_corporate_clients = 0
 
     for key, sessions in client_map.items():
         meta = client_meta.get(key, {})
@@ -404,21 +469,79 @@ def get_client_dossiers(
         }
 
         latest_tenure = processed_tenures[0] if processed_tenures else None
-        cust_sub_mode = (
-            resolve_effective_mode(cust_acc.subagent_mode, cust_acc.subagent_id, None)
-            if cust_acc
-            else "unassigned"
-        )
-        cust_sub_name = (
-            cust_acc.subagent.name
-            if (cust_acc and cust_sub_mode == "subagent" and cust_acc.subagent and cust_acc.subagent.deleted_at is None)
-            else None
-        )
-        cust_sub_wa = (
-            (cust_acc.subagent.whatsapp_number or cust_acc.subagent.phone)
-            if (cust_acc and cust_sub_mode == "subagent" and cust_acc.subagent and cust_acc.subagent.deleted_at is None)
-            else None
-        )
+        latest_tid = latest_tenure["tenure_id"] if latest_tenure else None
+
+        def _extract_subagent_fields(
+            mode_val: str,
+            sub_id_val: str | None,
+            sub_obj: Any,
+            fallback_name: str | None = None,
+        ) -> tuple[str, str | None, str | None, str | None]:
+            active_sa = sub_obj if (sub_obj is not None and getattr(sub_obj, "deleted_at", None) is None) else None
+            if mode_val == "subagent":
+                return (
+                    mode_val,
+                    sub_id_val,
+                    active_sa.name if active_sa else fallback_name,
+                    (active_sa.whatsapp_number or active_sa.phone) if active_sa else None,
+                )
+            return mode_val, None, None, None
+
+        eff_mode = "unassigned"
+        eff_sub_id: str | None = None
+        eff_sub_name: str | None = None
+        eff_sub_wa: str | None = None
+
+        if cust_acc is not None:
+            c_mode = resolve_effective_mode(cust_acc.subagent_mode, cust_acc.subagent_id, None)
+            if c_mode != "unassigned":
+                eff_mode, eff_sub_id, eff_sub_name, eff_sub_wa = _extract_subagent_fields(
+                    c_mode, cust_acc.subagent_id, getattr(cust_acc, "subagent", None)
+                )
+
+        if eff_mode == "unassigned":
+            # Only inspect the active/latest tenure when present so explicitly resetting
+            # the latest renewal tenure to "unassigned" does not fall back to an older year's tenure.
+            scope_sessions = (
+                [s for s in sessions if s.tenure_id == latest_tid]
+                if latest_tid
+                else sessions
+            )
+            for s in scope_sessions:
+                t_obj = getattr(s, "tenure", None)
+                if t_obj is not None:
+                    t_mode = resolve_effective_mode(
+                        t_obj.subagent_mode,
+                        t_obj.subagent_id,
+                        getattr(t_obj, "sub_agent_name", None),
+                    )
+                    if t_mode != "unassigned":
+                        eff_mode, eff_sub_id, eff_sub_name, eff_sub_wa = _extract_subagent_fields(
+                            t_mode,
+                            t_obj.subagent_id,
+                            getattr(t_obj, "subagent", None),
+                            getattr(t_obj, "sub_agent_name", None),
+                        )
+                        break
+            if eff_mode == "unassigned":
+                for s in scope_sessions:
+                    v_obj = getattr(s, "tracked_vehicle", None)
+                    if v_obj is not None:
+                        v_mode = resolve_effective_mode(v_obj.subagent_mode, v_obj.subagent_id, None)
+                        if v_mode != "unassigned":
+                            eff_mode, eff_sub_id, eff_sub_name, eff_sub_wa = _extract_subagent_fields(
+                                v_mode,
+                                v_obj.subagent_id,
+                                getattr(v_obj, "subagent", None),
+                            )
+                            break
+
+        if eff_mode == "unassigned":
+            total_unassigned_clients += 1
+            if is_comp:
+                total_unassigned_corporate_clients += 1
+            else:
+                total_unassigned_individual_clients += 1
 
         dossier = {
             "client_id": cust_acc.id if cust_acc else key,
@@ -434,12 +557,12 @@ def get_client_dossiers(
             "email": client_email or None,
             "active_vehicles_count": len(vehicle_dict),
             "total_policies": len(processed_tenures),
-            "latest_tenure_id": latest_tenure["tenure_id"] if latest_tenure else None,
+            "latest_tenure_id": latest_tid,
             "latest_expiry_month": latest_tenure["expiry_month"] if latest_tenure else None,
-            "subagent_mode": cust_sub_mode,
-            "subagent_id": cust_acc.subagent_id if (cust_acc and cust_sub_mode == "subagent") else None,
-            "subagent_name": cust_sub_name,
-            "subagent_whatsapp": cust_sub_wa,
+            "subagent_mode": eff_mode,
+            "subagent_id": eff_sub_id,
+            "subagent_name": eff_sub_name,
+            "subagent_whatsapp": eff_sub_wa,
             "profile": {
                 "ic_or_brn": brn_val or client_ic or None,
                 "phone": client_phone or None,
@@ -491,7 +614,23 @@ def get_client_dossiers(
             elif client_type.lower() in ("individual", "private"):
                 matches_client_type = not is_comp
 
-        if matches_search and matches_status and matches_client_type:
+        # Filter check: channel / subagent (all | unassigned | corporate | individual | assigned | <subagent_id>)
+        matches_subagent = True
+        if subagent_filter and subagent_filter.strip() and subagent_filter.strip().lower() != "all":
+            sf_clean = subagent_filter.strip()
+            sf_low = sf_clean.lower()
+            if sf_low == "unassigned":
+                matches_subagent = eff_mode == "unassigned"
+            elif sf_low == "corporate":
+                matches_subagent = eff_mode == "corporate"
+            elif sf_low == "individual":
+                matches_subagent = eff_mode == "individual"
+            elif sf_low == "assigned":
+                matches_subagent = eff_mode == "subagent"
+            else:
+                matches_subagent = eff_mode == "subagent" and eff_sub_id == sf_clean
+
+        if matches_search and matches_status and matches_client_type and matches_subagent:
             dossiers.append(dossier)
 
     # Sort by total quotations or most recent quotation
@@ -521,6 +660,9 @@ def get_client_dossiers(
             "total_unique_clients": len(client_map),
             "total_corporate_clients": sum(1 for m in client_meta.values() if m["is_corporate"]),
             "total_individual_clients": sum(1 for m in client_meta.values() if not m["is_corporate"]),
+            "total_unassigned_clients": total_unassigned_clients,
+            "total_unassigned_individual_clients": total_unassigned_individual_clients,
+            "total_unassigned_corporate_clients": total_unassigned_corporate_clients,
             "total_connected_vehicles": len(total_vehicles_set),
             "total_quotations": len(all_sessions),
             "global_hit_rate_percent": global_hit_rate,

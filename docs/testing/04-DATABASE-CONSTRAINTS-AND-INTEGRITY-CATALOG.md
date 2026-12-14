@@ -148,3 +148,11 @@ Every audit run executes a dedicated isolated constraint suite against the **clo
   - `public.tenure_quote_tasks`: materialized per-tenure insurer checklist (`status IN ('pending', 'uploaded', 'skipped')`, `source IN ('template', 'custom')`, `uq_tenure_quote_task`).
   - `public.workspace_change_logs`: noise-free serious net field edit audit log (`target_type`, `field_key`, `before_value`, `after_value`, flip-flop cancellation + 5m coalescing in `activity_change_log_service.py`).
 
+## Migration 132 & 133 Date-Window Rules, RLS Hardening & `basic_premium` Backfill (`migrations/132_*.sql`, `migrations/133_rls_hardening_and_basic_premium_backfill.sql`)
+- **Migration 132 Tables:** Added `public.quote_template_windows` (`chk_qtw_date_range`) and `public.quote_special_account_rules` (`uq_quote_task_templates_window_scenario_bucket`), plus expanded `tenure_quote_tasks` statuses/sources (`seeded`, `checked`, `policy_issued`).
+- **Migration 133 Security & Performance Hardening:**
+  - Enforced `ENABLE ROW LEVEL SECURITY` and `REVOKE ALL PRIVILEGES ... FROM anon, authenticated` on all 6 tables introduced in Migrations 131 & 132 (`insurer_staff_assignments`, `quote_special_account_rules`, `quote_task_templates`, `quote_template_windows`, `tenure_quote_tasks`, `workspace_change_logs`), verified by `test_migration_133_rls_and_basic_premium_contract`.
+  - Executed 2-pass idempotent SQL backfill for NULL `tenure_comparison_entries.basic_premium` from `quotation_drafts.fields` / `sum_insured * rate_percentage / 100`, hardened with `jsonb_typeof(d.fields::jsonb) = 'object'` and bounded regex `CASE` parsing (`< 100,000,000`) to prevent PostgreSQL planner predicate-reordering or `numeric(12,2)` overflow.
+  - Added hot-path indexes `ix_tenure_comp_tenure_hidden`, `ix_sessions_is_test_created`, `ix_sessions_tenure_status`, and partial index `ix_tenures_open_start_date`.
+  - **ORM PostgreSQL UUID Safety Guards:** `AuditEvent` enforces `@validates("entity_id")` (coercing non-UUID settings keys to `None`, while settings routers record `setting_key` inside `details` via `record_audit_event()`), and `ledger_query_service.py` validates UUID syntax on `subagent_filter` and `tenure_ids` filters (returning `false()` instead of `InvalidTextRepresentation`).
+

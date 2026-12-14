@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from pathlib import Path
 from app.api.deps import current_user, require_motor_portal_user, settings_dep
@@ -770,6 +771,30 @@ def touch_comparison_activity(
     return {"ok": True, "tenure_id": tenure_id}
 
 
+def _refresh_change_log_meta_in_payload(db: Session, res: Any, tenure_id: str) -> None:
+    if not isinstance(res, dict):
+        return
+    from app.services.activity_change_log_service import count_tenure_change_logs_batch
+    from app.services.company_names import display_staff_name
+
+    cnt = count_tenure_change_logs_batch(db, [tenure_id]).get(tenure_id, 0)
+    res["change_log_count"] = cnt
+    t_dict = res.get("tenure")
+    if isinstance(t_dict, dict):
+        t_dict["change_log_count"] = cnt
+        t_row = db.scalar(
+            select(InsuranceTenure)
+            .options(selectinload(InsuranceTenure.last_edited_by))
+            .where(InsuranceTenure.id == tenure_id)
+        )
+        if t_row is not None:
+            t_dict["last_edited_by_id"] = getattr(t_row, "last_edited_by_id", None)
+            t_dict["last_edited_by_name"] = display_staff_name(getattr(t_row, "last_edited_by", None))
+            t_dict["last_edited_at"] = (
+                t_row.last_edited_at.isoformat() if getattr(t_row, "last_edited_at", None) else None
+            )
+
+
 @router.post("/{tenure_id}/fixed-costs")
 def update_fixed_costs(
     tenure_id: str,
@@ -866,7 +891,10 @@ def update_fixed_costs(
                 "quotation_discount": getattr(tenure_obj, "quotation_discount", None),
                 "motor_discount_pct": getattr(tenure_obj, "motor_discount_pct", None),
             }
-            from app.services.activity_change_log_service import record_serious_changes
+            from app.services.activity_change_log_service import (
+        count_tenure_change_logs_batch,
+        record_serious_changes,
+    )
             fc_diffs = [(k, before_fc[k], after_fc[k]) for k in before_fc.keys() if before_fc[k] != after_fc[k]]
             record_serious_changes(
                 db,
@@ -885,6 +913,7 @@ def update_fixed_costs(
             request=request,
         )
         db.commit()
+        _refresh_change_log_meta_in_payload(db, res, tenure_id)
         fc_fields = [k for k in payload.model_dump(exclude_none=True).keys()]
         publish_realtime_update(
             scope="comparison",
@@ -962,7 +991,10 @@ def toggle_tenure_fees(
             "include_runner_fee": tenure.include_runner_fee is not False,
             "motor_discount_pct": getattr(tenure, "motor_discount_pct", None),
         }
-        from app.services.activity_change_log_service import record_serious_changes
+        from app.services.activity_change_log_service import (
+        count_tenure_change_logs_batch,
+        record_serious_changes,
+    )
         toggle_diffs = [(k, before_toggle[k], after_toggle[k]) for k in before_toggle.keys()]
         record_serious_changes(
             db,
@@ -981,6 +1013,7 @@ def toggle_tenure_fees(
             request=request,
         )
         db.commit()
+        _refresh_change_log_meta_in_payload(db, res, tenure_id)
         toggle_changed = [
             k
             for k in ("road_tax", "runner_fee", "include_road_tax", "include_runner_fee", "motor_discount_pct")
@@ -1066,7 +1099,7 @@ def upsert_entry(
             "extra_addons", "selected_bundle", "notes", "manual_rank", "is_hidden",
         )
         before_entry_vals = (
-            {k: getattr(existing_before, k, None) for k in _TRACK_ENTRY_LOG_KEYS}
+            {k: copy.deepcopy(getattr(existing_before, k, None)) for k in _TRACK_ENTRY_LOG_KEYS}
             if existing_before is not None
             else {}
         )
@@ -1111,6 +1144,7 @@ def upsert_entry(
             request=request,
         )
         db.commit()
+        _refresh_change_log_meta_in_payload(db, res, tenure_id)
         if verification_res is not None and isinstance(res, dict):
             res["verification"] = verification_res
         publish_realtime_update(
@@ -2206,7 +2240,7 @@ def patch_comparison_entry(
         "extra_addons", "selected_bundle", "notes", "manual_rank", "is_hidden",
     )
     before_patch_snap = {
-        k: (dict(getattr(entry, k)) if isinstance(getattr(entry, k, None), dict) else getattr(entry, k, None))
+        k: copy.deepcopy(getattr(entry, k, None))
         for k in _PATCH_LOG_KEYS
     }
     edited_fields: list[str] = []
@@ -2932,7 +2966,10 @@ def patch_comparison_entry(
         explicit_winning_ref=tenure.winning_quotation_ref if tenure else None,
         auto_recommend_rank1=False,
     )
-    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.activity_change_log_service import (
+        count_tenure_change_logs_batch,
+        record_serious_changes,
+    )
     from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values
 
     llp_or_llop_changed = (
@@ -3008,6 +3045,7 @@ def patch_comparison_entry(
         "notes": entry.notes,
         "is_manual": entry.is_manual,
         "manual_overrides": get_entry_overrides(entry),
+        "change_log_count": count_tenure_change_logs_batch(db, [tenure_id]).get(tenure_id, 0),
     }
 
 
@@ -3373,7 +3411,10 @@ def patch_tenure_covernote(
     if payload.policy_number is not None and len(payload.policy_number.strip()) > 120:
         raise HTTPException(status_code=422, detail="Policy number must be 120 characters or fewer.")
 
-    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.activity_change_log_service import (
+        count_tenure_change_logs_batch,
+        record_serious_changes,
+    )
     from app.services.marketing_comparison.covernote_sync import sync_and_update_covernote
 
     data = payload.model_dump(exclude_unset=True)
@@ -3467,6 +3508,7 @@ def patch_tenure_covernote(
                 company_name=cn_comp_name,
             )
         db.commit()
+        _refresh_change_log_meta_in_payload(db, res, tenure_id)
         publish_realtime_update(
             scope="comparison",
             resource_id=tenure_id,

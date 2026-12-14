@@ -675,7 +675,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const Icon = item.icon;
                     const isBuilder = item.href.startsWith("/builder");
                     const isUpload = item.href.startsWith("/upload");
-                    const isAccountsHub = item.href === "/client-records";
+                    const isAccountsHub = item.href === "/clients" || item.href === "/client-records";
                     const isNonMotorSessionsRoot = item.href === "/non-motor";
                     const isNonMotorCompare = item.href === "/non-motor/compare";
                     const active = !isSectionLocked && (
@@ -684,7 +684,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         : isUpload
                         ? pathname.startsWith("/upload")
                         : isAccountsHub
-                        ? pathname.startsWith("/client-records") ||
+                        ? pathname.startsWith("/clients") ||
+                          pathname.startsWith("/client-records") ||
                           pathname.startsWith("/companies") ||
                           pathname.startsWith("/subagents")
                         : isNonMotorSessionsRoot

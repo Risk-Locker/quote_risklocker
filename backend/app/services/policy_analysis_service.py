@@ -13,17 +13,19 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.tables import (
+    ExtractionRecord,
     InsuranceTenure,
+    QuotationDraft,
     Session as SessionModel,
     TenureComparisonEntry,
-    UploadedFile,
 )
 from app.services.marketing_comparison.benefits_extractor import (
     _extract_exact_basic_figure,
@@ -205,6 +207,18 @@ def _resolve_previous_tenures_batch(
     return resolved
 
 
+def _fallback_entry_rate_basic(entry: TenureComparisonEntry | None) -> Decimal | None:
+    if entry is None:
+        return None
+    si = q2(getattr(entry, "sum_insured", ZERO))
+    rp = to_decimal(getattr(entry, "rate_percentage", None), ZERO)
+    if si > ZERO and rp > ZERO:
+        cand = q2(si * (rp / Decimal("100")))
+        if cand > ZERO:
+            return cand
+    return None
+
+
 def compute_policy_analysis_batch(
     db: Session,
     tenures: list[InsuranceTenure],
@@ -270,8 +284,11 @@ def compute_policy_analysis_batch(
             db.scalars(
                 select(SessionModel)
                 .options(
-                    selectinload(SessionModel.draft),
-                    selectinload(SessionModel.uploaded_file).selectinload(UploadedFile.extraction_record),
+                    selectinload(SessionModel.draft).load_only(
+                        QuotationDraft.id,
+                        QuotationDraft.uploaded_file_id,
+                        QuotationDraft.fields,
+                    ),
                 )
                 .where(where_expr, SessionModel.status != "trash")
                 .order_by(SessionModel.created_at.desc())
@@ -282,7 +299,8 @@ def compute_policy_analysis_batch(
             if s.tenure_id:
                 sessions_by_tenure[s.tenure_id].append(s)
 
-    results: dict[str, dict[str, Any]] = {}
+    prepared: list[dict[str, Any]] = []
+    fallback_file_ids: set[str] = set()
 
     for t in tenures:
         # --- Current Tenure Rank 1 Metrics ---
@@ -302,6 +320,7 @@ def compute_policy_analysis_batch(
         rank1_excess: Decimal | None = None
         rank1_premium: Decimal | None = None
         rank1_ncd: Decimal | None = None
+        curr_ocr_lookup: tuple[SessionModel, dict[str, Any], str] | None = None
 
         if has_rank1:
             rank1_sess: SessionModel | None = None
@@ -321,16 +340,27 @@ def compute_policy_analysis_batch(
                 entry_bp = getattr(rank1_entry, "basic_premium", None)
                 if entry_bp is not None and q2(entry_bp) > ZERO:
                     rank1_premium = q2(entry_bp)
-                elif r1_fields or rank1_sess is not None:
-                    cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=rank1_sess)
-                    if cand_bp > ZERO:
-                        rank1_premium = q2(cand_bp)
+                else:
+                    if r1_fields:
+                        cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=None)
+                        if cand_bp > ZERO:
+                            rank1_premium = q2(cand_bp)
+                    if rank1_premium is None:
+                        rate_bp = _fallback_entry_rate_basic(rank1_entry)
+                        if rate_bp is not None:
+                            rank1_premium = rate_bp
+                    if rank1_premium is None and rank1_sess is not None and getattr(rank1_sess, "uploaded_file_id", None):
+                        fallback_file_ids.add(rank1_sess.uploaded_file_id)
+                        curr_ocr_lookup = (rank1_sess, r1_fields, rank1_company or "")
             else:
-                if r1_fields or rank1_sess is not None:
+                if r1_fields:
                     rank1_excess = q2(_extract_excess(r1_fields))
-                    cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=rank1_sess)
+                    cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=None)
                     if cand_bp > ZERO:
                         rank1_premium = q2(cand_bp)
+                if rank1_premium is None and rank1_sess is not None and getattr(rank1_sess, "uploaded_file_id", None):
+                    fallback_file_ids.add(rank1_sess.uploaded_file_id)
+                    curr_ocr_lookup = (rank1_sess, r1_fields, rank1_company or "")
 
             extracted_ncd = _extract_ncd_from_draft(r1_fields) if r1_fields else None
             if extracted_ncd is not None:
@@ -344,6 +374,7 @@ def compute_policy_analysis_batch(
         prev_excess: Decimal | None = None
         prev_premium: Decimal | None = None
         prev_ncd: Decimal | None = None
+        prev_ocr_lookup: tuple[SessionModel, dict[str, Any], str] | None = None
 
         if prev_t is not None:
             prev_sessions = sessions_by_tenure.get(prev_t.id, [])
@@ -381,9 +412,12 @@ def compute_policy_analysis_batch(
                 cn_comp = getattr(prev_cn_sess, "detected_company", "") or ""
                 if f_cn:
                     prev_excess = q2(_extract_excess(f_cn))
-                bp, _ = _extract_exact_basic_figure(f_cn, cn_comp, s_obj=prev_cn_sess)
-                if bp > ZERO:
-                    prev_premium = q2(bp)
+                    bp, _ = _extract_exact_basic_figure(f_cn, cn_comp, s_obj=None)
+                    if bp > ZERO:
+                        prev_premium = q2(bp)
+                if prev_premium is None and getattr(prev_cn_sess, "uploaded_file_id", None):
+                    fallback_file_ids.add(prev_cn_sess.uploaded_file_id)
+                    prev_ocr_lookup = (prev_cn_sess, f_cn, cn_comp)
                 if getattr(prev_t, "ncd_source", None) == "manual" and prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_cn:
@@ -394,7 +428,7 @@ def compute_policy_analysis_batch(
                         prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
-                has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None
+                has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None or prev_ocr_lookup is not None
 
             elif prev_best_entry is not None:
                 p_sess = (
@@ -403,18 +437,23 @@ def compute_policy_analysis_batch(
                     else (prev_quote_sessions[0] if prev_quote_sessions else None)
                 )
                 f_q = _draft_fields(p_sess)
+                prev_comp = getattr(prev_best_entry, "company_name", "") or ""
                 prev_excess = q2(prev_best_entry.excess)
                 entry_prev_bp = getattr(prev_best_entry, "basic_premium", None)
                 if entry_prev_bp is not None and q2(entry_prev_bp) > ZERO:
                     prev_premium = q2(entry_prev_bp)
-                elif f_q or p_sess is not None:
-                    bp, _ = _extract_exact_basic_figure(
-                        f_q,
-                        getattr(prev_best_entry, "company_name", "") or "",
-                        s_obj=p_sess,
-                    )
-                    if bp > ZERO:
-                        prev_premium = q2(bp)
+                else:
+                    if f_q:
+                        bp, _ = _extract_exact_basic_figure(f_q, prev_comp, s_obj=None)
+                        if bp > ZERO:
+                            prev_premium = q2(bp)
+                    if prev_premium is None:
+                        rate_bp = _fallback_entry_rate_basic(prev_best_entry)
+                        if rate_bp is not None:
+                            prev_premium = rate_bp
+                    if prev_premium is None and p_sess is not None and getattr(p_sess, "uploaded_file_id", None):
+                        fallback_file_ids.add(p_sess.uploaded_file_id)
+                        prev_ocr_lookup = (p_sess, f_q, prev_comp)
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_q:
@@ -426,27 +465,107 @@ def compute_policy_analysis_batch(
             elif prev_quote_sessions:
                 p_q0 = prev_quote_sessions[0]
                 f_q = _draft_fields(p_q0)
+                p_q0_comp = getattr(p_q0, "detected_company", "") or ""
                 if f_q:
                     prev_excess = q2(_extract_excess(f_q))
-                bp, _ = _extract_exact_basic_figure(
-                    f_q,
-                    getattr(p_q0, "detected_company", "") or "",
-                    s_obj=p_q0,
-                )
-                if bp > ZERO:
-                    prev_premium = q2(bp)
+                    bp, _ = _extract_exact_basic_figure(f_q, p_q0_comp, s_obj=None)
+                    if bp > ZERO:
+                        prev_premium = q2(bp)
+                if prev_premium is None and getattr(p_q0, "uploaded_file_id", None):
+                    fallback_file_ids.add(p_q0.uploaded_file_id)
+                    prev_ocr_lookup = (p_q0, f_q, p_q0_comp)
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_q:
                     ext_p_ncd = _extract_ncd_from_draft(f_q)
                     if ext_p_ncd is not None:
                         prev_ncd = to_decimal(ext_p_ncd)
-                has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None
+                has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None or prev_ocr_lookup is not None
 
             else:
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 has_prev = prev_ncd is not None
+
+        prepared.append({
+            "tenure": t,
+            "has_prev": has_prev,
+            "has_rank1": has_rank1,
+            "rank1_company": rank1_company,
+            "rank1_excess": rank1_excess,
+            "rank1_premium": rank1_premium,
+            "rank1_ncd": rank1_ncd,
+            "prev_excess": prev_excess,
+            "prev_premium": prev_premium,
+            "prev_ncd": prev_ncd,
+            "curr_ocr_lookup": curr_ocr_lookup,
+            "prev_ocr_lookup": prev_ocr_lookup,
+        })
+
+    # Batched lightweight OCR/candidate fallback ONLY for rows missing basic_premium
+    rec_by_file_id: dict[str, ExtractionRecord] = {}
+    if fallback_file_ids:
+        for rec in db.scalars(
+            select(ExtractionRecord)
+            .options(
+                load_only(
+                    ExtractionRecord.id,
+                    ExtractionRecord.uploaded_file_id,
+                    ExtractionRecord.raw_text,
+                    ExtractionRecord.ocr_text,
+                    ExtractionRecord.candidates,
+                )
+            )
+            .where(ExtractionRecord.uploaded_file_id.in_(list(fallback_file_ids)))
+        ).all():
+            rec_by_file_id[rec.uploaded_file_id] = rec
+
+    results: dict[str, dict[str, Any]] = {}
+    for item in prepared:
+        t = item["tenure"]
+        has_rank1 = item["has_rank1"]
+        rank1_company = item["rank1_company"]
+        rank1_excess = item["rank1_excess"]
+        rank1_premium = item["rank1_premium"]
+        rank1_ncd = item["rank1_ncd"]
+        prev_excess = item["prev_excess"]
+        prev_premium = item["prev_premium"]
+        prev_ncd = item["prev_ncd"]
+
+        curr_lookup = item["curr_ocr_lookup"]
+        if rank1_premium is None and curr_lookup is not None:
+            l_sess, l_fields, l_comp = curr_lookup
+            rec = rec_by_file_id.get(l_sess.uploaded_file_id) if getattr(l_sess, "uploaded_file_id", None) else None
+            if rec is not None:
+                bp, _ = _extract_exact_basic_figure(
+                    l_fields,
+                    l_comp,
+                    s_obj=SimpleNamespace(uploaded_file=SimpleNamespace(extraction_record=rec)),
+                    allow_heavy_ocr_scan=False,
+                )
+                if bp > ZERO:
+                    rank1_premium = q2(bp)
+
+        prev_lookup = item["prev_ocr_lookup"]
+        if prev_premium is None and prev_lookup is not None:
+            p_sess, p_fields, p_comp = prev_lookup
+            rec = rec_by_file_id.get(p_sess.uploaded_file_id) if getattr(p_sess, "uploaded_file_id", None) else None
+            if rec is not None:
+                bp, _ = _extract_exact_basic_figure(
+                    p_fields,
+                    p_comp,
+                    s_obj=SimpleNamespace(uploaded_file=SimpleNamespace(extraction_record=rec)),
+                    allow_heavy_ocr_scan=False,
+                )
+                if bp > ZERO:
+                    prev_premium = q2(bp)
+
+        has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None
+        if item["has_prev"] and has_prev is False and prev_lookup is not None:
+            # Keep prev_na when OCR fallback also found nothing
+            has_prev = False
+        elif item["has_prev"] and prev_lookup is None:
+            has_prev = True
 
         if not has_prev:
             results[t.id] = {

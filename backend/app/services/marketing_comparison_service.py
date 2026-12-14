@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, timezone, timedelta
 from dateutil.relativedelta import relativedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any
+from typing import Any, Callable
 
 from app.domain.motor.money import INF, ZERO, q2, q_rate, to_decimal
 
@@ -453,6 +453,7 @@ def _build_marketing_comparison_payload(
     tenure_id: str,
     allow_commit: bool = False,
     force_refresh: bool = False,
+    on_covernote_autolink: Callable[[InsuranceTenure, SessionModel], None] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Compute full marketing comparison matrix payload without committing inside the builder."""
     tenure = db.scalars(
@@ -496,6 +497,8 @@ def _build_marketing_comparison_payload(
                     ExtractionRecord.uploaded_file_id,
                     ExtractionRecord.raw_text,
                     ExtractionRecord.ocr_text,
+                    ExtractionRecord.page_text,
+                    ExtractionRecord.candidates,
                     ExtractionRecord.benefit_lines,
                     ExtractionRecord.method_summary,
                     ExtractionRecord.warnings,
@@ -597,19 +600,13 @@ def _build_marketing_comparison_payload(
                 if allow_commit:
                     tenure.covernote_session_id = s.id
                     if tenure.stage in ("Quotations", "Checked", "Material to Client", "Issue Policy", None, "draft"):
-                        from app.services.insurance_tenure_service import (
-                            create_next_year_renewal_tenure,
-                            record_stage_timestamp,
-                        )
+                        from app.services.insurance_tenure_service import record_stage_timestamp
+
                         tenure.stage = "Close - Win"
                         tenure.status = "hit"
                         record_stage_timestamp(tenure, "Close - Win")
-                        if not tenure.is_discarded:
-                            create_next_year_renewal_tenure(
-                                db=db,
-                                tenure=tenure,
-                                user_id=getattr(s, "owner_id", None) or tenure.created_by_id,
-                            )
+                        if not tenure.is_discarded and on_covernote_autolink is not None:
+                            on_covernote_autolink(tenure, s)
                 needs_commit = True
                 break
 
@@ -1920,10 +1917,27 @@ def _build_marketing_comparison_payload(
     for e in entries:
         s_obj = session_map.get(e.session_id) if e.session_id else None
         f_obj = s_obj.draft.fields if s_obj and s_obj.draft and s_obj.draft.fields else {}
-        basic_prem, basic_term_label = _extract_exact_basic_figure(f_obj, e.company_name, s_obj=s_obj)
-        if basic_prem <= ZERO:
-            basic_prem = _extract_vehicle_basic_premium(f_obj, e.company_name, s_obj=s_obj)
-        
+        norm_comp = (e.company_name or "").lower()
+        basic_term_label = (
+            "Basic Contribution"
+            if any(k in norm_comp for k in ("etiqa", "stmb", "takaful"))
+            else "Basic Premium"
+        )
+        saved_bp = getattr(e, "basic_premium", None)
+        has_saved_bp = saved_bp is not None and q2(saved_bp) > ZERO
+        if is_field_overridden(e, "basic_figure_amount") and has_saved_bp:
+            basic_prem = q2(saved_bp)
+        else:
+            basic_prem, basic_term_label = _extract_exact_basic_figure(f_obj, e.company_name, s_obj=None)
+            if basic_prem <= ZERO and has_saved_bp:
+                basic_prem = q2(saved_bp)
+            elif basic_prem <= ZERO and s_obj is not None:
+                basic_prem, basic_term_label = _extract_exact_basic_figure(
+                    f_obj, e.company_name, s_obj=s_obj, allow_heavy_ocr_scan=False
+                )
+            if basic_prem <= ZERO:
+                basic_prem = _extract_vehicle_basic_premium(f_obj, e.company_name, s_obj=s_obj)
+
         # Fallback to saved rate_percentage for manual portal entries
         e_si_dec = q2(e.sum_insured)
         if basic_prem <= ZERO and e.rate_percentage and to_decimal(e.rate_percentage, ZERO) > ZERO and e_si_dec > ZERO:
@@ -2409,7 +2423,7 @@ def _build_marketing_comparison_payload(
     from app.services.activity_change_log_service import count_tenure_change_logs_batch
     from app.services.company_names import display_staff_name
     from app.services.quote_task_service import (
-        get_quote_assignments_settings,
+        get_quote_assignment_directory,
         resolve_quote_tasks_for_tenures_batch,
     )
 
@@ -2419,7 +2433,7 @@ def _build_marketing_comparison_payload(
         [tenure],
         {tenure.id: sessions},
     ).get(tenure.id)
-    qa_settings = get_quote_assignments_settings(db)
+    qa_dir = get_quote_assignment_directory(db)
 
     payload = {
         "tenure": {
@@ -2576,8 +2590,8 @@ def _build_marketing_comparison_payload(
         "pending_jobs_count": pending_jobs_count,
         "change_log_count": comp_change_log_count,
         "quote_tasks": comp_quote_tasks,
-        "available_staff": qa_settings.get("staff", []),
-        "available_insurers": qa_settings.get("insurers", []),
+        "available_staff": qa_dir.get("staff", []),
+        "available_insurers": qa_dir.get("insurers", []),
         "detection_logs": {
             "vehicle": {
                 "model": veh_model or detected_model or "Motor Vehicle",
@@ -2646,11 +2660,21 @@ def get_marketing_comparison(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Retrieve or auto-hydrate the full marketing comparison matrix for an insurance tenure."""
+    def _on_covernote_autolink(t_obj: InsuranceTenure, sess_obj: SessionModel) -> None:
+        from app.services.insurance_tenure_service import create_next_year_renewal_tenure
+
+        create_next_year_renewal_tenure(
+            db=db,
+            tenure=t_obj,
+            user_id=getattr(sess_obj, "owner_id", None) or t_obj.created_by_id,
+        )
+
     payload, needs_commit = _build_marketing_comparison_payload(
         db,
         tenure_id,
         allow_commit=allow_commit,
         force_refresh=force_refresh,
+        on_covernote_autolink=_on_covernote_autolink if allow_commit else None,
     )
     if allow_commit and needs_commit:
         db.commit()
