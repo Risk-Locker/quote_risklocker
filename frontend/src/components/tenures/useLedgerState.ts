@@ -17,6 +17,9 @@ import type {
   VehicleGroup,
   CalendarEvent,
   CalendarSession,
+  QuoteStaffOption,
+  QuoteInsurerOption,
+  TenureQuoteTasks,
 } from "./types";
 import { MONTH_NAMES } from "./types";
 
@@ -78,6 +81,9 @@ export function useLedgerState() {
   const [policyFilter, setPolicyFilter] = useState<"all" | "issued" | "pending">("all");
   const [plateFilter, setPlateFilter] = useState<"all" | "plated" | "unplated">("all");
   const [subagentFilter, setSubagentFilter] = useState<string>("all");
+  const [pendingStaffId, setPendingStaffId] = useState<string>("all");
+  const [quoteStaffOptions, setQuoteStaffOptions] = useState<QuoteStaffOption[]>([]);
+  const [quoteInsurerOptions, setQuoteInsurerOptions] = useState<QuoteInsurerOption[]>([]);
 
   // Debounce search input by 300ms to eliminate server pressure and race conditions
   useEffect(() => {
@@ -182,6 +188,7 @@ export function useLedgerState() {
     policyFilter,
     plateFilter,
     subagentFilter,
+    pendingStaffId,
     showHidden,
     sortBy,
     sortDir,
@@ -379,6 +386,9 @@ export function useLedgerState() {
       if (subagentFilter && subagentFilter !== "all") {
         params.set("subagent_filter", subagentFilter);
       }
+      if (pendingStaffId && pendingStaffId !== "all") {
+        params.set("pending_staff_id", pendingStaffId);
+      }
       if (debouncedSearch.trim()) {
         params.set("search", debouncedSearch.trim());
       }
@@ -427,6 +437,7 @@ export function useLedgerState() {
     policyFilter,
     plateFilter,
     subagentFilter,
+    pendingStaffId,
     debouncedSearch,
     focusedTenureIds,
     statusFilter,
@@ -630,10 +641,11 @@ export function useLedgerState() {
       policyFilter !== "all" ||
       plateFilter !== "all" ||
       subagentFilter !== "all" ||
+      pendingStaffId !== "all" ||
       searchInput.trim() !== "" ||
       focusedTenureIds.length > 0 ||
       showHidden,
-    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, searchInput, focusedTenureIds, showHidden]
+    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, pendingStaffId, searchInput, focusedTenureIds, showHidden]
   );
 
   const resetFilters = useCallback(() => {
@@ -646,12 +658,75 @@ export function useLedgerState() {
     setPolicyFilter("all");
     setPlateFilter("all");
     setSubagentFilter("all");
+    setPendingStaffId("all");
     setSearchInput("");
     setDebouncedSearch("");
     setFocusedTenureIds([]);
     setShowHidden(false);
     setPage(1);
   }, [currentYear]);
+
+  const loadQuoteMetadata = useCallback(async () => {
+    try {
+      const res = await api<{
+        insurers: QuoteInsurerOption[];
+        staff: QuoteStaffOption[];
+      }>("/settings/quote-assignments");
+      setQuoteInsurerOptions(res.insurers || []);
+      setQuoteStaffOptions(res.staff || []);
+    } catch {
+      // Non-blocking: To Quote cell still displays resolved backend tasks
+    }
+  }, []);
+
+  const addOrUpdateQuoteTask = useCallback(
+    async (
+      tenureId: string,
+      companyId: string,
+      payload: { assigned_user_id?: string | null; status?: "pending" | "uploaded" | "skipped" },
+    ) => {
+      try {
+        const res = await api<{ tenure_id: string; quote_tasks: TenureQuoteTasks }>(
+          `/tenures/${tenureId}/quote-tasks`,
+          {
+            method: "POST",
+            body: JSON.stringify({ company_id: companyId, ...payload }),
+          },
+        );
+        setTenures((prev) =>
+          prev.map((row) =>
+            row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
+          ),
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast("Failed to update To Quote assignment: " + msg, "error");
+        throw err;
+      }
+    },
+    [toast],
+  );
+
+  const removeQuoteTask = useCallback(
+    async (tenureId: string, companyId: string) => {
+      try {
+        const res = await api<{ tenure_id: string; quote_tasks: TenureQuoteTasks }>(
+          `/tenures/${tenureId}/quote-tasks/${companyId}`,
+          { method: "DELETE" },
+        );
+        setTenures((prev) =>
+          prev.map((row) =>
+            row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
+          ),
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast("Failed to remove quote task: " + msg, "error");
+        throw err;
+      }
+    },
+    [toast],
+  );
 
   const retryAll = useCallback(() => {
     setLoadError(null);
@@ -923,7 +998,8 @@ export function useLedgerState() {
     loadMonths();
     loadSubagents();
     loadYoyStats();
-  }, [loadMonths, loadSubagents, loadYoyStats]);
+    void loadQuoteMetadata();
+  }, [loadMonths, loadSubagents, loadYoyStats, loadQuoteMetadata]);
 
   useEffect(() => {
     loadStageSummary();
@@ -998,6 +1074,12 @@ export function useLedgerState() {
     loadSubagents,
     subagentFilter,
     setSubagentFilter,
+    pendingStaffId,
+    setPendingStaffId,
+    quoteStaffOptions,
+    quoteInsurerOptions,
+    addOrUpdateQuoteTask,
+    removeQuoteTask,
     yoyStats,
     allYearsSummary,
     loadingYoy,

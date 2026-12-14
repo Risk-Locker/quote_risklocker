@@ -1721,12 +1721,25 @@ def apply_workspace_patch(
 
     # Copy mutable JSON before applying so a rejected operation cannot mutate
     # SQLAlchemy's live values in memory.
+    before_fields = deepcopy(draft.fields or {})
+    before_display_options = deepcopy(draft.display_options or {})
     draft.fields = deepcopy(draft.fields or {})
     draft.scalar_decisions = deepcopy(draft.scalar_decisions or {})
     changed_paths: list[str] = []
     operation_names: list[str] = []
     changed_display_fee_keys: set[str] = set()
     pre_selections = _draft_selections_with_pending(db, draft.id)
+    before_sel_map: dict[str, tuple[str, str, str, str, str]] = {
+        str(sel.selection_key): (
+            str(getattr(sel, "label_override", None) or sel.selection_key),
+            str(getattr(sel, "state", "") or ""),
+            str(getattr(sel, "cost_status", "") or ""),
+            str(getattr(sel, "typed_value_override", None) or ""),
+            str(getattr(sel, "price", None) or ""),
+        )
+        for sel in pre_selections
+        if getattr(sel, "selection_key", None)
+    }
     pre_applied: dict[str, Decimal] = {
         sel.id: selection_applied_to_premium(sel)
         for sel in pre_selections
@@ -1917,9 +1930,101 @@ def apply_workspace_patch(
             },
         ))
         session = db.scalar(select(Session).where(Session.draft_id == draft.id))
+        ws_changes: list[tuple[Any, ...]] = []
+
+        def _extract_raw_f(fields_dict: dict, opts_dict: dict, fk: str) -> Any:
+            if fk in ("include_road_tax", "include_runner_fee"):
+                raw_f = fields_dict.get(fk)
+                v_f = raw_f.get("value") if isinstance(raw_f, dict) else raw_f
+                if v_f is None and isinstance(opts_dict, dict):
+                    v_f = opts_dict.get(fk)
+                return v_f
+            raw_f = fields_dict.get(fk)
+            return raw_f.get("value") if isinstance(raw_f, dict) else raw_f
+
+        _WS_TRACKED_FIELDS: list[tuple[str, str]] = [
+            ("customer_name", "customer_name"),
+            ("ic_or_brn", "ic_or_brn"),
+            ("vehicle_no", "vehicle_no"),
+            ("car_brand", "car_brand"),
+            ("car_model", "car_model"),
+            ("engine_cc", "engine_cc"),
+            ("manufacture_year", "manufacture_year"),
+            ("chassis_no", "chassis_no"),
+            ("engine_no", "engine_no"),
+            ("coverage_type", "coverage_type"),
+            ("coverage_start_date", "coverage_start_date"),
+            ("coverage_end_date", "coverage_end_date"),
+            ("sum_insured", "sum_insured"),
+            ("valuation_type", "valuation_type"),
+            ("premium", "motor_premium"),
+            ("basic_premium", "basic_premium"),
+            ("basic_premium_vehicle", "basic_premium"),
+            ("total_amount", "total_payable"),
+            ("excess_amount", "excess"),
+            ("ncd_percent", "ncd_percentage"),
+            ("roadtax", "road_tax"),
+            ("service_fee", "runner_fee"),
+            ("include_road_tax", "include_road_tax"),
+            ("include_runner_fee", "include_runner_fee"),
+            ("motor_discount_pct", "motor_discount_pct"),
+            ("quotation_discount", "quotation_discount"),
+            ("policy_number", "policy_number"),
+        ]
+        seen_log_keys: set[str] = set()
+        after_fields = draft.fields or {}
+        after_display_options = draft.display_options or {}
+        for f_src, canonical_k in _WS_TRACKED_FIELDS:
+            b_val = _extract_raw_f(before_fields, before_display_options, f_src)
+            a_val = _extract_raw_f(after_fields, after_display_options, f_src)
+            if canonical_k in seen_log_keys:
+                continue
+            if b_val != a_val:
+                seen_log_keys.add(canonical_k)
+                ws_changes.append((canonical_k, b_val, a_val))
+
+        after_sel_map: dict[str, tuple[str, str, str, str, str]] = {
+            str(sel.selection_key): (
+                str(getattr(sel, "label_override", None) or sel.selection_key),
+                str(getattr(sel, "state", "") or ""),
+                str(getattr(sel, "cost_status", "") or ""),
+                str(getattr(sel, "typed_value_override", None) or ""),
+                str(getattr(sel, "price", None) or ""),
+            )
+            for sel in selections
+            if getattr(sel, "selection_key", None)
+        }
+        for skey in sorted(set(before_sel_map.keys()) | set(after_sel_map.keys())):
+            b_sel = before_sel_map.get(skey)
+            a_sel = after_sel_map.get(skey)
+            if b_sel == a_sel:
+                continue
+            lbl = (a_sel or b_sel or (skey,))[0]
+            def _fmt_sel(tup: tuple[str, str, str, str, str] | None) -> str:
+                if tup is None:
+                    return "Removed"
+                return f"{tup[1]}:{tup[2]} {tup[3]} {tup[4]}".strip() or "Included"
+            ws_changes.append((f"benefit:{skey}", f"Benefit ({lbl})", _fmt_sel(b_sel), _fmt_sel(a_sel)))
+
         if session:
+            from app.services.activity_change_log_service import record_serious_changes
             from app.services.session_service import touch_session_activity
-            touch_session_activity(db, session, user, now=_utcnow())
+
+            tenure_for_log = db.get(InsuranceTenure, session.tenure_id) if getattr(session, "tenure_id", None) else None
+            if tenure_for_log is not None:
+                t_type = "covernote" if getattr(session, "document_type", None) == "covernote" else "quotation"
+                record_serious_changes(
+                    db,
+                    tenure=tenure_for_log,
+                    actor_id=user.id,
+                    target_type=t_type,
+                    changes=ws_changes,
+                    session_id=session.id,
+                    company_name=getattr(session, "detected_company", None),
+                    now=_utcnow(),
+                )
+            elif ws_changes:
+                touch_session_activity(db, session, user, now=_utcnow())
             if not getattr(session, "is_test", False):
                 from app.services.quotation_activity_service import log_quotation_activity
                 modified_topics = []

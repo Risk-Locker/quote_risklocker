@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ArrowDown, ArrowUp, CheckCircle, PlusCircle, WarningCircle } from "@phosphor-icons/react";
 import type { PolicyAnalysisData, PolicyAnalysisMetric } from "../types";
 
 interface PolicyAnalysisCellsProps {
@@ -31,6 +32,35 @@ function buildMetricTooltip(
   return `${label}: ${prefix} ${formatVal(metric.current)} vs Last Policy ${formatVal(metric.previous)}${formatDelta(metric.delta)}`;
 }
 
+function resolveSemanticDisplay(
+  metric: PolicyAnalysisMetric,
+): { text: string; icon: "positive_check" | "positive_plus" | "good_down" | "good_up" | "bad_alert" } {
+  const st = metric.state;
+  const fallbackLabel = metric.label || (metric.flag ? "Yes" : "No");
+  if (st === "nil") {
+    return { text: metric.label || "Nil", icon: "positive_plus" };
+  }
+  if (st === "maintained") {
+    return { text: metric.label || "Maintained", icon: "positive_check" };
+  }
+  if (st === "decreased") {
+    return {
+      text: metric.label || "Decreased",
+      icon: metric.tone === "bad" ? "bad_alert" : "good_down",
+    };
+  }
+  if (st === "increased") {
+    return {
+      text: metric.label || "Increased",
+      icon: metric.tone === "bad" ? "bad_alert" : "good_up",
+    };
+  }
+  return {
+    text: fallbackLabel,
+    icon: metric.tone === "bad" ? "bad_alert" : "positive_check",
+  };
+}
+
 function MetricBadge({
   label,
   metric,
@@ -44,7 +74,7 @@ function MetricBadge({
   rank1Company?: string | null;
   isCompact: boolean;
 }) {
-  if (!metric || metric.flag === null) {
+  if (!metric || (metric.flag === null && !metric.state)) {
     return (
       <span
         className="inline-flex items-center justify-center text-[11px] font-mono text-neutral-400"
@@ -55,22 +85,37 @@ function MetricBadge({
     );
   }
 
-  const text = metric.flag ? "Yes" : "No";
+  const { text, icon } = resolveSemanticDisplay(metric);
   const toneClasses =
     metric.tone === "bad"
-      ? "bg-rose-100 text-rose-800 border-rose-200"
+      ? "bg-rose-50 text-rose-800 border-rose-200"
       : metric.tone === "good"
-        ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+        ? "bg-emerald-50 text-emerald-800 border-emerald-200"
         : "bg-neutral-100 text-neutral-700 border-neutral-200";
+
+  const iconSize = isCompact ? 10 : 11;
+  const IconEl =
+    icon === "bad_alert" ? (
+      <WarningCircle size={iconSize} weight="fill" className="text-rose-600 shrink-0" />
+    ) : icon === "positive_plus" ? (
+      <PlusCircle size={iconSize} weight="fill" className="text-emerald-600 shrink-0" />
+    ) : icon === "good_down" ? (
+      <ArrowDown size={iconSize} weight="bold" className="text-emerald-600 shrink-0" />
+    ) : icon === "good_up" ? (
+      <ArrowUp size={iconSize} weight="bold" className="text-emerald-600 shrink-0" />
+    ) : (
+      <CheckCircle size={iconSize} weight="fill" className="text-emerald-600 shrink-0" />
+    );
 
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-[var(--rl-radius-sm)] border font-bold leading-none ${
-        isCompact ? "px-1.5 py-0.5 text-[10px] min-w-[30px]" : "px-2 py-1 text-[11px] min-w-[36px]"
+      className={`inline-flex items-center justify-center gap-1 rounded-[var(--rl-radius-sm)] border font-bold leading-none whitespace-nowrap ${
+        isCompact ? "px-1.5 py-0.5 text-[9.5px]" : "px-2 py-1 text-[10.5px]"
       } ${toneClasses}`}
       title={buildMetricTooltip(label, metric, unit, rank1Company)}
     >
-      {text}
+      {IconEl}
+      <span>{text}</span>
     </span>
   );
 }
@@ -85,7 +130,7 @@ export function PolicyAnalysisCells({
     return (
       <td
         colSpan={3}
-        className={`text-center border-x border-neutral-200/70 bg-neutral-50/40 ${cellPadding}`}
+        className={`text-center border-r border-[#e1e3ea] bg-neutral-50/40 ${cellPadding}`}
       >
         <span
           className={`inline-flex items-center justify-center rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-100/90 text-neutral-600 font-semibold whitespace-nowrap ${
@@ -103,7 +148,7 @@ export function PolicyAnalysisCells({
     return (
       <td
         colSpan={3}
-        className={`text-center border-x border-neutral-200/70 bg-neutral-50/40 ${cellPadding}`}
+        className={`text-center border-r border-[#e1e3ea] bg-neutral-50/40 ${cellPadding}`}
       >
         <span
           className={`inline-flex items-center justify-center rounded-[var(--rl-radius-sm)] border border-amber-200/80 bg-amber-50/70 text-amber-800 font-semibold whitespace-nowrap ${
@@ -119,7 +164,7 @@ export function PolicyAnalysisCells({
 
   return (
     <>
-      <td className={`text-center border-l border-neutral-200/70 ${cellPadding} ${subWidth}`}>
+      <td className={`text-center border-r border-[#eceef3] ${cellPadding} ${subWidth}`}>
         <MetricBadge
           label="Excess"
           metric={analysis.excess}
@@ -128,16 +173,16 @@ export function PolicyAnalysisCells({
           isCompact={isCompact}
         />
       </td>
-      <td className={`text-center border-l border-neutral-100 ${cellPadding} ${subWidth}`}>
+      <td className={`text-center border-r border-[#eceef3] ${cellPadding} ${subWidth}`}>
         <MetricBadge
-          label="Insurance Premium"
+          label="Basic Premium (pre-NCD)"
           metric={analysis.premium}
           unit="rm"
           rank1Company={analysis.rank1_company}
           isCompact={isCompact}
         />
       </td>
-      <td className={`text-center border-l border-neutral-100 border-r border-r-neutral-200/70 ${cellPadding} ${subWidth}`}>
+      <td className={`text-center border-r border-[#e1e3ea] ${cellPadding} ${subWidth}`}>
         <MetricBadge
           label="NCD"
           metric={analysis.ncd}

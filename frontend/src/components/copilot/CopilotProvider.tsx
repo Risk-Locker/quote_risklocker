@@ -107,7 +107,7 @@ function detectPageContext(pathname: string): CopilotPageContext {
       ctx.anchor_id = search;
       ctx.anchor_label = `Ledger Filter: ${search}`;
     }
-  } else if (pathname.startsWith("/client-records")) {
+  } else if (pathname.startsWith("/clients") || pathname.startsWith("/client-records")) {
     const search = params.get("search");
     if (search) {
       ctx.anchor_type = "client";

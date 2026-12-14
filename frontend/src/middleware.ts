@@ -45,6 +45,7 @@ export const config = {
     "/settings/:path*",
     "/admin/:path*",
     "/trash/:path*",
+    "/clients/:path*",
     "/client-records/:path*",
     "/subagents/:path*",
     "/companies/:path*",

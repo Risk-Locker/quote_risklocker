@@ -2091,6 +2091,73 @@ def test_covernote_betterment_na_auto_and_mirrored_entry_discount(client: TestCl
     assert "waiver_of_betterment" not in (cn_draft_after.scalar_decisions or {})
 
 
+def test_whatsapp_teaser_roadtax_presets_and_comparison_quote_tasks(client: TestClient, db_session: Session):
+    """Comparison endpoint returns quote_tasks & studio returns 12m/6m/max roadtax presets in Decimal precision."""
+    from decimal import Decimal
+    from app.models.tables import CustomerAccount
+
+    cust = CustomerAccount(
+        id=new_id(),
+        canonical_name="LK ENTERTAINMENT MARKETING (M) SDN BHD",
+        id_number="1115936-H",
+        id_type="brn_old",
+        entity_type="corporate",
+    )
+    veh = TrackedVehicle(
+        id=new_id(),
+        vehicle_no="VAR4927",
+        customer_id=cust.id,
+        car_brand="Toyota",
+        car_model="Avanza",
+        vehicle_type="Car",
+    )
+    tenure = InsuranceTenure(
+        id=new_id(),
+        tracked_vehicle_id=veh.id,
+        customer_id=cust.id,
+        vehicle_no="VAR4927",
+        customer_name=cust.canonical_name,
+        coverage_start_date=datetime(2026, 12, 22, tzinfo=timezone.utc),
+        coverage_end_date=datetime(2027, 12, 21, tzinfo=timezone.utc),
+        expiry_month="2027-12",
+        road_tax=Decimal("438.00"),
+        runner_fee=Decimal("20.00"),
+    )
+    db_session.add_all([cust, veh, tenure])
+    db_session.commit()
+
+    cmp_res = client.get(f"/api/comparison/{tenure.id}")
+    assert cmp_res.status_code == 200, cmp_res.text
+    cmp_body = cmp_res.json()
+    assert "quote_tasks" in cmp_body
+    assert "available_staff" in cmp_body
+    assert "available_insurers" in cmp_body
+    assert "change_log_count" in cmp_body
+
+    studio_res = client.get(f"/api/comparison/{tenure.id}/whatsapp-teaser/state")
+    assert studio_res.status_code == 200, studio_res.text
+    studio = studio_res.json()
+    assert studio["tenure"]["customer_ic_no"] == "1115936-H"
+    assert studio["tenure"]["insurance_expiry_formatted"] == "21/12/2027"
+    assert Decimal(str(studio["tenure"]["road_tax_12m"])) == Decimal("438.00")
+    assert Decimal(str(studio["tenure"]["road_tax_6m"])) == Decimal("219.00")
+
+    presets = studio["roadtax_presets"]
+    assert "Vehicle Registration Number : VAR4927" in presets["12m"]
+    assert "Vehicle Owner Name : LK ENTERTAINMENT MARKETING (M) SDN BHD" in presets["12m"]
+    assert "Vehicle Owner ID : 1115936-H" in presets["12m"]
+    assert "Insurance Expiry : 21/12/2027" in presets["12m"]
+    assert "Roadtax for 12 months" in presets["12m"]
+    assert "Estimated Roadtax RM438.00" in presets["12m"]
+
+    assert "Roadtax for 6 months" in presets["6m"]
+    assert "Estimated Roadtax RM219.00" in presets["6m"]
+
+    assert "Roadtax for Maximum Period" in presets["max"]
+    assert "Estimated Roadtax" not in presets["max"]
+
+
+
 
 
 

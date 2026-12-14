@@ -137,8 +137,8 @@ function classifyRoute(pathname: string): {
       resourceId: null,
     };
   }
-  if (path.startsWith("/client-records")) {
-    return { pageKind: "other", pageLabel: "Client Records", portal: "motor", resourceScope: null, resourceId: null };
+  if (path.startsWith("/clients") || path.startsWith("/client-records")) {
+    return { pageKind: "other", pageLabel: "Clients & Subagents", portal: "motor", resourceScope: null, resourceId: null };
   }
   if (path.startsWith("/settings")) {
     return { pageKind: "other", pageLabel: "Platform Settings", portal: "platform", resourceScope: null, resourceId: null };

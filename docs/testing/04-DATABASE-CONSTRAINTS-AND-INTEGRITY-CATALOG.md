@@ -52,7 +52,7 @@
 | `catalog_offerings` | `catalog_offerings_offering_kind_check` (`032`) | `'base'`, `'upgrade'`, `'optional'`, `'package_component'` | Ensure Studio offering creation validates `offering_kind` cleanly |
 | `catalog_offerings` | `catalog_offerings_applies_check` (`033`) | Both `applies_to_type` & `applies_to_id` NULL, or both non-NULL | Never set only half of the `applies_to_*` pair |
 | `jobs` | `jobs_state_check` (`094`) | `'queued'`, `'processing'`, `'paused_quota'`, `'paused_user'`, `'completed'`, `'failed'`, `'cancelled'` | Worker quota pause/resume must only write allowed state literals |
-| `customer_accounts`, `tracked_vehicles`, `insurance_tenures` | `chk_*_subagent_mode` (`101`) | `subagent_mode IN ('unassigned', 'subagent', 'individual')` | Normalize blank/null subagent mode to `'unassigned'` before flush |
+| `customer_accounts`, `tracked_vehicles`, `insurance_tenures` | `chk_*_subagent_mode` (`101`, `131`) | `subagent_mode IN ('unassigned', 'subagent', 'individual', 'corporate')` | Normalize blank/null/alias subagent mode to valid literal before flush |
 | `tracked_vehicles` | `chk_tracked_vehicles_vehicle_no_alnum`, `chk_tracked_vehicles_chassis_no_alnum` (`103`) | Uppercase alphanumeric `^[A-Z0-9]+$` (or `NULL` for unplated `vehicle_no`) | Always strip spaces/hyphens/punctuation and uppercase (`normalize_plate`, `normalize_chassis_strict`) before writing to `tracked_vehicles` — raw `"ABC 1234"` with a space will trigger a Postgres `CheckViolation`! |
 
 ---
@@ -138,3 +138,13 @@ Every audit run executes a dedicated isolated constraint suite against the **clo
 ## Non-Motor Migration 003 AI Semantic Comparison & Session Chat (`migrations_non_motor/003_non_motor_ai_comparison_and_chat.sql`)
 - `rl_nonmotor.public.nm_sessions`: added `comparison_status IN ('idle', 'running', 'ready', 'failed')`, `comparison_error`, `comparison_payload` JSONB, and `comparison_meta` JSONB.
 - `rl_nonmotor.public.nm_session_messages`: persisted session-grounded Q&A (`role IN ('user', 'assistant')`, `citations` JSONB, FK `ON DELETE CASCADE` to `nm_sessions`, index `idx_nm_session_messages_session_created`, RLS enabled, `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`).
+
+## Migration 131 Ledger Quote Assignments, Activity Change Log & 3-Channel Support (`migrations/131_ledger_tasks_audit_and_channels.sql`)
+- **Updated Check Constraints:** `chk_customer_accounts_subagent_mode`, `chk_tracked_vehicles_subagent_mode`, `chk_insurance_tenures_subagent_mode` widened to `subagent_mode IN ('unassigned', 'subagent', 'individual', 'corporate')`.
+- **Extended Columns:** `public.tenure_comparison_entries.basic_premium NUMERIC(12,2)` (strict pre-NCD Basic Premium/Contribution snapshot); `public.insurance_tenures.last_edited_by_id UUID` (`ON DELETE SET NULL`) & `last_edited_at TIMESTAMPTZ`.
+- **New Tables (all RLS enabled / `REVOKE ALL` on `anon, authenticated`):**
+  - `public.insurer_staff_assignments`: default staff PIC per `company_id` (`uq_insurer_staff_assignment_company`).
+  - `public.quote_task_templates`: forward-only Admin template matrix by `scenario IN ('renewal', 'new')` × `vehicle_bucket IN ('private_car', 'private_motor', 'commercial')` × `company_id` (`uq_quote_task_template`).
+  - `public.tenure_quote_tasks`: materialized per-tenure insurer checklist (`status IN ('pending', 'uploaded', 'skipped')`, `source IN ('template', 'custom')`, `uq_tenure_quote_task`).
+  - `public.workspace_change_logs`: noise-free serious net field edit audit log (`target_type`, `field_key`, `before_value`, `after_value`, flip-flop cancellation + 5m coalescing in `activity_change_log_service.py`).
+

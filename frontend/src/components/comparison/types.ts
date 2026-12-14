@@ -1,4 +1,9 @@
 import type { SubagentAssignmentState } from "@/components/subagents/types";
+import type {
+  QuoteInsurerOption,
+  QuoteStaffOption,
+  TenureQuoteTasks,
+} from "@/components/tenures/types";
 
 export interface ComparisonMatrixProps {
   tenureId: string;
@@ -92,6 +97,10 @@ export interface TenureSpec {
       ledger: string;
     }>;
   }>;
+  last_edited_by_id?: string | null;
+  last_edited_by_name?: string | null;
+  last_edited_at?: string | null;
+  change_log_count?: number;
   subagent?: SubagentAssignmentState;
 }
 
@@ -413,6 +422,10 @@ export interface ComparisonMatrixData {
   policy_timeline?: PolicyTimelinePayload;
   active_dynamic_addons?: DynamicAddonDefinition[];
   dynamic_addon_catalog?: DynamicAddonDefinition[];
+  change_log_count?: number;
+  quote_tasks?: TenureQuoteTasks | null;
+  available_staff?: QuoteStaffOption[];
+  available_insurers?: QuoteInsurerOption[];
   recommended_sum_insured: Record<string, number>;
   ncd: {
     current: number | null;

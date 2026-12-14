@@ -14,6 +14,7 @@ import {
   ArrowSquareOut,
   CaretLeft,
   CheckCircle,
+  ClockCounterClockwise,
   Columns,
   Eye,
   FilePdf,
@@ -66,6 +67,7 @@ export interface ReviewHeaderCardProps {
   tenureCheckedBy?: string | null;
   markingChecked?: boolean;
   onMarkChecked?: () => void;
+  onOpenChangeLog?: () => void;
 }
 
 export function ReviewHeaderCard({
@@ -105,6 +107,7 @@ export function ReviewHeaderCard({
   tenureCheckedBy,
   markingChecked = false,
   onMarkChecked,
+  onOpenChangeLog,
 }: ReviewHeaderCardProps) {
   const { toast } = useToast();
   const { openInNewTab } = useOpenInNewTabPreference();
@@ -422,6 +425,19 @@ export function ReviewHeaderCard({
           >
             {mutation.saving ? "Saving..." : mutation.dirty ? "Save & Sync" : "Saved"}
           </Button>
+
+          {workspace.tenure_id && onOpenChangeLog && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<ClockCounterClockwise weight="bold" />}
+              onClick={onOpenChangeLog}
+              className="bg-white !h-7 !min-h-[26px] !px-2 !text-[11px]"
+              title="View serious workspace & ledger edit change log"
+            >
+              Change Log
+            </Button>
+          )}
 
           {workspace.tenure_id && !workspace.is_test && docType !== "covernote" && (
             <>

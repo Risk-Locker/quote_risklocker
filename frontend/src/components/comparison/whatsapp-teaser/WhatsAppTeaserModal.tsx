@@ -82,8 +82,12 @@ export function WhatsAppTeaserModal({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <Badge variant={s.quoteMode === "single" ? "info" : "default"}>
-                  {s.quoteMode === "single" ? "Single Quote" : `${s.selectedEntryIds.length} Quotes`}
+                <Badge variant={s.activeRoadtaxPreset ? "info" : s.quoteMode === "single" ? "info" : "default"}>
+                  {s.activeRoadtaxPreset
+                    ? "Roadtax Msg"
+                    : s.quoteMode === "single"
+                      ? "Single Quote"
+                      : `${s.selectedEntryIds.length} Quotes`}
                 </Badge>
                 <DialogPrimitive.Close asChild>
                   <button
@@ -163,7 +167,7 @@ export function WhatsAppTeaserModal({
                 <SpinnerGap size={20} className="animate-spin text-[var(--rl-red)]" />
                 <span>Preparing WhatsApp Teaser...</span>
               </div>
-            ) : s.studio.entries.length === 0 ? (
+            ) : s.studio.entries.length === 0 && !s.studio.roadtax_presets ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center">
                 <WarningCircle size={28} className="text-[var(--rl-text-muted)]" />
                 <p className="text-[14px] font-semibold text-[var(--rl-text-strong)]">
@@ -181,11 +185,13 @@ export function WhatsAppTeaserModal({
                   selectedEntryIds={s.selectedEntryIds}
                   activeTemplateId={s.activeTemplateId}
                   activeBuiltinId={s.activeBuiltinId}
+                  activeRoadtaxPreset={s.activeRoadtaxPreset}
                   options={s.options}
                   deletingTemplateId={s.deletingTemplateId}
                   onToggleEntry={s.handleToggleEntry}
                   onSelectAllVisible={s.handleSelectAllVisible}
                   onSelectRecommended={s.handleSelectRecommended}
+                  onSelectRoadtaxPreset={s.handleSelectRoadtaxPreset}
                   onSelectBuiltin={s.handleSelectBuiltin}
                   onSelectSavedTemplate={s.handleSelectSavedTemplate}
                   onEditTemplate={(tpl) => {

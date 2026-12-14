@@ -23,11 +23,12 @@ from app.models.tables import (
     InsuranceTenure,
     Session as SessionModel,
     TenureComparisonEntry,
+    UploadedFile,
 )
 from app.services.marketing_comparison.benefits_extractor import (
+    _extract_exact_basic_figure,
     _extract_excess,
     _extract_ncd_from_draft,
-    _extract_vehicle_motor_premium,
 )
 
 PolicyAnalysisMetricKey = Literal["excess", "premium", "ncd"]
@@ -86,6 +87,8 @@ def _draft_fields(sess: SessionModel | None) -> dict[str, Any]:
 def _build_metric_payload(
     *,
     flag: bool | None,
+    state: Literal["nil", "maintained", "increased", "decreased"] | None,
+    label: str | None,
     tone: Literal["good", "bad", "neutral"],
     current_str: str | None,
     previous_str: str | None,
@@ -94,6 +97,8 @@ def _build_metric_payload(
 ) -> dict[str, Any]:
     return {
         "flag": flag,
+        "state": state,
+        "label": label,
         "tone": tone,
         "current": current_str,
         "previous": previous_str,
@@ -264,7 +269,10 @@ def compute_policy_analysis_batch(
         sess_rows = list(
             db.scalars(
                 select(SessionModel)
-                .options(selectinload(SessionModel.draft))
+                .options(
+                    selectinload(SessionModel.draft),
+                    selectinload(SessionModel.uploaded_file).selectinload(UploadedFile.extraction_record),
+                )
                 .where(where_expr, SessionModel.status != "trash")
                 .order_by(SessionModel.created_at.desc())
             ).all()
@@ -310,19 +318,19 @@ def compute_policy_analysis_batch(
 
             if rank1_entry is not None:
                 rank1_excess = q2(rank1_entry.excess)
-                entry_mp = q2(rank1_entry.motor_premium)
-                if entry_mp > ZERO:
-                    rank1_premium = entry_mp
-                elif r1_fields:
-                    cand_mp = q2(_extract_vehicle_motor_premium(r1_fields))
-                    if cand_mp > ZERO:
-                        rank1_premium = cand_mp
+                entry_bp = getattr(rank1_entry, "basic_premium", None)
+                if entry_bp is not None and q2(entry_bp) > ZERO:
+                    rank1_premium = q2(entry_bp)
+                elif r1_fields or rank1_sess is not None:
+                    cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=rank1_sess)
+                    if cand_bp > ZERO:
+                        rank1_premium = q2(cand_bp)
             else:
-                if r1_fields:
+                if r1_fields or rank1_sess is not None:
                     rank1_excess = q2(_extract_excess(r1_fields))
-                    cand_mp = q2(_extract_vehicle_motor_premium(r1_fields))
-                    if cand_mp > ZERO:
-                        rank1_premium = cand_mp
+                    cand_bp, _ = _extract_exact_basic_figure(r1_fields, rank1_company or "", s_obj=rank1_sess)
+                    if cand_bp > ZERO:
+                        rank1_premium = q2(cand_bp)
 
             extracted_ncd = _extract_ncd_from_draft(r1_fields) if r1_fields else None
             if extracted_ncd is not None:
@@ -370,18 +378,12 @@ def compute_policy_analysis_batch(
 
             if prev_cn_sess is not None:
                 f_cn = _draft_fields(prev_cn_sess)
+                cn_comp = getattr(prev_cn_sess, "detected_company", "") or ""
                 if f_cn:
                     prev_excess = q2(_extract_excess(f_cn))
-                    mp = q2(_extract_vehicle_motor_premium(f_cn))
-                    if mp > ZERO:
-                        prev_premium = mp
-                if prev_premium is None and prev_t.won_premium is not None:
-                    wp = to_decimal(prev_t.won_premium, ZERO)
-                    if wp > ZERO:
-                        eff_rt = q2(prev_t.road_tax or ZERO) if prev_t.include_road_tax is not False else ZERO
-                        eff_rf = q2(prev_t.runner_fee or ZERO) if prev_t.include_runner_fee is not False else ZERO
-                        cand_wp = q2(wp - eff_rt - eff_rf)
-                        prev_premium = cand_wp if cand_wp > ZERO else q2(wp)
+                bp, _ = _extract_exact_basic_figure(f_cn, cn_comp, s_obj=prev_cn_sess)
+                if bp > ZERO:
+                    prev_premium = q2(bp)
                 if getattr(prev_t, "ncd_source", None) == "manual" and prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_cn:
@@ -402,15 +404,17 @@ def compute_policy_analysis_batch(
                 )
                 f_q = _draft_fields(p_sess)
                 prev_excess = q2(prev_best_entry.excess)
-                mp = q2(prev_best_entry.motor_premium)
-                if mp <= ZERO and f_q:
-                    mp = q2(_extract_vehicle_motor_premium(f_q))
-                if mp <= ZERO and prev_t.won_premium is not None:
-                    wp = to_decimal(prev_t.won_premium, ZERO)
-                    if wp > ZERO:
-                        mp = q2(wp)
-                if mp > ZERO:
-                    prev_premium = mp
+                entry_prev_bp = getattr(prev_best_entry, "basic_premium", None)
+                if entry_prev_bp is not None and q2(entry_prev_bp) > ZERO:
+                    prev_premium = q2(entry_prev_bp)
+                elif f_q or p_sess is not None:
+                    bp, _ = _extract_exact_basic_figure(
+                        f_q,
+                        getattr(prev_best_entry, "company_name", "") or "",
+                        s_obj=p_sess,
+                    )
+                    if bp > ZERO:
+                        prev_premium = q2(bp)
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_q:
@@ -420,16 +424,17 @@ def compute_policy_analysis_batch(
                 has_prev = True
 
             elif prev_quote_sessions:
-                f_q = _draft_fields(prev_quote_sessions[0])
+                p_q0 = prev_quote_sessions[0]
+                f_q = _draft_fields(p_q0)
                 if f_q:
                     prev_excess = q2(_extract_excess(f_q))
-                    mp = q2(_extract_vehicle_motor_premium(f_q))
-                    if mp > ZERO:
-                        prev_premium = mp
-                if prev_premium is None and prev_t.won_premium is not None:
-                    wp = to_decimal(prev_t.won_premium, ZERO)
-                    if wp > ZERO:
-                        prev_premium = q2(wp)
+                bp, _ = _extract_exact_basic_figure(
+                    f_q,
+                    getattr(p_q0, "detected_company", "") or "",
+                    s_obj=p_q0,
+                )
+                if bp > ZERO:
+                    prev_premium = q2(bp)
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
                 elif f_q:
@@ -439,12 +444,9 @@ def compute_policy_analysis_batch(
                 has_prev = prev_premium is not None or prev_ncd is not None or prev_excess is not None
 
             else:
-                wp = to_decimal(prev_t.won_premium, ZERO) if prev_t.won_premium is not None else ZERO
-                if wp > ZERO:
-                    prev_premium = q2(wp)
                 if prev_t.ncd_percentage is not None:
                     prev_ncd = to_decimal(prev_t.ncd_percentage)
-                has_prev = prev_premium is not None or prev_ncd is not None
+                has_prev = prev_ncd is not None
 
         if not has_prev:
             results[t.id] = {
@@ -467,42 +469,65 @@ def compute_policy_analysis_batch(
             continue
 
         # --- Evaluate Rules ---
-        # 1. Excess: >= Previous is Yes (Red/Bad), < Previous is No (Green/Good); 0 vs 0 is No (Green/Good)
+        # 1. Excess: 0 vs 0 = Nil (Good), equal = Maintained (Good), lower = Decreased (Good), higher = Increased (Bad)
         excess_metric: dict[str, Any] | None = None
         if rank1_excess is not None and prev_excess is not None:
-            is_yes = not (rank1_excess == ZERO and prev_excess == ZERO) and (rank1_excess >= prev_excess)
             delta_ex = q2(rank1_excess - prev_excess)
+            if rank1_excess == ZERO and prev_excess == ZERO:
+                ex_state, ex_label, ex_tone, ex_flag = "nil", "Nil", "good", False
+            elif rank1_excess == prev_excess:
+                ex_state, ex_label, ex_tone, ex_flag = "maintained", "Maintained", "good", False
+            elif rank1_excess < prev_excess:
+                ex_state, ex_label, ex_tone, ex_flag = "decreased", "Decreased", "good", False
+            else:
+                ex_state, ex_label, ex_tone, ex_flag = "increased", "Increased", "bad", True
             excess_metric = _build_metric_payload(
-                flag=is_yes,
-                tone="bad" if is_yes else "good",
+                flag=ex_flag,
+                state=ex_state,
+                label=ex_label,
+                tone=ex_tone,
                 current_str=_format_money_str(rank1_excess),
                 previous_str=_format_money_str(prev_excess),
                 delta_str=_format_money_str(delta_ex),
                 delta_num=delta_ex,
             )
 
-        # 2. Insurance Premium: >= Previous is Yes (Red/Bad), < Previous is No (Green/Good)
+        # 2. Basic Premium (pre-NCD, excl. add-ons/road tax/runner): equal = Maintained (Good), lower = Decreased (Good), higher = Increased (Bad)
         premium_metric: dict[str, Any] | None = None
         if rank1_premium is not None and prev_premium is not None:
-            is_yes = rank1_premium >= prev_premium
             delta_prem = q2(rank1_premium - prev_premium)
+            if rank1_premium == prev_premium:
+                pr_state, pr_label, pr_tone, pr_flag = "maintained", "Maintained", "good", False
+            elif rank1_premium < prev_premium:
+                pr_state, pr_label, pr_tone, pr_flag = "decreased", "Decreased", "good", False
+            else:
+                pr_state, pr_label, pr_tone, pr_flag = "increased", "Increased", "bad", True
             premium_metric = _build_metric_payload(
-                flag=is_yes,
-                tone="bad" if is_yes else "good",
+                flag=pr_flag,
+                state=pr_state,
+                label=pr_label,
+                tone=pr_tone,
                 current_str=_format_money_str(rank1_premium),
                 previous_str=_format_money_str(prev_premium),
                 delta_str=_format_money_str(delta_prem),
                 delta_num=delta_prem,
             )
 
-        # 3. NCD: >= Previous is Yes (Green/Good), < Previous is No (Red/Bad)
+        # 3. NCD: higher = Increased (Good), equal = Maintained (Good), lower = Decreased (Bad)
         ncd_metric: dict[str, Any] | None = None
         if rank1_ncd is not None and prev_ncd is not None:
-            is_yes = rank1_ncd >= prev_ncd
             delta_ncd = q2(rank1_ncd - prev_ncd)
+            if rank1_ncd > prev_ncd:
+                nc_state, nc_label, nc_tone, nc_flag = "increased", "Increased", "good", True
+            elif rank1_ncd == prev_ncd:
+                nc_state, nc_label, nc_tone, nc_flag = "maintained", "Maintained", "good", True
+            else:
+                nc_state, nc_label, nc_tone, nc_flag = "decreased", "Decreased", "bad", False
             ncd_metric = _build_metric_payload(
-                flag=is_yes,
-                tone="good" if is_yes else "bad",
+                flag=nc_flag,
+                state=nc_state,
+                label=nc_label,
+                tone=nc_tone,
                 current_str=_format_pct_str(rank1_ncd),
                 previous_str=_format_pct_str(prev_ncd),
                 delta_str=_format_pct_str(delta_ncd),
@@ -533,6 +558,8 @@ def strip_internal_policy_analysis_fields(analysis: dict[str, Any] | None) -> di
         if isinstance(m, dict):
             cleaned[key] = {
                 "flag": m.get("flag"),
+                "state": m.get("state"),
+                "label": m.get("label"),
                 "tone": m.get("tone"),
                 "current": m.get("current"),
                 "previous": m.get("previous"),

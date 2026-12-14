@@ -6,6 +6,7 @@ import { apiErrorMessage } from "@/lib/errors";
 import { normalizeWhatsAppHref } from "@/components/subagents/types";
 import type {
   ConfirmedTeaserRecord,
+  RoadtaxPresetKey,
   TeaserOptions,
   TeaserQuoteMode,
   TeaserRenderResult,
@@ -71,6 +72,7 @@ export function useWhatsAppTeaserStudio({
   const [selectedEntryIds, setSelectedEntryIds] = useState<string[]>([]);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [activeBuiltinId, setActiveBuiltinId] = useState<TeaserOptions["format"]>("executive_points");
+  const [activeRoadtaxPreset, setActiveRoadtaxPreset] = useState<RoadtaxPresetKey | null>(null);
   const [options, setOptions] = useState<TeaserOptions>(DEFAULT_OPTIONS);
 
   const [isViewingConfirmed, setIsViewingConfirmed] = useState(false);
@@ -128,6 +130,7 @@ export function useWhatsAppTeaserStudio({
       setSelectedEntryIds(init.selected_entry_ids || res.entries.map((e) => e.id));
       setActiveTemplateId(init.template_id);
       setActiveBuiltinId((init.builtin_style_id as TeaserOptions["format"]) || initOpts.format || "executive_points");
+      setActiveRoadtaxPreset(null);
       setOptions(initOpts);
       setIsViewingConfirmed(Boolean(res.confirmed && !initialSessionId));
       setInstruction("");
@@ -227,14 +230,16 @@ export function useWhatsAppTeaserStudio({
 
   const handleToggleEntry = (entryId: string) => {
     const exists = selectedEntryIds.includes(entryId);
-    if (exists && selectedEntryIds.length === 1) return;
-    const next = exists ? selectedEntryIds.filter((id) => id !== entryId) : [...selectedEntryIds, entryId];
+    if (exists && selectedEntryIds.length === 1 && !activeRoadtaxPreset) return;
+    setActiveRoadtaxPreset(null);
+    const next = exists && selectedEntryIds.length > 1 ? selectedEntryIds.filter((id) => id !== entryId) : exists ? selectedEntryIds : [...selectedEntryIds, entryId];
     setSelectedEntryIds(next);
     runRender({ entryIds: next, useAi: false });
   };
 
   const handleSelectAllVisible = () => {
     if (!studio) return;
+    setActiveRoadtaxPreset(null);
     const allIds = studio.entries.map((e) => e.id);
     setSelectedEntryIds(allIds);
     runRender({ entryIds: allIds, useAi: false });
@@ -244,11 +249,30 @@ export function useWhatsAppTeaserStudio({
     if (!studio) return;
     const recIds = studio.entries.filter((e) => e.is_recommended).map((e) => e.id);
     if (recIds.length === 0) return;
+    setActiveRoadtaxPreset(null);
     setSelectedEntryIds(recIds);
     runRender({ entryIds: recIds, useAi: false });
   };
 
+  const handleSelectRoadtaxPreset = (key: RoadtaxPresetKey) => {
+    const presetText = studio?.roadtax_presets?.[key];
+    if (!presetText) return;
+    setActiveRoadtaxPreset(key);
+    setIsViewingConfirmed(false);
+    applyDraft(
+      {
+        text: presetText,
+        sourceMode: "deterministic",
+        mathVerified: true,
+        mathWarnings: [],
+        aiFallbackReason: null,
+      },
+      true
+    );
+  };
+
   const handleSelectBuiltin = (styleId: TeaserOptions["format"]) => {
+    setActiveRoadtaxPreset(null);
     const def = studio?.builtin_styles.find((s) => s.id === styleId)?.default_options || {};
     const nextOpts: TeaserOptions = { ...options, ...def, format: styleId };
     setActiveTemplateId(null);
@@ -258,6 +282,7 @@ export function useWhatsAppTeaserStudio({
   };
 
   const handleSelectSavedTemplate = (tpl: WhatsAppTeaserTemplate) => {
+    setActiveRoadtaxPreset(null);
     const nextOpts: TeaserOptions = { ...options, ...(tpl.style_config || {}) };
     setActiveTemplateId(tpl.id);
     setOptions(nextOpts);
@@ -265,6 +290,7 @@ export function useWhatsAppTeaserStudio({
   };
 
   const handleOptionChange = <K extends keyof TeaserOptions>(key: K, value: TeaserOptions[K]) => {
+    setActiveRoadtaxPreset(null);
     const nextOpts = { ...options, [key]: value };
     setOptions(nextOpts);
     runRender({ opts: nextOpts, useAi: false });
@@ -273,6 +299,7 @@ export function useWhatsAppTeaserStudio({
   const handleAiRewrite = (customInst?: string, patch?: Partial<TeaserOptions>) => {
     const effectiveInst = (customInst !== undefined ? customInst : instruction).trim();
     if (!effectiveInst && !patch) return;
+    setActiveRoadtaxPreset(null);
 
     const nextOpts = patch ? { ...options, ...patch } : options;
     if (patch) {
@@ -291,6 +318,7 @@ export function useWhatsAppTeaserStudio({
   };
 
   const handleRegenerate = () => {
+    setActiveRoadtaxPreset(null);
     runRender({ useAi: true, customPrompt: instruction.trim(), regenerate: true });
   };
 
@@ -463,6 +491,7 @@ export function useWhatsAppTeaserStudio({
     selectedEntryIds,
     activeTemplateId,
     activeBuiltinId,
+    activeRoadtaxPreset,
     options,
     isViewingConfirmed,
     previewMode,
@@ -485,6 +514,7 @@ export function useWhatsAppTeaserStudio({
     handleToggleEntry,
     handleSelectAllVisible,
     handleSelectRecommended,
+    handleSelectRoadtaxPreset,
     handleSelectBuiltin,
     handleSelectSavedTemplate,
     handleOptionChange,

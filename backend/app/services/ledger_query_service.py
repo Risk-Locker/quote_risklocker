@@ -378,6 +378,8 @@ def apply_base_ledger_filters(query: Any, spec: LedgerFilterSpec) -> Any:
             )
         elif sf_lower in ("individual", "direct"):
             query = query.where(InsuranceTenure.subagent_mode == "individual")
+        elif sf_lower in ("corporate", "corporate_direct", "company_direct"):
+            query = query.where(InsuranceTenure.subagent_mode == "corporate")
         else:
             query = query.where(InsuranceTenure.subagent_id == sf_clean)
 

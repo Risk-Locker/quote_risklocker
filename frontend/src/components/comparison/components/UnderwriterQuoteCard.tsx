@@ -78,6 +78,7 @@ export interface UnderwriterQuoteCardProps {
   remoteEditorName?: string | null;
   recentChanges?: Record<string, RecentChangeMarker>;
   onHoverFocus?: (focusKey: string | null) => void;
+  subgridRowCount?: number;
 }
 
 export function UnderwriterQuoteCard({
@@ -122,6 +123,7 @@ export function UnderwriterQuoteCard({
   remoteEditorName = null,
   recentChanges = {},
   onHoverFocus,
+  subgridRowCount,
 }: UnderwriterQuoteCardProps) {
   const isRemoteFocused =
     remoteFocus === `entry:${entry.id}` || (Boolean(remoteFocus) && remoteFocus!.startsWith(`entry:${entry.id}:`));
@@ -223,23 +225,31 @@ export function UnderwriterQuoteCard({
     );
   };
 
+  const headerBgCls = isWinner ? "bg-[#f5f5f7]/60" : "bg-white";
+  const hasCalloutBand = Boolean((isRef && entry.ref_full_quote_hint) || entry.ranking_explanation || entry.notes);
+
   return (
     <div
       id={`comparison-entry-${entry.id}`}
       key={entry.id}
-      className={`w-[286px] shrink-0 rounded-2xl overflow-hidden bg-white flex flex-col justify-between transition-all duration-300 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${
+      style={subgridRowCount ? { gridRow: `span ${subgridRowCount} / span ${subgridRowCount}` } : undefined}
+      className={`w-[286px] shrink-0 rounded-2xl overflow-hidden bg-white ${
+        subgridRowCount
+          ? "grid grid-rows-subgrid print:flex print:flex-col print:justify-between"
+          : "flex flex-col justify-between"
+      } transition-colors duration-200 relative break-inside-avoid print:w-auto print:flex-1 print:min-w-[200px] ${
         isRemoteFocused
-          ? "border-2 border-amber-400 ring-4 ring-amber-300/35 shadow-lg"
+          ? "border border-amber-400 ring-2 ring-amber-400 shadow-lg"
           : isSpotlighted
-          ? "border-2 border-emerald-600 ring-4 ring-emerald-500/30 shadow-xl scale-[1.01]"
-          : isViewingPdf
-          ? "border-2 border-[#1b1717] ring-4 ring-[#1b1717]/15 shadow-xl scale-[1.01]"
-          : isWinner
-            ? "border-2 border-[#1b1717] shadow-lg ring-1 ring-black/5"
-            : "border border-[#e5e5ea] shadow-xs hover:border-neutral-400"
-        }`}
+            ? "border border-emerald-600 ring-2 ring-emerald-500 shadow-xl"
+            : isViewingPdf
+              ? "border border-[#1b1717] ring-2 ring-[#1b1717] shadow-xl"
+              : isWinner
+                ? "border border-[#1b1717] ring-2 ring-[#1b1717] shadow-lg"
+                : "border border-[#e5e5ea] shadow-xs hover:border-neutral-400"
+      }`}
     >
-      {/* Equal Height Standardized Top Slot (h-8) for Perfect Grid Row Alignment */}
+      {/* Track 1: Equal Height Standardized Top Slot (h-8) */}
       {isSpotlighted ? (
         <div className="h-8 bg-emerald-600 text-white text-xs font-bold px-3 flex items-center justify-between shrink-0">
           <span className="flex items-center gap-1.5">
@@ -270,295 +280,222 @@ export function UnderwriterQuoteCard({
         </div>
       )}
 
-      <div>
-        {/* 4-Row Card Header */}
-        <div className={`p-4 border-b ${isWinner ? "border-[#e5e5ea] bg-[#f5f5f7]/60" : "border-[#e5e5ea]"}`}>
-          {/* Row 1: Company Name + Visibility Toggle */}
-          <div className="flex items-center justify-between gap-2 h-7">
-            <div className="flex items-center gap-1 min-w-0">
-              <h3 className="font-bold text-sm text-[#1b1717] uppercase tracking-tight truncate whitespace-nowrap" title={entry.company_name}>
-                {formatShortInsurerName(entry.company_name)}
-              </h3>
-              {isRef && (
-                <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
-                  REF
-                </span>
-              )}
-              {entry.converted_from_image && (
-                <span className="rounded bg-neutral-100 text-neutral-700 border border-neutral-200 px-1 py-0.5 text-[9px] font-semibold shrink-0">
-                  IMG
-                </span>
-              )}
-              {renderReviewFlag("company_name", "Insurer Name")}
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {isViewingPdf && (
-                <span className="rounded bg-[#1b1717] text-white px-1.5 py-0.2 text-[9px] font-bold">
-                  PDF ★
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={isReadOnly || rescanningQuoteId === entry.id || isRescanning}
-                onClick={() => onRescanQuote(entry)}
-                className="p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                title={isReadOnly ? "Read-only: active editor holds control" : rescanningQuoteId === entry.id ? "Re-analyzing quotation..." : "Re-extract & re-analyze quote from source PDF"}
-              >
-                <ArrowsClockwise
-                  size={15}
-                  weight="bold"
-                  className={rescanningQuoteId === entry.id ? "animate-spin text-[#ed1c24]" : ""}
-                />
-              </button>
-              <button
-                type="button"
-                disabled={isReadOnly}
-                onClick={() => onToggleHideEntry(entry)}
-                className={`p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${entry.is_hidden ? "text-neutral-400 bg-neutral-100" : ""
-                  }`}
-                title={isReadOnly ? "Read-only: active editor holds control" : entry.is_hidden ? "Unhide this quotation card" : "Hide this card from comparison & snapshot"}
-              >
-                {entry.is_hidden ? <EyeSlash size={15} weight="bold" /> : <Eye size={15} />}
-              </button>
-            </div>
-          </div>
+      {/* Track 2: Header Row 1 — Company Name + Badges + Controls */}
+      <div className={`px-4 pt-4 pb-1 flex items-center justify-between gap-2 ${headerBgCls}`}>
+        <div className="flex items-center gap-1 min-w-0">
+          <h3 className="font-bold text-sm text-[#1b1717] uppercase tracking-tight truncate whitespace-nowrap" title={entry.company_name}>
+            {formatShortInsurerName(entry.company_name)}
+          </h3>
+          {isRef && (
+            <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
+              REF
+            </span>
+          )}
+          {entry.converted_from_image && (
+            <span className="rounded bg-neutral-100 text-neutral-700 border border-neutral-200 px-1 py-0.5 text-[9px] font-semibold shrink-0">
+              IMG
+            </span>
+          )}
+          {renderReviewFlag("company_name", "Insurer Name")}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {isViewingPdf && (
+            <span className="rounded bg-[#1b1717] text-white px-1.5 py-0.2 text-[9px] font-bold">
+              PDF ★
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={isReadOnly || rescanningQuoteId === entry.id || isRescanning}
+            onClick={() => onRescanQuote(entry)}
+            className="p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={isReadOnly ? "Read-only: active editor holds control" : rescanningQuoteId === entry.id ? "Re-analyzing quotation..." : "Re-extract & re-analyze quote from source PDF"}
+          >
+            <ArrowsClockwise
+              size={15}
+              weight="bold"
+              className={rescanningQuoteId === entry.id ? "animate-spin text-[#ed1c24]" : ""}
+            />
+          </button>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={() => onToggleHideEntry(entry)}
+            className={`p-1 rounded text-neutral-400 hover:text-[#1b1717] hover:bg-neutral-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              entry.is_hidden ? "text-neutral-400 bg-neutral-100" : ""
+            }`}
+            title={isReadOnly ? "Read-only: active editor holds control" : entry.is_hidden ? "Unhide this quotation card" : "Hide this card from comparison & snapshot"}
+          >
+            {entry.is_hidden ? <EyeSlash size={15} weight="bold" /> : <Eye size={15} />}
+          </button>
+        </div>
+      </div>
 
-          {/* Row 2: Rank badge with clean highlight & instant click-to-rank picker */}
-          <div className="mt-2 min-h-[26px] flex items-center justify-between gap-1">
-            {editingRankEntryId === entry.id && visibleDisplayEntriesCount > 1 ? (
-              <div className="flex items-center gap-1 flex-wrap py-0.5">
-                <span className="text-[10px] text-[#6e6e73] font-bold mr-0.5">Rank:</span>
-                {Array.from({ length: visibleDisplayEntriesCount }, (_, i) => i + 1).map((num) => {
-                  const currentRank = visibleRanksMap[entry.id] ?? 1;
-                  return (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => {
-                        onSetManualRank(entry, num);
-                        onSetEditingRankEntryId(null);
-                      }}
-                      className={`w-6 h-6 flex items-center justify-center text-[11px] font-bold rounded border cursor-pointer transition-colors ${currentRank === num
-                          ? "bg-[#1b1717] text-white border-[#1b1717] font-black"
-                          : "bg-white text-[#454545] border-[#e5e5ea] hover:bg-neutral-100"
-                        }`}
-                    >
-                      {num}
-                    </button>
-                  );
-                })}
+      {/* Track 3: Header Row 2 — Rank Badge & Manual Rank Picker */}
+      <div className={`px-4 py-1 flex items-center justify-between gap-1 ${headerBgCls}`}>
+        {editingRankEntryId === entry.id && visibleDisplayEntriesCount > 1 ? (
+          <div className="flex items-center gap-1 flex-wrap py-0.5">
+            <span className="text-[10px] text-[#6e6e73] font-bold mr-0.5">Rank:</span>
+            {Array.from({ length: visibleDisplayEntriesCount }, (_, i) => i + 1).map((num) => {
+              const currentRank = visibleRanksMap[entry.id] ?? 1;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => {
+                    onSetManualRank(entry, num);
+                    onSetEditingRankEntryId(null);
+                  }}
+                  className={`w-6 h-6 flex items-center justify-center text-[11px] font-bold rounded border cursor-pointer transition-colors ${
+                    currentRank === num
+                      ? "bg-[#1b1717] text-white border-[#1b1717] font-black"
+                      : "bg-white text-[#454545] border-[#e5e5ea] hover:bg-neutral-100"
+                  }`}
+                >
+                  {num}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => onSetEditingRankEntryId(null)}
+              className="text-[11px] text-[#6e6e73] hover:text-[#1b1717] ml-1 cursor-pointer font-bold px-1"
+              title="Close"
+            >
+              ✕
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            {(() => {
+              const r = visibleRanksMap[entry.id] ?? 1;
+              const canEdit = !isReadOnly && visibleDisplayEntriesCount > 1;
+              return (
                 <button
                   type="button"
-                  onClick={() => onSetEditingRankEntryId(null)}
-                  className="text-[11px] text-[#6e6e73] hover:text-[#1b1717] ml-1 cursor-pointer font-bold px-1"
-                  title="Close"
+                  disabled={!canEdit}
+                  onClick={() => canEdit && onSetEditingRankEntryId(entry.id)}
+                  className={`rounded font-bold px-2 py-0.5 text-[11px] transition-colors ${
+                    r === 1
+                      ? "bg-amber-100 text-amber-950 border border-amber-300"
+                      : "bg-neutral-100 text-neutral-800 border border-neutral-300"
+                  } ${canEdit ? "hover:bg-amber-200 cursor-pointer" : "cursor-default"}`}
+                  title={isReadOnly ? "Read-only mode" : canEdit ? "Click to change rank" : "Only 1 quotation visible"}
                 >
-                  ✕
+                  Rank #{r}
                 </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5">
-                {(() => {
-                  const r = visibleRanksMap[entry.id] ?? 1;
-                  const canEdit = !isReadOnly && visibleDisplayEntriesCount > 1;
-                  return (
-                    <button
-                      type="button"
-                      disabled={!canEdit}
-                      onClick={() => canEdit && onSetEditingRankEntryId(entry.id)}
-                      className={`rounded font-bold px-2 py-0.5 text-[11px] transition-colors ${r === 1
-                          ? "bg-amber-100 text-amber-950 border border-amber-300"
-                          : "bg-neutral-100 text-neutral-800 border border-neutral-300"
-                        } ${canEdit ? "hover:bg-amber-200 cursor-pointer" : "cursor-default"}`}
-                      title={isReadOnly ? "Read-only mode" : canEdit ? "Click to change rank" : "Only 1 quotation visible"}
-                    >
-                      Rank #{r}
-                    </button>
-                  );
-                })()}
-                {entry.manual_rank != null && (
-                  <span className="text-[9px] text-[#8e8e93] font-semibold">(Manual)</span>
-                )}
-                {isWinner && (
-                  <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
-                    Winner ★
-                  </span>
-                )}
-              </div>
+              );
+            })()}
+            {entry.manual_rank != null && (
+              <span className="text-[9px] text-[#8e8e93] font-semibold">(Manual)</span>
             )}
-          </div>
-
-          {/* Row 2.5: Logical Underwriter Ranking & YoY Comparative Callout */}
-          {isRef && entry.ref_full_quote_hint ? (
-            <div className="mt-2 rounded-md px-2 py-1 text-[10px] leading-snug border bg-amber-50 border-amber-200 text-amber-950 font-medium">
-              Full quotation schedule detected — click Convert to Regular Quote below if this is not a Ref screenshot.
-            </div>
-          ) : null}
-          {(entry.ranking_explanation || entry.notes) ? (
-            <div
-              className={`mt-2 rounded-md px-2 py-1.5 text-[10px] leading-snug border ${(visibleRanksMap[entry.id] ?? entry.rank ?? 1) === 1
-                  ? "bg-amber-50/90 border-amber-200 text-amber-950 font-semibold"
-                  : "bg-neutral-50 border-neutral-200/80 text-[#454545]"
-                }`}
-              title={entry.ranking_explanation || entry.notes || undefined}
-            >
-              <div className="whitespace-pre-line break-words">{entry.ranking_explanation || entry.notes}</div>
-            </div>
-          ) : null}
-
-          {/* Row 3: Constant Quotation Version Row */}
-          <div className="mt-2 min-h-[28px] flex items-center justify-between gap-1.5">
-            {group.entries.length > 1 ? (
-              <div className="flex items-center gap-1 p-0.5 bg-neutral-100 rounded-lg border border-neutral-200">
-                {[...group.entries]
-                  .sort((a, b) => (a.version || 0) - (b.version || 0))
-                  .map((q, qIdx) => {
-                    const isThisSelected = q.id === entry.id;
-                    const displayVer = qIdx + 1;
-                    const isLatest = qIdx === group.entries.length - 1;
-                    return (
-                      <button
-                        key={q.id}
-                        type="button"
-                        onClick={() => onSelectActiveVersion(groupKey, q.id)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer shrink-0 ${isThisSelected
-                            ? "bg-[#1b1717] text-white shadow-xs"
-                            : "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60"
-                          }`}
-                        title={`v${displayVer} • RM ${formatMoneyWithRounding(
-                          roundingMode === "whole"
-                            ? (q.whole_total_payable ?? q.total_payable)
-                            : (roundingMode === "5cent" || roundingMode === "bnm5")
-                              ? (q.bnm_5cent_total_payable ?? q.exact_total_payable ?? q.total_payable)
-                              : (q.exact_total_payable ?? q.total_payable),
-                          roundingMode
-                        )}${isLatest ? " (Latest)" : ""}`}
-                      >
-                        <span>v{displayVer}</span>
-                        {isLatest && <span className="text-[9px] opacity-75 font-normal">Latest</span>}
-                        {q.is_recommended && (
-                          <Star
-                            weight="fill"
-                            size={10}
-                            className={isThisSelected ? "text-amber-300" : "text-amber-500"}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-              </div>
-            ) : (
-              <span className="text-[10px] font-semibold text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded border border-neutral-200">
-                v1 (Latest)
+            {isWinner && (
+              <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
+                Winner ★
               </span>
             )}
-            <span className="text-[10px] text-neutral-400 font-mono">
-              {entry.is_manual && !entry.session_id ? "Portal" : "PDF"}
-            </span>
           </div>
+        )}
+      </div>
 
-          {/* Row 4: Valuation & Quotation Reference */}
-          <div className="mt-2 pt-1 border-t border-[#e5e5ea]/80 flex items-center justify-between gap-1.5 min-h-[22px]">
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="agreed_value"
-                label="Agreed Value / Valuation"
-                currentValue={
-                  entry.valuation_type === "agreed_value" || entry.agreed_value
-                    ? "Yes"
-                    : entry.valuation_type === "not_applicable"
-                      ? "Not Applicable"
-                      : "No"
-                }
-                isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs text-[#6e6e73] font-medium">
-                    {entry.valuation_type === "agreed_value"
-                      ? "Agreed Value"
-                      : entry.valuation_type === "not_applicable"
-                        ? "Not Applicable"
-                        : "Market Value"}
-                  </span>
-                  <span className="font-mono text-[10px] text-[#8e8e93]">
-                    {entry.valuation_type === "agreed_value"
-                      ? "[A]"
-                      : entry.valuation_type === "not_applicable"
-                        ? "[N/A]"
-                        : "[M]"}
-                  </span>
-                </div>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-xs text-[#6e6e73] font-medium">
-                  {entry.valuation_type === "agreed_value"
-                    ? "Agreed Value"
-                    : entry.valuation_type === "not_applicable"
-                      ? "Not Applicable"
-                      : "Market Value"}
-                </span>
-                <span className="font-mono text-[10px] text-[#8e8e93]">
-                  {entry.valuation_type === "agreed_value"
-                    ? "[A]"
-                    : entry.valuation_type === "not_applicable"
-                      ? "[N/A]"
-                      : "[M]"}
-                </span>
-              </div>
-            )}
-            <span
-              className="font-mono text-[10px] text-[#6e6e73] truncate max-w-[130px] shrink-0"
-              title={entry.source_quotation_no || entry.quotation_ref || undefined}
-            >
-              Ref: {entry.source_quotation_no || entry.quotation_ref || "—"}
-            </span>
+      {/* Track 4: Header Row 2.5 — Ranking & YoY Comparative Callout */}
+      <div className={`${hasCalloutBand ? "px-4 py-1.5 space-y-1.5" : ""} ${headerBgCls}`}>
+        {isRef && entry.ref_full_quote_hint ? (
+          <div className="rounded-md px-2 py-1 text-[10px] leading-snug border bg-amber-50 border-amber-200 text-amber-950 font-medium">
+            Full quotation schedule detected — click Convert to Regular Quote below if this is not a Ref screenshot.
           </div>
-
-          {/* Row 5: Policy Period */}
-          <div className="mt-2 pt-1.5 border-t border-[#e5e5ea]/80 flex items-center justify-between text-[11px] min-h-[26px]">
-            <span className="text-[#6e6e73] font-medium flex items-center gap-1">
-              {isWinner && <Star size={11} weight="fill" className="text-amber-500" />}
-              {isWinner ? "Winner Period:" : "Period:"}
-            </span>
-            <span className={`font-mono ${isWinner ? "font-bold text-neutral-900" : "text-neutral-800 font-medium"}`}>
-              {entry.coverage_period_formatted || tenure.coverage_period_formatted}
-            </span>
-          </div>
-        </div>
-
-        {/* Numeric Figures Card with Exact Locked Heights */}
-        <div className="px-4 py-3.5 space-y-3 border-b border-[#e5e5ea] bg-[#fafafa]/60">
+        ) : null}
+        {entry.ranking_explanation || entry.notes ? (
           <div
-            className={`h-[48px] flex flex-col justify-center ${liveFieldRowCls("sum_insured")}`}
-            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:sum_insured`)}
-            onMouseLeave={() => onHoverFocus?.(null)}
+            className={`rounded-md px-2 py-1.5 text-[10px] leading-snug border ${
+              (visibleRanksMap[entry.id] ?? entry.rank ?? 1) === 1
+                ? "bg-amber-50/90 border-amber-200 text-amber-950 font-semibold"
+                : "bg-neutral-50 border-neutral-200/80 text-[#454545]"
+            }`}
+            title={entry.ranking_explanation || entry.notes || undefined}
           >
-            <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
-              <span>Sum Insured</span>
-              {renderReviewFlag("sum_insured", "Sum Insured")}
-              {renderLiveFieldMarker("sum_insured")}
-            </span>
-            <div className="flex items-baseline gap-1.5">
-              {onPatchEntryField ? (
-                <InlineComparisonFieldEditor
-                  field="sum_insured"
-                  label="Sum Insured (RM)"
-                  currentValue={entry.sum_insured}
-                  isOverridden={isFieldOverridden("sum_insured")}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
-                  <p className="font-mono text-base font-bold text-[#1b1717]">
-                    RM {entry.sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}
-                  </p>
-                </InlineComparisonFieldEditor>
-              ) : (
-                <p className="font-mono text-base font-bold text-[#1b1717]">
-                  RM {entry.sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}
-                </p>
-              )}
-              <span className="text-xs text-[#6e6e73]">
+            <div className="whitespace-pre-line break-words">{entry.ranking_explanation || entry.notes}</div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Track 5: Header Row 3 — Quotation Version Selector */}
+      <div className={`px-4 py-1.5 flex items-center justify-between gap-1.5 ${headerBgCls}`}>
+        {group.entries.length > 1 ? (
+          <div className="flex items-center gap-1 p-0.5 bg-neutral-100 rounded-lg border border-neutral-200">
+            {[...group.entries]
+              .sort((a, b) => (a.version || 0) - (b.version || 0))
+              .map((q, qIdx) => {
+                const isThisSelected = q.id === entry.id;
+                const displayVer = qIdx + 1;
+                const isLatest = qIdx === group.entries.length - 1;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => onSelectActiveVersion(groupKey, q.id)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer shrink-0 ${
+                      isThisSelected
+                        ? "bg-[#1b1717] text-white shadow-xs"
+                        : "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60"
+                    }`}
+                    title={`v${displayVer} • RM ${formatMoneyWithRounding(
+                      roundingMode === "whole"
+                        ? (q.whole_total_payable ?? q.total_payable)
+                        : roundingMode === "5cent" || roundingMode === "bnm5"
+                          ? (q.bnm_5cent_total_payable ?? q.exact_total_payable ?? q.total_payable)
+                          : (q.exact_total_payable ?? q.total_payable),
+                      roundingMode
+                    )}${isLatest ? " (Latest)" : ""}`}
+                  >
+                    <span>v{displayVer}</span>
+                    {isLatest && <span className="text-[9px] opacity-75 font-normal">Latest</span>}
+                    {q.is_recommended && (
+                      <Star
+                        weight="fill"
+                        size={10}
+                        className={isThisSelected ? "text-amber-300" : "text-amber-500"}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+          </div>
+        ) : (
+          <span className="text-[10px] font-semibold text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded border border-neutral-200">
+            v1 (Latest)
+          </span>
+        )}
+        <span className="text-[10px] text-neutral-400 font-mono">
+          {entry.is_manual && !entry.session_id ? "Portal" : "PDF"}
+        </span>
+      </div>
+
+      {/* Track 6: Header Row 4 — Valuation & Quotation Reference */}
+      <div className={`px-4 py-1.5 border-t border-[#e5e5ea]/80 flex items-center justify-between gap-1.5 ${headerBgCls}`}>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="agreed_value"
+            label="Agreed Value / Valuation"
+            currentValue={
+              entry.valuation_type === "agreed_value" || entry.agreed_value
+                ? "Yes"
+                : entry.valuation_type === "not_applicable"
+                  ? "Not Applicable"
+                  : "No"
+            }
+            isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs text-[#6e6e73] font-medium">
+                {entry.valuation_type === "agreed_value"
+                  ? "Agreed Value"
+                  : entry.valuation_type === "not_applicable"
+                    ? "Not Applicable"
+                    : "Market Value"}
+              </span>
+              <span className="font-mono text-[10px] text-[#8e8e93]">
                 {entry.valuation_type === "agreed_value"
                   ? "[A]"
                   : entry.valuation_type === "not_applicable"
@@ -566,640 +503,706 @@ export function UnderwriterQuoteCard({
                     : "[M]"}
               </span>
             </div>
-          </div>
-
-          <div
-            className={`min-h-[44px] flex flex-col justify-center ${liveFieldRowCls("motor_premium")}`}
-            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:motor_premium`)}
-            onMouseLeave={() => onHoverFocus?.(null)}
-          >
-            <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
-              <span>Motor Premium</span>
-              {renderReviewFlag("motor_premium", "Motor Premium")}
-              {renderLiveFieldMarker("motor_premium")}
+          </InlineComparisonFieldEditor>
+        ) : (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs text-[#6e6e73] font-medium">
+              {entry.valuation_type === "agreed_value"
+                ? "Agreed Value"
+                : entry.valuation_type === "not_applicable"
+                  ? "Not Applicable"
+                  : "Market Value"}
             </span>
-            {(() => {
-              const hasMotorDisc =
-                (entry.net_motor_premium != null && entry.net_motor_premium < (entry.exact_motor_premium ?? entry.motor_premium)) &&
-                ((entry.effective_discount ?? 0) > 0);
-              const grossDisplay = formatMoneyWithRounding(
-                roundingMode === "whole"
-                  ? (entry.whole_motor_premium ?? entry.exact_motor_premium ?? entry.motor_premium)
-                  : (roundingMode === "5cent" || roundingMode === "bnm5")
-                    ? (entry.bnm_5cent_motor_premium ?? entry.exact_motor_premium ?? entry.motor_premium)
-                    : (entry.exact_motor_premium ?? entry.motor_premium),
-                roundingMode
-              );
-              const netDisplay = formatMoneyWithRounding(
-                roundingMode === "whole"
-                  ? (entry.whole_net_motor_premium ?? entry.net_motor_premium ?? entry.motor_premium)
-                  : (roundingMode === "5cent" || roundingMode === "bnm5")
-                    ? (entry.bnm_5cent_net_motor_premium ?? entry.net_motor_premium ?? entry.motor_premium)
-                    : (entry.net_motor_premium ?? entry.motor_premium),
-                roundingMode
-              );
-              const pctVal = Number(entry.motor_discount_pct ?? tenure.motor_discount_pct ?? 0);
-              const pctLabel = pctVal > 0 ? `-${pctVal % 1 === 0 ? pctVal.toFixed(0) : pctVal}%` : "";
-              const motorEl = hasMotorDisc ? (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-mono text-xs text-neutral-400 line-through">
-                    RM {grossDisplay}
-                  </span>
-                  {pctLabel && (
-                    <span
-                      title={
-                        Number(entry.motor_discount_amount ?? entry.effective_discount ?? 0) > 0
-                          ? `${pctVal % 1 === 0 ? pctVal.toFixed(0) : pctVal}% Motor Discount: -RM ${Number(entry.motor_discount_amount ?? entry.effective_discount ?? 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                          : undefined
-                      }
-                      className="cursor-help bg-emerald-50 text-emerald-800 text-[10px] font-bold px-1 py-0.5 rounded border border-emerald-300"
-                    >
-                      {pctLabel}
-                    </span>
-                  )}
-                  <span
-                    className="font-mono text-sm font-bold text-emerald-700"
-                    title={
-                      entry.net_motor_premium != null
-                        ? `Discounted Motor Insurance: RM ${entry.net_motor_premium.toFixed(2)}`
-                        : undefined
-                    }
-                  >
-                    RM {netDisplay}
-                  </span>
-                </div>
-              ) : (
-                <p
-                  className="font-mono text-sm font-bold text-[#1b1717]"
+            <span className="font-mono text-[10px] text-[#8e8e93]">
+              {entry.valuation_type === "agreed_value"
+                ? "[A]"
+                : entry.valuation_type === "not_applicable"
+                  ? "[N/A]"
+                  : "[M]"}
+            </span>
+          </div>
+        )}
+        <span
+          className="font-mono text-[10px] text-[#6e6e73] truncate max-w-[130px] shrink-0"
+          title={entry.source_quotation_no || entry.quotation_ref || undefined}
+        >
+          Ref: {entry.source_quotation_no || entry.quotation_ref || "—"}
+        </span>
+      </div>
+
+      {/* Track 7: Header Row 5 — Policy Period */}
+      <div className={`px-4 pt-1.5 pb-3 border-t border-b border-[#e5e5ea] flex items-center justify-between text-[11px] ${headerBgCls}`}>
+        <span className="text-[#6e6e73] font-medium flex items-center gap-1">
+          {isWinner && <Star size={11} weight="fill" className="text-amber-500" />}
+          {isWinner ? "Winner Period:" : "Period:"}
+        </span>
+        <span className={`font-mono ${isWinner ? "font-bold text-neutral-900" : "text-neutral-800 font-medium"}`}>
+          {entry.coverage_period_formatted || tenure.coverage_period_formatted}
+        </span>
+      </div>
+
+      {/* Track 8: Sum Insured */}
+      <div
+        className={`px-4 pt-3 pb-2 bg-[#fafafa]/60 flex flex-col justify-center ${liveFieldRowCls("sum_insured")}`}
+        onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:sum_insured`)}
+        onMouseLeave={() => onHoverFocus?.(null)}
+      >
+        <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
+          <span>Sum Insured</span>
+          {renderReviewFlag("sum_insured", "Sum Insured")}
+          {renderLiveFieldMarker("sum_insured")}
+        </span>
+        <div className="flex items-baseline gap-1.5">
+          {onPatchEntryField ? (
+            <InlineComparisonFieldEditor
+              field="sum_insured"
+              label="Sum Insured (RM)"
+              currentValue={entry.sum_insured}
+              isOverridden={isFieldOverridden("sum_insured")}
+              onSave={(patch) => onPatchEntryField(entry, patch)}
+            >
+              <p className="font-mono text-base font-bold text-[#1b1717]">
+                RM {entry.sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}
+              </p>
+            </InlineComparisonFieldEditor>
+          ) : (
+            <p className="font-mono text-base font-bold text-[#1b1717]">
+              RM {entry.sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}
+            </p>
+          )}
+          <span className="text-xs text-[#6e6e73]">
+            {entry.valuation_type === "agreed_value"
+              ? "[A]"
+              : entry.valuation_type === "not_applicable"
+                ? "[N/A]"
+                : "[M]"}
+          </span>
+        </div>
+      </div>
+
+      {/* Track 9: Motor Premium */}
+      <div
+        className={`px-4 py-2 bg-[#fafafa]/60 flex flex-col justify-center ${liveFieldRowCls("motor_premium")}`}
+        onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:motor_premium`)}
+        onMouseLeave={() => onHoverFocus?.(null)}
+      >
+        <span className="text-[11px] uppercase font-bold text-[#6e6e73] flex items-center gap-1 mb-0.5">
+          <span>Motor Premium</span>
+          {renderReviewFlag("motor_premium", "Motor Premium")}
+          {renderLiveFieldMarker("motor_premium")}
+        </span>
+        {(() => {
+          const hasMotorDisc =
+            entry.net_motor_premium != null &&
+            entry.net_motor_premium < (entry.exact_motor_premium ?? entry.motor_premium) &&
+            (entry.effective_discount ?? 0) > 0;
+          const grossDisplay = formatMoneyWithRounding(
+            roundingMode === "whole"
+              ? (entry.whole_motor_premium ?? entry.exact_motor_premium ?? entry.motor_premium)
+              : roundingMode === "5cent" || roundingMode === "bnm5"
+                ? (entry.bnm_5cent_motor_premium ?? entry.exact_motor_premium ?? entry.motor_premium)
+                : (entry.exact_motor_premium ?? entry.motor_premium),
+            roundingMode
+          );
+          const netDisplay = formatMoneyWithRounding(
+            roundingMode === "whole"
+              ? (entry.whole_net_motor_premium ?? entry.net_motor_premium ?? entry.motor_premium)
+              : roundingMode === "5cent" || roundingMode === "bnm5"
+                ? (entry.bnm_5cent_net_motor_premium ?? entry.net_motor_premium ?? entry.motor_premium)
+                : (entry.net_motor_premium ?? entry.motor_premium),
+            roundingMode
+          );
+          const pctVal = Number(entry.motor_discount_pct ?? tenure.motor_discount_pct ?? 0);
+          const pctLabel = pctVal > 0 ? `-${pctVal % 1 === 0 ? pctVal.toFixed(0) : pctVal}%` : "";
+          const motorEl = hasMotorDisc ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono text-xs text-neutral-400 line-through">
+                RM {grossDisplay}
+              </span>
+              {pctLabel && (
+                <span
                   title={
-                    entry.exact_motor_premium
-                      ? `Exact cents: RM ${entry.exact_motor_premium.toFixed(2)}`
+                    Number(entry.motor_discount_amount ?? entry.effective_discount ?? 0) > 0
+                      ? `${pctVal % 1 === 0 ? pctVal.toFixed(0) : pctVal}% Motor Discount: -RM ${Number(entry.motor_discount_amount ?? entry.effective_discount ?? 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                       : undefined
                   }
+                  className="cursor-help bg-emerald-50 text-emerald-800 text-[10px] font-bold px-1 py-0.5 rounded border border-emerald-300"
                 >
-                  RM {grossDisplay}
-                </p>
-              );
-              return onPatchEntryField ? (
-                <InlineComparisonFieldEditor
-                  field="motor_premium"
-                  label="Motor Premium (RM)"
-                  currentValue={entry.exact_motor_premium ?? entry.motor_premium}
-                  isOverridden={isFieldOverridden("motor_premium")}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
-                  {motorEl}
-                </InlineComparisonFieldEditor>
-              ) : (
-                motorEl
-              );
-            })()}
-          </div>
+                  {pctLabel}
+                </span>
+              )}
+              <span
+                className="font-mono text-sm font-bold text-emerald-700"
+                title={
+                  entry.net_motor_premium != null
+                    ? `Discounted Motor Insurance: RM ${entry.net_motor_premium.toFixed(2)}`
+                    : undefined
+                }
+              >
+                RM {netDisplay}
+              </span>
+            </div>
+          ) : (
+            <p
+              className="font-mono text-sm font-bold text-[#1b1717]"
+              title={
+                entry.exact_motor_premium
+                  ? `Exact cents: RM ${entry.exact_motor_premium.toFixed(2)}`
+                  : undefined
+              }
+            >
+              RM {grossDisplay}
+            </p>
+          );
+          return onPatchEntryField ? (
+            <InlineComparisonFieldEditor
+              field="motor_premium"
+              label="Motor Premium (RM)"
+              currentValue={entry.exact_motor_premium ?? entry.motor_premium}
+              isOverridden={isFieldOverridden("motor_premium")}
+              onSave={(patch) => onPatchEntryField(entry, patch)}
+            >
+              {motorEl}
+            </InlineComparisonFieldEditor>
+          ) : (
+            motorEl
+          );
+        })()}
+      </div>
 
-          {/* Total Payable Box */}
-          <div
-            className={`rounded-xl p-3.5 border transition-colors h-[92px] flex flex-col justify-between ${isWinner
-                ? "border-2 border-[#1b1717] bg-[#f5f5f7]"
-                : "border border-[#e5e5ea] bg-[#f5f5f7]/80"
-              }`}
-          >
-            <span className="text-[11px] uppercase font-bold text-[#454545] block">
-              Total Payable
-            </span>
-            {((entry.effective_discount ?? tenure.quotation_discount ?? 0) > 0) ? (
-              <div>
-                <div className="flex items-center gap-1.5 mb-0.5">
-                  <span className="text-xs text-neutral-400 line-through font-mono">
-                    RM {formatMoneyWithRounding(
-                      roundingMode === "whole"
-                        ? (entry.whole_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
-                        : (roundingMode === "5cent" || roundingMode === "bnm5")
-                          ? (entry.bnm_5cent_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
-                          : (entry.exact_total_payable ?? entry.total_payable),
-                      roundingMode
-                    )}
-                  </span>
-                  <span className="bg-emerald-50 text-emerald-800 text-[10px] font-bold px-1.5 py-0.5 rounded border border-emerald-300">
-                    {(entry.motor_discount_pct ?? tenure.motor_discount_pct ?? 0) > 0
-                      ? `-${Number(entry.motor_discount_pct ?? tenure.motor_discount_pct)}% (-RM ${(entry.effective_discount ?? tenure.quotation_discount ?? 0).toFixed(2)})`
-                      : `- RM ${(entry.effective_discount ?? tenure.quotation_discount ?? 0).toFixed(2)}`}
-                  </span>
-                </div>
-                <p
-                  className="font-mono text-lg font-black text-emerald-700"
-                  title={
-                    entry.net_total_payable
-                      ? `Exact cents: RM ${entry.net_total_payable.toFixed(2)}`
-                      : undefined
-                  }
-                >
+      {/* Track 10: Total Payable Box */}
+      <div className="px-4 pt-2 pb-3.5 bg-[#fafafa]/60 border-b border-[#e5e5ea] flex flex-col">
+        <div
+          className={`rounded-xl p-3.5 border transition-colors min-h-[92px] flex-1 flex flex-col justify-between ${
+            isWinner
+              ? "border-[#1b1717] ring-1 ring-[#1b1717] bg-[#f5f5f7]"
+              : "border-[#e5e5ea] bg-[#f5f5f7]/80"
+          }`}
+        >
+          <span className="text-[11px] uppercase font-bold text-[#454545] block">
+            Total Payable
+          </span>
+          {(entry.effective_discount ?? tenure.quotation_discount ?? 0) > 0 ? (
+            <div>
+              <div className="flex items-center gap-1.5 mb-0.5">
+                <span className="text-xs text-neutral-400 line-through font-mono">
                   RM {formatMoneyWithRounding(
                     roundingMode === "whole"
-                      ? (entry.whole_net_total_payable ?? entry.net_total_payable ?? Math.max(0, (entry.whole_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0)))
-                      : (roundingMode === "5cent" || roundingMode === "bnm5")
-                        ? (entry.bnm_5cent_net_total_payable ?? entry.net_total_payable ?? Math.max(0, (entry.bnm_5cent_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0)))
-                        : (entry.net_total_payable ?? Math.max(0, (entry.exact_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0))),
+                      ? (entry.whole_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
+                      : roundingMode === "5cent" || roundingMode === "bnm5"
+                        ? (entry.bnm_5cent_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
+                        : (entry.exact_total_payable ?? entry.total_payable),
                     roundingMode
                   )}
-                </p>
+                </span>
+                <span className="bg-emerald-50 text-emerald-800 text-[10px] font-bold px-1.5 py-0.5 rounded border border-emerald-300">
+                  {(entry.motor_discount_pct ?? tenure.motor_discount_pct ?? 0) > 0
+                    ? `-${Number(entry.motor_discount_pct ?? tenure.motor_discount_pct)}% (-RM ${(entry.effective_discount ?? tenure.quotation_discount ?? 0).toFixed(2)})`
+                    : `- RM ${(entry.effective_discount ?? tenure.quotation_discount ?? 0).toFixed(2)}`}
+                </span>
               </div>
-            ) : (
               <p
-                className="font-mono text-lg font-black text-[#1b1717]"
+                className="font-mono text-lg font-black text-emerald-700"
                 title={
-                  entry.exact_total_payable
-                    ? `Exact cents: RM ${entry.exact_total_payable.toFixed(2)}`
+                  entry.net_total_payable
+                    ? `Exact cents: RM ${entry.net_total_payable.toFixed(2)}`
                     : undefined
                 }
               >
                 RM {formatMoneyWithRounding(
                   roundingMode === "whole"
-                    ? (entry.whole_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
-                    : (roundingMode === "5cent" || roundingMode === "bnm5")
-                      ? (entry.bnm_5cent_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
-                      : (entry.exact_total_payable ?? entry.total_payable),
+                    ? (entry.whole_net_total_payable ?? entry.net_total_payable ?? Math.max(0, (entry.whole_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0)))
+                    : roundingMode === "5cent" || roundingMode === "bnm5"
+                      ? (entry.bnm_5cent_net_total_payable ?? entry.net_total_payable ?? Math.max(0, (entry.bnm_5cent_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0)))
+                      : (entry.net_total_payable ?? Math.max(0, (entry.exact_total_payable ?? entry.total_payable) - (entry.effective_discount ?? tenure.quotation_discount ?? 0))),
                   roundingMode
                 )}
               </p>
-            )}
-            <span className="text-[11px] text-[#6e6e73] font-medium block">
-              {tenure.include_road_tax === false && tenure.include_runner_fee === false
-                ? "(Excl. Roadtax & Runner fee)"
-                : tenure.include_road_tax === false
-                  ? `(Incl. RM ${tenure.runner_fee.toFixed(2)} Runner fee only)`
-                  : tenure.include_runner_fee === false
-                    ? `(Incl. RM ${tenure.road_tax.toFixed(2)} Roadtax only)`
-                    : `(Incl. RM ${tenure.fixed_costs_total.toFixed(2)} Roadtax & Runner fee)`}
-            </span>
-          </div>
-        </div>
-
-        {/* Feature Comparison Rows */}
-        <div className="p-4 space-y-2 text-xs divide-y divide-[#e5e5ea]">
-          {/* Towing Limit */}
-          <div
-            className={`h-8 flex items-center justify-between pt-1 ${liveFieldRowCls("towing_limit")}`}
-            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:towing_limit`)}
-            onMouseLeave={() => onHoverFocus?.(null)}
-          >
-            <span className="text-[#6e6e73] flex items-center gap-1">
-              <span>Towing:</span>
-              {renderReviewFlag("towing_limit", "Towing Limit")}
-              {renderLiveFieldMarker("towing_limit")}
-            </span>
-            {(() => {
-              const rawTowVal = (entry.towing_limit || entry.towing_km || "").trim();
-              const effectiveTowVal = !rawTowVal || rawTowVal === "-" || rawTowVal === "—" ? "Not Included" : rawTowVal;
-              const formattedTow = formatBenefitCoverage(
-                effectiveTowVal,
-                undefined,
-                isFieldOverridden("towing_limit") ? undefined : entry.company_name
-              );
-              const isTowExcluded = formattedTow === "Not Included";
-              const towTextCls = isTowExcluded ? "font-medium text-[#6e6e73]" : "font-bold text-[#1b1717]";
-              return onPatchEntryField ? (
-                <InlineComparisonFieldEditor
-                  field="towing_limit"
-                  label="Towing Limit"
-                  currentValue={effectiveTowVal}
-                  isOverridden={isFieldOverridden("towing_limit")}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
-                  <span className={towTextCls}>{formattedTow}</span>
-                </InlineComparisonFieldEditor>
-              ) : (
-                <span className={towTextCls}>{formattedTow}</span>
-              );
-            })()}
-          </div>
-
-          {/* Agreed Value */}
-          <div
-            className={`h-8 flex items-center justify-between pt-2 ${liveFieldRowCls("agreed_value") || liveFieldRowCls("valuation_type")}`}
-            onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:agreed_value`)}
-            onMouseLeave={() => onHoverFocus?.(null)}
-          >
-            <span className="text-[#6e6e73] flex items-center gap-1">
-              <span>Agreed Value:</span>
-              {renderLiveFieldMarker("agreed_value") || renderLiveFieldMarker("valuation_type")}
-            </span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="agreed_value"
-                label="Agreed Value / Valuation"
-                currentValue={
-                  entry.valuation_type === "agreed_value" || entry.agreed_value
-                    ? "Yes"
-                    : entry.valuation_type === "not_applicable"
-                      ? "Not Applicable"
-                      : "No"
-                }
-                isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span
-                  className={`font-bold ${
-                    entry.valuation_type === "agreed_value" || entry.agreed_value
-                      ? "text-emerald-700"
-                      : entry.valuation_type === "not_applicable"
-                        ? "text-slate-500"
-                        : "text-[#6e6e73]"
-                  }`}
-                >
-                  {entry.valuation_type === "agreed_value" || entry.agreed_value
-                    ? "Yes"
-                    : entry.valuation_type === "not_applicable"
-                      ? "Not Applicable"
-                      : "No"}
-                </span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className={`font-bold ${entry.agreed_value ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                {entry.agreed_value ? "Yes" : "No"}
-              </span>
-            )}
-          </div>
-
-          {/* Betterment Waiver */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <div className="flex items-center gap-1 text-[#6e6e73]">
-              <span>Betterment Waiver:</span>
-              {renderReviewFlag("waiver_betterment", "Betterment Waiver")}
             </div>
-            {(() => {
-              const rawBet = entry.betterment_display || (entry.waiver_betterment ? "Yes" : "No");
-              const betLow = rawBet.trim().toLowerCase();
-              const isNA = betLow === "not applicable" || betLow === "n/a";
-              const isWaived = !isNA && (Boolean(entry.waiver_betterment) || betLow.startsWith("yes"));
-              const betDisplay = isNA ? "Not Applicable" : isWaived ? "Yes" : "No";
-              const colorCls = isWaived
-                ? "text-emerald-700"
-                : isNA
-                  ? "text-[#6e6e73]"
-                  : "text-amber-700";
-              const wobTitle =
-                "Yes: Covered / exempt (<5 yrs or QBE <=10 yrs or peril added); No: Not covered on vehicle 5-10 yrs; Not Applicable: Motorcycle, Lorry, 10+ yrs, or TPO/TPFT";
-              return onPatchEntryField ? (
-                <InlineComparisonFieldEditor
-                  field="waiver_betterment"
-                  label="Betterment Waiver"
-                  currentValue={betDisplay}
-                  isOverridden={isFieldOverridden("waiver_betterment") || isFieldOverridden("betterment_rate")}
-                  companyName={entry.company_name}
-                  manufactureYear={tenure.manufacture_year}
-                  waiverBetterment={entry.waiver_betterment}
-                  bettermentRate={entry.betterment_rate}
-                  isBettermentAuto={entry.betterment_is_auto}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
-                  <span
-                    className={`font-bold ${colorCls}`}
-                    title={wobTitle}
-                  >
-                    {betDisplay}
-                  </span>
-                </InlineComparisonFieldEditor>
-              ) : (
-                <span
-                  className={`font-bold cursor-help ${colorCls}`}
-                  title={wobTitle}
-                >
-                  {betDisplay}
-                </span>
-              );
-            })()}
-          </div>
-
-          {/* Excess */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73] flex items-center gap-1">
-              <span>Excess:</span>
-              {renderReviewFlag("excess", "Excess")}
-            </span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="excess"
-                label="Excess (RM)"
-                currentValue={entry.excess}
-                isOverridden={isFieldOverridden("excess")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span className="font-mono font-bold text-[#1b1717]">RM {entry.excess.toFixed(2)}</span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className="font-mono font-bold text-[#1b1717]">
-                RM {entry.excess.toFixed(2)}
-              </span>
-            )}
-          </div>
-
-          {/* Rate */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73]">Rate:</span>
-            <span
-              className="font-mono font-bold text-[#1b1717] cursor-help"
-              title={`${entry.basic_figure_name || (entry.is_takaful ? "Basic Contribution" : "Basic Premium")} (RM ${(entry.basic_figure_amount || 0).toFixed(2)}) ÷ Sum Insured (RM ${entry.sum_insured.toFixed(2)}) = ${entry.sum_insured > 0 && entry.basic_figure_amount != null
-                  ? (entry.basic_figure_amount / entry.sum_insured).toFixed(6)
-                  : entry.rate_factor_formatted || "—"
-                }`}
+          ) : (
+            <p
+              className="font-mono text-lg font-black text-[#1b1717]"
+              title={
+                entry.exact_total_payable
+                  ? `Exact cents: RM ${entry.exact_total_payable.toFixed(2)}`
+                  : undefined
+              }
             >
-              {entry.sum_insured > 0 && entry.basic_figure_amount != null
-                ? (entry.basic_figure_amount / entry.sum_insured).toFixed(6)
-                : entry.rate_factor_formatted || "—"}
-            </span>
-          </div>
-
-          {/* Windscreen (Target vs Sourced / Case A Windscreen2U Auto-Calc) */}
-          <div className="min-h-[38px] flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73] flex items-center gap-1">
-              <span>Windscreen:</span>
-              {renderReviewFlag("windscreen_sum_insured", "Windscreen")}
-            </span>
-            <div className="text-right">
-              <div className="inline-flex items-center justify-end gap-1.5">
-                {onPatchEntryField ? (
-                  <InlineComparisonFieldEditor
-                    field="windscreen_sum_insured"
-                    label="Windscreen (RM)"
-                    currentValue={entry.windscreen_sum_insured ?? ""}
-                    isOverridden={isFieldOverridden("windscreen_sum_insured")}
-                    windscreenLookupContext={{
-                      tenure_id: tenure.id,
-                      session_id: entry.session_id,
-                      brand: tenure.car_brand,
-                      model: tenure.vehicle_model,
-                      manufacture_year: tenure.manufacture_year,
-                      vehicle_type: tenure.vehicle_type,
-                    }}
-                    onSave={(patch) => onPatchEntryField(entry, patch)}
-                  >
-                    <span className="font-mono font-bold text-[#1b1717]">
-                      {entry.windscreen_sum_insured
-                        ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                        : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
-                          ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                          : "Not Included"}
-                    </span>
-                  </InlineComparisonFieldEditor>
-                ) : (
-                  <span className="font-mono font-bold text-[#1b1717]">
-                    {entry.windscreen_sum_insured
-                      ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                      : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
-                        ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
-                        : "Not Included"}
-                  </span>
-                )}
-                {entry.windscreen_sum_insured && entry.windscreen_source === "detected" && !isFieldOverridden("windscreen_sum_insured") ? (
-                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">
-                    Detected
-                  </span>
-                ) : !entry.windscreen_sum_insured && entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount ? (
-                  <span
-                    className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
-                    title={`Windscreen covered on quote without printed sum — auto-calculated from Windscreen2U (${entry.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(entry.windscreen_auto_calc_premium ?? entry.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
-                  >
-                    (auto calc.)
-                  </span>
-                ) : null}
-              </div>
-              {entry.windscreen_sum_insured && tenure.windscreen_target ? (
-                <span
-                  className={`block text-[10px] font-bold ${entry.windscreen_sum_insured >= tenure.windscreen_target
-                      ? "text-emerald-700"
-                      : "text-amber-600"
-                    }`}
-                >
-                  {entry.windscreen_sum_insured >= tenure.windscreen_target
-                    ? "✓ Target Met"
-                    : "Below Target"}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          {/* Special Perils / Flood */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73] flex items-center gap-1">
-              <span>Special Perils:</span>
-              {renderReviewFlag("special_perils", "Special Perils")}
-            </span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="special_perils"
-                label="Special Perils"
-                currentValue={entry.special_perils || "Not Included"}
-                isOverridden={isFieldOverridden("special_perils")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span className={`font-bold ${isSpecialPerilsIncluded ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                  {isSpecialPerilsIncluded ? formatBenefitCoverage(entry.special_perils, "RM") : "Not Included"}
-                </span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className={`font-bold ${isSpecialPerilsIncluded ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                {isSpecialPerilsIncluded ? formatBenefitCoverage(entry.special_perils, "RM") : "Not Included"}
-              </span>
-            )}
-          </div>
-
-          {/* LLP (Legal Liability to Passengers) */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73]">LLP:</span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="llp"
-                label="LLP"
-                currentValue={entry.llp || "Not Included"}
-                isOverridden={isFieldOverridden("llp")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span className={`font-bold ${isLlpLlopIncluded(entry.llp) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
-                  {formatLlpLlop(entry.llp)}
-                </span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className={`font-bold ${isLlpLlopIncluded(entry.llp) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
-                {formatLlpLlop(entry.llp)}
-              </span>
-            )}
-          </div>
-
-          {/* LLOP (Legal Liability of Passengers) */}
-          <div className="h-8 flex items-center justify-between pt-2">
-            <span className="text-[#6e6e73]">LLOP:</span>
-            {onPatchEntryField ? (
-              <InlineComparisonFieldEditor
-                field="llop"
-                label="LLOP"
-                currentValue={entry.llop || "Not Included"}
-                isOverridden={isFieldOverridden("llop")}
-                onSave={(patch) => onPatchEntryField(entry, patch)}
-              >
-                <span className={`font-bold ${isLlpLlopIncluded(entry.llop) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
-                  {formatLlpLlop(entry.llop)}
-                </span>
-              </InlineComparisonFieldEditor>
-            ) : (
-              <span className={`font-bold ${isLlpLlopIncluded(entry.llop) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
-                {formatLlpLlop(entry.llop)}
-              </span>
-            )}
-          </div>
-
-          {/* Bundle / PA Plan row (per-insurer DB tiers; drives default Towing) */}
-          {showBundleRow && (
-            <div className="min-h-8 flex items-center justify-between pt-2 gap-2">
-              <span className="text-[#6e6e73] flex items-center gap-1">
-                <span>Bundle / PA Plan:</span>
-                {renderReviewFlag("selected_bundle", "Bundle / PA Plan")}
-              </span>
-              {(() => {
-                const bundles = companyCatalog?.bundles || [];
-                const sb = entry.selected_bundle;
-                const bundleDisplay = sb
-                  ? sb.tier_label && sb.tier_label.toLowerCase() !== "default"
-                    ? `${sb.bundle_name} · ${sb.tier_label}`
-                    : sb.bundle_name
-                  : bundles.length > 0
-                    ? "Not Included"
-                    : "—";
-                if (onPatchEntryField && bundles.length > 0) {
-                  return (
-                    <InlineComparisonFieldEditor
-                      field="selected_bundle"
-                      label="Bundle / PA Plan"
-                      currentValue={bundleDisplay}
-                      isOverridden={isFieldOverridden("selected_bundle")}
-                      companyBundles={bundles}
-                      selectedBundle={sb}
-                      onSave={(patch) => onPatchEntryField(entry, patch)}
-                    >
-                      <span
-                        className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}
-                      >
-                        {bundleDisplay}
-                      </span>
-                    </InlineComparisonFieldEditor>
-                  );
-                }
-                return (
-                  <span
-                    className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}
-                  >
-                    {bundleDisplay}
-                  </span>
-                );
-              })()}
-            </div>
-          )}
-
-          {/* Conditional Dynamic Extra Add-ons (rendered when detected, Included, or pinned for comparison) */}
-          {activeDynamicAddons.map((addon) => {
-            const val = (entry.extra_addons && entry.extra_addons[addon.key]) || "No";
-            const isYes = val === "Yes";
-            const isOffered =
-              !companyCatalog?.has_published_catalog ||
-              Boolean(addon.is_custom) ||
-              companyCatalog.offered_keys.includes(addon.key) ||
-              isYes;
-            const displayLabel = !isOffered ? "Not Offered" : isYes ? "Included" : "Not Included";
-            return (
-              <div key={addon.key} className="h-8 flex items-center justify-between pt-2 gap-2">
-                <span className="text-[#6e6e73] truncate">{addon.label}:</span>
-                {onPatchEntryField && isOffered ? (
-                  <InlineComparisonFieldEditor
-                    field={`extra_addon:${addon.key}`}
-                    label={addon.label}
-                    currentValue={val}
-                    isOverridden={isFieldOverridden("extra_addons")}
-                    onSave={(patch) => onPatchEntryField(entry, patch)}
-                  >
-                    <span className={`font-bold ${isYes ? "text-emerald-700" : "text-[#6e6e73]"}`}>
-                      {displayLabel}
-                    </span>
-                  </InlineComparisonFieldEditor>
-                ) : (
-                  <span
-                    className={`font-bold ${
-                      !isOffered ? "text-[#8e8e93]" : isYes ? "text-emerald-700" : "text-[#6e6e73]"
-                    }`}
-                  >
-                    {displayLabel}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-
-          {onPatchEntryField && (
-            <div className="pt-2 flex items-center justify-between">
-              <span className="text-[10px] text-[#6e6e73] font-semibold flex items-center gap-1">
-                <span>Extra Add-ons:</span>
-                {renderReviewFlag("extra_addons", "Extra Add-ons")}
-              </span>
-              <DynamicAddonsControl
-                currentExtraAddons={entry.extra_addons}
-                catalog={dynamicAddonCatalog}
-                pinnedKeys={tenureAddonConfig?.pinned_keys || []}
-                offeredKeys={companyCatalog?.has_published_catalog ? companyCatalog.offered_keys : null}
-                onSetAddon={(key, val) => onPatchEntryField(entry, { extra_addons: { [key]: val } })}
-                onPinToggle={
-                  onUpdateAddonConfig
-                    ? (key, pin) => onUpdateAddonConfig(pin ? { pin_key: key } : { unpin_key: key })
-                    : undefined
-                }
-                onAddCustomAddon={
-                  onUpdateAddonConfig
-                    ? (addonLabel) =>
-                        onUpdateAddonConfig({
-                          add_custom_addon: { label: addonLabel, apply_to_entry_id: entry.id },
-                        })
-                    : undefined
-                }
-                showBundleRow={showBundleRow}
-                hasBundles={hasAnyBundles}
-                onToggleBundleRow={
-                  onUpdateAddonConfig
-                    ? (show) => onUpdateAddonConfig({ show_bundle_row: show })
-                    : undefined
-                }
-              />
-            </div>
-          )}
-
-          {/* Notes / Endorsements */}
-          <div className="pt-2">
-            <div className="flex items-center justify-between mb-0.5">
-              <span className="text-[10px] text-[#6e6e73] font-semibold">Notes:</span>
-              {onPatchEntryField && (
-                <InlineComparisonFieldEditor
-                  field="notes"
-                  label="Card Notes"
-                  currentValue={entry.notes || ""}
-                  isOverridden={isFieldOverridden("notes")}
-                  onSave={(patch) => onPatchEntryField(entry, patch)}
-                >
-                  <span className="text-[10px] font-semibold text-[#6e6e73] hover:text-[#1b1717]">
-                    {entry.notes ? "Edit" : "+ Add note"}
-                  </span>
-                </InlineComparisonFieldEditor>
+              RM {formatMoneyWithRounding(
+                roundingMode === "whole"
+                  ? (entry.whole_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
+                  : roundingMode === "5cent" || roundingMode === "bnm5"
+                    ? (entry.bnm_5cent_total_payable ?? entry.exact_total_payable ?? entry.total_payable)
+                    : (entry.exact_total_payable ?? entry.total_payable),
+                roundingMode
               )}
-            </div>
-            {entry.notes ? (
-              <p
-                className="text-[11px] text-[#454545] bg-[#f5f5f7] p-2 rounded border border-[#e5e5ea] leading-tight whitespace-pre-line break-words"
-                title={entry.notes}
-              >
-                {entry.notes}
-              </p>
-            ) : null}
-          </div>
+            </p>
+          )}
+          <span className="text-[11px] text-[#6e6e73] font-medium block">
+            {tenure.include_road_tax === false && tenure.include_runner_fee === false
+              ? "(Excl. Roadtax & Runner fee)"
+              : tenure.include_road_tax === false
+                ? `(Incl. RM ${tenure.runner_fee.toFixed(2)} Runner fee only)`
+                : tenure.include_runner_fee === false
+                  ? `(Incl. RM ${tenure.road_tax.toFixed(2)} Roadtax only)`
+                  : `(Incl. RM ${tenure.fixed_costs_total.toFixed(2)} Roadtax & Runner fee)`}
+          </span>
         </div>
       </div>
 
-      {/* Column Bottom Action Footer */}
-      <div className="p-3.5 border-t border-[#e5e5ea] bg-[#f5f5f7]/70 space-y-2 no-print print:hidden">
+      {/* Track 11: Towing Limit */}
+      <div
+        className={`px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between ${liveFieldRowCls("towing_limit")}`}
+        onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:towing_limit`)}
+        onMouseLeave={() => onHoverFocus?.(null)}
+      >
+        <span className="text-[#6e6e73] flex items-center gap-1">
+          <span>Towing:</span>
+          {renderReviewFlag("towing_limit", "Towing Limit")}
+          {renderLiveFieldMarker("towing_limit")}
+        </span>
+        {(() => {
+          const rawTowVal = (entry.towing_limit || entry.towing_km || "").trim();
+          const effectiveTowVal = !rawTowVal || rawTowVal === "-" || rawTowVal === "—" ? "Not Included" : rawTowVal;
+          const formattedTow = formatBenefitCoverage(
+            effectiveTowVal,
+            undefined,
+            isFieldOverridden("towing_limit") ? undefined : entry.company_name
+          );
+          const isTowExcluded = formattedTow === "Not Included";
+          const towTextCls = isTowExcluded ? "font-medium text-[#6e6e73]" : "font-bold text-[#1b1717]";
+          return onPatchEntryField ? (
+            <InlineComparisonFieldEditor
+              field="towing_limit"
+              label="Towing Limit"
+              currentValue={effectiveTowVal}
+              isOverridden={isFieldOverridden("towing_limit")}
+              onSave={(patch) => onPatchEntryField(entry, patch)}
+            >
+              <span className={towTextCls}>{formattedTow}</span>
+            </InlineComparisonFieldEditor>
+          ) : (
+            <span className={towTextCls}>{formattedTow}</span>
+          );
+        })()}
+      </div>
+
+      {/* Track 12: Agreed Value */}
+      <div
+        className={`px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between ${liveFieldRowCls("agreed_value") || liveFieldRowCls("valuation_type")}`}
+        onMouseEnter={() => onHoverFocus?.(`entry:${entry.id}:agreed_value`)}
+        onMouseLeave={() => onHoverFocus?.(null)}
+      >
+        <span className="text-[#6e6e73] flex items-center gap-1">
+          <span>Agreed Value:</span>
+          {renderLiveFieldMarker("agreed_value") || renderLiveFieldMarker("valuation_type")}
+        </span>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="agreed_value"
+            label="Agreed Value / Valuation"
+            currentValue={
+              entry.valuation_type === "agreed_value" || entry.agreed_value
+                ? "Yes"
+                : entry.valuation_type === "not_applicable"
+                  ? "Not Applicable"
+                  : "No"
+            }
+            isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <span
+              className={`font-bold ${
+                entry.valuation_type === "agreed_value" || entry.agreed_value
+                  ? "text-emerald-700"
+                  : entry.valuation_type === "not_applicable"
+                    ? "text-slate-500"
+                    : "text-[#6e6e73]"
+              }`}
+            >
+              {entry.valuation_type === "agreed_value" || entry.agreed_value
+                ? "Yes"
+                : entry.valuation_type === "not_applicable"
+                  ? "Not Applicable"
+                  : "No"}
+            </span>
+          </InlineComparisonFieldEditor>
+        ) : (
+          <span className={`font-bold ${entry.agreed_value ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+            {entry.agreed_value ? "Yes" : "No"}
+          </span>
+        )}
+      </div>
+
+      {/* Track 13: Betterment Waiver */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <div className="flex items-center gap-1 text-[#6e6e73]">
+          <span>Betterment Waiver:</span>
+          {renderReviewFlag("waiver_betterment", "Betterment Waiver")}
+        </div>
+        {(() => {
+          const rawBet = entry.betterment_display || (entry.waiver_betterment ? "Yes" : "No");
+          const betLow = rawBet.trim().toLowerCase();
+          const isNA = betLow === "not applicable" || betLow === "n/a";
+          const isWaived = !isNA && (Boolean(entry.waiver_betterment) || betLow.startsWith("yes"));
+          const betDisplay = isNA ? "Not Applicable" : isWaived ? "Yes" : "No";
+          const colorCls = isWaived
+            ? "text-emerald-700"
+            : isNA
+              ? "text-[#6e6e73]"
+              : "text-amber-700";
+          const wobTitle =
+            "Yes: Covered / exempt (<5 yrs or QBE <=10 yrs or peril added); No: Not covered on vehicle 5-10 yrs; Not Applicable: Motorcycle, Lorry, 10+ yrs, or TPO/TPFT";
+          return onPatchEntryField ? (
+            <InlineComparisonFieldEditor
+              field="waiver_betterment"
+              label="Betterment Waiver"
+              currentValue={betDisplay}
+              isOverridden={isFieldOverridden("waiver_betterment") || isFieldOverridden("betterment_rate")}
+              companyName={entry.company_name}
+              manufactureYear={tenure.manufacture_year}
+              waiverBetterment={entry.waiver_betterment}
+              bettermentRate={entry.betterment_rate}
+              isBettermentAuto={entry.betterment_is_auto}
+              onSave={(patch) => onPatchEntryField(entry, patch)}
+            >
+              <span className={`font-bold ${colorCls}`} title={wobTitle}>
+                {betDisplay}
+              </span>
+            </InlineComparisonFieldEditor>
+          ) : (
+            <span className={`font-bold cursor-help ${colorCls}`} title={wobTitle}>
+              {betDisplay}
+            </span>
+          );
+        })()}
+      </div>
+
+      {/* Track 14: Excess */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73] flex items-center gap-1">
+          <span>Excess:</span>
+          {renderReviewFlag("excess", "Excess")}
+        </span>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="excess"
+            label="Excess (RM)"
+            currentValue={entry.excess}
+            isOverridden={isFieldOverridden("excess")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <span className="font-mono font-bold text-[#1b1717]">RM {entry.excess.toFixed(2)}</span>
+          </InlineComparisonFieldEditor>
+        ) : (
+          <span className="font-mono font-bold text-[#1b1717]">
+            RM {entry.excess.toFixed(2)}
+          </span>
+        )}
+      </div>
+
+      {/* Track 15: Rate */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73]">Rate:</span>
+        <span
+          className="font-mono font-bold text-[#1b1717] cursor-help"
+          title={`${entry.basic_figure_name || (entry.is_takaful ? "Basic Contribution" : "Basic Premium")} (RM ${(entry.basic_figure_amount || 0).toFixed(2)}) ÷ Sum Insured (RM ${entry.sum_insured.toFixed(2)}) = ${
+            entry.sum_insured > 0 && entry.basic_figure_amount != null
+              ? (entry.basic_figure_amount / entry.sum_insured).toFixed(6)
+              : entry.rate_factor_formatted || "—"
+          }`}
+        >
+          {entry.sum_insured > 0 && entry.basic_figure_amount != null
+            ? (entry.basic_figure_amount / entry.sum_insured).toFixed(6)
+            : entry.rate_factor_formatted || "—"}
+        </span>
+      </div>
+
+      {/* Track 16: Windscreen */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73] flex items-center gap-1">
+          <span>Windscreen:</span>
+          {renderReviewFlag("windscreen_sum_insured", "Windscreen")}
+        </span>
+        <div className="text-right">
+          <div className="inline-flex items-center justify-end gap-1.5">
+            {onPatchEntryField ? (
+              <InlineComparisonFieldEditor
+                field="windscreen_sum_insured"
+                label="Windscreen (RM)"
+                currentValue={entry.windscreen_sum_insured ?? ""}
+                isOverridden={isFieldOverridden("windscreen_sum_insured")}
+                windscreenLookupContext={{
+                  tenure_id: tenure.id,
+                  session_id: entry.session_id,
+                  brand: tenure.car_brand,
+                  model: tenure.vehicle_model,
+                  manufacture_year: tenure.manufacture_year,
+                  vehicle_type: tenure.vehicle_type,
+                }}
+                onSave={(patch) => onPatchEntryField(entry, patch)}
+              >
+                <span className="font-mono font-bold text-[#1b1717]">
+                  {entry.windscreen_sum_insured
+                    ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                    : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
+                      ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                      : "Not Included"}
+                </span>
+              </InlineComparisonFieldEditor>
+            ) : (
+              <span className="font-mono font-bold text-[#1b1717]">
+                {entry.windscreen_sum_insured
+                  ? `RM ${entry.windscreen_sum_insured.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                  : entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount
+                    ? `RM ${entry.windscreen_auto_calc_amount.toLocaleString("en-MY", { minimumFractionDigits: 2 })}`
+                    : "Not Included"}
+              </span>
+            )}
+            {entry.windscreen_sum_insured && entry.windscreen_source === "detected" && !isFieldOverridden("windscreen_sum_insured") ? (
+              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-400/50 shrink-0">
+                Detected
+              </span>
+            ) : !entry.windscreen_sum_insured && entry.windscreen_source === "auto_calc" && entry.windscreen_auto_calc_amount ? (
+              <span
+                className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 shrink-0 cursor-help"
+                title={`Windscreen covered on quote without printed sum — auto-calculated from Windscreen2U (${entry.windscreen_auto_calc_label || "matched model"}; est. 15% add-on RM ${(entry.windscreen_auto_calc_premium ?? entry.windscreen_auto_calc_amount * 0.15).toLocaleString("en-MY", { minimumFractionDigits: 2 })})`}
+              >
+                (auto calc.)
+              </span>
+            ) : null}
+          </div>
+          {entry.windscreen_sum_insured && tenure.windscreen_target ? (
+            <span
+              className={`block text-[10px] font-bold ${
+                entry.windscreen_sum_insured >= tenure.windscreen_target
+                  ? "text-emerald-700"
+                  : "text-amber-600"
+              }`}
+            >
+              {entry.windscreen_sum_insured >= tenure.windscreen_target ? "✓ Target Met" : "Below Target"}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Track 17: Special Perils */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73] flex items-center gap-1">
+          <span>Special Perils:</span>
+          {renderReviewFlag("special_perils", "Special Perils")}
+        </span>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="special_perils"
+            label="Special Perils"
+            currentValue={entry.special_perils || "Not Included"}
+            isOverridden={isFieldOverridden("special_perils")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <span className={`font-bold ${isSpecialPerilsIncluded ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+              {isSpecialPerilsIncluded ? formatBenefitCoverage(entry.special_perils, "RM") : "Not Included"}
+            </span>
+          </InlineComparisonFieldEditor>
+        ) : (
+          <span className={`font-bold ${isSpecialPerilsIncluded ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+            {isSpecialPerilsIncluded ? formatBenefitCoverage(entry.special_perils, "RM") : "Not Included"}
+          </span>
+        )}
+      </div>
+
+      {/* Track 18: LLP */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73]">LLP:</span>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="llp"
+            label="LLP"
+            currentValue={entry.llp || "Not Included"}
+            isOverridden={isFieldOverridden("llp")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <span className={`font-bold ${isLlpLlopIncluded(entry.llp) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
+              {formatLlpLlop(entry.llp)}
+            </span>
+          </InlineComparisonFieldEditor>
+        ) : (
+          <span className={`font-bold ${isLlpLlopIncluded(entry.llp) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
+            {formatLlpLlop(entry.llp)}
+          </span>
+        )}
+      </div>
+
+      {/* Track 19: LLOP */}
+      <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+        <span className="text-[#6e6e73]">LLOP:</span>
+        {onPatchEntryField ? (
+          <InlineComparisonFieldEditor
+            field="llop"
+            label="LLOP"
+            currentValue={entry.llop || "Not Included"}
+            isOverridden={isFieldOverridden("llop")}
+            onSave={(patch) => onPatchEntryField(entry, patch)}
+          >
+            <span className={`font-bold ${isLlpLlopIncluded(entry.llop) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
+              {formatLlpLlop(entry.llop)}
+            </span>
+          </InlineComparisonFieldEditor>
+        ) : (
+          <span className={`font-bold ${isLlpLlopIncluded(entry.llop) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
+            {formatLlpLlop(entry.llop)}
+          </span>
+        )}
+      </div>
+
+      {/* Optional Track: Bundle / PA Plan */}
+      {showBundleRow && (
+        <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between gap-2">
+          <span className="text-[#6e6e73] flex items-center gap-1">
+            <span>Bundle / PA Plan:</span>
+            {renderReviewFlag("selected_bundle", "Bundle / PA Plan")}
+          </span>
+          {(() => {
+            const bundles = companyCatalog?.bundles || [];
+            const sb = entry.selected_bundle;
+            const bundleDisplay = sb
+              ? sb.tier_label && sb.tier_label.toLowerCase() !== "default"
+                ? `${sb.bundle_name} · ${sb.tier_label}`
+                : sb.bundle_name
+              : bundles.length > 0
+                ? "Not Included"
+                : "—";
+            if (onPatchEntryField && bundles.length > 0) {
+              return (
+                <InlineComparisonFieldEditor
+                  field="selected_bundle"
+                  label="Bundle / PA Plan"
+                  currentValue={bundleDisplay}
+                  isOverridden={isFieldOverridden("selected_bundle")}
+                  companyBundles={bundles}
+                  selectedBundle={sb}
+                  onSave={(patch) => onPatchEntryField(entry, patch)}
+                >
+                  <span className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+                    {bundleDisplay}
+                  </span>
+                </InlineComparisonFieldEditor>
+              );
+            }
+            return (
+              <span className={`font-bold text-right ${sb ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+                {bundleDisplay}
+              </span>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Optional Tracks: Conditional Dynamic Extra Add-ons */}
+      {activeDynamicAddons.map((addon) => {
+        const val = (entry.extra_addons && entry.extra_addons[addon.key]) || "No";
+        const isYes = val === "Yes";
+        const isOffered =
+          !companyCatalog?.has_published_catalog ||
+          Boolean(addon.is_custom) ||
+          companyCatalog.offered_keys.includes(addon.key) ||
+          isYes;
+        const displayLabel = !isOffered ? "Not Offered" : isYes ? "Included" : "Not Included";
+        return (
+          <div key={addon.key} className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between gap-2">
+            <span className="text-[#6e6e73] truncate">{addon.label}:</span>
+            {onPatchEntryField && isOffered ? (
+              <InlineComparisonFieldEditor
+                field={`extra_addon:${addon.key}`}
+                label={addon.label}
+                currentValue={val}
+                isOverridden={isFieldOverridden("extra_addons")}
+                onSave={(patch) => onPatchEntryField(entry, patch)}
+              >
+                <span className={`font-bold ${isYes ? "text-emerald-700" : "text-[#6e6e73]"}`}>
+                  {displayLabel}
+                </span>
+              </InlineComparisonFieldEditor>
+            ) : (
+              <span
+                className={`font-bold ${
+                  !isOffered ? "text-[#8e8e93]" : isYes ? "text-emerald-700" : "text-[#6e6e73]"
+                }`}
+              >
+                {displayLabel}
+              </span>
+            )}
+          </div>
+        );
+      })}
+
+      {/* Optional Track: Extra Add-ons Control */}
+      {onPatchEntryField && (
+        <div className="px-4 py-2 border-b border-[#e5e5ea] text-xs flex items-center justify-between">
+          <span className="text-[10px] text-[#6e6e73] font-semibold flex items-center gap-1">
+            <span>Extra Add-ons:</span>
+            {renderReviewFlag("extra_addons", "Extra Add-ons")}
+          </span>
+          <DynamicAddonsControl
+            currentExtraAddons={entry.extra_addons}
+            catalog={dynamicAddonCatalog}
+            pinnedKeys={tenureAddonConfig?.pinned_keys || []}
+            offeredKeys={companyCatalog?.has_published_catalog ? companyCatalog.offered_keys : null}
+            onSetAddon={(key, val) => onPatchEntryField(entry, { extra_addons: { [key]: val } })}
+            onPinToggle={
+              onUpdateAddonConfig
+                ? (key, pin) => onUpdateAddonConfig(pin ? { pin_key: key } : { unpin_key: key })
+                : undefined
+            }
+            onAddCustomAddon={
+              onUpdateAddonConfig
+                ? (addonLabel) =>
+                    onUpdateAddonConfig({
+                      add_custom_addon: { label: addonLabel, apply_to_entry_id: entry.id },
+                    })
+                : undefined
+            }
+            showBundleRow={showBundleRow}
+            hasBundles={hasAnyBundles}
+            onToggleBundleRow={
+              onUpdateAddonConfig
+                ? (show) => onUpdateAddonConfig({ show_bundle_row: show })
+                : undefined
+            }
+          />
+        </div>
+      )}
+
+      {/* Track 20: Notes / Endorsements */}
+      <div className="px-4 py-3 text-xs">
+        <div className="flex items-center justify-between mb-0.5">
+          <span className="text-[10px] text-[#6e6e73] font-semibold">Notes:</span>
+          {onPatchEntryField && (
+            <InlineComparisonFieldEditor
+              field="notes"
+              label="Card Notes"
+              currentValue={entry.notes || ""}
+              isOverridden={isFieldOverridden("notes")}
+              onSave={(patch) => onPatchEntryField(entry, patch)}
+            >
+              <span className="text-[10px] font-semibold text-[#6e6e73] hover:text-[#1b1717]">
+                {entry.notes ? "Edit" : "+ Add note"}
+              </span>
+            </InlineComparisonFieldEditor>
+          )}
+        </div>
+        {entry.notes ? (
+          <p
+            className="text-[11px] text-[#454545] bg-[#f5f5f7] p-2 rounded border border-[#e5e5ea] leading-tight whitespace-pre-line break-words"
+            title={entry.notes}
+          >
+            {entry.notes}
+          </p>
+        ) : null}
+      </div>
+
+      {/* Track 21: Column Bottom Action Footer */}
+      <div className="p-3.5 border-t border-[#e5e5ea] bg-[#f5f5f7]/70 space-y-2 no-print print:hidden flex flex-col justify-end">
         {/* Source PDF Viewing Option */}
         {entry.session_id ? (
           <Button
