@@ -220,8 +220,14 @@ jobs:
       - name: Install rsync
         if: steps.secrets.outputs.ready == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
+          if ! command -v rsync >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/*microsoft* || true
+            sudo apt-get update
+            sudo apt-get install -y rsync
+          else
+            echo "rsync already installed"
+            rsync --version | head -n 1
+          fi
 
       - name: Configure SSH
         if: steps.secrets.outputs.ready == 'true'
