@@ -109,11 +109,13 @@ class RealtimeClientSingleton {
   private listeners = new Set<Listener>();
   private activityListeners = new Set<ActivityListener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private teardownTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
   private consecutiveErrors = 0;
   private isConnected = false;
 
   subscribe(listener: Listener): () => void {
+    this.cancelTeardown();
     this.listeners.add(listener);
     listener.onConnectionChange(this.isConnected);
     listener.onErrorCountChange?.(this.consecutiveErrors);
@@ -122,18 +124,19 @@ class RealtimeClientSingleton {
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0 && this.activityListeners.size === 0) {
-        this.teardown();
+        this.scheduleTeardown();
       }
     };
   }
 
   subscribeActivity(listener: ActivityListener): () => void {
+    this.cancelTeardown();
     this.activityListeners.add(listener);
     this.ensureConnected();
     return () => {
       this.activityListeners.delete(listener);
       if (this.listeners.size === 0 && this.activityListeners.size === 0) {
-        this.teardown();
+        this.scheduleTeardown();
       }
     };
   }
@@ -270,7 +273,26 @@ class RealtimeClientSingleton {
     }
   }
 
+  private cancelTeardown() {
+    if (this.teardownTimer) {
+      clearTimeout(this.teardownTimer);
+      this.teardownTimer = null;
+    }
+  }
+
+  private scheduleTeardown() {
+    if (this.teardownTimer) return;
+    // Grace period keeps EventSource alive across Next.js route switches between AppShell pages.
+    this.teardownTimer = setTimeout(() => {
+      this.teardownTimer = null;
+      if (this.listeners.size === 0 && this.activityListeners.size === 0) {
+        this.teardown();
+      }
+    }, 1500);
+  }
+
   private teardown() {
+    this.cancelTeardown();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -305,6 +327,8 @@ export interface UseRealtimeSyncOptions {
   enabled?: boolean;
   registerPresenceOnMount?: boolean;
   observerOnly?: boolean;
+  paused?: boolean;
+  debounceMs?: number;
 }
 
 function isUserTypingInInput(): boolean {
@@ -323,6 +347,8 @@ export function useRealtimeSync({
   enabled = true,
   registerPresenceOnMount,
   observerOnly = false,
+  paused = false,
+  debounceMs = 60,
 }: UseRealtimeSyncOptions) {
   const { user } = useAuth();
   const isActive = Boolean(enabled && user?.id);
@@ -334,6 +360,7 @@ export function useRealtimeSync({
   const [lockOwnerName, setLockOwnerName] = useState<string | null>(null);
   const [pendingLockRequests, setPendingLockRequests] = useState<LockRequestItem[]>([]);
   const [pendingUpdate, setPendingUpdate] = useState<RealtimeUpdateEvent | null>(null);
+  const [pendingUpdateCount, setPendingUpdateCount] = useState(0);
   const [recentChanges, setRecentChanges] = useState<Record<string, RecentChangeMarker>>({});
 
   const shouldRegisterPresence =
@@ -341,6 +368,12 @@ export function useRealtimeSync({
 
   const observerOnlyRef = useRef(observerOnly);
   observerOnlyRef.current = observerOnly;
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  const debounceMsRef = useRef(debounceMs);
+  debounceMsRef.current = Math.max(0, debounceMs);
 
   const hasUnsavedRef = useRef(hasUnsavedChanges);
   hasUnsavedRef.current = hasUnsavedChanges;
@@ -398,7 +431,15 @@ export function useRealtimeSync({
     setLockOwnerName(null);
     setPendingLockRequests([]);
     setPendingUpdate(null);
+    setPendingUpdateCount(0);
   }, [scope, resourceId, user?.id]);
+
+  useEffect(() => {
+    if (paused && refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, [paused]);
 
   const matchesTarget = useCallback(
     (eventScope: string, eventResourceId: string) => {
@@ -435,18 +476,34 @@ export function useRealtimeSync({
         return next;
       });
     }
+    if (pausedRef.current) {
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      setPendingUpdate(payload);
+      setPendingUpdateCount((c) => c + 1);
+      return;
+    }
     if ((observerOnlyRef.current || !hasUnsavedRef.current) && !isUserTypingInInput()) {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshTimerRef.current = null;
+        if (pausedRef.current) {
+          setPendingUpdate(payload);
+          setPendingUpdateCount((c) => c + 1);
+          return;
+        }
         setPendingUpdate(null);
+        setPendingUpdateCount(0);
         void onRemoteUpdateRef.current?.(payload);
-      }, 60);
+      }, debounceMsRef.current);
       return;
     }
 
     // Never auto-wipe edits when unsaved changes exist or user is actively typing
     setPendingUpdate(payload);
+    setPendingUpdateCount((c) => c + 1);
   }, []);
 
   // Fetch initial presence snapshot & fallback poll when SSE is disconnected.
@@ -838,11 +895,13 @@ export function useRealtimeSync({
       timestamp: new Date().toISOString(),
     };
     setPendingUpdate(null);
+    setPendingUpdateCount(0);
     await onRemoteUpdateRef.current?.(ev);
   }, [pendingUpdate, scope, resourceId]);
 
   const dismissPendingUpdate = useCallback(() => {
     setPendingUpdate(null);
+    setPendingUpdateCount(0);
   }, []);
 
   const syncMode: "live" | "polling" | "connecting" = connected
@@ -863,6 +922,7 @@ export function useRealtimeSync({
     pendingLockRequests,
     otherEditors,
     pendingUpdate,
+    pendingUpdateCount,
     recentChanges,
     reportEditing,
     reportFocus,

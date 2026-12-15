@@ -99,6 +99,10 @@ export type WorkspaceSnapshot = {
   tenure_checked_at?: string | null;
   tenure_checked_by?: string | null;
   tenure_checked_session_id?: string | null;
+  session_checked_at?: string | null;
+  session_checked_by?: string | null;
+  is_session_checked?: boolean;
+  is_auto_checked_by_policy?: boolean;
   document_type?: "quotation" | "covernote" | string;
   is_referred_case?: boolean;
   is_test?: boolean;

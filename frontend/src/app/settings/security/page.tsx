@@ -197,23 +197,20 @@ function SettingsSecurityContent() {
 
   if (user && !isAdmin) {
     return (
-      <AppShell>
-        <Card className="p-8 text-center max-w-md mx-auto mt-10">
-          <Lock size={28} className="mx-auto text-[var(--rl-text-muted)] mb-2" />
-          <h1 className="text-base font-bold text-[var(--rl-text-strong)]">Administrators Only</h1>
-          <p className="mt-1 text-[13px] text-[var(--rl-text-muted)]">
-            Security &amp; Access Monitor is restricted to Dev and Admin accounts.
-          </p>
-        </Card>
-      </AppShell>
+      <Card className="p-8 text-center max-w-md mx-auto mt-10">
+        <Lock size={28} className="mx-auto text-[var(--rl-text-muted)] mb-2" />
+        <h1 className="text-base font-bold text-[var(--rl-text-strong)]">Administrators Only</h1>
+        <p className="mt-1 text-[13px] text-[var(--rl-text-muted)]">
+          Security &amp; Access Monitor is restricted to Dev and Admin accounts.
+        </p>
+      </Card>
     );
   }
 
   const kpis = overview?.kpis;
 
   return (
-    <AppShell>
-      <section className="grid gap-5">
+    <section className="grid gap-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[28px] font-bold tracking-tight text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
@@ -380,22 +377,21 @@ function SettingsSecurityContent() {
           onConfirm={handleRevokeAllOthers}
         />
       </section>
-    </AppShell>
   );
 }
 
 export default function SettingsSecurityPage() {
   return (
-    <Suspense
-      fallback={
-        <AppShell>
+    <AppShell>
+      <Suspense
+        fallback={
           <div className="flex min-h-[300px] items-center justify-center">
             <Spinner />
           </div>
-        </AppShell>
-      }
-    >
-      <SettingsSecurityContent />
-    </Suspense>
+        }
+      >
+        <SettingsSecurityContent />
+      </Suspense>
+    </AppShell>
   );
 }

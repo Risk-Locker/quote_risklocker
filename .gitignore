@@ -85,3 +85,6 @@ CLAUDE.md
 !.agents/plugins/**
 /samples/
 
+# Copied dynamically from node_modules during predev/prebuild
+/frontend/public/maplibre-gl-worker.mjs
+

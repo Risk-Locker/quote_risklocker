@@ -312,7 +312,7 @@ function SessionsPageContent() {
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
   return (
-    <AppShell>
+    <>
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Header Bar */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--rl-border)] pb-4">
@@ -1036,22 +1036,22 @@ function SessionsPageContent() {
           }}
         />
       )}
-    </AppShell>
+    </>
   );
 }
 
 export default function SessionsPage() {
   return (
-    <Suspense
-      fallback={
-        <AppShell>
+    <AppShell>
+      <Suspense
+        fallback={
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-12 text-center text-xs text-[var(--rl-text-muted)]">
             Loading sessions...
           </div>
-        </AppShell>
-      }
-    >
-      <SessionsPageContent />
-    </Suspense>
+        }
+      >
+        <SessionsPageContent />
+      </Suspense>
+    </AppShell>
   );
 }

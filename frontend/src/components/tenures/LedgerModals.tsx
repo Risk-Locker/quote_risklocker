@@ -10,7 +10,7 @@ import type { useLedgerModals } from "./useLedgerModals";
 export { MissModal, type MissModalProps } from "./modals/RecordMissModal";
 export { IssuePolicyModal, type IssuePolicyModalProps } from "./modals/IssuePolicyModal";
 export { HitConfirmModal, type HitConfirmModalProps } from "./modals/ConfirmHitModal";
-export { DeleteConfirmModal, type DeleteConfirmModalProps } from "./modals/DeleteConfirmModal";
+export { DeleteConfirmModal, type DeleteConfirmModalProps, type DeleteTargetItem } from "./modals/DeleteConfirmModal";
 export { CoverNoteUploadModal, type CoverNoteUploadModalProps } from "./modals/UploadCoverNoteModal";
 export { AddCustomVehicleModal, type AddCustomVehicleModalProps } from "./modals/NewVehicleModal";
 export { RevertHitModal, type RevertHitModalProps } from "./modals/RevertHitModal";
@@ -18,7 +18,7 @@ export { RevertHitModal, type RevertHitModalProps } from "./modals/RevertHitModa
 import { MissModal } from "./modals/RecordMissModal";
 import { IssuePolicyModal } from "./modals/IssuePolicyModal";
 import { HitConfirmModal } from "./modals/ConfirmHitModal";
-import { DeleteConfirmModal } from "./modals/DeleteConfirmModal";
+import { DeleteConfirmModal, type DeleteTargetItem } from "./modals/DeleteConfirmModal";
 import { CoverNoteUploadModal } from "./modals/UploadCoverNoteModal";
 import { AddCustomVehicleModal } from "./modals/NewVehicleModal";
 import { RevertHitModal } from "./modals/RevertHitModal";
@@ -39,6 +39,21 @@ export function LedgerModalsContainer({
   state,
   onOpenWorkspaceByTenureId,
 }: LedgerModalsContainerProps) {
+  const deleteLookup = new Map<string, (typeof state.tenures)[number]>();
+  state.pinnedTenures.forEach((t) => deleteLookup.set(t.id, t));
+  state.tenures.forEach((t) => deleteLookup.set(t.id, t));
+  const selectedDeleteItems: DeleteTargetItem[] =
+    state.pendingBulkAction === "delete"
+      ? state.selectedTenureIds.map((id) => {
+          const row = deleteLookup.get(id);
+          return {
+            id,
+            vehicleNo: row?.vehicle_no || row?.chassis_no || "Selected Deal",
+            customerName: row?.customer_name || null,
+          };
+        })
+      : [];
+
   return (
     <>
       {modals.activeDrawerTenureId && (
@@ -132,10 +147,13 @@ export function LedgerModalsContainer({
       />
 
       <DeleteConfirmModal
-        target={modals.deleteConfirmTarget}
-        deletingVehicle={modals.deletingVehicle}
-        onConfirmDelete={modals.handleConfirmDelete}
-        onClose={() => modals.setDeleteConfirmTarget(null)}
+        open={state.pendingBulkAction === "delete" && selectedDeleteItems.length > 0}
+        items={selectedDeleteItems}
+        deleting={state.deletingBulk}
+        onConfirmDelete={state.confirmPendingBulkAction}
+        onClose={() => {
+          if (!state.deletingBulk) state.setPendingBulkAction(null);
+        }}
       />
 
       <CoverNoteUploadModal

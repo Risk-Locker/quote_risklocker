@@ -14,6 +14,17 @@ export type LedgerSortColumn =
   | "coverage_period"
   | "policy_status"
   | "stage_order"
+  | "stage_mtc_first"
+  | "stage_follow_up_first"
+  | "stage_approved_first"
+  | "stage_policy_first"
+  | "stage_checked_first"
+  | "stage_quotations_first"
+  | "to_quote_pending_first"
+  | "to_quote_uploaded_first"
+  | "to_quote_checked_first"
+  | "to_quote_policy_first"
+  | "to_quote_progress"
   | "days_in_stage"
   | "stage"
   | "analysis_excess"
@@ -24,6 +35,8 @@ export type LedgerSortColumn =
   | "insurer_name"
   | "quote_count"
   | "created_at";
+
+export type QuoteTaskStatusFilter = "all" | "pending" | "uploaded" | "checked" | "policy_issued" | "empty";
 
 export type LedgerDensity = "comfortable" | "compact";
 export type LedgerOptionalColumn = "to_quote" | "policy_analysis" | "last_activity" | "created_at";
@@ -48,14 +61,18 @@ export interface QuoteTaskItem {
   compact_name: string;
   assigned_user_id: string | null;
   assigned_user_name: string | null;
+  assignment_overridden?: boolean;
   status: "pending" | "uploaded" | "checked" | "policy_issued" | "skipped" | "closed" | string;
+  is_done?: boolean;
   stage_label?: string | null;
-  source: "template" | "custom" | "seeded" | "uploaded" | string;
+  source: "template" | "custom" | "seeded" | "uploaded" | "suggested" | string;
   uploaded_session_id: string | null;
   uploaded_by_id: string | null;
   uploaded_by_name: string | null;
   uploaded_at: string | null;
+  checked_at?: string | null;
   checked_by_name?: string | null;
+  auto_checked_by_policy?: boolean;
   policy_issued_by_name?: string | null;
   display_actor?: string | null;
 }
@@ -69,6 +86,8 @@ export interface TenureQuoteTasks {
   window_name?: string | null;
   applied_rule_label?: string | null;
   tasks: QuoteTaskItem[];
+  suggested_tasks?: QuoteTaskItem[];
+  suggested_rule_label?: string | null;
   pending_count: number;
   uploaded_count: number;
   checked_count?: number;
@@ -357,6 +376,8 @@ export interface StageSummary {
   quotations: number;
   checked: number;
   material_to_client: number;
+  follow_up?: number;
+  client_approved?: number;
   close_win: number;
   issue_policy: number;
   close_lose: number;
@@ -389,6 +410,20 @@ export const STAGE_CONFIGS: Record<
     border: "border-purple-200",
     badge: "bg-purple-100 text-purple-800 border-purple-200",
   },
+  "Follow Up": {
+    label: "Follow Up with Client",
+    bg: "bg-amber-50/60",
+    text: "text-amber-900",
+    border: "border-amber-200",
+    badge: "bg-amber-100 text-amber-800 border-amber-200",
+  },
+  "Client Approved": {
+    label: "Client Approved",
+    bg: "bg-emerald-50/60",
+    text: "text-emerald-900",
+    border: "border-emerald-200",
+    badge: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  },
   "Close - Win": {
     label: "Close - Win",
     bg: "bg-emerald-50/60",
@@ -417,6 +452,8 @@ export const STAGE_ORDER = [
   "Quotations",
   "Checked",
   "Material to Client",
+  "Follow Up",
+  "Client Approved",
   "Close - Win",
   "Issue Policy",
   "Close - Lose",

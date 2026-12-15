@@ -43,14 +43,6 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [hitConfirmedInsurer, setHitConfirmedInsurer] = useState<string>("");
   const [savingHitConfirm, setSavingHitConfirm] = useState<boolean>(false);
 
-  // Delete Target Modal State
-  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
-    id: string;
-    vehicleNo: string;
-    allIds: string[];
-  } | null>(null);
-  const [deletingVehicle, setDeletingVehicle] = useState<boolean>(false);
-
   // Cover Note Upload Modal State
   const [covernoteUploadTenure, setCovernoteUploadTenure] = useState<TenureRow | null>(null);
   const [uploadingCovernote, setUploadingCovernote] = useState(false);
@@ -228,28 +220,6 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
       toast("Failed to confirm hit: " + msg, "error");
     } finally {
       setSavingHitConfirm(false);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!deleteConfirmTarget) return;
-    setDeletingVehicle(true);
-    try {
-      await api("/tenures/bulk", {
-        method: "DELETE",
-        body: JSON.stringify({ tenure_ids: deleteConfirmTarget.allIds }),
-      });
-      toast("Moved deal to 30-day Trash.", "success");
-      setDeleteConfirmTarget(null);
-      state.loadTenures();
-      state.loadStageSummary();
-      state.loadMonths();
-      state.loadYoyStats();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      toast("Failed to delete deal: " + msg, "error");
-    } finally {
-      setDeletingVehicle(false);
     }
   };
 
@@ -539,11 +509,6 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     savingHitConfirm,
     handleConfirmHit,
     handleOpenHitModal,
-
-    deleteConfirmTarget,
-    setDeleteConfirmTarget,
-    deletingVehicle,
-    handleConfirmDelete,
 
     covernoteUploadTenure,
     setCovernoteUploadTenure,

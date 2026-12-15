@@ -243,7 +243,7 @@ def test_render_context_and_unified_engine_suppress_cost_leaked_as_coverage():
     assert m_by_id["llop"]["value"] == ""
     assert m_by_id["private_car_365"]["value"] == ""
     assert "15,000" in m_by_id["windscreen"]["value"]
-    assert m_by_id["betterment"]["value"] == "Up to 10 Years"
+    assert m_by_id["betterment"]["value"] == ""
 
 
 def test_comparison_syncs_updated_company_name_without_duplicates():
@@ -333,19 +333,19 @@ def test_betterment_10yr_cap_qbe_and_other_insurers():
         "betterment": {"auto_waive_without_peril": False, "allow_addon_purchase": True, "free_exemption_years": 5, "max_waiver_years": 10, "default_display": "Up to 10 Years", "free_display": "Up to 5 Years"}
     })
 
-    # QBE: free Box 1 up to age 10, never Box 2, hidden at age 11+
+    # QBE: free Box 1 up to age 10, never Box 2, hidden at age 11+ (display_value suppressed under v34 constant WOB copy rule)
     assert evaluate_betterment_catalog_eligibility(0, company_obj=qbe, coverage_type="Comprehensive")["placement"] == "box1_free"
     qbe_10 = evaluate_betterment_catalog_eligibility(10, company_obj=qbe, coverage_type="Comprehensive")
-    assert qbe_10["placement"] == "box1_free" and qbe_10["display_value"] == "Up to 10 Years"
+    assert qbe_10["placement"] == "box1_free" and qbe_10["display_value"] == ""
     assert evaluate_betterment_catalog_eligibility(11, company_obj=qbe, coverage_type="Comprehensive")["placement"] == "hidden"
 
-    # Non-QBE: 0-4 => box1_free ("Up to 5 Years"); 5-10 => box2_optional ("Up to 10 Years"); 11+ => hidden
+    # Non-QBE: 0-4 => box1_free; 5-10 => box2_optional; 11+ => hidden (display_value == "")
     b4 = evaluate_betterment_catalog_eligibility(4, company_obj=allianz, coverage_type="Comprehensive")
-    assert b4["placement"] == "box1_free" and b4["display_value"] == "Up to 5 Years"
+    assert b4["placement"] == "box1_free" and b4["display_value"] == ""
     b5 = evaluate_betterment_catalog_eligibility(5, company_obj=allianz, coverage_type="Comprehensive")
-    assert b5["placement"] == "box2_optional" and b5["display_value"] == "Up to 10 Years"
+    assert b5["placement"] == "box2_optional" and b5["display_value"] == ""
     b10 = evaluate_betterment_catalog_eligibility(10, company_obj=allianz, coverage_type="Comprehensive")
-    assert b10["placement"] == "box2_optional" and b10["display_value"] == "Up to 10 Years"
+    assert b10["placement"] == "box2_optional" and b10["display_value"] == ""
     assert evaluate_betterment_catalog_eligibility(11, company_obj=allianz, coverage_type="Comprehensive")["placement"] == "hidden"
 
     # Box 1 included betterment must NOT be duplicated into Box 2 via fill_to_slots
@@ -367,12 +367,12 @@ def test_betterment_10yr_cap_qbe_and_other_insurers():
     assert evaluate_betterment_catalog_eligibility(3, company_obj=allianz, coverage_type="Comprehensive", is_commercial_or_moto=True)["placement"] == "hidden"
     assert evaluate_betterment_catalog_eligibility(3, company_obj=allianz, coverage_type="TPFT")["placement"] == "hidden"
 
-    # Comparison evaluator cutoff: QBE age 10 (yom 2016 @ 2026) Yes(0%), age 11 No(40%); Allianz age 10 w/o waiver No(40%), w/ waiver Yes(0%), age 11 w/o manual No(40%)
-    assert evaluate_betterment_rules(2016, 2026, "QBE", False, company_obj=qbe)[2] == "Yes (0%)"
-    assert evaluate_betterment_rules(2015, 2026, "QBE", False, company_obj=qbe)[2] == "No (40%)"
-    assert evaluate_betterment_rules(2016, 2026, "Allianz", False, company_obj=allianz)[2] == "No (40%)"
-    assert evaluate_betterment_rules(2016, 2026, "Allianz", True, company_obj=allianz)[2] == "Yes (0%)"
-    assert evaluate_betterment_rules(2015, 2026, "Allianz", False, company_obj=allianz)[2] == "No (40%)"
+    # Comparison evaluator cutoff: QBE age 10 (yom 2016 @ 2026) Yes, age 11 Not Applicable/No; Allianz age 10 w/o waiver No, w/ waiver Yes, age 11 Not Applicable
+    assert evaluate_betterment_rules(2016, 2026, "QBE", False, company_obj=qbe)[2] == "Yes"
+    assert evaluate_betterment_rules(2015, 2026, "QBE", False, company_obj=qbe)[2] == "Not Applicable"
+    assert evaluate_betterment_rules(2016, 2026, "Allianz", False, company_obj=allianz)[2] == "No"
+    assert evaluate_betterment_rules(2016, 2026, "Allianz", True, company_obj=allianz)[2] == "Yes"
+    assert evaluate_betterment_rules(2015, 2026, "Allianz", False, company_obj=allianz)[2] == "Not Applicable"
 
     # >10yo car hides default Box1/Box2 betterment in render_context, unless staff manually selects/overrides it
     c_bet = _make_concept("c-bet", "betterment-protection", "Waiver of Betterment")

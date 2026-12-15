@@ -97,8 +97,10 @@ def test_non_motor_sessions_three_slot_lifecycle_and_rbac(monkeypatch):
         def download_bytes(self, object_key: str) -> bytes:
             return bucket_store[(self._bucket, object_key)]
 
-    monkeypatch.setattr("app.non_motor.service.SupabaseStorage", FakeSupabaseStorage)
-    monkeypatch.setattr("app.non_motor.service.get_nonmotor_engine", lambda _settings=None: nm_engine)
+    monkeypatch.setattr("app.non_motor.sessions.slot_document_service.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.get_nonmotor_engine", lambda _settings=None: nm_engine)
+    monkeypatch.setattr("app.non_motor.sessions.comparison_orchestrator.get_nonmotor_engine", lambda _settings=None: nm_engine)
 
     active_user_box = {"user": nm_staff}
 
@@ -214,9 +216,9 @@ def test_non_motor_sessions_three_slot_lifecycle_and_rbac(monkeypatch):
                 {"math_verified": True, "total_pages": 3, "pages_scanned": 3, "total_tokens": 620},
             )
 
-        monkeypatch.setattr("app.non_motor.service.extract_non_motor_pdf_with_vision", _fake_vision)
+        monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.extract_non_motor_pdf_with_vision", _fake_vision)
         monkeypatch.setattr(
-            "app.non_motor.service.run_ai_semantic_comparison",
+            "app.non_motor.sessions.comparison_orchestrator.run_ai_semantic_comparison",
             lambda payloads, *, session_title, actor_user_id=None: (
                 {
                     "executive_verdict": "Total Payable rose by RM 2,500.00 and 24/7 Guard Warranty W-19 was added.",
@@ -252,14 +254,6 @@ def test_non_motor_sessions_three_slot_lifecycle_and_rbac(monkeypatch):
                 {"slots_compared": ["existing_policy", "renewal_quotation"], "total_tokens": 300},
             ),
         )
-        monkeypatch.setattr(
-            "app.non_motor.service.run_non_motor_session_chat",
-            lambda q, **kwargs: (
-                f"Grounded answer for: {q}",
-                [{"slot": "renewal_quotation", "page_number": 3, "label": "Quote p.3"}],
-            ),
-        )
-
         test_settings = replace(get_settings(), non_motor_storage_bucket="risklocker-nonmotor-pdfs")
         with nm_factory() as sync_db:
             start_slot_extraction(sync_db, test_settings, session_id=sid, slot="existing_policy", actor_user_id=nm_staff.id, run_sync=True, auto_compare=False)
@@ -278,19 +272,9 @@ def test_non_motor_sessions_three_slot_lifecycle_and_rbac(monkeypatch):
         assert deltas["Sum Insured"] == "+RM 1,000,000.00"
         assert detail["comparison_summary"]["ai_comparison"]["clause_and_peril_diff"]["added"][0]["code"] == "W-19"
 
-        # 4b. Session-grounded AI Chatbot CRUD
-        chat_res = client.post(f"/api/non-motor/sessions/{sid}/chat", json={"question": "What warranty was added?"})
-        assert chat_res.status_code == 200
-        assert "Grounded answer for: What warranty was added?" in chat_res.json()["reply"]["content"]
-        assert chat_res.json()["reply"]["citations"][0]["slot"] == "renewal_quotation"
-
-        msgs_res = client.get(f"/api/non-motor/sessions/{sid}/messages")
-        assert msgs_res.status_code == 200
-        assert len(msgs_res.json()["messages"]) == 2
-
-        clr_res = client.delete(f"/api/non-motor/sessions/{sid}/messages")
-        assert clr_res.status_code == 200
-        assert client.get(f"/api/non-motor/sessions/{sid}/messages").json()["messages"] == []
+        # 4b. Legacy session-chat endpoints are removed (replaced by Non-Motor Copilot)
+        assert client.post(f"/api/non-motor/sessions/{sid}/chat", json={"question": "What warranty was added?"}).status_code == 404
+        assert client.get(f"/api/non-motor/sessions/{sid}/messages").status_code == 404
 
         # 5. Replace slot document cleanly (partial unique active slot check + resets comparison_status)
         replacement_pdf = _make_sample_pdf(["Replaced Quote"])
@@ -415,9 +399,9 @@ def test_ai_fleet_non_motor_only_key_isolation_and_fallback(monkeypatch):
 
 
 def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
     from app.non_motor.extraction import _merge_batch_results
     from app.non_motor.models import NonMotorSessionDocument
-    from app.non_motor.service import _compute_comparison_summary
 
     existing_merged = _merge_batch_results(
         [
@@ -573,7 +557,7 @@ def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
         extraction_status="ready",
         extracted_payload=quote_merged,
     )
-    comp = _compute_comparison_summary({"existing_policy": doc1, "renewal_quotation": doc2, "renewal_policy": None})
+    comp = build_baseline_comparison_bundle({"existing_policy": doc1, "renewal_quotation": doc2, "renewal_policy": None})["comparison_summary"]
     assert comp["available"] is True
     assert len(existing_merged["locations_and_risks"]) == 1
     assert len(existing_merged["dynamic_sections"]) == 1
@@ -586,9 +570,8 @@ def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
     assert field_map["Total Payable"]["changed"] is False
 
 
-def test_non_motor_open_chat_progress_and_rich_ai_comparison(monkeypatch):
-    from app.non_motor.ai_compare import _normalize_ai_comparison, _parse_chat_response_or_text
-    from app.non_motor.service import create_session, send_session_chat_message
+def test_non_motor_rich_ai_comparison_normalization():
+    from app.non_motor.comparison.ai_semantic_review import _normalize_ai_comparison
 
     normalized = _normalize_ai_comparison(
         {
@@ -604,24 +587,833 @@ def test_non_motor_open_chat_progress_and_rich_ai_comparison(monkeypatch):
     assert normalized["broker_action_items"] == ["Confirm excess figures under FC041 before binding"]
     assert "RM 690.40" in normalized["client_summary_draft"]
 
-    # Raw Markdown chat fallback works even if model omits JSON wrapper
-    fallback = _parse_chat_response_or_text(
-        {"candidates": [{"content": {"parts": [{"text": "### Fire Insurance Tip\n- Always check **FW1D**."}]}}]}
-    )
-    assert fallback is not None and "Fire Insurance Tip" in fallback["answer"]
 
-    # Open chat works even when zero PDFs are uploaded/extracted
+def test_clause_normalization_chargeable_perils_and_rolling_eta():
+    from app.non_motor.extraction.batch_merger import merge_extraction_batches
+    from app.non_motor.extraction.clause_classifier import (
+        classify_clause_charge_type,
+        extract_clause_family_prefix,
+        normalize_clause_category,
+        normalize_clause_code,
+    )
+    from app.non_motor.extraction.page_triage import compute_rolling_batch_eta
+
+    assert normalize_clause_code("fpo12b ") == "FP012B"
+    assert extract_clause_family_prefix("FP006B") == "FP006"
+    assert normalize_clause_category(None, title="Premium Warranty") == "warranty"
+
+    for code in ("FP003", "FP005A", "FP006B", "FP008V", "FP008B", "FP012B", "FPO12B", "FP013", "FEA01"):
+        res = classify_clause_charge_type(code)
+        assert res["charge_type"] == "chargeable", f"{code} should be chargeable"
+
+    strict_rules = [{"code": "FP006B", "normalized_code": "FP006B", "aliases": [], "charge_type": "chargeable", "match_base_prefix": False, "is_active": True}]
+    strict_res = classify_clause_charge_type("FP006", "Impact Damage", rules=strict_rules)
+    assert strict_res["charge_type"] != "chargeable"
+    assert strict_res["rule_matched"] is False
+
+    prefix_rules = [{"code": "FP006B", "normalized_code": "FP006B", "aliases": [], "charge_type": "chargeable", "match_base_prefix": True, "is_active": True}]
+    prefix_res = classify_clause_charge_type("FP006", "Impact Damage", rules=prefix_rules)
+    assert prefix_res["charge_type"] == "chargeable"
+    assert prefix_res["canonical_code"] == "FP006B"
+    assert prefix_res["rule_matched"] is True
+
+    rolling = compute_rolling_batch_eta(completed_batches=2, total_batches=4, elapsed_sec=5.4, historical_sec_per_batch=3.0)
+    assert rolling["sec_per_batch"] == 2.7
+    assert rolling["eta_seconds"] == 5
+
+    seeded = compute_rolling_batch_eta(completed_batches=0, total_batches=4, elapsed_sec=0.0, historical_sec_per_batch=3.0)
+    assert seeded["sec_per_batch"] == 3.0
+    assert seeded["eta_seconds"] == 12
+
+    merged, confirmed = merge_extraction_batches(
+        [
+            {
+                "policy_summary": {"insurer": "Liberty", "policy_or_quote_no": "P-1"},
+                "locations_and_risks": [{"location_no": "Loc 01", "address_or_site": "Lot 12", "page_number": 1}],
+                "perils_covered": [{"code": "FPO12B", "title": "Storm & Flood", "page_number": 1}],
+            }
+        ],
+        page_count=1,
+        triage_meta={},
+        clause_rules=strict_rules,
+    )
+    assert merged["policy_summary"]["location_no"] == "Loc 01"
+    assert "summary" in confirmed and "perils" in confirmed
+
+
+def test_unified_baseline_diff_ten_must_checks_and_critical_perils():
+    from decimal import Decimal
+
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES
+
+    existing_payload = {
+        "policy_summary": {
+            "policy_or_quote_no": "JKW000237/26-01",
+            "location_no": "Loc 01",
+            "risk_location": "Lot 453, Jalan Industri, 81100 Johor Bahru",
+            "occupied_as": "Warehouse",
+            "piam_code": "1204",
+            "period_from": "01/01/2026",
+            "period_to": "31/12/2026",
+            "total_sum_insured": "RM 2,000,000.00",
+            "total_payable": "RM 7,397.20",
+        },
+        "premium_breakdown": {
+            "gross_premium": "RM 6,840.00",
+            "service_tax_amount": "RM 547.20",
+            "stamp_duty": "RM 10.00",
+            "total_payable": "RM 7,397.20",
+        },
+        "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 2,000,000.00"}],
+        "perils_covered": [{"code": "FPO12B", "title": "Flood / Storm & Tempest Peril"}],
+        "clauses_and_warranties": [
+            {"code": "FW26", "title": "Premium Warranty", "category": "warranty"},
+            {"code": "FC010", "title": "Computer Systems Records", "category": "clause"},
+        ],
+    }
+    quote_payload = {
+        "policy_summary": {
+            "policy_or_quote_no": "Q-2027-01",
+            "location_no": "Loc 02",
+            "risk_location": "Jalan Industri, 81100 Johor Bahru",
+            "occupied_as": "Warehouse",
+            "piam_code": "1204",
+            "period_from": "01/01/2027",
+            "period_to": "31/12/2027",
+            "total_sum_insured": "RM 2,000,000.00",
+            "total_payable": "RM 7,559.20",
+        },
+        "premium_breakdown": {
+            "gross_premium": "RM 6,990.00",
+            "service_tax_amount": "RM 559.20",
+            "stamp_duty": "RM 10.00",
+            "total_payable": "RM 7,559.20",
+        },
+        "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 2,000,000.00"}],
+        "perils_covered": [],
+        "clauses_and_warranties": [],
+    }
+
+    bundle = build_baseline_comparison_bundle(
+        {"existing_policy": existing_payload, "renewal_quotation": quote_payload, "renewal_policy": None},
+        DEFAULT_CHARGEABLE_RULES,
+    )
+    rows = bundle["must_check_rows"]
+    assert len(rows) == 10
+    assert [r["key"] for r in rows] == [
+        "policy_period",
+        "location_no",
+        "situation_of_risk",
+        "occupied_as",
+        "piam_code",
+        "property_insured_items",
+        "sum_insured_totals",
+        "gross_premium",
+        "total_due",
+        "chargeable_perils",
+    ]
+    mc_map = {r["key"]: r for r in rows}
+    assert mc_map["location_no"]["status"] == "mismatch"
+    assert mc_map["situation_of_risk"]["status"] == "mismatch"
+    assert bundle["financial_totals"]["deltas"]["gross_premium"]["primary_delta"] == Decimal("150.00")
+
+    peril_map = {r["canonical_code"] or r["title"]: r for r in bundle["peril_diffs"]}
+    assert peril_map["FP012B"]["charge_type"] == "chargeable"
+    assert peril_map["FP012B"]["severity"] == "critical"
+    assert peril_map["FW26"]["severity"] == "attention"
+    assert peril_map["FC010"]["severity"] == "info"
+
+    quote_omitted_loc = {**quote_payload, "policy_summary": {**quote_payload["policy_summary"], "location_no": None}}
+    bundle_omitted = build_baseline_comparison_bundle(
+        {"existing_policy": existing_payload, "renewal_quotation": quote_omitted_loc, "renewal_policy": None},
+        DEFAULT_CHARGEABLE_RULES,
+    )
+    omitted_mc = {r["key"]: r for r in bundle_omitted["must_check_rows"]}
+    assert omitted_mc["location_no"]["status"] == "mismatch"
+
+
+def test_policy_no_normalization_and_flexible_durations():
+    from datetime import date
+
+    from app.non_motor.domain.flexible_dates import (
+        compute_duration_days,
+        compute_expiry_info,
+        format_duration_label,
+        parse_flexible_policy_date,
+    )
+    from app.non_motor.domain.policy_identifiers import (
+        extract_primary_policy_identifier,
+        normalize_policy_no,
+    )
+
+    assert normalize_policy_no("  JKW000237/26\u221201 ") == "JKW000237/26-01"
+    assert normalize_policy_no("JKW000237/26\u201301") == "JKW000237/26-01"
+    assert normalize_policy_no("JKW000237/26\u201401") == "JKW000237/26-01"
+
+    assert extract_primary_policy_identifier({"policy_summary": {"policy_or_quote_no": "POL-12"}}) == ("POL-12", "Policy No.")
+    assert extract_primary_policy_identifier({"policy_summary": {"certificate_no": "CERT-99"}}) == ("CERT-99", "Certificate No.")
+    assert extract_primary_policy_identifier({"policy_summary": {"document_no": "DOC-88"}}) == ("DOC-88", "Document No.")
+    assert extract_primary_policy_identifier({}) == (None, None)
+
+    assert parse_flexible_policy_date("01/01/2026") == date(2026, 1, 1)
+    assert compute_duration_days(date(2026, 1, 1), date(2026, 1, 11)) == 11
+    assert format_duration_label(9) == "9 days"
+    assert format_duration_label(11) == "11 days"
+    assert format_duration_label(14) == "2 weeks"
+    assert format_duration_label(90) == "3 months"
+    assert format_duration_label(365) == "1 year"
+
+    ref = date(2026, 6, 1)
+    assert compute_expiry_info(date(2026, 5, 30), today=ref)["urgency"] == "expired"
+    assert compute_expiry_info(date(2026, 6, 15), today=ref)["urgency"] == "urgent_30"
+    assert compute_expiry_info(date(2026, 7, 15), today=ref)["urgency"] == "issue_window_60"
+    assert compute_expiry_info(date(2026, 8, 15), today=ref)["urgency"] == "prepare_90"
+    assert compute_expiry_info(date(2026, 12, 1), today=ref)["urgency"] == "healthy"
+
+
+def test_duplicate_policy_no_verification_warning_signoff_and_chaining(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    primary_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(primary_engine)
+    primary_db = sessionmaker(bind=primary_engine, expire_on_commit=False)()
+
     nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     NonMotorBase.metadata.create_all(nm_engine)
     nm_factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
-    monkeypatch.setattr(
-        "app.non_motor.service.run_non_motor_session_chat",
-        lambda q, **kwargs: (f"Helpful general answer for: {q}", []),
+    with nm_factory() as nm_seed:
+        nm_seed.add(NonMotorPortalMeta(id=1, schema_stage="ledger_v3", notes="test"))
+        nm_seed.commit()
+
+    dev_actor = User(
+        id="00000000-0000-0000-0000-000000000001",
+        name="Dev Owner",
+        email="dev@risklocker.test",
+        role="dev",
+        status="active",
+        password_hash="x",
     )
-    with nm_factory() as db:
-        sess = create_session(db, title="Open Chat Test", policy_class="Fire", notes="", user_id="u1", user_email="u1@rl.test")
-        res = send_session_chat_message(db, session_id=sess["id"], question="Explain Fire warranty FW1D", user_id="u1")
-        assert len(res["messages"]) == 2
-        assert "Helpful general answer for: Explain Fire warranty FW1D" in res["reply"]["content"]
-    nm_engine.dispose()
+    primary_db.add(dev_actor)
+    primary_db.commit()
+
+    nm_staff = create_user(
+        primary_db,
+        dev_actor,
+        "nm.ledger@risklocker.test",
+        "staff",
+        name="NM Ledger Staff",
+        portal_roles={"motor": "none", "non_motor": "staff"},
+    )
+    bucket_store: dict[tuple[str, str], bytes] = {}
+
+    class FakeSupabaseStorage:
+        def __init__(self, settings=None, client=None, bucket=None):
+            self._bucket = bucket or "risklocker-nonmotor-pdfs"
+
+        def upload_pdf(self, object_key: str, data: bytes, *, max_bytes: int | None = None) -> StoredPdf:
+            bucket_store[(self._bucket, object_key)] = data
+            return StoredPdf(object_key=object_key, bucket=self._bucket, size_bytes=len(data), sha256="b" * 64, etag="e1")
+
+        def download_bytes(self, object_key: str) -> bytes:
+            return bucket_store[(self._bucket, object_key)]
+
+    monkeypatch.setattr("app.non_motor.sessions.slot_document_service.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.get_nonmotor_engine", lambda _s=None: nm_engine)
+
+    pol_by_file = {"p1.pdf": "JKW000237/26\u221201", "p2.pdf": "JKW000237/26-01"}
+
+    def _fake_vision(pdf_bytes: bytes, *, filename: str, slot: str, actor_user_id: str | None = None):
+        return (
+            {
+                "policy_summary": {
+                    "insurer": "Liberty",
+                    "policy_or_quote_no": pol_by_file[filename],
+                    "insured_name": "KILANG PAPAN KLANG SDN BHD",
+                    "policy_class": "Fire & Property",
+                    "period_from": "01/01/2026",
+                    "period_to": "11/01/2026",
+                    "total_sum_insured": "RM 500,000.00",
+                    "total_payable": "RM 1,180.00",
+                },
+                "premium_breakdown": {"gross_premium": "RM 1,083.33", "total_payable": "RM 1,180.00"},
+            },
+            {"math_verified": True, "total_pages": 1, "pages_scanned": 1, "total_tokens": 100},
+        )
+
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.extract_non_motor_pdf_with_vision", _fake_vision)
+
+    def _override_nm_db():
+        s = nm_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    test_settings = replace(get_settings(), non_motor_storage_bucket="risklocker-nonmotor-pdfs", require_malware_scanner=False)
+    app.dependency_overrides[current_user] = lambda: nm_staff
+    app.dependency_overrides[current_auth] = lambda: AuthContext(
+        user=nm_staff, session=AuthSession(id="sess-l", user_id=nm_staff.id, token_hash="h"), raw_token="tok"
+    )
+    app.dependency_overrides[get_db] = lambda: primary_db
+    app.dependency_overrides[get_nonmotor_db] = _override_nm_db
+    app.dependency_overrides[settings_dep] = lambda: test_settings
+
+    try:
+        client = TestClient(app)
+        s1 = client.post("/api/non-motor/sessions", json={"title": "Deal 1", "policy_class": "Fire & Property"}).json()["id"]
+        s2 = client.post("/api/non-motor/sessions", json={"title": "Deal 2", "policy_class": "Fire & Property"}).json()["id"]
+
+        pdf_bytes = _make_sample_pdf(["Fire Policy Schedule"])
+        assert client.post(f"/api/non-motor/sessions/{s1}/documents/existing_policy", files={"file": ("p1.pdf", pdf_bytes, "application/pdf")}).status_code == 200
+        assert client.post(f"/api/non-motor/sessions/{s2}/documents/existing_policy", files={"file": ("p2.pdf", pdf_bytes, "application/pdf")}).status_code == 200
+
+        with nm_factory() as sync_db:
+            start_slot_extraction(sync_db, test_settings, session_id=s1, slot="existing_policy", actor_user_id=nm_staff.id, run_sync=True, auto_compare=False)
+            start_slot_extraction(sync_db, test_settings, session_id=s2, slot="existing_policy", actor_user_id=nm_staff.id, run_sync=True, auto_compare=False)
+
+        d1 = client.get(f"/api/non-motor/sessions/{s1}").json()
+        d2 = client.get(f"/api/non-motor/sessions/{s2}").json()
+        assert d1["existing_policy_no_norm"] == "JKW000237/26-01"
+        assert d1["existing_duration_label"] == "11 days"
+        assert d2["existing_policy_no_norm"] is None
+        assert len(d2["open_warnings"]) == 1
+        warn = d2["open_warnings"][0]
+        assert warn["warning_type"] == "duplicate_policy_no"
+        assert warn["conflicting_session_id"] == s1
+
+        res_warn = client.post(f"/api/non-motor/sessions/{s2}/warnings/{warn['id']}/resolve", json={"action": "resolve"})
+        assert res_warn.status_code == 200
+        assert res_warn.json()["open_warnings"] == []
+
+        ledger = client.get("/api/non-motor/ledger")
+        assert ledger.status_code == 200
+        ledger_json = ledger.json()
+        assert ledger_json["counts"]["all"] == 2
+        assert "urgent_30" in ledger_json["counts"]
+        assert "thresholds" in ledger_json
+
+        v1 = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_verified"})
+        assert v1.status_code == 200
+        assert v1.json()["quote_verified_by"] == "nm.ledger@risklocker.test"
+
+        v2 = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "verified_complete"})
+        assert v2.status_code == 200
+        assert v2.json()["workflow_stage"] == "verified_complete"
+        assert v2.json()["policy_verified_by"] == "nm.ledger@risklocker.test"
+
+        chained = client.post(f"/api/non-motor/sessions/{s1}/chain-next-renewal")
+        assert chained.status_code == 200
+        ch_json = chained.json()
+        assert ch_json["previous_session_id"] == s1
+        assert ch_json["existing_policy_no"] == "JKW000237/26\u221201"
+        assert ch_json["policy_class"] == "Fire & Property"
+        assert ch_json["comparison_payload"] == {}
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_nonmotor_copilot_sql_guard_artifacts_preview_and_brain(monkeypatch):
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.non_motor.copilot.artifact_service import (
+        create_direct_document_artifact,
+        run_nm_sandbox_python,
+    )
+    from app.non_motor.copilot.react_agent import (
+        _clear_nm_stream,
+        _register_nm_stream,
+        cancel_nm_stream,
+    )
+    from app.non_motor.copilot.sql_executor import (
+        NM_ALLOWED_TABLES,
+        NonMotorSQLGuardError,
+        execute_nonmotor_readonly_sql,
+        validate_nm_sql,
+    )
+    from app.shared.readonly_sql_validator import ReadOnlySQLViolation
+
+    assert {
+        "nm_sessions",
+        "nm_session_documents",
+        "nm_clause_rules",
+        "nm_settings",
+        "nm_verification_warnings",
+        "nm_copilot_threads",
+        "nm_copilot_messages",
+        "nm_copilot_artifacts",
+        "nm_copilot_memories",
+        "nm_copilot_skills",
+    }.issubset(NM_ALLOWED_TABLES)
+
+    ok_sql = validate_nm_sql("SELECT id, existing_policy_no FROM nm_sessions LIMIT 10")
+    assert "nm_sessions" in ok_sql
+
+    for bad_sql in (
+        "DELETE FROM nm_sessions",
+        "UPDATE nm_sessions SET title = 'x'",
+        "DROP TABLE nm_sessions",
+        "INSERT INTO nm_sessions (id) VALUES ('1')",
+        "SELECT 1; SELECT * FROM nm_sessions",
+        "SELECT * FROM quotation_sessions",
+        "SELECT * FROM users",
+        "SELECT * FROM companies",
+        "SELECT * FROM insurance_tenures",
+    ):
+        with pytest.raises(ReadOnlySQLViolation):
+            validate_nm_sql(bad_sql)
+        with pytest.raises(NonMotorSQLGuardError):
+            execute_nonmotor_readonly_sql(None, bad_sql)  # type: ignore[arg-type]
+
+    primary_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(primary_engine)
+    primary_db = sessionmaker(bind=primary_engine, expire_on_commit=False)()
+
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    nm_factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
+
+    dev_actor = User(
+        id="00000000-0000-0000-0000-000000000001",
+        name="Dev Owner",
+        email="dev@risklocker.test",
+        role="dev",
+        status="active",
+        password_hash="x",
+    )
+    primary_db.add(dev_actor)
+    primary_db.commit()
+
+    staff_a = create_user(
+        primary_db,
+        dev_actor,
+        "nm.a@risklocker.test",
+        "staff",
+        name="NM Staff A",
+        portal_roles={"motor": "none", "non_motor": "staff"},
+    )
+    staff_b = create_user(
+        primary_db,
+        dev_actor,
+        "nm.b@risklocker.test",
+        "staff",
+        name="NM Staff B",
+        portal_roles={"motor": "none", "non_motor": "staff"},
+    )
+    nm_admin = create_user(
+        primary_db,
+        dev_actor,
+        "nm.admin@risklocker.test",
+        "admin",
+        name="NM Admin",
+        portal_roles={"motor": "none", "non_motor": "admin"},
+    )
+
+    active_user_box = {"user": staff_a}
+
+    def _override_nm_db():
+        s = nm_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[current_user] = lambda: active_user_box["user"]
+    app.dependency_overrides[current_auth] = lambda: AuthContext(
+        user=active_user_box["user"],
+        session=AuthSession(id="sess-cop", user_id=active_user_box["user"].id, token_hash="h"),
+        raw_token="tok",
+    )
+    app.dependency_overrides[get_db] = lambda: primary_db
+    app.dependency_overrides[get_nonmotor_db] = _override_nm_db
+    app.dependency_overrides[settings_dep] = lambda: replace(
+        get_settings(),
+        non_motor_storage_bucket="risklocker-nonmotor-pdfs",
+        require_malware_scanner=False,
+    )
+
+    try:
+        client = TestClient(app)
+
+        # Create thread & execute valid read-only SQL against rl_nonmotor
+        th_resp = client.post("/api/non-motor/copilot/threads", json={"title": "Audit Thread"})
+        assert th_resp.status_code == 200
+        thread_id = th_resp.json()["thread"]["id"]
+
+        with nm_factory() as db_sess:
+            q_res = execute_nonmotor_readonly_sql(db_sess, "SELECT id, title FROM nm_copilot_threads LIMIT 5")
+            assert q_res["row_count"] == 1
+            assert q_res["rows"][0]["title"] == "Audit Thread"
+
+            md_art = create_direct_document_artifact(
+                db_sess,
+                thread_id=thread_id,
+                owner_user_id=str(staff_a.id),
+                filename="Audit.md",
+                content="# Audit Report\n<script>alert(1)</script>\n- [x] Verified",
+            )
+            pdf_art = create_direct_document_artifact(
+                db_sess,
+                thread_id=thread_id,
+                owner_user_id=str(staff_a.id),
+                filename="Summary.pdf",
+                content="# Renewal Summary\nTotal Due: RM 1,180.00",
+            )
+            sb_res = run_nm_sandbox_python(
+                db_sess,
+                thread_id=thread_id,
+                owner_user_id=str(staff_a.id),
+                code='(OUT_DIR / "out.txt").write_text("in=" + (IN_DIR / "seed.txt").read_text(), encoding="utf-8")',
+                input_files={"seed.txt": b"42"},
+            )
+            db_sess.commit()
+
+        assert sb_res["returncode"] == 0
+        assert len(sb_res["artifacts"]) == 1
+
+        # Markdown preview: 200, text/html, XSS escaped, semantic <h1>
+        md_prev = client.get(f"/api/non-motor/copilot/artifacts/{md_art['id']}/preview")
+        assert md_prev.status_code == 200
+        assert "text/html" in md_prev.headers["content-type"]
+        assert "<script>alert(1)</script>" not in md_prev.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in md_prev.text
+        assert "<h1>Audit Report</h1>" in md_prev.text
+
+        # PDF preview: 200, application/pdf
+        pdf_prev = client.get(f"/api/non-motor/copilot/artifacts/{pdf_art['id']}/preview")
+        assert pdf_prev.status_code == 200
+        assert "application/pdf" in pdf_prev.headers["content-type"]
+        assert pdf_prev.content.startswith(b"%PDF")
+
+        # Markdown download: 200, Content-Disposition attachment
+        md_dl = client.get(f"/api/non-motor/copilot/artifacts/{md_art['id']}/download")
+        assert md_dl.status_code == 200
+        assert "attachment" in md_dl.headers.get("content-disposition", "").lower()
+
+        # Cross-user isolation: another non-admin staff gets 403; Non-Motor Admin gets 200
+        active_user_box["user"] = staff_b
+        assert client.get(f"/api/non-motor/copilot/artifacts/{md_art['id']}/preview").status_code == 403
+        assert client.get(f"/api/non-motor/copilot/artifacts/{md_art['id']}/download").status_code == 403
+
+        active_user_box["user"] = nm_admin
+        assert client.get(f"/api/non-motor/copilot/artifacts/{md_art['id']}/preview").status_code == 200
+
+        # Brain memories & skills CRUD
+        active_user_box["user"] = staff_a
+        mem_c = client.post(
+            "/api/non-motor/copilot/memories",
+            json={"title": "Check FP012B", "content": "Always check flood peril", "category": "perils"},
+        )
+        assert mem_c.status_code == 200
+        mem_id = mem_c.json()["id"]
+        assert any(m["id"] == mem_id for m in client.get("/api/non-motor/copilot/memories").json()["memories"])
+        assert client.delete(f"/api/non-motor/copilot/memories/{mem_id}").status_code == 200
+
+        sk_c = client.post(
+            "/api/non-motor/copilot/skills",
+            json={"name": "Fire Check", "description": "Audit fire schedules", "instructions_markdown": "Check 10 points"},
+        )
+        assert sk_c.status_code == 200
+        sk_id = sk_c.json()["id"]
+        assert any(s["id"] == sk_id for s in client.get("/api/non-motor/copilot/skills").json()["skills"])
+        assert client.delete(f"/api/non-motor/copilot/skills/{sk_id}").status_code == 200
+
+        # Active stream cancel endpoint (/threads/{id}/cancel) stops & releases cleanly
+        ev = _register_nm_stream(str(staff_a.id), thread_id=thread_id)
+        assert not ev.is_set()
+        cancel_res = client.post(f"/api/non-motor/copilot/threads/{thread_id}/cancel")
+        assert cancel_res.status_code == 200
+        assert cancel_res.json()["cancelled"] is True
+        assert ev.is_set()
+        _clear_nm_stream(str(staff_a.id), ev, thread_id=thread_id)
+        assert cancel_nm_stream(str(staff_a.id), thread_id=thread_id) is False
+
+        # Barrel snapshot reports non_motor_only reserve without touching extraction_only keys
+        accounts = [
+            GeminiAccount(id="m1", key="AIzaMotorKey1234567890", label="Motor Only", status="ready", workload_scope="extraction_only"),
+            GeminiAccount(id="nm1", key="AIzaNonMotorKey1234567", label="NonMotor Reserve", status="ready", workload_scope="non_motor_only"),
+        ]
+        fake_pool = SimpleNamespace(
+            _parallel_models=("gemini-3.1-flash-lite",),
+            _max_rpd_per_key=480,
+            sync_accounts=lambda db=None: None,
+            get_accounts=lambda: list(accounts),
+            get_all_keys=lambda: [a.key for a in accounts],
+        )
+        monkeypatch.setattr(gw_mod, "get_key_pool", lambda: fake_pool)
+        barrels = GeminiFleetGateway(force_memory=True).get_non_motor_copilot_barrel_snapshot()
+        assert len(barrels) == 1
+        assert barrels[0]["account_id"] == "nm1"
+        assert barrels[0]["scope"] == "non_motor_only"
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_nonmotor_trash_restore_purge_and_settings_clause_rules(monkeypatch):
+    primary_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(primary_engine)
+    primary_db = sessionmaker(bind=primary_engine, expire_on_commit=False)()
+
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    nm_factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
+    with nm_factory() as nm_seed:
+        nm_seed.add(NonMotorPortalMeta(id=1, schema_stage="ledger_v3", notes="test"))
+        nm_seed.commit()
+
+    dev_actor = User(
+        id="00000000-0000-0000-0000-000000000001",
+        name="Dev Owner",
+        email="dev@risklocker.test",
+        role="dev",
+        status="active",
+        password_hash="x",
+    )
+    primary_db.add(dev_actor)
+    primary_db.commit()
+
+    nm_staff = create_user(
+        primary_db,
+        dev_actor,
+        "nm.trash.staff@risklocker.test",
+        "staff",
+        name="NM Staff",
+        portal_roles={"motor": "none", "non_motor": "staff"},
+    )
+    nm_admin = create_user(
+        primary_db,
+        dev_actor,
+        "nm.trash.admin@risklocker.test",
+        "admin",
+        name="NM Admin",
+        portal_roles={"motor": "none", "non_motor": "admin"},
+    )
+
+    bucket_store: dict[tuple[str, str], bytes] = {}
+    deleted_keys: list[tuple[str, str]] = []
+
+    class FakeSupabaseStorage:
+        def __init__(self, settings=None, client=None, bucket=None):
+            self._bucket = bucket or "risklocker-nonmotor-pdfs"
+
+        def upload_pdf(self, object_key: str, data: bytes, *, max_bytes: int | None = None) -> StoredPdf:
+            bucket_store[(self._bucket, object_key)] = data
+            return StoredPdf(object_key=object_key, bucket=self._bucket, size_bytes=len(data), sha256="c" * 64, etag="e1")
+
+        def download_bytes(self, object_key: str) -> bytes:
+            return bucket_store[(self._bucket, object_key)]
+
+        def delete_pdf(self, object_key: str) -> None:
+            deleted_keys.append((self._bucket, object_key))
+            bucket_store.pop((self._bucket, object_key), None)
+
+    monkeypatch.setattr("app.non_motor.sessions.slot_document_service.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.trash.trash_service.SupabaseStorage", FakeSupabaseStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.get_nonmotor_engine", lambda _s=None: nm_engine)
+    monkeypatch.setattr(
+        "app.non_motor.sessions.extraction_orchestrator.extract_non_motor_pdf_with_vision",
+        lambda pdf_bytes, *, filename, slot, actor_user_id=None: (
+            {
+                "policy_summary": {
+                    "insurer": "Liberty",
+                    "policy_or_quote_no": "JKW-TRASH-01",
+                    "insured_name": "TRASH RESTORE SDN BHD",
+                    "policy_class": "Fire & Property",
+                    "period_from": "01/01/2026",
+                    "period_to": "31/12/2026",
+                    "total_sum_insured": "RM 500,000.00",
+                    "total_payable": "RM 1,000.00",
+                },
+                "premium_breakdown": {"gross_premium": "RM 916.67", "total_payable": "RM 1,000.00"},
+            },
+            {"math_verified": True, "total_pages": 1, "pages_scanned": 1, "total_tokens": 90},
+        ),
+    )
+
+    active_user_box = {"user": nm_staff}
+
+    def _override_nm_db():
+        s = nm_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    test_settings = replace(get_settings(), non_motor_storage_bucket="risklocker-nonmotor-pdfs", require_malware_scanner=False)
+    app.dependency_overrides[current_user] = lambda: active_user_box["user"]
+    app.dependency_overrides[current_auth] = lambda: AuthContext(
+        user=active_user_box["user"],
+        session=AuthSession(id="sess-trash", user_id=active_user_box["user"].id, token_hash="h"),
+        raw_token="tok",
+    )
+    app.dependency_overrides[get_db] = lambda: primary_db
+    app.dependency_overrides[get_nonmotor_db] = _override_nm_db
+    app.dependency_overrides[settings_dep] = lambda: test_settings
+
+    try:
+        client = TestClient(app)
+
+        # 1. Create Deal A, upload & extract Policy No. JKW-TRASH-01, then soft-delete
+        s_a = client.post("/api/non-motor/sessions", json={"title": "Deal A", "policy_class": "Fire & Property"}).json()["id"]
+        pdf_bytes = _make_sample_pdf(["Liberty Policy Schedule"])
+        assert client.post(f"/api/non-motor/sessions/{s_a}/documents/existing_policy", files={"file": ("a.pdf", pdf_bytes, "application/pdf")}).status_code == 200
+        with nm_factory() as sync_db:
+            start_slot_extraction(sync_db, test_settings, session_id=s_a, slot="existing_policy", actor_user_id=nm_staff.id, run_sync=True, auto_compare=False)
+        assert client.get(f"/api/non-motor/sessions/{s_a}").json()["existing_policy_no_norm"] == "JKW-TRASH-01"
+
+        assert client.delete(f"/api/non-motor/sessions/{s_a}").status_code == 200
+        trash_list = client.get("/api/non-motor/trash")
+        assert trash_list.status_code == 200
+        assert any(s["id"] == s_a for s in trash_list.json()["sessions"])
+
+        # 2. Create Deal B claiming the same Policy No. JKW-TRASH-01 while Deal A is in Trash
+        s_b = client.post("/api/non-motor/sessions", json={"title": "Deal B", "policy_class": "Fire & Property"}).json()["id"]
+        assert client.post(f"/api/non-motor/sessions/{s_b}/documents/existing_policy", files={"file": ("b.pdf", pdf_bytes, "application/pdf")}).status_code == 200
+        with nm_factory() as sync_db:
+            start_slot_extraction(sync_db, test_settings, session_id=s_b, slot="existing_policy", actor_user_id=nm_staff.id, run_sync=True, auto_compare=False)
+        assert client.get(f"/api/non-motor/sessions/{s_b}").json()["existing_policy_no_norm"] == "JKW-TRASH-01"
+
+        # 3. Restore Deal A -> must NOT fail with IntegrityError; must record non-blocking duplicate_policy_no warning
+        restored = client.post(f"/api/non-motor/trash/sessions/{s_a}/restore")
+        assert restored.status_code == 200
+        assert restored.json()["ok"] is True
+        restored_detail = client.get(f"/api/non-motor/sessions/{s_a}").json()
+        assert restored_detail["existing_policy_no_norm"] is None
+        assert any(w["warning_type"] == "duplicate_policy_no" and w["conflicting_session_id"] == s_b for w in restored_detail["open_warnings"])
+
+        # 4. Soft-delete Deal A again -> staff cannot purge forever (403); Non-Motor Admin purges DB + storage
+        assert client.delete(f"/api/non-motor/sessions/{s_a}").status_code == 200
+        assert client.post("/api/non-motor/trash/delete-forever", json={"entity_type": "session", "entity_id": s_a}).status_code == 403
+
+        active_user_box["user"] = nm_admin
+        purged = client.post("/api/non-motor/trash/delete-forever", json={"entity_type": "session", "entity_id": s_a})
+        assert purged.status_code == 200
+        assert purged.json()["deleted"] == 1
+        assert not any(s["id"] == s_a for s in client.get("/api/non-motor/trash").json()["sessions"])
+        assert len(deleted_keys) == 1
+        assert deleted_keys[0][0] == "risklocker-nonmotor-pdfs"
+
+        # 5. Settings & Clause Rules CRUD (staff blocked 403 on all /settings endpoints; admin reads & persists thresholds + rule toggle)
+        active_user_box["user"] = nm_staff
+        assert client.get("/api/non-motor/settings").status_code == 403
+        assert client.put("/api/non-motor/settings", json={"key": "renewal_thresholds", "value": {"prepare_days": 95, "issue_window_days": 65, "urgent_days": 25}}).status_code == 403
+        assert client.post("/api/non-motor/settings/clause-rules", json={"code": "FP099B", "aliases": ["FPO99B"], "title": "Custom Test Peril", "charge_type": "chargeable", "match_base_prefix": True}).status_code == 403
+
+        active_user_box["user"] = nm_admin
+        assert client.get("/api/non-motor/settings").status_code == 200
+        set_upd = client.put("/api/non-motor/settings", json={"key": "renewal_thresholds", "value": {"prepare_days": 95, "issue_window_days": 65, "urgent_days": 25}})
+        assert set_upd.status_code == 200
+        assert set_upd.json()["settings"]["renewal_thresholds"]["prepare_days"] == 95
+
+        rule_create = client.post(
+            "/api/non-motor/settings/clause-rules",
+            json={"code": "FP099B", "aliases": ["FPO99B", "FP099-ALT"], "title": "Custom Test Peril", "charge_type": "chargeable", "match_base_prefix": True},
+        )
+        assert rule_create.status_code == 200
+        created_rule = next(r for r in rule_create.json()["clause_rules"] if r["code"] == "FP099B")
+        assert created_rule["match_base_prefix"] is True
+        assert created_rule["aliases"] == ["FP099B", "FP099ALT"]
+
+        rule_toggle = client.put(
+            f"/api/non-motor/settings/clause-rules/{created_rule['id']}",
+            json={"code": "FP099B", "aliases": ["FP099B", "FP099ALT"], "title": "Updated Test Peril", "charge_type": "chargeable", "match_base_prefix": False},
+        )
+        assert rule_toggle.status_code == 200
+        toggled_rule = next(r for r in rule_toggle.json()["clause_rules"] if r["id"] == created_rule["id"])
+        assert toggled_rule["match_base_prefix"] is False
+        assert toggled_rule["title"] == "Updated Test Peril"
+
+        rule_del = client.delete(f"/api/non-motor/settings/clause-rules/{created_rule['id']}")
+        assert rule_del.status_code == 200
+        assert not any(r["id"] == created_rule["id"] for r in rule_del.json()["clause_rules"])
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_portal_scoped_inbox_notifications():
+    from app.services.notification_service import create_notification
+
+    primary_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(primary_engine)
+    primary_db = sessionmaker(bind=primary_engine, expire_on_commit=False)()
+
+    dev_actor = User(
+        id="00000000-0000-0000-0000-000000000001",
+        name="Dev Owner",
+        email="dev@risklocker.test",
+        role="dev",
+        status="active",
+        password_hash="x",
+    )
+    primary_db.add(dev_actor)
+    primary_db.commit()
+
+    nm_admin = create_user(
+        primary_db,
+        dev_actor,
+        "inbox.nm.admin@risklocker.test",
+        "admin",
+        name="NM Admin",
+        portal_roles={"motor": "none", "non_motor": "admin"},
+    )
+    create_notification(primary_db, nm_admin.id, "renewal_alert", "Motor Renewal Due", "Motor vehicle ABC1234", portal="motor")
+    create_notification(primary_db, nm_admin.id, "renewal_alert", "Fire Renewal Due", "Fire policy JKW-01", portal="non_motor")
+    create_notification(primary_db, nm_admin.id, "role_change", "Access Updated", "Platform role updated", portal="platform")
+    primary_db.commit()
+
+    app.dependency_overrides[current_user] = lambda: nm_admin
+    app.dependency_overrides[current_auth] = lambda: AuthContext(
+        user=nm_admin,
+        session=AuthSession(id="sess-inbox", user_id=nm_admin.id, token_hash="h"),
+        raw_token="tok",
+    )
+    app.dependency_overrides[get_db] = lambda: primary_db
+
+    try:
+        client = TestClient(app)
+
+        nm_res = client.get("/api/notifications?portal=non_motor")
+        assert nm_res.status_code == 200
+        nm_portals = {n["portal"] for n in nm_res.json()["notifications"]}
+        assert nm_portals == {"non_motor", "platform"}
+        assert client.get("/api/notifications/unread-count?portal=non_motor").json()["unread_count"] == 2
+
+        motor_res = client.get("/api/notifications?portal=motor")
+        assert motor_res.status_code == 200
+        assert {n["portal"] for n in motor_res.json()["notifications"]} == {"motor", "platform"}
+        assert client.get("/api/notifications/unread-count?portal=motor").json()["unread_count"] == 2
+
+        plat_res = client.get("/api/notifications?portal=platform")
+        assert plat_res.status_code == 200
+        assert {n["portal"] for n in plat_res.json()["notifications"]} == {"platform"}
+        assert client.get("/api/notifications/unread-count?portal=platform").json()["unread_count"] == 1
+
+        all_res = client.get("/api/notifications")
+        assert all_res.status_code == 200
+        assert {n["portal"] for n in all_res.json()["notifications"]} == {"motor", "non_motor", "platform"}
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+
+
+
+
+
 

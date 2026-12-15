@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise } from "@phosphor-icons/react";
+import { ArrowsClockwise, Pause, Play, PushPin, Trash } from "@phosphor-icons/react";
 import type {
   LedgerDensity,
   LedgerSortColumn,
   QuoteInsurerOption,
   QuoteStaffOption,
+  QuoteTaskStatusFilter,
   VehicleGroup,
   TenureRow,
 } from "./types";
@@ -17,6 +18,11 @@ import { ColumnSortHeader, type SortOption } from "./ColumnSortPopover";
 
 export interface LedgerTableProps {
   loadingTenures: boolean;
+  isRefreshing?: boolean;
+  isHeld?: boolean;
+  pendingUpdateCount?: number;
+  onToggleHold?: () => void;
+  onApplyPendingUpdates?: () => void;
   tenures: TenureRow[];
   totalTenures?: number;
   page?: number;
@@ -39,7 +45,13 @@ export interface LedgerTableProps {
   onResetSort?: () => void;
   onToggleSelectAll: () => void;
   onToggleSelectGroup: (ids: string[], isSelected: boolean) => void;
-  onDeleteTarget: (target: { id: string; vehicleNo: string; allIds: string[] }) => void;
+  pinnedTenureIds?: string[];
+  onTogglePinTenure?: (tenure: TenureRow) => void;
+  onPinSelected?: () => void;
+  onClearPinned?: () => void;
+  onBulkDelete?: () => Promise<void>;
+  onClearSelection?: () => void;
+  deletingBulk?: boolean;
   onPatchField: (tenureId: string, updates: Partial<TenureRow>) => Promise<void>;
   onOpenCovernoteUpload: (tenure: TenureRow) => void;
   onOpenHitModal: (tenure: TenureRow) => void;
@@ -51,6 +63,14 @@ export interface LedgerTableProps {
   onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
   quoteStaffOptions?: QuoteStaffOption[];
   quoteInsurerOptions?: QuoteInsurerOption[];
+  stageFilter?: string;
+  onSelectStageFilter?: (stage: string) => void;
+  quoteTaskStatus?: QuoteTaskStatusFilter;
+  onSelectQuoteTaskStatus?: (status: QuoteTaskStatusFilter) => void;
+  quoteTaskCompanyId?: string;
+  onSelectQuoteTaskCompanyId?: (companyId: string) => void;
+  pendingStaffId?: string;
+  onSelectPendingStaffId?: (staffId: string) => void;
   onUpsertQuoteTask?: (
     tenureId: string,
     companyId: string,
@@ -79,7 +99,21 @@ const COVERAGE_SORT_OPTIONS: SortOption[] = [
 ];
 
 const STAGE_SORT_OPTIONS: SortOption[] = [
-  { key: "stage_order", label: "Timeline Stage", shortBadge: "Stage", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
+  { key: "stage_mtc_first", label: "Material to Client (MTC) First", shortBadge: "MTC 1st", ascLabel: "MTC 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_follow_up_first", label: "Follow Up with Client First", shortBadge: "Follow Up 1st", ascLabel: "Follow Up 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_approved_first", label: "Client Approved First", shortBadge: "Approved 1st", ascLabel: "Approved 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_policy_first", label: "Policy Issued First", shortBadge: "Policy 1st", ascLabel: "Policy 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_checked_first", label: "Checked First", shortBadge: "Checked 1st", ascLabel: "Checked 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_quotations_first", label: "Upload / Quotations First", shortBadge: "Upload 1st", ascLabel: "Upload 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "stage_order", label: "Timeline Order", shortBadge: "Timeline", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
+];
+
+const TO_QUOTE_SORT_OPTIONS: SortOption[] = [
+  { key: "to_quote_pending_first", label: "Pending on Top / Bottom", shortBadge: "Pending", ascLabel: "Pending Top", descLabel: "Pending Bottom", defaultDir: "asc" },
+  { key: "to_quote_uploaded_first", label: "Uploaded (Needs Check) First", shortBadge: "Uploaded 1st", ascLabel: "Uploaded 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "to_quote_checked_first", label: "Checked First", shortBadge: "Checked 1st", ascLabel: "Checked 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "to_quote_policy_first", label: "Policy Issued First", shortBadge: "Policy 1st", ascLabel: "Policy 1st", descLabel: "Other 1st", defaultDir: "asc" },
+  { key: "to_quote_progress", label: "Quote Progress Order", shortBadge: "Progress", ascLabel: "Start → End", descLabel: "End → Start", defaultDir: "asc" },
 ];
 
 const EXCESS_SORT_OPTIONS: SortOption[] = [
@@ -105,6 +139,7 @@ const CREATED_AT_SORT_OPTIONS: SortOption[] = [
 const ALL_SORT_OPTIONS: SortOption[] = [
   ...CUSTOMER_VEHICLE_SORT_OPTIONS,
   ...SUBAGENT_SORT_OPTIONS,
+  ...TO_QUOTE_SORT_OPTIONS,
   ...COVERAGE_SORT_OPTIONS,
   ...STAGE_SORT_OPTIONS,
   ...EXCESS_SORT_OPTIONS,
@@ -116,6 +151,11 @@ const ALL_SORT_OPTIONS: SortOption[] = [
 
 export function LedgerTable({
   loadingTenures,
+  isRefreshing = false,
+  isHeld = false,
+  pendingUpdateCount = 0,
+  onToggleHold,
+  onApplyPendingUpdates,
   tenures,
   totalTenures,
   page = 1,
@@ -138,7 +178,13 @@ export function LedgerTable({
   onResetSort,
   onToggleSelectAll,
   onToggleSelectGroup,
-  onDeleteTarget,
+  pinnedTenureIds = [],
+  onTogglePinTenure,
+  onPinSelected,
+  onClearPinned,
+  onBulkDelete,
+  onClearSelection,
+  deletingBulk = false,
   onPatchField,
   onOpenCovernoteUpload,
   onOpenHitModal,
@@ -150,6 +196,14 @@ export function LedgerTable({
   onOpenWorkspace,
   quoteStaffOptions = [],
   quoteInsurerOptions = [],
+  stageFilter = "all",
+  onSelectStageFilter,
+  quoteTaskStatus = "all",
+  onSelectQuoteTaskStatus,
+  quoteTaskCompanyId = "all",
+  onSelectQuoteTaskCompanyId,
+  pendingStaffId = "all",
+  onSelectPendingStaffId,
   onUpsertQuoteTask,
   onRemoveQuoteTask,
   onOpenChangeLog,
@@ -284,6 +338,44 @@ export function LedgerTable({
     });
   }, []);
 
+  const toQuoteFilterParts: string[] = [];
+  if (quoteTaskStatus !== "all") {
+    const statusLabels: Record<QuoteTaskStatusFilter, string> = {
+      all: "All",
+      pending: "Pending",
+      uploaded: "Uploaded",
+      checked: "Checked",
+      policy_issued: "Policy",
+      empty: "Empty",
+    };
+    toQuoteFilterParts.push(statusLabels[quoteTaskStatus] || quoteTaskStatus);
+  }
+  if (quoteTaskCompanyId !== "all") {
+    const ins = quoteInsurerOptions.find((i) => i.id === quoteTaskCompanyId);
+    toQuoteFilterParts.push(ins?.compact_name || ins?.short_name || "Insurer");
+  }
+  if (pendingStaffId !== "all") {
+    if (pendingStaffId === "me") {
+      toQuoteFilterParts.push("My Pending");
+    } else {
+      const st = quoteStaffOptions.find((s) => s.id === pendingStaffId);
+      toQuoteFilterParts.push(st?.name || "Staff");
+    }
+  }
+  const toQuoteActiveFilterLabel = toQuoteFilterParts.length > 0 ? toQuoteFilterParts.join(" · ") : null;
+
+  const timelineStageLabels: Record<string, string> = {
+    Quotations: "Upload",
+    Checked: "Checked",
+    "Material to Client": "MTC",
+    "Follow Up": "Follow Up",
+    "Client Approved": "Approved",
+    "Issue Policy": "Issue Policy",
+    "Close - Win": "Policy Issued",
+  };
+  const timelineActiveFilterLabel =
+    stageFilter && stageFilter !== "all" ? (timelineStageLabels[stageFilter] || stageFilter) : null;
+
   const renderHeaderRows = () => (
     <>
       <tr>
@@ -295,7 +387,10 @@ export function LedgerTable({
           <div className="flex items-center justify-center">
             <input
               type="checkbox"
-              checked={tenures.length > 0 && selectedTenureIds.length === tenures.length}
+              checked={
+                vehicleGroups.length > 0 &&
+                vehicleGroups.every((g) => selectedTenureIds.includes(g.mainTenure.id))
+              }
               onChange={onToggleSelectAll}
               className="w-3.5 h-3.5 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900 cursor-pointer"
               title="Select all policies on this page"
@@ -343,9 +438,152 @@ export function LedgerTable({
             data-col-key="to_quote"
             rowSpan={headerRowSpan}
             className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.toQuote}`}
-            title="Required & uploaded insurers with assigned staff PIC"
+            title="Filter or sort To Quote tasks by status, insurer, or assigned staff PIC"
           >
-            To Quote
+            <ColumnSortHeader
+              label="To Quote"
+              options={TO_QUOTE_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              compact={layout.isCompact}
+              title="Pick All Insurers or a specific insurer, then sort Pending Top / Bottom or filter status"
+              activeFilterLabel={toQuoteActiveFilterLabel}
+              onClearFilter={() => {
+                onSelectQuoteTaskStatus?.("all");
+                onSelectQuoteTaskCompanyId?.("all");
+                onSelectPendingStaffId?.("all");
+              }}
+              quickSortAction={{
+                key: "to_quote_pending_first",
+                ascLabel: "Pending Top",
+                descLabel: "Pending Bottom",
+                defaultDir: "asc",
+                title: "Click up/down to flip Pending on Top ↔ Pending on Bottom (for selected insurer)",
+              }}
+              popoverWidth={304}
+              filterSection={
+                <div className="space-y-2.5 text-[11px]">
+                  {onSelectQuoteTaskCompanyId && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold text-neutral-500">
+                        Insurer Scope (applies to Pending sort &amp; filter)
+                      </div>
+                      <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                        <button
+                          type="button"
+                          onClick={() => onSelectQuoteTaskCompanyId("all")}
+                          className={`rounded-[var(--rl-radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            quoteTaskCompanyId === "all"
+                              ? "bg-[#1b1717] text-white border-[#1b1717]"
+                              : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                          }`}
+                        >
+                          All Insurers
+                        </button>
+                        {quoteInsurerOptions.map((ins) => (
+                          <button
+                            key={ins.id}
+                            type="button"
+                            onClick={() => onSelectQuoteTaskCompanyId(ins.id)}
+                            className={`rounded-[var(--rl-radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              quoteTaskCompanyId === ins.id
+                                ? "bg-[#1b1717] text-white border-[#1b1717]"
+                                : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                            }`}
+                            title={ins.name}
+                          >
+                            {ins.compact_name || ins.short_name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold text-neutral-500">
+                      Pending Order ({quoteTaskCompanyId === "all" ? "All Insurers" : (quoteInsurerOptions.find((i) => i.id === quoteTaskCompanyId)?.compact_name || "Selected Insurer")})
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSort("to_quote_pending_first", "asc")}
+                        className={`rounded-[var(--rl-radius-sm)] border px-2 py-1 text-[10.5px] font-bold cursor-pointer transition-colors ${
+                          sortBy === "to_quote_pending_first" && sortDir === "asc"
+                            ? "bg-[#1b1717] text-white border-[#1b1717]"
+                            : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                        }`}
+                      >
+                        ▲ Pending on Top
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSort("to_quote_pending_first", "desc")}
+                        className={`rounded-[var(--rl-radius-sm)] border px-2 py-1 text-[10.5px] font-bold cursor-pointer transition-colors ${
+                          sortBy === "to_quote_pending_first" && sortDir === "desc"
+                            ? "bg-[#1b1717] text-white border-[#1b1717]"
+                            : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                        }`}
+                      >
+                        ▼ Pending on Bottom
+                      </button>
+                    </div>
+                  </div>
+
+                  {onSelectQuoteTaskStatus && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold text-neutral-500">Task Status</div>
+                      <div className="flex flex-wrap gap-1">
+                        {(
+                          [
+                            { id: "all", label: "All" },
+                            { id: "pending", label: "Pending" },
+                            { id: "uploaded", label: "Uploaded" },
+                            { id: "checked", label: "Checked" },
+                            { id: "policy_issued", label: "Policy" },
+                            { id: "empty", label: "Empty" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onSelectQuoteTaskStatus(opt.id)}
+                            className={`rounded-[var(--rl-radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                              quoteTaskStatus === opt.id
+                                ? "bg-[#1b1717] text-white border-[#1b1717]"
+                                : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {onSelectPendingStaffId && (
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-semibold text-neutral-500">Assigned Staff (Pending)</label>
+                      <select
+                        value={pendingStaffId}
+                        onChange={(e) => onSelectPendingStaffId(e.target.value)}
+                        aria-label="Filter To Quote by assigned staff"
+                        className="h-7 w-full rounded border border-neutral-300 bg-white px-2 text-[11px] font-medium text-neutral-800 cursor-pointer"
+                      >
+                        <option value="all">All Staff</option>
+                        <option value="me">My Pending Quotes</option>
+                        {quoteStaffOptions.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            Pending: {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              }
+            />
           </th>
         )}
 
@@ -372,14 +610,48 @@ export function LedgerTable({
           className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.stage}`}
         >
           <ColumnSortHeader
-            label="Timeline & Stage"
+            label="Timeline"
             options={STAGE_SORT_OPTIONS}
             sortBy={sortBy}
             sortDir={sortDir}
             onSelectSort={onSort}
             onResetSort={onResetSort}
             compact={layout.isCompact}
-            title="Sort by Timeline Stage"
+            title="Sort or filter Timeline by MTC, Policy Issued, Checked, or Start/End order"
+            activeFilterLabel={timelineActiveFilterLabel}
+            onClearFilter={() => onSelectStageFilter?.("all")}
+            popoverWidth={286}
+            filterSection={
+              onSelectStageFilter ? (
+                <div className="flex flex-wrap gap-1 text-[11px]">
+                  {(
+                    [
+                      { id: "all", label: "All Stages" },
+                      { id: "Quotations", label: "Quotations" },
+                      { id: "Checked", label: "Checked" },
+                      { id: "Material to Client", label: "MTC" },
+                      { id: "Follow Up", label: "Follow Up" },
+                      { id: "Client Approved", label: "Approved" },
+                      { id: "Issue Policy", label: "Issue Policy" },
+                      { id: "Close - Win", label: "Policy Issued" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onSelectStageFilter(opt.id)}
+                      className={`rounded-[var(--rl-radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                        stageFilter === opt.id
+                          ? "bg-[#1b1717] text-white border-[#1b1717]"
+                          : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              ) : undefined
+            }
           />
         </th>
 
@@ -557,12 +829,104 @@ export function LedgerTable({
                 {hiddenColumns.length} col{hiddenColumns.length === 1 ? "" : "s"} hidden
               </span>
             )}
+            {isRefreshing && !loadingTenures && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--rl-radius-sm)] bg-white border border-[#d1d1d8] text-neutral-600 text-[10px] font-semibold">
+                <ArrowsClockwise className="w-3 h-3 animate-spin" />
+                <span>Syncing...</span>
+              </span>
+            )}
+            {pinnedTenureIds.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10.5px] font-bold text-amber-950">
+                <PushPin size={10} weight="fill" />
+                <span>{pinnedTenureIds.length} Pinned</span>
+                {onClearPinned && (
+                  <button
+                    type="button"
+                    onClick={onClearPinned}
+                    className="ml-0.5 underline hover:no-underline text-amber-900 cursor-pointer"
+                    title="Unpin all pinned ledgers"
+                  >
+                    Unpin All
+                  </button>
+                )}
+              </span>
+            )}
+            {selectedTenureIds.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-[var(--rl-radius-sm)] bg-[#1b1717] text-white px-2 py-0.5 text-[10.5px] font-bold">
+                <span>{selectedTenureIds.length} Selected</span>
+                {onPinSelected && (
+                  <button
+                    type="button"
+                    onClick={onPinSelected}
+                    className="inline-flex items-center gap-0.5 rounded bg-amber-400 hover:bg-amber-300 text-[#1b1717] px-1.5 py-0.2 text-[10px] font-bold cursor-pointer"
+                    title="Pin selected ledgers to top"
+                  >
+                    <PushPin size={10} weight="fill" />
+                    <span>Pin</span>
+                  </button>
+                )}
+                {onBulkDelete && (
+                  <button
+                    type="button"
+                    disabled={deletingBulk}
+                    onClick={() => void onBulkDelete()}
+                    className="inline-flex items-center gap-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white px-1.5 py-0.2 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                    title="Delete selected deals (opens confirmation popup)"
+                  >
+                    <Trash size={10} weight="bold" />
+                    <span>Delete Selected</span>
+                  </button>
+                )}
+                {onClearSelection && (
+                  <button
+                    type="button"
+                    onClick={onClearSelection}
+                    className="text-neutral-300 hover:text-white underline text-[10px] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </span>
+            )}
           </div>
-          {layout.isCompact && (
-            <span className="text-[10.5px] text-neutral-400 hidden sm:inline">
-              Secondary metadata (Ledger Created) available in Normal mode
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {layout.isCompact && (
+              <span className="text-[10.5px] text-neutral-400 hidden sm:inline">
+                Secondary metadata (Ledger Created) available in Normal mode
+              </span>
+            )}
+            {isHeld && pendingUpdateCount > 0 && onApplyPendingUpdates && (
+              <button
+                type="button"
+                onClick={onApplyPendingUpdates}
+                className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-amber-400 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 text-[10.5px] font-bold text-amber-950 transition-colors cursor-pointer"
+                title="Refresh once with the queued updates while keeping Hold active"
+              >
+                <ArrowsClockwise className="w-3 h-3" />
+                <span>Apply ({pendingUpdateCount})</span>
+              </button>
+            )}
+            {onToggleHold && (
+              <button
+                type="button"
+                onClick={onToggleHold}
+                aria-pressed={isHeld}
+                className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 text-[10.5px] font-bold transition-colors cursor-pointer ${
+                  isHeld
+                    ? "border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200"
+                    : "border-[#d1d1d8] bg-white text-neutral-700 hover:text-neutral-950 hover:bg-neutral-50"
+                }`}
+                title={
+                  isHeld
+                    ? "Ledger is held (automatic refreshes paused). Click to resume live sync."
+                    : "Hold the ledger to pause automatic background refreshes"
+                }
+              >
+                {isHeld ? <Play size={10} weight="fill" /> : <Pause size={10} weight="fill" />}
+                <span>{isHeld ? "Held · Resume" : "Hold"}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {showPinnedColumnBar && (
@@ -603,15 +967,15 @@ export function LedgerTable({
             {renderHeaderRows()}
           </thead>
 
-          <tbody className="divide-y divide-[#d4d6dd]">
-            {loadingTenures ? (
+          <tbody className={`divide-y divide-[#d4d6dd] transition-opacity duration-150 ${isRefreshing && tenures.length > 0 ? "opacity-70" : ""}`}>
+            {loadingTenures && tenures.length === 0 ? (
               <tr>
                 <td colSpan={layout.columnCount} className="py-14 text-center text-neutral-400">
                   <ArrowsClockwise className="w-5 h-5 animate-spin mx-auto mb-2 text-neutral-500" />
                   Loading Motor Renewal Ledger...
                 </td>
               </tr>
-            ) : tenures.length === 0 || vehicleGroups.length === 0 ? (
+            ) : vehicleGroups.length === 0 ? (
               <tr>
                 <td colSpan={layout.columnCount} className="py-14 text-center text-neutral-500">
                   <div className="flex flex-col items-center gap-2.5">
@@ -640,7 +1004,8 @@ export function LedgerTable({
                   rowIndex={rowIndex}
                   selectedTenureIds={selectedTenureIds}
                   onToggleSelectGroup={onToggleSelectGroup}
-                  onDeleteTarget={onDeleteTarget}
+                  isPinned={pinnedTenureIds.includes(group.mainTenure.id)}
+                  onTogglePin={onTogglePinTenure}
                   highlightedTenureId={highlightedTenureId}
                   highlightedTenureIds={highlightedTenureIds}
                   promptedSubagentTenureId={promptedSubagentTenureId}

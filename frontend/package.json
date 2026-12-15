@@ -3,7 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
+    "sync:maplibre-worker": "node -e \"const fs=require('fs'),src='node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs'; if(!fs.existsSync(src)) throw new Error('Missing '+src); fs.mkdirSync('public',{recursive:true}); fs.copyFileSync(src,'public/maplibre-gl-worker.mjs');\"",
+    "predev": "npm run sync:maplibre-worker",
     "dev": "next dev",
+    "prebuild": "npm run sync:maplibre-worker",
     "build": "next build",
     "postbuild": "node -e \"const fs=require('fs'); if(fs.existsSync('.next/standalone')){ fs.cpSync('.next/static','.next/standalone/.next/static',{recursive:true,force:true}); if(fs.existsSync('public')) fs.cpSync('public','.next/standalone/public',{recursive:true,force:true}); }\"",
     "start": "next start",

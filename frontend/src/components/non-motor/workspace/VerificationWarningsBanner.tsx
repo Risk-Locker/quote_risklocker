@@ -1,0 +1,139 @@
+"use client";
+
+import Link from "next/link";
+import type { Route } from "next";
+import { useState } from "react";
+import { ArrowSquareOut, Check, Warning, X } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { NonMotorVerificationWarning } from "../types";
+
+type ResolveAction = "dismiss" | "keep_separate_ref" | "resolve";
+
+type VerificationWarningsBannerProps = {
+  warnings: NonMotorVerificationWarning[];
+  onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
+};
+
+function WarningBannerCard({
+  warning,
+  onResolve,
+}: {
+  warning: NonMotorVerificationWarning;
+  onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [refDraft, setRefDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const isCrit = warning.severity === "critical";
+  const isDup = warning.warning_type === "duplicate_policy_no";
+
+  async function trigger(action: ResolveAction, overridePolicyNo?: string) {
+    if (!onResolve) return;
+    setBusy(true);
+    try {
+      await onResolve(warning.id, action, overridePolicyNo);
+      setEditing(false);
+      setRefDraft("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      role="alert"
+      className={`rounded-[var(--rl-radius)] border px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-3 ${
+        isCrit
+          ? "border-[var(--rl-red)]/50 bg-[var(--rl-red-light)]/75 text-[var(--rl-text-strong)]"
+          : "border-amber-300 bg-amber-50/80 text-[var(--rl-text-strong)]"
+      }`}
+    >
+      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+        <Warning
+          size={18}
+          weight="fill"
+          className={isCrit ? "text-[var(--rl-red)] shrink-0 mt-0.5" : "text-amber-600 shrink-0 mt-0.5"}
+        />
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-[12.5px] font-bold">{warning.title}</div>
+          {warning.detail && (
+            <p className="text-[11.5px] text-[var(--rl-text-muted)] leading-snug break-words">{warning.detail}</p>
+          )}
+          {editing && (
+            <div className="pt-1.5 flex flex-wrap items-center gap-2">
+              <Input
+                value={refDraft}
+                onChange={(e) => setRefDraft(e.target.value)}
+                placeholder="Enter separate Policy / Endorsement ref (e.g. JKW000237/26-01-LOC2)"
+                className="h-7 w-72 text-[11.5px] bg-white"
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                loading={busy}
+                disabled={!refDraft.trim()}
+                icon={<Check size={12} weight="bold" />}
+                onClick={() => trigger("keep_separate_ref", refDraft.trim())}
+              >
+                Save Separate Ref
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {isDup && warning.conflicting_session_id && (
+          <Link
+            href={`/non-motor/sessions/${warning.conflicting_session_id}` as Route}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-black)] bg-[var(--rl-black)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90"
+          >
+            <ArrowSquareOut size={12} weight="bold" />
+            Open Existing Deal
+          </Link>
+        )}
+        {isDup && onResolve && !editing && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setEditing(true);
+              setRefDraft(String(warning.payload?.policy_no || "") + "-ALT");
+            }}
+          >
+            Keep Separate Ref
+          </Button>
+        )}
+        {onResolve && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => trigger("dismiss")}
+            title="Dismiss warning"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[11px] font-semibold text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+          >
+            <X size={12} weight="bold" />
+            Dismiss
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function VerificationWarningsBanner({ warnings, onResolve }: VerificationWarningsBannerProps) {
+  if (!warnings || warnings.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      {warnings.map((w) => (
+        <WarningBannerCard key={w.id} warning={w} onResolve={onResolve} />
+      ))}
+    </div>
+  );
+}

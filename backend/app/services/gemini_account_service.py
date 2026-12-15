@@ -893,20 +893,8 @@ class GeminiAccountManager:
                 acc.status_color = "amber"
 
     @staticmethod
-    def probe_single_key(key: str, model: str | None = None) -> dict[str, Any]:
-        """Verify an API key rapidly via Google AI Studio model metadata (0 tokens, ~150ms, no 504)."""
-        import os, sys
-
-        if os.getenv("APP_ENV") == "test" or "pytest" in sys.modules:
-            active_m = resolve_active_gemini_model(model)
-            if "invalid" in key.lower():
-                return {"ok": False, "status_code": 400, "error": "API_KEY_INVALID", "latency_ms": 45, "model": active_m}
-            if "denied" in key.lower() or "403" in key:
-                return {"ok": False, "status_code": 403, "error": "Project access denied", "latency_ms": 50, "model": active_m}
-            return {"ok": True, "status_code": 200, "error": None, "latency_ms": 40, "model": active_m}
-
-        settings = get_settings()
-        target_model = resolve_active_gemini_model(model or getattr(settings, "gemini_model", None))
+    def _probe_single_key_http(key: str, target_model: str) -> dict[str, Any]:
+        """Execute live Google AI Studio metadata probe without masking model 404s."""
         model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}?key={key}"
         list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
 
@@ -914,10 +902,14 @@ class GeminiAccountManager:
         try:
             with httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0), http2=False) as client:
                 res = client.get(model_url)
-                if res.status_code == 404:
-                    # Fallback to listing models so valid keys still verify cleanly if a model alias shifts
-                    res = client.get(list_url, timeout=httpx.Timeout(6.0, connect=3.0))
                 latency_ms = int((time.time() - start_t) * 1000)
+
+                def _extract_err(resp: httpx.Response) -> str:
+                    try:
+                        return str(resp.json().get("error", {}).get("message", "") or "").strip()
+                    except Exception:
+                        return str(resp.text[:200] or "").strip()
+
                 if res.status_code == 200:
                     return {
                         "ok": True,
@@ -926,11 +918,42 @@ class GeminiAccountManager:
                         "latency_ms": latency_ms,
                         "model": target_model,
                     }
-                err_text = ""
-                try:
-                    err_text = res.json().get("error", {}).get("message", "")
-                except Exception:
-                    err_text = res.text[:200]
+
+                if res.status_code == 404:
+                    err_404 = _extract_err(res)
+                    key_valid = False
+                    try:
+                        list_res = client.get(list_url, timeout=httpx.Timeout(6.0, connect=3.0))
+                        latency_ms = int((time.time() - start_t) * 1000)
+                        if list_res.status_code == 200:
+                            key_valid = True
+                        elif list_res.status_code in (400, 401, 403):
+                            list_err = _extract_err(list_res)
+                            return {
+                                "ok": False,
+                                "status_code": list_res.status_code,
+                                "error": list_err or f"HTTP {list_res.status_code} error from Gemini API",
+                                "latency_ms": latency_ms,
+                                "model": target_model,
+                            }
+                    except Exception:
+                        pass
+
+                    msg = (
+                        f"Model '{target_model}' returned HTTP 404 (not available for this key/endpoint; API key verified valid)."
+                        if key_valid
+                        else (err_404 or f"Model '{target_model}' returned HTTP 404 (not available for this key/endpoint).")
+                    )
+                    return {
+                        "ok": False,
+                        "status_code": 404,
+                        "error_kind": "model_not_found",
+                        "error": msg,
+                        "latency_ms": latency_ms,
+                        "model": target_model,
+                    }
+
+                err_text = _extract_err(res)
                 return {
                     "ok": False,
                     "status_code": res.status_code,
@@ -956,6 +979,23 @@ class GeminiAccountManager:
                 "latency_ms": latency_ms,
                 "model": target_model,
             }
+
+    @staticmethod
+    def probe_single_key(key: str, model: str | None = None) -> dict[str, Any]:
+        """Verify an API key rapidly via Google AI Studio model metadata (0 tokens, ~150ms, no 504)."""
+        import os, sys
+
+        if os.getenv("APP_ENV") == "test" or "pytest" in sys.modules:
+            active_m = resolve_active_gemini_model(model)
+            if "invalid" in key.lower():
+                return {"ok": False, "status_code": 400, "error": "API_KEY_INVALID", "latency_ms": 45, "model": active_m}
+            if "denied" in key.lower() or "403" in key:
+                return {"ok": False, "status_code": 403, "error": "Project access denied", "latency_ms": 50, "model": active_m}
+            return {"ok": True, "status_code": 200, "error": None, "latency_ms": 40, "model": active_m}
+
+        settings = get_settings()
+        target_model = resolve_active_gemini_model(model or getattr(settings, "gemini_model", None))
+        return GeminiAccountManager._probe_single_key_http(key, target_model)
 
     def probe(self, force: bool = False, model: str | None = None, account_index: int | None = None) -> dict[str, Any]:
         """Actively test generation capability for active account or specified index."""
@@ -1033,7 +1073,7 @@ class GeminiAccountManager:
                     acc_obj.last_probed_at = datetime.now(timezone.utc).isoformat()
                 if res["ok"]:
                     self.record_success(prompt_tokens=1, candidate_tokens=1, total_tokens=2, key=key)
-                elif int(res.get("status_code") or 0) in (400, 401, 403):
+                elif int(res.get("status_code") or 0) in (400, 401, 403, 404):
                     self.record_failure(res["status_code"], res["error"] or "Probe failed", key=key)
 
             self.persist_account_call_log(
@@ -1048,6 +1088,7 @@ class GeminiAccountManager:
                 latency_ms=int(res.get("latency_ms") or 0),
                 error_message=res.get("error"),
             )
+            status_code_val = int(res.get("status_code") or 500)
             results.append(
                 {
                     "account_id": acc_id,
@@ -1055,7 +1096,8 @@ class GeminiAccountManager:
                     "masked_key": masked,
                     "model": target_model,
                     "ok": bool(res.get("ok")),
-                    "status_code": int(res.get("status_code") or 500),
+                    "status_code": status_code_val,
+                    "error_kind": res.get("error_kind") or ("model_not_found" if status_code_val == 404 else None),
                     "latency_ms": int(res.get("latency_ms") or 0),
                     "error": res.get("error"),
                 }

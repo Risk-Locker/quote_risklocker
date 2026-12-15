@@ -1024,7 +1024,12 @@ def mark_tenure_sent_to_client(
     now: datetime | None = None,
 ) -> bool:
     """Auto-complete Checked (if not yet stamped) and advance timeline stage to 'Material to Client'."""
-    if tenure.deleted_at is not None or tenure.covernote_session_id or tenure.stage in _CHECKED_LOCKED_STAGES:
+    if (
+        tenure.deleted_at is not None
+        or tenure.covernote_session_id
+        or tenure.stage in _CHECKED_LOCKED_STAGES
+        or tenure.stage in ("Follow Up", "Client Approved")
+    ):
         return False
 
     ts = now or datetime.now(timezone.utc)

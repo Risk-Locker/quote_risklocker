@@ -66,6 +66,20 @@ export function LedgerKpiCards({
       active: category === "active" && stageFilter === "Material to Client" && !isMyPending,
     },
     {
+      id: "Follow Up",
+      label: "Follow Up",
+      count: summary?.follow_up ?? 0,
+      active: category === "active" && stageFilter === "Follow Up" && !isMyPending,
+      accent: "amber",
+    },
+    {
+      id: "Client Approved",
+      label: "Client Approved",
+      count: summary?.client_approved ?? 0,
+      active: category === "active" && stageFilter === "Client Approved" && !isMyPending,
+      accent: "emerald",
+    },
+    {
       id: "Close - Win",
       label: "HIT · Issued",
       count: summary?.close_win ?? issuedCount,

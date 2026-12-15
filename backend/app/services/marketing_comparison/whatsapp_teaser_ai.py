@@ -43,7 +43,11 @@ def _call_gemini_text(
     if not all_keys:
         return None
 
-    gen_cfg: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_output_tokens}
+    gen_cfg: dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": max_output_tokens,
+        "thinkingConfig": {"thinkingBudget": 0},
+    }
     if response_mime_type:
         gen_cfg["responseMimeType"] = response_mime_type
 
@@ -60,7 +64,12 @@ def _call_gemini_text(
         parts = (candidates[0].get("content") or {}).get("parts") or []
         if not parts:
             return None
-        txt = str(parts[0].get("text") or "").strip()
+        non_thought = [
+            str(p.get("text") or "")
+            for p in parts
+            if isinstance(p, dict) and "text" in p and not p.get("thought")
+        ]
+        txt = "".join(non_thought).strip()
         return txt or None
 
     try:
@@ -74,7 +83,7 @@ def _call_gemini_text(
                 max_wait_seconds=12.0,
                 purpose=purpose,
                 actor_user_id=actor_user_id,
-                priority=20,
+                priority=15,
                 allow_quota_raise=False,
                 parse_fn=_parse_text,
             )
@@ -215,7 +224,7 @@ def generate_ai_teaser(
         system_instruction=sys_prompt,
         user_prompt=user_prompt,
         temperature=temp,
-        max_output_tokens=1000,
+        max_output_tokens=1200,
         purpose="whatsapp_teaser",
         actor_user_id=actor_user_id,
     )
@@ -250,6 +259,11 @@ def generate_ai_teaser(
                         chosen_text = cand_text
                         fallback_msg = "AI is currently busy — generated an alternate verified layout."
                         break
+        elif chosen_text.strip() == (current_draft or "").strip():
+            fallback_msg = (
+                "AI rewrite is busy right now — kept your current verified draft. "
+                "Try again in a few seconds or switch Style/Language on the left."
+            )
 
         ver = verify_teaser_numbers(chosen_text, fact_pack)
         return {
@@ -274,7 +288,7 @@ def generate_ai_teaser(
             system_instruction=sys_prompt,
             user_prompt=retry_prompt,
             temperature=0.1,
-            max_output_tokens=1000,
+            max_output_tokens=1200,
             purpose="whatsapp_teaser_verify_retry",
             actor_user_id=actor_user_id,
         )

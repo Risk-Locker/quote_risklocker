@@ -10,6 +10,7 @@ export function buildSamplePreviewSession(realSessionId: string): NonMotorSessio
     title: "BCB HEIGHTS SDN. BHD. — Fire Enhanced Renewal 2027 (Sample Preview)",
     policy_class: "Fire & Property",
     status: "in_progress",
+    workflow_stage: "quote_uploaded",
     comparison_status: "ready",
     comparison_error: null,
     notes: "Sample preview loaded in memory from the BCB Heights Liberty Fire Enhanced pair.",

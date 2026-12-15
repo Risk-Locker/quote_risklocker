@@ -512,6 +512,7 @@ def test_ledger_multi_field_sorting_options(db_session: Session):
 
 def test_checked_stage_mark_edit_and_export_auto_advance():
     """Verify Quotations -> Checked -> Material to Client lifecycle, unrestricted editing, and DB persistence."""
+    from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
@@ -679,6 +680,7 @@ def test_patch_ledger_fields_full_parity_and_comparison_sync():
     5. Recomputing non-overridden TenureComparisonEntry Towing ('Not Included'), WOB ('Not Applicable'),
        and discounted total_payable in a fresh DB session.
     """
+    from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
@@ -796,6 +798,7 @@ def test_patch_ledger_fields_full_parity_and_comparison_sync():
 
 def test_noise_free_change_log_quote_tasks_auto_hit_and_corporate_channel():
     """Verify noise-free WorkspaceChangeLog, forward-only Quote Assignments, Issue->HIT, and corporate channel."""
+    from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
@@ -985,6 +988,7 @@ def test_noise_free_change_log_quote_tasks_auto_hit_and_corporate_channel():
 
 def test_date_window_special_rules_and_historical_seeding():
     """Verify policy start-date windows, non-overlapping validation, CSH Bakery special rule, and HIT seeding."""
+    from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
@@ -1565,6 +1569,7 @@ def test_batch2_historical_reassign_quote_task_new_window_and_upload_hook(db_ses
 
 def test_quote_assignment_rbac_split_staff_vs_admin():
     """Staff cannot read /settings/quote-assignments (403) but can read /tenures/quote-assignment-directory (200)."""
+    from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
@@ -1634,6 +1639,466 @@ def test_quote_assignment_rbac_split_staff_vs_admin():
             assert r_bad_sub.json()["items"] == []
     finally:
         db.close()
+
+
+def test_per_quotation_checked_task_override_timeline_sort_and_suggested_comparison_slots():
+    """Verify:
+    1. Per-quotation Checked rule: uploading quotes leaves status='uploaded'; clicking Mark Checked
+       inside ONE quotation workspace only marks that quotation 'checked' (siblings stay 'uploaded');
+       updating policy (Cover Note / HIT) auto-checks all uploaded quotes.
+    2. To Quote manual assignment override (reassigned PIC AND explicit Unassigned=None) persists across
+       fresh DB readbacks and never snaps back to InsurerStaffAssignment default.
+    3. Timeline priority sorting (stage_mtc_first, stage_policy_first, stage_checked_first, stage_order)
+       and To Quote filtering/sorting (quote_task_status, quote_task_company_id, to_quote_*_first, to_quote_progress).
+    4. Outside-window future pending tenures keep quote_tasks.tasks==[] on Ledger while exposing
+       guided suggested_tasks for Comparison Workspace empty columns.
+    """
+    from datetime import date
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.deps import current_user, get_db
+    from app.api.routers import sessions as sessions_router
+    from app.api.routers import tenures as tenures_router
+    from app.core.errors import register_error_handlers
+    from app.models.tables import InsurerStaffAssignment, QuoteTaskTemplate, QuoteTemplateWindow
+    from app.services.workspace_snapshot_service import build_workspace_snapshot
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    try:
+        nina = User(id=new_id(), email="nina_q2@example.com", role="staff", name="Nina", status="active")
+        faridah = User(id=new_id(), email="faridah_q2@example.com", role="staff", name="Faridah", status="active")
+        comp_stmb = InsuranceCompany(id=new_id(), name="Syarikat Takaful Malaysia", slug="takaful-malaysia", status="active")
+        comp_lib = InsuranceCompany(id=new_id(), name="Liberty Insurance", slug="liberty", status="active")
+        comp_etiqa = InsuranceCompany(id=new_id(), name="Etiqa General Takaful", slug="etiqa", status="active")
+        db.add_all([nina, faridah, comp_stmb, comp_lib, comp_etiqa])
+        db.flush()
+
+        # Default PICs: STMB -> Nina, Liberty -> Faridah
+        db.add_all([
+            InsurerStaffAssignment(id=new_id(), insurance_company_id=comp_stmb.id, assigned_user_id=nina.id),
+            InsurerStaffAssignment(id=new_id(), insurance_company_id=comp_lib.id, assigned_user_id=faridah.id),
+        ])
+        win = QuoteTemplateWindow(
+            id=new_id(),
+            name="Jan–Mar 2027",
+            policy_start_from=date(2027, 1, 1),
+            policy_start_to=date(2027, 3, 31),
+            is_active=True,
+        )
+        db.add(win)
+        db.flush()
+        db.add_all([
+            QuoteTaskTemplate(
+                id=new_id(),
+                window_id=win.id,
+                scenario="new",
+                vehicle_bucket="private_car",
+                company_ids=[comp_stmb.id, comp_lib.id],
+            ),
+            QuoteTaskTemplate(
+                id=new_id(),
+                window_id=win.id,
+                scenario="renewal",
+                vehicle_bucket="private_car",
+                company_ids=[comp_stmb.id, comp_lib.id, comp_etiqa.id],
+            ),
+        ])
+
+        # Tenure 1: Inside window, 2 uploaded quotes (STMB + Liberty)
+        t_open = resolve_or_create_tenure(
+            db,
+            vehicle_no="QCHK100",
+            customer_name="Open Multi Quote",
+            start_date=datetime(2027, 2, 1, tzinfo=timezone.utc),
+            end_date=datetime(2028, 1, 31, tzinfo=timezone.utc),
+        )
+        t_open.stage = "Quotations"
+        q_stmb = _make_quote_session(db, owner_id=nina.id, tenure_id=t_open.id, company="Syarikat Takaful Malaysia")
+        q_lib = _make_quote_session(db, owner_id=faridah.id, tenure_id=t_open.id, company="Liberty Insurance")
+
+        # Tenure 2: MTC stage
+        t_mtc = resolve_or_create_tenure(
+            db,
+            vehicle_no="QMTC200",
+            customer_name="MTC Priority",
+            start_date=datetime(2027, 2, 2, tzinfo=timezone.utc),
+            end_date=datetime(2028, 2, 1, tzinfo=timezone.utc),
+        )
+        t_mtc.stage = "Material to Client"
+
+        # Tenure 3: Policy Updated / HIT with an unchecked uploaded Etiqa quote -> auto-checked!
+        t_hit = resolve_or_create_tenure(
+            db,
+            vehicle_no="QHIT300",
+            customer_name="Policy Issued Auto Check",
+            start_date=datetime(2027, 2, 3, tzinfo=timezone.utc),
+            end_date=datetime(2028, 2, 2, tzinfo=timezone.utc),
+        )
+        t_hit.stage = "Close - Win"
+        t_hit.status = "hit"
+        t_hit.policy_number = "POL-999111"
+        q_hit_etiqa = _make_quote_session(db, owner_id=nina.id, tenure_id=t_hit.id, company="Etiqa General Takaful")
+
+        # Tenure 4: Outside window future pending tenure (May 2027) -> tasks==[] on Ledger, suggested_tasks populated
+        t_future = resolve_or_create_tenure(
+            db,
+            vehicle_no="QFUT400",
+            customer_name="Future Pending Empty",
+            start_date=datetime(2027, 5, 1, tzinfo=timezone.utc),
+            end_date=datetime(2028, 4, 30, tzinfo=timezone.utc),
+        )
+        t_future.stage = "Quotations"
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(sessions_router.router, prefix="/api")
+        app.include_router(tenures_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: nina
+
+        with TestClient(app) as client:
+            # A. Before Mark Checked: both STMB & Liberty are 'uploaded' (NOT done), while QHIT300 Etiqa is auto 'checked'
+            r0 = client.get("/api/tenures?year=2027&anchor=starting")
+            assert r0.status_code == 200
+            by_plate0 = {it["vehicle_no"]: it for it in r0.json()["items"]}
+            open_tasks0 = {tk["compact_name"]: tk for tk in by_plate0["QCHK100"]["quote_tasks"]["tasks"]}
+            assert open_tasks0["STMB"]["status"] == "uploaded"
+            assert open_tasks0["Liberty"]["status"] == "uploaded"
+            hit_tasks0 = {tk["compact_name"]: tk for tk in by_plate0["QHIT300"]["quote_tasks"]["tasks"]}
+            assert hit_tasks0["Etiqa"]["status"] == "checked"
+            assert hit_tasks0["Etiqa"]["auto_checked_by_policy"] is True
+
+            # Snapshots reflect auto-checked for QHIT300 and unchecked for both open quotes
+            snap_stmb0 = build_workspace_snapshot(db, nina, q_stmb.id)
+            snap_lib0 = build_workspace_snapshot(db, faridah, q_lib.id)
+            snap_hit = build_workspace_snapshot(db, nina, q_hit_etiqa.id)
+            assert snap_stmb0["is_session_checked"] is False
+            assert snap_lib0["is_session_checked"] is False
+            assert snap_hit["is_session_checked"] is True
+            assert snap_hit["is_auto_checked_by_policy"] is True
+
+            # B. Click Mark Checked inside STMB quotation workspace -> ONLY STMB becomes 'checked'; Liberty stays 'uploaded'
+            r_chk = client.post(f"/api/sessions/{q_stmb.id}/mark-checked")
+            assert r_chk.status_code == 200, r_chk.text
+            assert r_chk.json()["session_checked_at"] is not None
+
+            r1 = client.get("/api/tenures?year=2027&anchor=starting")
+            by_plate1 = {it["vehicle_no"]: it for it in r1.json()["items"]}
+            open_tasks1 = {tk["compact_name"]: tk for tk in by_plate1["QCHK100"]["quote_tasks"]["tasks"]}
+            assert open_tasks1["STMB"]["status"] == "checked"
+            assert open_tasks1["STMB"]["is_done"] is True
+            assert open_tasks1["Liberty"]["status"] == "uploaded"
+            assert open_tasks1["Liberty"]["is_done"] is False
+
+            snap_stmb1 = build_workspace_snapshot(db, nina, q_stmb.id)
+            snap_lib1 = build_workspace_snapshot(db, faridah, q_lib.id)
+            assert snap_stmb1["is_session_checked"] is True
+            assert snap_lib1["is_session_checked"] is False
+
+            # C. Reassign STMB PIC to Faridah, then clear Liberty PIC to Unassigned (None) -> verify persistence in fresh DB session
+            r_re = client.post(
+                f"/api/tenures/{t_open.id}/quote-tasks",
+                json={"company_id": comp_stmb.id, "assigned_user_id": faridah.id},
+            )
+            assert r_re.status_code == 200, r_re.text
+            r_clr = client.post(
+                f"/api/tenures/{t_open.id}/quote-tasks",
+                json={"company_id": comp_lib.id, "assigned_user_id": None},
+            )
+            assert r_clr.status_code == 200, r_clr.text
+
+            fresh_db = SessionLocal()
+            try:
+                from app.services.quote_task_service import resolve_quote_tasks_for_tenures_batch
+                fresh_t = fresh_db.get(InsuranceTenure, t_open.id)
+                assert fresh_t is not None
+                resolved_fresh = resolve_quote_tasks_for_tenures_batch(fresh_db, [fresh_t])[t_open.id]
+                by_c = {tk["compact_name"]: tk for tk in resolved_fresh["tasks"]}
+                assert by_c["STMB"]["assigned_user_id"] == faridah.id
+                assert by_c["STMB"]["assigned_user_name"] == "Faridah"
+                assert by_c["Liberty"]["assigned_user_id"] is None
+                assert by_c["Liberty"]["assigned_user_name"] is None
+                assert by_c["Liberty"]["assignment_overridden"] is True
+            finally:
+                fresh_db.close()
+
+            # D. Timeline priority sorts
+            r_mtc = client.get("/api/tenures?year=2027&anchor=starting&sort_by=stage_mtc_first&sort_dir=asc")
+            assert r_mtc.status_code == 200
+            assert r_mtc.json()["items"][0]["vehicle_no"] == "QMTC200"
+
+            r_pol = client.get("/api/tenures?year=2027&anchor=starting&sort_by=stage_policy_first&sort_dir=asc")
+            assert r_pol.status_code == 200
+            assert r_pol.json()["items"][0]["vehicle_no"] == "QHIT300"
+
+            r_chk_sort = client.get("/api/tenures?year=2027&anchor=starting&sort_by=stage_checked_first&sort_dir=asc")
+            assert r_chk_sort.status_code == 200
+            assert r_chk_sort.json()["items"][0]["vehicle_no"] == "QCHK100"
+
+            # E. To Quote filtering (status + insurer) & sorting
+            r_qt_up = client.get(
+                f"/api/tenures?year=2027&anchor=starting&quote_task_status=uploaded&quote_task_company_id={comp_lib.id}"
+            )
+            assert r_qt_up.status_code == 200
+            assert [it["vehicle_no"] for it in r_qt_up.json()["items"]] == ["QCHK100"]
+
+            r_qt_empty = client.get("/api/tenures?year=2027&anchor=starting&quote_task_status=empty")
+            assert r_qt_empty.status_code == 200
+            assert "QFUT400" in [it["vehicle_no"] for it in r_qt_empty.json()["items"]]
+
+            r_qt_sort = client.get("/api/tenures?year=2027&anchor=starting&sort_by=to_quote_uploaded_first&sort_dir=asc")
+            assert r_qt_sort.status_code == 200
+            assert r_qt_sort.json()["items"][0]["vehicle_no"] == "QCHK100"
+
+            # F. Outside-window future pending tenure: tasks==[] on Ledger, suggested_tasks populated for Comparison
+            fut_qt = by_plate1["QFUT400"]["quote_tasks"]
+            assert fut_qt["tasks"] == []
+            assert {tk["compact_name"] for tk in fut_qt["suggested_tasks"]} == {"STMB", "Liberty"}
+    finally:
+        db.close()
+
+
+def test_follow_up_client_approved_stages_and_insurer_scoped_to_quote_sort():
+    """Verify Follow Up + Client Approved stages, Cover Note lock, and insurer-scoped Pending Top/Bottom sort."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import tenures as tenures_router
+    from app.core.errors import register_error_handlers
+    from app.models.tables import Base as TablesBase, TenureQuoteTask
+    from app.services.insurance_tenure_service import mark_tenure_sent_to_client
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    TablesBase.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    db = SessionLocal()
+    try:
+        nina = User(
+            id=new_id(),
+            email="nina.fu@example.com",
+            name="Nina",
+            role="staff",
+            status="active",
+        )
+        comp_stmb = InsuranceCompany(
+            id=new_id(),
+            name="Syarikat Takaful Malaysia Am Berhad",
+            slug="takaful-malaysia",
+            status="active",
+        )
+        comp_lib = InsuranceCompany(
+            id=new_id(),
+            name="Liberty General Insurance Berhad",
+            slug="liberty",
+            status="active",
+        )
+        db.add_all([nina, comp_stmb, comp_lib])
+        db.flush()
+
+        # Tenure A: Material to Client -> Follow Up -> Client Approved; STMB=checked, Liberty=pending
+        t_a = resolve_or_create_tenure(
+            db,
+            vehicle_no="FUA100",
+            customer_name="Owner FUA100",
+            start_date=datetime(2028, 3, 1, tzinfo=timezone.utc),
+            end_date=datetime(2029, 2, 28, tzinfo=timezone.utc),
+        )
+        t_a.stage = "Material to Client"
+
+        # Tenure B: stays Quotations; STMB=pending, Liberty=checked
+        t_b = resolve_or_create_tenure(
+            db,
+            vehicle_no="FUB200",
+            customer_name="Owner FUB200",
+            start_date=datetime(2028, 3, 2, tzinfo=timezone.utc),
+            end_date=datetime(2029, 3, 1, tzinfo=timezone.utc),
+        )
+        t_b.stage = "Quotations"
+
+        # Tenure C: Cover Note linked (HIT) -> cannot revert to Follow Up or Client Approved
+        t_c = resolve_or_create_tenure(
+            db,
+            vehicle_no="FUC300",
+            customer_name="Owner FUC300",
+            start_date=datetime(2028, 3, 3, tzinfo=timezone.utc),
+            end_date=datetime(2029, 3, 2, tzinfo=timezone.utc),
+        )
+        cn_sess = _make_quote_session(
+            db,
+            owner_id=nina.id,
+            tenure_id=t_c.id,
+            company=comp_stmb.name,
+            document_type="covernote",
+        )
+        t_c.covernote_session_id = cn_sess.id
+        t_c.stage = "Close - Win"
+        t_c.status = "hit"
+
+        db.add_all([
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=t_a.id,
+                company_id=comp_stmb.id,
+                assigned_user_id=nina.id,
+                status="checked",
+                source="custom",
+                checked_at=datetime.now(timezone.utc),
+                checked_by_id=nina.id,
+            ),
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=t_a.id,
+                company_id=comp_lib.id,
+                assigned_user_id=nina.id,
+                status="pending",
+                source="custom",
+            ),
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=t_b.id,
+                company_id=comp_stmb.id,
+                assigned_user_id=nina.id,
+                status="pending",
+                source="custom",
+            ),
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=t_b.id,
+                company_id=comp_lib.id,
+                assigned_user_id=nina.id,
+                status="checked",
+                source="custom",
+                checked_at=datetime.now(timezone.utc),
+                checked_by_id=nina.id,
+            ),
+        ])
+        db.commit()
+
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(tenures_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: nina
+
+        with TestClient(app) as client:
+            # 1. Advance t_a: Material to Client -> Follow Up -> Client Approved
+            r_fu = client.patch(f"/api/tenures/{t_a.id}/ledger-fields", json={"stage": "Follow Up"})
+            assert r_fu.status_code == 200, r_fu.text
+            assert mark_tenure_sent_to_client(db, db.get(InsuranceTenure, t_a.id), user=nina) is False
+
+            sum_fu = client.get("/api/tenures/stage-summary?year=2028&anchor=starting")
+            assert sum_fu.status_code == 200
+            assert sum_fu.json()["follow_up"] == 1
+            assert sum_fu.json()["client_approved"] == 0
+
+            r_list_fu = client.get("/api/tenures?year=2028&anchor=starting&stage=Follow%20Up")
+            assert r_list_fu.status_code == 200
+            assert [it["vehicle_no"] for it in r_list_fu.json()["items"]] == ["FUA100"]
+
+            r_sort_fu = client.get(
+                "/api/tenures?year=2028&anchor=starting&sort_by=stage_follow_up_first&sort_dir=asc"
+            )
+            assert r_sort_fu.status_code == 200
+            assert r_sort_fu.json()["items"][0]["vehicle_no"] == "FUA100"
+
+            r_app = client.patch(f"/api/tenures/{t_a.id}/ledger-fields", json={"stage": "Client Approved"})
+            assert r_app.status_code == 200, r_app.text
+            assert mark_tenure_sent_to_client(db, db.get(InsuranceTenure, t_a.id), user=nina) is False
+
+            fresh = SessionLocal()
+            try:
+                t_a_db = fresh.get(InsuranceTenure, t_a.id)
+                assert t_a_db is not None
+                assert t_a_db.stage == "Client Approved"
+                assert "Follow Up" in (t_a_db.stage_history or {})
+                assert "Client Approved" in (t_a_db.stage_history or {})
+            finally:
+                fresh.close()
+
+            sum_app = client.get("/api/tenures/stage-summary?year=2028&anchor=starting")
+            assert sum_app.status_code == 200
+            assert sum_app.json()["client_approved"] == 1
+            assert sum_app.json()["follow_up"] == 0
+
+            r_sort_app = client.get(
+                "/api/tenures?year=2028&anchor=starting&sort_by=stage_approved_first&sort_dir=asc"
+            )
+            assert r_sort_app.status_code == 200
+            assert r_sort_app.json()["items"][0]["vehicle_no"] == "FUA100"
+
+            r_sort_ord = client.get(
+                "/api/tenures?year=2028&anchor=starting&sort_by=stage_order&sort_dir=asc"
+            )
+            assert r_sort_ord.status_code == 200
+            assert [it["vehicle_no"] for it in r_sort_ord.json()["items"]] == ["FUB200", "FUA100", "FUC300"]
+
+            # 2. Cover Note pipeline lock blocks reverting into Follow Up or Client Approved
+            for blocked_stage in ("Follow Up", "Client Approved"):
+                r_blk = client.patch(
+                    f"/api/tenures/{t_c.id}/ledger-fields",
+                    json={"stage": blocked_stage},
+                )
+                assert r_blk.status_code == 400
+
+            # 3. Insurer-scoped To Quote Pending Top vs Pending Bottom sort
+            # STMB: FUB200=pending, FUA100=checked, FUC300=policy_issued (from Cover Note)
+            r_stmb_top = client.get(
+                f"/api/tenures?year=2028&anchor=starting&quote_task_company_id={comp_stmb.id}&sort_by=to_quote_pending_first&sort_dir=asc"
+            )
+            assert r_stmb_top.status_code == 200
+            assert [it["vehicle_no"] for it in r_stmb_top.json()["items"]] == ["FUB200", "FUA100", "FUC300"]
+
+            r_stmb_bot = client.get(
+                f"/api/tenures?year=2028&anchor=starting&quote_task_company_id={comp_stmb.id}&sort_by=to_quote_pending_first&sort_dir=desc"
+            )
+            assert r_stmb_bot.status_code == 200
+            assert [it["vehicle_no"] for it in r_stmb_bot.json()["items"]] == ["FUC300", "FUA100", "FUB200"]
+
+            # Liberty: FUA100 is pending, FUB200 is checked -> Pending Top puts FUA100 first; Pending Bottom puts FUB200 first
+            r_lib_top = client.get(
+                f"/api/tenures?year=2028&anchor=starting&quote_task_company_id={comp_lib.id}&sort_by=to_quote_pending_first&sort_dir=asc"
+            )
+            assert r_lib_top.status_code == 200
+            assert [it["vehicle_no"] for it in r_lib_top.json()["items"]] == ["FUA100", "FUB200"]
+
+            r_lib_bot = client.get(
+                f"/api/tenures?year=2028&anchor=starting&quote_task_company_id={comp_lib.id}&sort_by=to_quote_pending_first&sort_dir=desc"
+            )
+            assert r_lib_bot.status_code == 200
+            assert [it["vehicle_no"] for it in r_lib_bot.json()["items"]] == ["FUB200", "FUA100"]
+
+            # All Insurers: FUC300 has policy_issued (0 pending), while FUA100/FUB200 each have 1 pending
+            r_all_top = client.get(
+                "/api/tenures?year=2028&anchor=starting&sort_by=to_quote_pending_first&sort_dir=asc"
+            )
+            assert r_all_top.status_code == 200
+            assert r_all_top.json()["items"][-1]["vehicle_no"] == "FUC300"
+
+            r_all_bot = client.get(
+                "/api/tenures?year=2028&anchor=starting&sort_by=to_quote_pending_first&sort_dir=desc"
+            )
+            assert r_all_bot.status_code == 200
+            assert r_all_bot.json()["items"][0]["vehicle_no"] == "FUC300"
+    finally:
+        db.close()
+
 
 
 

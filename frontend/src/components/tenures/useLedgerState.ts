@@ -9,6 +9,7 @@ import type {
   LedgerAnchor,
   LedgerSortColumn,
   LedgerDensity,
+  QuoteTaskStatusFilter,
   YoYStatItem,
   MonthItem,
   MonthSummaryByNum,
@@ -74,6 +75,9 @@ export function useLedgerState() {
   const [page, setPage] = useState(1);
   const pageSize = 100;
   const [loadingTenures, setLoadingTenures] = useState(false);
+  const [isRefreshingTenures, setIsRefreshingTenures] = useState(false);
+  const hasLoadedTenuresRef = useRef(false);
+  const hasLoadedMonthsRef = useRef(false);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [focusedTenureIds, setFocusedTenureIds] = useState<string[]>([]);
@@ -82,6 +86,8 @@ export function useLedgerState() {
   const [plateFilter, setPlateFilter] = useState<"all" | "plated" | "unplated">("all");
   const [subagentFilter, setSubagentFilter] = useState<string>("all");
   const [pendingStaffId, setPendingStaffId] = useState<string>("all");
+  const [quoteTaskStatus, setQuoteTaskStatus] = useState<QuoteTaskStatusFilter>("all");
+  const [quoteTaskCompanyId, setQuoteTaskCompanyId] = useState<string>("all");
   const [quoteStaffOptions, setQuoteStaffOptions] = useState<QuoteStaffOption[]>([]);
   const [quoteInsurerOptions, setQuoteInsurerOptions] = useState<QuoteInsurerOption[]>([]);
 
@@ -97,11 +103,42 @@ export function useLedgerState() {
   const [sortBy, setSortBy] = useState<LedgerSortColumn>("last_activity");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
-  // Bulk Selection & Operations
+  // Selection & Pinned / Locked Tenures (stays at top regardless of sort/page)
   const [selectedTenureIds, setSelectedTenureIds] = useState<string[]>([]);
+  const [pinnedTenureIds, setPinnedTenureIds] = useState<string[]>([]);
+  const pinnedIdsRef = useRef<string[]>([]);
+  pinnedIdsRef.current = pinnedTenureIds;
+  const [pinnedTenures, setPinnedTenures] = useState<TenureRow[]>([]);
+  const pinnedSeqRef = useRef(0);
+  const pinnedAbortRef = useRef<AbortController | null>(null);
   const [deletingBulk, setDeletingBulk] = useState(false);
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const [pendingBulkAction, setPendingBulkAction] = useState<"delete" | "hit" | null>(null);
+
+  const persistPinnedIds = useCallback((ids: string[]) => {
+    try {
+      if (ids.length > 0) {
+        localStorage.setItem("rl_ledger_pinned_ids", JSON.stringify(ids));
+      } else {
+        localStorage.removeItem("rl_ledger_pinned_ids");
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("rl_ledger_pinned_ids");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const clean = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+          if (clean.length > 0) {
+            setPinnedTenureIds(clean);
+          }
+        }
+      }
+    } catch {}
+  }, []);
 
   const [showHidden, setShowHidden] = useState<boolean>(false);
 
@@ -189,6 +226,8 @@ export function useLedgerState() {
     plateFilter,
     subagentFilter,
     pendingStaffId,
+    quoteTaskStatus,
+    quoteTaskCompanyId,
     showHidden,
     sortBy,
     sortDir,
@@ -216,6 +255,17 @@ export function useLedgerState() {
             column === "coverage_start_date" ||
             column === "policy_status" ||
             column === "stage_order" ||
+            column === "stage_mtc_first" ||
+            column === "stage_follow_up_first" ||
+            column === "stage_approved_first" ||
+            column === "stage_policy_first" ||
+            column === "stage_checked_first" ||
+            column === "stage_quotations_first" ||
+            column === "to_quote_pending_first" ||
+            column === "to_quote_uploaded_first" ||
+            column === "to_quote_checked_first" ||
+            column === "to_quote_policy_first" ||
+            column === "to_quote_progress" ||
             column === "insurer_name" ||
             column === "quote_amount"
             ? "asc"
@@ -232,12 +282,12 @@ export function useLedgerState() {
   }, []);
 
   // Load YoY stats
-  const loadYoyStats = useCallback(async () => {
+  const loadYoyStats = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++yoySeqRef.current;
     yoyAbortRef.current?.abort();
     const controller = new AbortController();
     yoyAbortRef.current = controller;
-    setLoadingYoy(true);
+    if (!opts?.silent) setLoadingYoy(true);
     try {
       const params = new URLSearchParams();
       params.set("anchor", anchor);
@@ -277,12 +327,14 @@ export function useLedgerState() {
   }, []);
 
   // Load Months timeline
-  const loadMonths = useCallback(async () => {
+  const loadMonths = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++monthsSeqRef.current;
     monthsAbortRef.current?.abort();
     const controller = new AbortController();
     monthsAbortRef.current = controller;
-    setLoadingMonths(true);
+    if (!opts?.silent && !hasLoadedMonthsRef.current) {
+      setLoadingMonths(true);
+    }
     try {
       const params = new URLSearchParams();
       params.set("anchor", anchor);
@@ -299,6 +351,7 @@ export function useLedgerState() {
         summary_by_month?: MonthSummaryByNum[];
       }>(`/tenures/months?${params.toString()}`, { signal: controller.signal });
       if (seq !== monthsSeqRef.current) return;
+      hasLoadedMonthsRef.current = true;
       setMonths(res.months || []);
       setSummaryByMonth(res.summary_by_month || []);
       setLoadError(null);
@@ -311,12 +364,12 @@ export function useLedgerState() {
   }, [anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, debouncedSearch, showHidden]);
 
   // Load 5-Stage KPI Summary
-  const loadStageSummary = useCallback(async () => {
+  const loadStageSummary = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++summarySeqRef.current;
     summaryAbortRef.current?.abort();
     const controller = new AbortController();
     summaryAbortRef.current = controller;
-    setLoadingSummary(true);
+    if (!opts?.silent) setLoadingSummary(true);
     try {
       const params = new URLSearchParams();
       params.set("anchor", anchor);
@@ -352,12 +405,17 @@ export function useLedgerState() {
   }, [selectedYear, selectedMonth, anchor, category, debouncedSearch, policyFilter, plateFilter, subagentFilter, showHidden]);
 
   // Load Tenures
-  const loadTenures = useCallback(async () => {
+  const loadTenures = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++tenuresSeqRef.current;
     tenuresAbortRef.current?.abort();
     const controller = new AbortController();
     tenuresAbortRef.current = controller;
-    setLoadingTenures(true);
+    const isSilent = Boolean(opts?.silent) || hasLoadedTenuresRef.current;
+    if (isSilent) {
+      setIsRefreshingTenures(true);
+    } else {
+      setLoadingTenures(true);
+    }
     try {
       const params = new URLSearchParams();
       params.set("anchor", anchor);
@@ -389,6 +447,12 @@ export function useLedgerState() {
       if (pendingStaffId && pendingStaffId !== "all") {
         params.set("pending_staff_id", pendingStaffId);
       }
+      if (quoteTaskStatus && quoteTaskStatus !== "all") {
+        params.set("quote_task_status", quoteTaskStatus);
+      }
+      if (quoteTaskCompanyId && quoteTaskCompanyId !== "all") {
+        params.set("quote_task_company_id", quoteTaskCompanyId);
+      }
       if (debouncedSearch.trim()) {
         params.set("search", debouncedSearch.trim());
       }
@@ -414,6 +478,7 @@ export function useLedgerState() {
         pending_count?: number;
       }>(`/tenures?${params.toString()}`, { signal: controller.signal });
       if (seq !== tenuresSeqRef.current) return;
+      hasLoadedTenuresRef.current = true;
       setTenures(res.items || []);
       setTotalTenures(res.total ?? (res.items || []).length);
       setTabCounts({
@@ -426,7 +491,10 @@ export function useLedgerState() {
       if (err?.name === "AbortError" || seq !== tenuresSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : "Failed to load renewal ledger.");
     } finally {
-      if (seq === tenuresSeqRef.current) setLoadingTenures(false);
+      if (seq === tenuresSeqRef.current) {
+        setLoadingTenures(false);
+        setIsRefreshingTenures(false);
+      }
     }
   }, [
     selectedYear,
@@ -438,6 +506,8 @@ export function useLedgerState() {
     plateFilter,
     subagentFilter,
     pendingStaffId,
+    quoteTaskStatus,
+    quoteTaskCompanyId,
     debouncedSearch,
     focusedTenureIds,
     statusFilter,
@@ -447,6 +517,46 @@ export function useLedgerState() {
     page,
     pageSize,
   ]);
+
+  // Load Pinned / Locked Tenures so they stay pinned in front of the user across sorts/pages
+  const loadPinnedTenures = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      void opts;
+      if (pinnedTenureIds.length === 0) {
+        setPinnedTenures([]);
+        return;
+      }
+      const seq = ++pinnedSeqRef.current;
+      pinnedAbortRef.current?.abort();
+      const controller = new AbortController();
+      pinnedAbortRef.current = controller;
+      try {
+        const params = new URLSearchParams();
+        params.set("tenure_ids", pinnedTenureIds.join(","));
+        params.set("category", "all");
+        params.set("show_hidden", "true");
+        params.set("page", "1");
+        params.set("page_size", String(Math.max(50, pinnedTenureIds.length)));
+        const res = await api<{ items: TenureRow[] }>(`/tenures?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (seq !== pinnedSeqRef.current) return;
+        const byId = new Map((res.items || []).map((it) => [it.id, it]));
+        const ordered = pinnedTenureIds
+          .map((id) => byId.get(id))
+          .filter((item): item is TenureRow => Boolean(item));
+        setPinnedTenures(ordered);
+        const survivingIds = ordered.map((item) => item.id);
+        if (survivingIds.length !== pinnedTenureIds.length) {
+          setPinnedTenureIds(survivingIds);
+          persistPinnedIds(survivingIds);
+        }
+      } catch (err: any) {
+        if (err?.name === "AbortError" || seq !== pinnedSeqRef.current) return;
+      }
+    },
+    [pinnedTenureIds, persistPinnedIds],
+  );
 
   // Load Calendar Quotation Sessions
   const loadCalendarSessions = useCallback(async () => {
@@ -490,13 +600,13 @@ export function useLedgerState() {
     opts?: { throwOnError?: boolean }
   ) => {
     try {
-      setTenures((prev) => {
-        const targetTenure = prev.find((t) => t.id === tenureId);
+      const applyOptimisticRow = (rows: TenureRow[]) => {
+        const targetTenure = rows.find((t) => t.id === tenureId);
         const custId = targetTenure?.customer_id;
         const oldName = targetTenure?.customer_name;
         const isCustomerUpdate = Boolean(updates.customer_name || updates.customer_ic_no);
 
-        return prev.map((t) => {
+        return rows.map((t) => {
           if (t.id === tenureId) {
             return { ...t, ...updates };
           }
@@ -513,7 +623,10 @@ export function useLedgerState() {
           }
           return t;
         });
-      });
+      };
+
+      setTenures(applyOptimisticRow);
+      setPinnedTenures(applyOptimisticRow);
 
       await api(`/tenures/${tenureId}/ledger-fields`, {
         method: "PATCH",
@@ -523,11 +636,13 @@ export function useLedgerState() {
       loadStageSummary();
       if (updates.stage || updates.status || updates.is_discarded !== undefined) {
         loadTenures();
+        void loadPinnedTenures({ silent: true });
         loadMonths();
         loadYoyStats();
       }
     } catch (err: unknown) {
       loadTenures();
+      void loadPinnedTenures({ silent: true });
       if (opts?.throwOnError) {
         throw err;
       }
@@ -536,12 +651,71 @@ export function useLedgerState() {
     }
   };
 
+  const togglePinTenure = useCallback(
+    (tenure: TenureRow) => {
+      const label = tenure.vehicle_no || tenure.customer_name || "Ledger";
+      const prev = pinnedIdsRef.current;
+      if (prev.includes(tenure.id)) {
+        const next = prev.filter((id) => id !== tenure.id);
+        pinnedIdsRef.current = next;
+        setPinnedTenureIds(next);
+        persistPinnedIds(next);
+        setPinnedTenures((rows) => rows.filter((r) => r.id !== tenure.id));
+        toast(`Unpinned ${label}.`, "info");
+        return;
+      }
+      const next = [tenure.id, ...prev];
+      pinnedIdsRef.current = next;
+      setPinnedTenureIds(next);
+      persistPinnedIds(next);
+      setPinnedTenures((rows) => [tenure, ...rows.filter((r) => r.id !== tenure.id)]);
+      toast(`Pinned ${label} to top — it will stay in front of you.`, "success");
+    },
+    [persistPinnedIds, toast],
+  );
+
+  const pinSelectedTenures = useCallback(() => {
+    if (selectedTenureIds.length === 0) return;
+    const availableMap = new Map<string, TenureRow>();
+    pinnedTenures.forEach((t) => availableMap.set(t.id, t));
+    tenures.forEach((t) => availableMap.set(t.id, t));
+
+    const toAdd = selectedTenureIds.filter((id) => !pinnedTenureIds.includes(id));
+    if (toAdd.length === 0) {
+      toast("Selected row(s) are already pinned.", "info");
+      return;
+    }
+    const nextIds = [...toAdd, ...pinnedTenureIds];
+    setPinnedTenureIds(nextIds);
+    persistPinnedIds(nextIds);
+    setPinnedTenures((prev) => {
+      const addedRows = toAdd
+        .map((id) => availableMap.get(id))
+        .filter((row): row is TenureRow => Boolean(row));
+      return [...addedRows, ...prev.filter((r) => !toAdd.includes(r.id))];
+    });
+    toast(`Pinned ${toAdd.length} ledger(s) to top.`, "success");
+  }, [selectedTenureIds, pinnedTenureIds, pinnedTenures, tenures, persistPinnedIds, toast]);
+
+  const clearPinnedTenures = useCallback(() => {
+    setPinnedTenureIds([]);
+    setPinnedTenures([]);
+    persistPinnedIds([]);
+    toast("Cleared all pinned ledgers.", "info");
+  }, [persistPinnedIds, toast]);
+
   // Selection & Bulk Delete Operations
   const handleToggleSelectAll = () => {
     if (selectedTenureIds.length > 0) {
       setSelectedTenureIds([]);
     } else {
-      setSelectedTenureIds(tenures.map((t) => t.id));
+      const allIds = Array.from(
+        new Set([
+          ...pinnedTenureIds,
+          ...tenures.map((t) => t.id),
+        ]),
+      );
+      setSelectedTenureIds(allIds);
     }
   };
 
@@ -577,10 +751,18 @@ export function useLedgerState() {
           method: "DELETE",
           body: JSON.stringify({ tenure_ids: selectedTenureIds }),
         });
+        const deletedSet = new Set(selectedTenureIds);
+        setPinnedTenureIds((prev) => {
+          const next = prev.filter((id) => !deletedSet.has(id));
+          persistPinnedIds(next);
+          return next;
+        });
+        setPinnedTenures((prev) => prev.filter((r) => !deletedSet.has(r.id)));
         setSelectedTenureIds([]);
         setPendingBulkAction(null);
         toast(`Moved ${count} deal(s) to Trash.`, "success");
         loadTenures();
+        void loadPinnedTenures({ silent: true });
         loadStageSummary();
         loadMonths();
         loadYoyStats();
@@ -642,10 +824,12 @@ export function useLedgerState() {
       plateFilter !== "all" ||
       subagentFilter !== "all" ||
       pendingStaffId !== "all" ||
+      quoteTaskStatus !== "all" ||
+      quoteTaskCompanyId !== "all" ||
       searchInput.trim() !== "" ||
       focusedTenureIds.length > 0 ||
       showHidden,
-    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, pendingStaffId, searchInput, focusedTenureIds, showHidden]
+    [selectedMonth, anchor, category, stageFilter, statusFilter, policyFilter, plateFilter, subagentFilter, pendingStaffId, quoteTaskStatus, quoteTaskCompanyId, searchInput, focusedTenureIds, showHidden]
   );
 
   const resetFilters = useCallback(() => {
@@ -659,6 +843,8 @@ export function useLedgerState() {
     setPlateFilter("all");
     setSubagentFilter("all");
     setPendingStaffId("all");
+    setQuoteTaskStatus("all");
+    setQuoteTaskCompanyId("all");
     setSearchInput("");
     setDebouncedSearch("");
     setFocusedTenureIds([]);
@@ -698,13 +884,27 @@ export function useLedgerState() {
             row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
           ),
         );
+        setPinnedTenures((prev) =>
+          prev.map((row) =>
+            row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
+          ),
+        );
+        toast("To Quote assignment updated.", "success");
+        if (
+          pendingStaffId !== "all" ||
+          quoteTaskStatus !== "all" ||
+          quoteTaskCompanyId !== "all" ||
+          sortBy.startsWith("to_quote_")
+        ) {
+          void loadTenures();
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         toast("Failed to update To Quote assignment: " + msg, "error");
         throw err;
       }
     },
-    [toast],
+    [toast, pendingStaffId, quoteTaskStatus, quoteTaskCompanyId, sortBy, loadTenures],
   );
 
   const removeQuoteTask = useCallback(
@@ -719,13 +919,27 @@ export function useLedgerState() {
             row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
           ),
         );
+        setPinnedTenures((prev) =>
+          prev.map((row) =>
+            row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
+          ),
+        );
+        toast("Insurer slot removed.", "success");
+        if (
+          pendingStaffId !== "all" ||
+          quoteTaskStatus !== "all" ||
+          quoteTaskCompanyId !== "all" ||
+          sortBy.startsWith("to_quote_")
+        ) {
+          void loadTenures();
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         toast("Failed to remove quote task: " + msg, "error");
         throw err;
       }
     },
-    [toast],
+    [toast, pendingStaffId, quoteTaskStatus, quoteTaskCompanyId, sortBy, loadTenures],
   );
 
   const retryAll = useCallback(() => {
@@ -733,9 +947,10 @@ export function useLedgerState() {
     void loadMonths();
     void loadStageSummary();
     void loadTenures();
+    void loadPinnedTenures({ silent: true });
     void loadYoyStats();
     if (viewMode === "calendar") void loadCalendarSessions();
-  }, [loadMonths, loadStageSummary, loadTenures, loadYoyStats, loadCalendarSessions, viewMode]);
+  }, [loadMonths, loadStageSummary, loadTenures, loadPinnedTenures, loadYoyStats, loadCalendarSessions, viewMode]);
 
   // Available years dynamically computed
   const availableYears = useMemo(() => {
@@ -910,21 +1125,35 @@ export function useLedgerState() {
     return Array.from(set).sort();
   }, [tenures, calendarSessions]);
 
+  const toVehicleGroup = (t: TenureRow): VehicleGroup => ({
+    vehicle_no: (t.vehicle_no || "N/A").trim().toUpperCase(),
+    customer_name: t.customer_name,
+    customer_ic_no: t.customer_ic_no,
+    car_brand: t.car_brand,
+    car_model: t.car_model,
+    engine_cc: t.engine_cc,
+    manufacture_year: t.manufacture_year,
+    chassis_no: t.chassis_no,
+    engine_no: t.engine_no,
+    mainTenure: t,
+    tenures: [t],
+  });
+
   // 1 row per policy term (never collapse 2026 & 2027 terms into one hidden row under All Years)
   const vehicleGroups = useMemo(() => {
-    const groups: VehicleGroup[] = tenures.map((t) => ({
-      vehicle_no: (t.vehicle_no || "N/A").trim().toUpperCase(),
-      customer_name: t.customer_name,
-      customer_ic_no: t.customer_ic_no,
-      car_brand: t.car_brand,
-      car_model: t.car_model,
-      engine_cc: t.engine_cc,
-      manufacture_year: t.manufacture_year,
-      chassis_no: t.chassis_no,
-      engine_no: t.engine_no,
-      mainTenure: t,
-      tenures: [t],
-    }));
+    const freshById = new Map<string, TenureRow>();
+    pinnedTenures.forEach((t) => freshById.set(t.id, t));
+    tenures.forEach((t) => freshById.set(t.id, t));
+
+    const pinnedSet = new Set(pinnedTenureIds);
+    const pinnedGroups: VehicleGroup[] = pinnedTenureIds
+      .map((id) => freshById.get(id))
+      .filter((t): t is TenureRow => Boolean(t))
+      .map(toVehicleGroup);
+
+    const groups: VehicleGroup[] = tenures
+      .filter((t) => !pinnedSet.has(t.id))
+      .map(toVehicleGroup);
 
     // 1. Instant client-side search filtering (0ms latency while typing, before debounced network query)
     const query = searchInput.trim().toLowerCase();
@@ -990,24 +1219,32 @@ export function useLedgerState() {
       return true;
     });
 
-    return filtered;
-  }, [tenures, policyFilter, searchInput]);
+    return [...pinnedGroups, ...filtered];
+  }, [tenures, pinnedTenures, pinnedTenureIds, policyFilter, searchInput]);
 
-  // Initial loads
+  // Mount-only directory lookups
   useEffect(() => {
-    loadMonths();
     loadSubagents();
-    loadYoyStats();
     void loadQuoteMetadata();
-  }, [loadMonths, loadSubagents, loadYoyStats, loadQuoteMetadata]);
+  }, [loadSubagents, loadQuoteMetadata]);
+
+  // Period/filter-scoped summary loads
+  useEffect(() => {
+    void loadMonths();
+    void loadYoyStats();
+  }, [loadMonths, loadYoyStats]);
 
   useEffect(() => {
-    loadStageSummary();
+    void loadStageSummary();
   }, [loadStageSummary]);
 
   useEffect(() => {
-    loadTenures();
+    void loadTenures();
   }, [loadTenures]);
+
+  useEffect(() => {
+    void loadPinnedTenures({ silent: true });
+  }, [loadPinnedTenures]);
 
   useEffect(() => {
     loadCalendarSessions();
@@ -1040,6 +1277,7 @@ export function useLedgerState() {
     pageSize,
     activeTenuresTotal,
     loadingTenures,
+    isRefreshingTenures,
     search: searchInput,
     setSearch: setSearchInput,
     debouncedSearch,
@@ -1059,6 +1297,12 @@ export function useLedgerState() {
     resetSort,
     selectedTenureIds,
     setSelectedTenureIds,
+    pinnedTenureIds,
+    pinnedTenures,
+    togglePinTenure,
+    pinSelectedTenures,
+    clearPinnedTenures,
+    loadPinnedTenures,
     handleToggleSelectAll,
     handleToggleSelectGroup,
     handleBulkDelete,
@@ -1076,6 +1320,10 @@ export function useLedgerState() {
     setSubagentFilter,
     pendingStaffId,
     setPendingStaffId,
+    quoteTaskStatus,
+    setQuoteTaskStatus,
+    quoteTaskCompanyId,
+    setQuoteTaskCompanyId,
     quoteStaffOptions,
     quoteInsurerOptions,
     addOrUpdateQuoteTask,

@@ -1,0 +1,145 @@
+"""Slot PDF upload, removal, and inline bucket streaming (`risklocker-nonmotor-pdfs`)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
+from app.non_motor.models import NonMotorSession, NonMotorSessionDocument, utcnow
+from app.non_motor.sessions.session_crud_service import get_active_session, get_session_detail, validate_slot
+from app.services.document_security import quarantined_pdf
+from app.storage.supabase import StorageError, StorageNotFound, SupabaseStorage
+
+NON_MOTOR_MAX_PDF_BYTES = 35 * 1024 * 1024
+
+
+def _safe_filename(name: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "document.pdf").strip()).strip("._")
+    if not base.lower().endswith(".pdf"):
+        base = f"{base or 'document'}.pdf"
+    return base[:180]
+
+
+def _reset_session_comparison(session_obj: NonMotorSession, now: Any) -> None:
+    session_obj.comparison_status = "idle"
+    session_obj.comparison_error = None
+    session_obj.comparison_payload = {}
+    session_obj.comparison_meta = {}
+    flag_modified(session_obj, "comparison_payload")
+    flag_modified(session_obj, "comparison_meta")
+    session_obj.updated_at = now
+
+
+def _validate_and_scan_pdf(raw_bytes: bytes, filename: str, settings: Settings) -> int:
+    if not raw_bytes:
+        raise AppError("Uploaded PDF file is empty.", 400)
+    if len(raw_bytes) > NON_MOTOR_MAX_PDF_BYTES:
+        raise AppError("PDF exceeds the 35 MB Non-Motor upload limit.", 413)
+    if not (filename or "").lower().endswith(".pdf") and not raw_bytes[:5] == b"%PDF-":
+        raise AppError("Only valid PDF documents are accepted.", 400)
+    try:
+        with quarantined_pdf(raw_bytes, settings) as (_path, scan):
+            return int(scan.get("pages") or 0)
+    except ValueError as exc:
+        raise AppError(str(exc), 400) from exc
+
+
+def _soft_retire_active_slot_docs(db: Session, session_id: str, slot: str, now: Any) -> None:
+    existing_docs = db.scalars(
+        select(NonMotorSessionDocument).where(
+            NonMotorSessionDocument.session_id == session_id,
+            NonMotorSessionDocument.slot == slot,
+            NonMotorSessionDocument.deleted_at.is_(None),
+        )
+    ).all()
+    for prev in existing_docs:
+        prev.deleted_at = now
+    if existing_docs:
+        db.flush()
+
+
+def upload_slot_document(
+    db: Session, settings: Settings, *, session_id: str, slot: str,
+    filename: str, raw_bytes: bytes, user_id: str | None, user_email: str | None,
+) -> dict[str, Any]:
+    clean_slot = validate_slot(slot)
+    session_obj = get_active_session(db, session_id)
+    page_count = _validate_and_scan_pdf(raw_bytes, filename, settings)
+    safe_name = _safe_filename(filename)
+    bucket_name = (getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs") or "risklocker-nonmotor-pdfs").strip()
+    object_key = f"sessions/{session_obj.id}/{clean_slot}/{uuid4()}-{safe_name}"
+    try:
+        stored = SupabaseStorage(settings, bucket=bucket_name).upload_pdf(object_key, raw_bytes, max_bytes=NON_MOTOR_MAX_PDF_BYTES)
+    except StorageError as exc:
+        raise AppError(f"Failed to store Non-Motor PDF: {exc}", 502) from exc
+
+    now = utcnow()
+    _soft_retire_active_slot_docs(db, session_obj.id, clean_slot, now)
+    db.add(
+        NonMotorSessionDocument(
+            session_id=session_obj.id, slot=clean_slot, original_filename=safe_name,
+            storage_bucket=stored.bucket, object_key=stored.object_key, file_size_bytes=stored.size_bytes,
+            sha256=stored.sha256, page_count=page_count, extraction_status="uploaded",
+            extraction_error=None, extracted_payload={}, extraction_meta={},
+            uploaded_by_user_id=user_id, uploaded_by_email=user_email,
+        )
+    )
+    if session_obj.status == "draft":
+        session_obj.status = "in_progress"
+    _reset_session_comparison(session_obj, now)
+    db.flush()
+    sync_session_ledger_fields(db, get_active_session(db, session_id))
+    db.commit()
+    return get_session_detail(db, session_id)
+
+
+def remove_slot_document(db: Session, *, session_id: str, slot: str) -> dict[str, Any]:
+    clean_slot = validate_slot(slot)
+    session_obj = get_active_session(db, session_id)
+    now = utcnow()
+    active_doc = db.scalar(
+        select(NonMotorSessionDocument).where(
+            NonMotorSessionDocument.session_id == session_obj.id,
+            NonMotorSessionDocument.slot == clean_slot,
+            NonMotorSessionDocument.deleted_at.is_(None),
+        )
+    )
+    if active_doc is None:
+        raise AppError("No document uploaded in this slot.", 404)
+    active_doc.deleted_at = now
+    _reset_session_comparison(session_obj, now)
+    db.flush()
+    sync_session_ledger_fields(db, get_active_session(db, session_id))
+    db.commit()
+    return get_session_detail(db, session_id)
+
+
+def fetch_slot_pdf_bytes(db: Session, settings: Settings, *, session_id: str, slot: str) -> tuple[bytes, str]:
+    clean_slot = validate_slot(slot)
+    get_active_session(db, session_id)
+    doc = db.scalar(
+        select(NonMotorSessionDocument).where(
+            NonMotorSessionDocument.session_id == session_id,
+            NonMotorSessionDocument.slot == clean_slot,
+            NonMotorSessionDocument.deleted_at.is_(None),
+        )
+    )
+    if doc is None:
+        raise AppError("No PDF found for this slot.", 404)
+
+    storage = SupabaseStorage(settings, bucket=doc.storage_bucket)
+    try:
+        pdf_bytes = storage.download_bytes(doc.object_key)
+    except StorageNotFound as exc:
+        raise AppError("Stored PDF object could not be found in Non-Motor bucket.", 404) from exc
+    except StorageError as exc:
+        raise AppError(f"Could not download PDF: {exc}", 502) from exc
+    return pdf_bytes, doc.original_filename

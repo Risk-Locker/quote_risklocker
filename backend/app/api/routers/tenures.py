@@ -679,6 +679,9 @@ def list_tenures(
     sub_agent: str | None = None,
     subagent_filter: str | None = Query(default=None, description="all, unassigned, individual, corporate, or subagent UUID"),
     pending_staff_id: str | None = Query(default=None, description="Filter to tenures with pending quote tasks assigned to this staff ID (or 'me')"),
+    quote_task_status: str | None = Query(default=None, description="Filter by To Quote status: all, pending, uploaded, checked, policy_issued, empty"),
+    quote_task_company_id: str | None = Query(default=None, description="Filter by To Quote insurer UUID"),
+    quote_task_staff_id: str | None = Query(default=None, description="Filter by To Quote assigned staff UUID (or 'me')"),
     tenure_ids: str | None = Query(default=None, description="Comma-separated tenure UUIDs to isolate"),
     show_hidden: bool = False,
     show_discarded: bool = False,
@@ -687,7 +690,9 @@ def list_tenures(
         description=(
             "Sort by last_activity, vehicle_no, customer_name, car_model, manufacture_year, created_by, "
             "subagent, subagent_status, coverage_end_date, coverage_start_date, coverage_period, policy_status, "
-            "stage_order, days_in_stage, stage, analysis_excess, analysis_premium, analysis_ncd, "
+            "stage_order, stage_mtc_first, stage_follow_up_first, stage_approved_first, stage_policy_first, stage_checked_first, stage_quotations_first, "
+            "to_quote_pending_first, to_quote_uploaded_first, to_quote_checked_first, to_quote_policy_first, to_quote_progress, "
+            "days_in_stage, stage, analysis_excess, analysis_premium, analysis_ncd, "
             "quote_amount, insurer_name, quote_count, created_at"
         ),
     ),
@@ -708,6 +713,23 @@ def list_tenures(
     target_pending_staff_id = (
         user.id if (raw_pending_staff and raw_pending_staff.strip().lower() == "me")
         else (raw_pending_staff.strip() if (raw_pending_staff and raw_pending_staff.strip().lower() not in ("all", "none")) else None)
+    )
+    raw_qt_status = quote_task_status if isinstance(quote_task_status, str) else None
+    norm_qt_status = (
+        raw_qt_status.strip().lower()
+        if (raw_qt_status and raw_qt_status.strip().lower() in ("pending", "uploaded", "checked", "policy_issued", "empty"))
+        else None
+    )
+    raw_qt_company = quote_task_company_id if isinstance(quote_task_company_id, str) else None
+    norm_qt_company_id = (
+        raw_qt_company.strip()
+        if (raw_qt_company and raw_qt_company.strip().lower() not in ("", "all", "none"))
+        else None
+    )
+    raw_qt_staff = quote_task_staff_id if isinstance(quote_task_staff_id, str) else None
+    target_qt_staff_id = (
+        user.id if (raw_qt_staff and raw_qt_staff.strip().lower() == "me")
+        else (raw_qt_staff.strip() if (raw_qt_staff and raw_qt_staff.strip().lower() not in ("", "all", "none")) else None)
     )
     norm_plate_filter = normalize_plate_filter(plate_filter)
 
@@ -744,6 +766,13 @@ def list_tenures(
     is_desc = str(actual_sort_dir).lower() == "desc"
     s_by = str(actual_sort_by).lower()
     is_analysis_sort = s_by in ("analysis_excess", "analysis_premium", "analysis_ncd")
+    is_quote_task_sort = s_by in (
+        "to_quote_pending_first",
+        "to_quote_uploaded_first",
+        "to_quote_checked_first",
+        "to_quote_policy_first",
+        "to_quote_progress",
+    )
 
     eff_rank_expr = case(
         (
@@ -853,11 +882,121 @@ def list_tenures(
             (InsuranceTenure.stage == "Quotations", 1),
             (InsuranceTenure.stage == "Checked", 2),
             (InsuranceTenure.stage == "Material to Client", 3),
-            (InsuranceTenure.stage == "Close - Win", 4),
-            (InsuranceTenure.stage == "Issue Policy", 5),
-            (InsuranceTenure.stage == "Close - Lose", 6),
-            (InsuranceTenure.stage == "Others", 7),
+            (InsuranceTenure.stage == "Follow Up", 4),
+            (InsuranceTenure.stage == "Client Approved", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Issue Policy", 7),
+            (InsuranceTenure.stage == "Close - Lose", 8),
+            (InsuranceTenure.stage == "Others", 9),
             else_=99,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_mtc_first":
+        stage_rank = case(
+            (InsuranceTenure.stage == "Material to Client", 0),
+            (InsuranceTenure.stage == "Follow Up", 1),
+            (InsuranceTenure.stage == "Client Approved", 2),
+            (InsuranceTenure.stage == "Checked", 3),
+            (InsuranceTenure.stage == "Quotations", 4),
+            (InsuranceTenure.stage == "Issue Policy", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_follow_up_first":
+        stage_rank = case(
+            (InsuranceTenure.stage == "Follow Up", 0),
+            (InsuranceTenure.stage == "Client Approved", 1),
+            (InsuranceTenure.stage == "Material to Client", 2),
+            (InsuranceTenure.stage == "Checked", 3),
+            (InsuranceTenure.stage == "Quotations", 4),
+            (InsuranceTenure.stage == "Issue Policy", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_approved_first":
+        stage_rank = case(
+            (InsuranceTenure.stage == "Client Approved", 0),
+            (InsuranceTenure.stage == "Follow Up", 1),
+            (InsuranceTenure.stage == "Material to Client", 2),
+            (InsuranceTenure.stage == "Issue Policy", 3),
+            (InsuranceTenure.stage == "Checked", 4),
+            (InsuranceTenure.stage == "Quotations", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_policy_first":
+        stage_rank = case(
+            (or_(InsuranceTenure.stage == "Close - Win", InsuranceTenure.status == "hit", is_issued_policy_expr()), 0),
+            (InsuranceTenure.stage == "Issue Policy", 1),
+            (InsuranceTenure.stage == "Client Approved", 2),
+            (InsuranceTenure.stage == "Follow Up", 3),
+            (InsuranceTenure.stage == "Material to Client", 4),
+            (InsuranceTenure.stage == "Checked", 5),
+            (InsuranceTenure.stage == "Quotations", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_checked_first":
+        stage_rank = case(
+            (InsuranceTenure.stage == "Checked", 0),
+            (InsuranceTenure.stage == "Quotations", 1),
+            (InsuranceTenure.stage == "Material to Client", 2),
+            (InsuranceTenure.stage == "Follow Up", 3),
+            (InsuranceTenure.stage == "Client Approved", 4),
+            (InsuranceTenure.stage == "Issue Policy", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
+        )
+        query = query.order_by(
+            stage_rank.desc() if is_desc else stage_rank.asc(),
+            InsuranceTenure.stage_updated_at.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
+    elif s_by == "stage_quotations_first":
+        stage_rank = case(
+            (or_(InsuranceTenure.stage == "Quotations", InsuranceTenure.stage.is_(None)), 0),
+            (InsuranceTenure.stage == "Checked", 1),
+            (InsuranceTenure.stage == "Material to Client", 2),
+            (InsuranceTenure.stage == "Follow Up", 3),
+            (InsuranceTenure.stage == "Client Approved", 4),
+            (InsuranceTenure.stage == "Issue Policy", 5),
+            (InsuranceTenure.stage == "Close - Win", 6),
+            (InsuranceTenure.stage == "Close - Lose", 7),
+            (InsuranceTenure.stage == "Others", 8),
+            else_=9,
         )
         query = query.order_by(
             stage_rank.desc() if is_desc else stage_rank.asc(),
@@ -1066,8 +1205,108 @@ def list_tenures(
         }
         return [rows_by_id[tid] for tid in target_ids if tid in rows_by_id]
 
+    def _matches_quote_task_filters(qt_payload: dict[str, Any] | None) -> bool:
+        tasks = [tk for tk in ((qt_payload or {}).get("tasks") or []) if tk.get("status") != "skipped"]
+        if target_pending_staff_id:
+            if not any(
+                tk.get("status") == "pending" and tk.get("assigned_user_id") == target_pending_staff_id
+                for tk in tasks
+            ):
+                return False
+        if norm_qt_status == "empty":
+            if norm_qt_company_id:
+                return not any(tk.get("company_id") == norm_qt_company_id for tk in tasks)
+            return len(tasks) == 0
+        if norm_qt_status or norm_qt_company_id or target_qt_staff_id:
+            if not any(
+                (not norm_qt_status or tk.get("status") == norm_qt_status)
+                and (not norm_qt_company_id or tk.get("company_id") == norm_qt_company_id)
+                and (not target_qt_staff_id or tk.get("assigned_user_id") == target_qt_staff_id)
+                for tk in tasks
+            ):
+                return False
+        return True
+
+    def _quote_task_sort_key(qt_payload: dict[str, Any] | None) -> tuple[Any, ...]:
+        qt = qt_payload or {}
+        tasks = [tk for tk in (qt.get("tasks") or []) if tk.get("status") != "skipped"]
+        scoped_tasks = (
+            [tk for tk in tasks if tk.get("company_id") == norm_qt_company_id]
+            if norm_qt_company_id
+            else tasks
+        )
+        pending_c = sum(1 for tk in scoped_tasks if tk.get("status") == "pending")
+        uploaded_c = sum(1 for tk in scoped_tasks if tk.get("status") == "uploaded")
+        checked_c = sum(1 for tk in scoped_tasks if tk.get("status") == "checked")
+        policy_c = sum(1 for tk in scoped_tasks if tk.get("status") == "policy_issued")
+        has_any = len(scoped_tasks) > 0
+
+        if s_by == "to_quote_progress":
+            if is_desc:
+                if policy_c > 0:
+                    tier, tie = 0, -policy_c
+                elif checked_c > 0:
+                    tier, tie = 1, -checked_c
+                elif uploaded_c > 0:
+                    tier, tie = 2, -uploaded_c
+                elif pending_c > 0:
+                    tier, tie = 3, -pending_c
+                elif has_any:
+                    tier, tie = 4, 0
+                else:
+                    tier, tie = 5, 0
+            else:
+                if pending_c > 0:
+                    tier, tie = 0, -pending_c
+                elif uploaded_c > 0:
+                    tier, tie = 1, -uploaded_c
+                elif checked_c > 0:
+                    tier, tie = 2, -checked_c
+                elif policy_c > 0:
+                    tier, tie = 3, -policy_c
+                elif has_any:
+                    tier, tie = 4, 0
+                else:
+                    tier, tie = 5, 0
+            return (tier, tie)
+
+        if s_by == "to_quote_pending_first":
+            if is_desc:
+                # Pending on Bottom: non-pending insurer tasks first, empty middle, pending last
+                if pending_c > 0:
+                    return (2, pending_c)
+                if has_any:
+                    done_rank = 0 if policy_c > 0 else (1 if checked_c > 0 else 2)
+                    return (0, done_rank)
+                return (1, 0)
+            # Pending on Top: pending first, non-pending insurer tasks second, empty last
+            if pending_c > 0:
+                return (0, -pending_c)
+            if has_any:
+                done_rank = 0 if uploaded_c > 0 else (1 if checked_c > 0 else 2)
+                return (1, done_rank)
+            return (2, 0)
+
+        cnt_map = {
+            "to_quote_uploaded_first": uploaded_c,
+            "to_quote_checked_first": checked_c,
+            "to_quote_policy_first": policy_c,
+        }
+        cnt = cnt_map.get(s_by, 0)
+        if is_desc:
+            return (0 if cnt == 0 else 1, cnt)
+        return (0 if cnt > 0 else 1, -cnt)
+
+    needs_quote_task_eval = bool(
+        target_pending_staff_id
+        or norm_qt_status
+        or norm_qt_company_id
+        or target_qt_staff_id
+        or is_quote_task_sort
+    )
+
     pre_quote_tasks_map: dict[str, dict[str, Any]] | None = None
-    if target_pending_staff_id:
+    if needs_quote_task_eval:
         pending_cand_query = query.options(
             load_only(
                 InsuranceTenure.id,
@@ -1087,6 +1326,7 @@ def list_tenures(
                 InsuranceTenure.business_type,
                 InsuranceTenure.checked_at,
                 InsuranceTenure.checked_by_id,
+                InsuranceTenure.checked_session_id,
                 InsuranceTenure.winning_company_id,
                 InsuranceTenure.ncd_percentage,
                 InsuranceTenure.ncd_source,
@@ -1115,6 +1355,8 @@ def list_tenures(
                             SessionModel.created_at,
                             SessionModel.owner_id,
                             SessionModel.uploaded_file_id,
+                            SessionModel.checked_at,
+                            SessionModel.checked_by_id,
                         ),
                         selectinload(SessionModel.draft).load_only(
                             QuotationDraft.id,
@@ -1122,6 +1364,7 @@ def list_tenures(
                             QuotationDraft.fields,
                         ),
                         selectinload(SessionModel.owner),
+                        selectinload(SessionModel.checked_by),
                     )
                     .where(
                         SessionModel.tenure_id.in_(cand_ids),
@@ -1135,10 +1378,7 @@ def list_tenures(
         cand_qtasks = resolve_quote_tasks_for_tenures_batch(db, all_candidates, cand_sessions_by_tenure)
         all_matching = [
             t for t in all_candidates
-            if any(
-                task.get("status") == "pending" and task.get("assigned_user_id") == target_pending_staff_id
-                for task in (cand_qtasks.get(t.id, {}).get("tasks") or [])
-            )
+            if _matches_quote_task_filters(cand_qtasks.get(t.id))
         ]
         total = len(all_matching)
         pre_quote_tasks_map = {t.id: cand_qtasks[t.id] for t in all_matching if t.id in cand_qtasks}
@@ -1160,6 +1400,18 @@ def list_tenures(
             page_slice = all_matching[offset : offset + ps]
             tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
             analysis_map = {t.id: all_analysis_map.get(t.id) for t in tenures}
+        elif is_quote_task_sort:
+            all_matching.sort(
+                key=lambda row: (
+                    _quote_task_sort_key(cand_qtasks.get(row.id)),
+                    (row.customer_name or "").lower(),
+                    (row.vehicle_no or "").lower(),
+                    row.id,
+                )
+            )
+            page_slice = all_matching[offset : offset + ps]
+            tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
+            analysis_map = compute_policy_analysis_batch(db, tenures)
         else:
             page_slice = all_matching[offset : offset + ps]
             tenures = _hydrate_tenures_ordered([t.id for t in page_slice])
@@ -1264,6 +1516,7 @@ def list_tenures(
                     selectinload(SessionModel.uploaded_file),
                     selectinload(SessionModel.owner),
                     selectinload(SessionModel.last_edited_by),
+                    selectinload(SessionModel.checked_by),
                 )
                 .where(
                     where_cond,
@@ -1753,11 +2006,16 @@ def update_tenure_ledger_fields(
 
     if payload.stage is not None and payload.stage != tenure.stage:
         # Pipeline Lock Invariant:
-        # If an official Cover Note is active, do not allow reverting to Quotations, Checked, or Material to Client
-        if payload.stage in ("Quotations", "Checked", "Material to Client") and tenure.covernote_session_id:
+        # If an official Cover Note is active, do not allow reverting to earlier pre-policy stages
+        if payload.stage in ("Quotations", "Checked", "Material to Client", "Follow Up", "Client Approved") and tenure.covernote_session_id:
+            detail_msg = (
+                "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
+                if payload.stage in ("Quotations", "Checked", "Material to Client")
+                else f"Cannot revert stage to {payload.stage} while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
+            )
             raise HTTPException(
                 status_code=400,
-                detail="Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
+                detail=detail_msg,
             )
         from app.services.insurance_tenure_service import record_stage_timestamp
 

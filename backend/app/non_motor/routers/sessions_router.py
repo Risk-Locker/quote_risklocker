@@ -1,0 +1,175 @@
+"""Non-Motor Portal Health, Session CRUD, Slot PDF & AI Comparison Routes (`rl_nonmotor`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import (
+    AuthContext,
+    current_auth,
+    require_nonmotor_operator,
+    require_nonmotor_portal_user,
+    settings_dep,
+)
+from app.api.routers.common import DecimalNumberAPIRoute
+from app.auth.rbac import resolve_user_portal_roles
+from app.core.config import Settings
+from app.non_motor.db import get_nonmotor_db
+from app.non_motor.extraction import get_non_motor_ai_status
+from app.non_motor.models import NonMotorPortalMeta
+from app.non_motor.sessions import (
+    create_session,
+    delete_session,
+    fetch_slot_pdf_bytes,
+    get_session_detail,
+    remove_slot_document,
+    start_session_ai_comparison,
+    start_slot_extraction,
+    update_session,
+    upload_slot_document,
+)
+
+sessions_router = APIRouter(route_class=DecimalNumberAPIRoute, dependencies=[Depends(require_nonmotor_portal_user)])
+
+
+class NonMotorSessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=200)
+    policy_class: str | None = Field(default=None, max_length=80)
+    notes: str | None = Field(default=None, max_length=10000)
+
+
+class NonMotorSessionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=200)
+    policy_class: str | None = Field(default=None, max_length=80)
+    clear_policy_class: bool = False
+    notes: str | None = Field(default=None, max_length=10000)
+    status: str | None = Field(default=None, max_length=32)
+
+
+@sessions_router.get("/health")
+def non_motor_health(
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    meta = db.scalar(select(NonMotorPortalMeta).where(NonMotorPortalMeta.id == 1))
+    return {
+        "status": "Ready",
+        "portal": "non_motor",
+        "database_isolated": True,
+        "schema_stage": meta.schema_stage if meta else "sessions_v2_ai_compare",
+        "initialized_at": meta.initialized_at.isoformat() if meta and meta.initialized_at else None,
+        "storage_bucket": getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs"),
+        "ai_engine": get_non_motor_ai_status(),
+    }
+
+
+@sessions_router.get("/portal-summary")
+def non_motor_portal_summary(
+    auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    meta = db.scalar(select(NonMotorPortalMeta).where(NonMotorPortalMeta.id == 1))
+    portal_roles = resolve_user_portal_roles(auth.user)
+    return {
+        "portal": "non_motor",
+        "portal_role": portal_roles.get("non_motor", "none"),
+        "mode": meta.schema_stage if meta else "sessions_v2_ai_compare",
+        "user_email": auth.user.email,
+        "storage_bucket": getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs"),
+        "database_isolated": True,
+        "ai_engine": get_non_motor_ai_status(),
+    }
+
+
+@sessions_router.post("/sessions")
+def non_motor_create_session(
+    payload: NonMotorSessionCreateRequest,
+    op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return create_session(db, title=payload.title, policy_class=payload.policy_class, notes=payload.notes, user_id=str(op.id), user_email=op.email)
+
+
+@sessions_router.get("/sessions/{session_id}")
+def non_motor_get_session(session_id: str, _auth: AuthContext = Depends(current_auth), db: Session = Depends(get_nonmotor_db)) -> dict[str, Any]:
+    return get_session_detail(db, session_id)
+
+
+@sessions_router.patch("/sessions/{session_id}")
+def non_motor_update_session(
+    session_id: str,
+    payload: NonMotorSessionUpdateRequest,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return update_session(db, session_id, title=payload.title, policy_class=payload.policy_class, notes=payload.notes, status=payload.status, clear_policy_class=payload.clear_policy_class)
+
+
+@sessions_router.delete("/sessions/{session_id}")
+def non_motor_delete_session(session_id: str, _op: Any = Depends(require_nonmotor_operator), db: Session = Depends(get_nonmotor_db)) -> dict[str, Any]:
+    return delete_session(db, session_id)
+
+
+@sessions_router.post("/sessions/{session_id}/documents/{slot}")
+async def non_motor_upload_document(
+    session_id: str,
+    slot: str,
+    file: UploadFile = File(...),
+    op: Any = Depends(require_nonmotor_operator),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    raw_bytes = await file.read()
+    return upload_slot_document(db, settings, session_id=session_id, slot=slot, filename=file.filename or "document.pdf", raw_bytes=raw_bytes, user_id=str(op.id), user_email=op.email)
+
+
+@sessions_router.delete("/sessions/{session_id}/documents/{slot}")
+def non_motor_delete_document(session_id: str, slot: str, _op: Any = Depends(require_nonmotor_operator), db: Session = Depends(get_nonmotor_db)) -> dict[str, Any]:
+    return remove_slot_document(db, session_id=session_id, slot=slot)
+
+
+@sessions_router.get("/sessions/{session_id}/documents/{slot}/pdf")
+def non_motor_stream_document_pdf(
+    session_id: str,
+    slot: str,
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> Response:
+    pdf_bytes, filename = fetch_slot_pdf_bytes(db, settings, session_id=session_id, slot=slot)
+    safe_disp = filename.replace('"', "")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{safe_disp}"', "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+    )
+
+
+@sessions_router.post("/sessions/{session_id}/documents/{slot}/extract")
+def non_motor_extract_document(
+    session_id: str,
+    slot: str,
+    op: Any = Depends(require_nonmotor_operator),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return start_slot_extraction(db, settings, session_id=session_id, slot=slot, actor_user_id=str(op.id))
+
+
+@sessions_router.post("/sessions/{session_id}/compare")
+def non_motor_run_ai_comparison(
+    session_id: str,
+    op: Any = Depends(require_nonmotor_operator),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return start_session_ai_comparison(db, settings, session_id=session_id, actor_user_id=str(op.id))

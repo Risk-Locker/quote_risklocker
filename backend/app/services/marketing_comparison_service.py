@@ -599,7 +599,7 @@ def _build_marketing_comparison_payload(
                 effective_covernote_session_id = s.id
                 if allow_commit:
                     tenure.covernote_session_id = s.id
-                    if tenure.stage in ("Quotations", "Checked", "Material to Client", "Issue Policy", None, "draft"):
+                    if tenure.stage in ("Quotations", "Checked", "Material to Client", "Follow Up", "Client Approved", "Issue Policy", None, "draft"):
                         from app.services.insurance_tenure_service import record_stage_timestamp
 
                         tenure.stage = "Close - Win"

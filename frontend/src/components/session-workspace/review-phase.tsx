@@ -636,6 +636,10 @@ export function ReviewPhase({
         tenureStage={state.effectiveTenureStage}
         tenureCheckedAt={state.effectiveCheckedAt}
         tenureCheckedBy={state.effectiveCheckedBy}
+        sessionCheckedAt={state.effectiveSessionCheckedAt}
+        sessionCheckedBy={state.effectiveSessionCheckedBy}
+        isSessionChecked={state.isCurrentSessionChecked}
+        isAutoCheckedByPolicy={state.isAutoCheckedByPolicy}
         markingChecked={state.markingChecked}
         onMarkChecked={() => state.setMarkCheckedModalOpen(true)}
         onOpenChangeLog={workspace?.tenure_id ? () => setChangeLogOpen(true) : undefined}

@@ -3506,6 +3506,9 @@ export function ComparisonMatrix({
           }
 
           const allQuoteTasks: QuoteTaskItem[] = data.quote_tasks?.tasks || [];
+          const skippedSlotCompanyIds = new Set(
+            allQuoteTasks.filter((t) => t.status === "skipped").map((t) => t.company_id)
+          );
           const pendingQuoteTasks = allQuoteTasks.filter((t) => {
             if (t.status !== "pending") return false;
             if (uploadedCompanyKeys.has(t.company_id)) return false;
@@ -3514,8 +3517,26 @@ export function ComparisonMatrix({
             return !uploadedCompanyKeys.has(cName) && !uploadedCompanyKeys.has(sName);
           });
 
+          const rawSuggestedTasks: QuoteTaskItem[] = data.quote_tasks?.suggested_tasks || [];
+          const suggestedQuoteTasks = rawSuggestedTasks.filter((t) => {
+            if (skippedSlotCompanyIds.has(t.company_id)) return false;
+            if (uploadedCompanyKeys.has(t.company_id)) return false;
+            const cName = (t.company_name || "").trim().toLowerCase();
+            const sName = (t.short_name || "").trim().toLowerCase();
+            return !uploadedCompanyKeys.has(cName) && !uploadedCompanyKeys.has(sName);
+          });
+
+          const displayPendingSlots =
+            pendingQuoteTasks.length > 0
+              ? pendingQuoteTasks
+              : companyGroups.length === 0 && !data.covernote_policy && suggestedQuoteTasks.length > 0
+                ? suggestedQuoteTasks
+                : [];
+
           const assignedSlotCompanyIds = new Set(
-            allQuoteTasks.filter((t) => t.status !== "skipped").map((t) => t.company_id)
+            [...allQuoteTasks, ...displayPendingSlots]
+              .filter((t) => t.status !== "skipped")
+              .map((t) => t.company_id)
           );
           const addableInsurers = (data.available_insurers || []).filter(
             (ins) =>
@@ -3555,9 +3576,9 @@ export function ComparisonMatrix({
                   <span className="rounded bg-white border border-[#e5e5ea] px-1.5 py-0.5 text-[10px] font-semibold text-[#6e6e73]">
                     Rank #1 → #{Math.max(1, visibleDisplayEntries.length)} (Left to Right)
                   </span>
-                  {pendingQuoteTasks.length > 0 && (
+                  {displayPendingSlots.length > 0 && (
                     <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                      {pendingQuoteTasks.length} Yet to Upload
+                      {displayPendingSlots.length} Yet to Upload
                     </span>
                   )}
                 </div>
@@ -3565,6 +3586,25 @@ export function ComparisonMatrix({
                   Drag vertical handles between panes to resize
                 </span>
               </div>
+
+              {companyGroups.length === 0 && displayPendingSlots.length > 0 && (
+                <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 no-print print:hidden">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[11.5px]">
+                      Pending {tenure.coverage_start_date ? new Date(tenure.coverage_start_date).getFullYear() : "Renewal"} Quotes — Upload Required Insurers (
+                      {displayPendingSlots.map((s) => s.short_name || s.company_name).join(", ")})
+                    </div>
+                    <p className="text-[11px] text-amber-900/85">
+                      Each empty column below shows which insurer quote to upload. Click <strong>Upload Quote PDF</strong> on any column — once extracted, it replaces the placeholder automatically.
+                    </p>
+                  </div>
+                  {data.quote_tasks?.suggested_rule_label && pendingQuoteTasks.length === 0 && (
+                    <span className="rounded bg-white border border-amber-200 px-2 py-0.5 text-[10px] font-semibold text-amber-900 shrink-0">
+                      {data.quote_tasks.suggested_rule_label}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="overflow-x-auto pb-2 print:overflow-visible print:w-full">
                 <div
@@ -3587,7 +3627,7 @@ export function ComparisonMatrix({
 
                   {refGroups.map(renderGroupCards)}
 
-                  {pendingQuoteTasks.map((task) => (
+                  {displayPendingSlots.map((task) => (
                     <YetToUploadQuoteCard
                       key={`pending-slot-${task.company_id}`}
                       task={task}
@@ -3619,7 +3659,7 @@ export function ComparisonMatrix({
                   ))}
 
                   {/* Empty State: Marketing Comparison Table Dropzone */}
-                  {companyGroups.length === 0 && pendingQuoteTasks.length === 0 && (
+                  {companyGroups.length === 0 && displayPendingSlots.length === 0 && (
                     <div
                       style={spanAllStyle}
                       className="flex-1 min-w-[340px] max-w-[540px] p-8 rounded-2xl border-2 border-dashed border-[#e5e5ea] bg-white text-center flex flex-col items-center justify-center gap-4"

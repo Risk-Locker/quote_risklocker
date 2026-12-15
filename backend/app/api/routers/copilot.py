@@ -657,6 +657,17 @@ def copilot_thread_stream(
     )
 
 
+@router.post("/copilot/streams/cancel")
+def copilot_stream_cancel(
+    user: User = Depends(current_user),
+) -> dict:
+    """Signal the active streaming Copilot turn for the current user to cancel."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.copilot_agent_service import cancel_user_stream
+
+    return {"ok": True, "cancelled": cancel_user_stream(str(user.id))}
+
+
 @router.post("/copilot/messages/{message_id}/feedback")
 def copilot_message_feedback(
     message_id: str,
@@ -735,6 +746,17 @@ def copilot_artifact_preview(
             media_type=artifact.mime_type,
             headers={"Content-Disposition": f'inline; filename="{artifact.filename}"'},
         )
+    if kind == "md":
+        from app.shared.markdown_html_renderer import render_standalone_markdown_page
+
+        md_raw = file_path.read_text(encoding="utf-8", errors="replace")
+        html_doc = render_standalone_markdown_page(
+            title=artifact.filename,
+            md_text=md_raw,
+            download_url=f"/api/copilot/artifacts/{artifact.id}/download",
+            portal_label="RiskLocker Motor",
+        )
+        return Response(content=html_doc, media_type="text/html; charset=utf-8")
     if kind == "html":
         raw_html = file_path.read_bytes()
         return Response(

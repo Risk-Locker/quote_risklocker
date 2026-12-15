@@ -1,55 +1,19 @@
 "use client";
 
 import React, { useState } from "react";
-import {
-  Check,
-  Code,
-  Copy,
-  DownloadSimple,
-  FileArchive,
-  FileDoc,
-  FilePdf,
-  FilePpt,
-  FileText,
-  FileXls,
-  Image as ImageIcon,
-  PresentationChart,
-  X,
-} from "@phosphor-icons/react";
+import { Check, Copy, DownloadSimple, ArrowSquareOut, X } from "@phosphor-icons/react";
+import { artifactIcon } from "@/components/shared/copilot-ui/artifact-icon";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { API_BASE } from "@/lib/api";
 import type { CopilotArtifact } from "./types";
 
+export { artifactIcon };
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-export function artifactIcon(kind: string, size = 16) {
-  switch ((kind || "").toLowerCase()) {
-    case "xlsx":
-    case "csv":
-      return <FileXls size={size} weight="fill" />;
-    case "docx":
-      return <FileDoc size={size} weight="fill" />;
-    case "pptx":
-      return <FilePpt size={size} weight="fill" />;
-    case "pdf":
-      return <FilePdf size={size} weight="fill" />;
-    case "zip":
-      return <FileArchive size={size} weight="fill" />;
-    case "png":
-    case "svg":
-      return <ImageIcon size={size} weight="fill" />;
-    case "html":
-      return <PresentationChart size={size} weight="fill" />;
-    case "json":
-      return <Code size={size} weight="bold" />;
-    default:
-      return <FileText size={size} weight="fill" />;
-  }
 }
 
 export function CopilotArtifactPane({
@@ -62,6 +26,7 @@ export function CopilotArtifactPane({
   const [downloading, setDownloading] = useState(false);
   const [dlError, setDlError] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const kind = (artifact.kind || "xlsx").toLowerCase();
   const preview = artifact.preview || {};
@@ -70,6 +35,24 @@ export function CopilotArtifactPane({
   const totals = preview.totals || {};
   const previewUrl =
     preview.preview_url || `/api/copilot/artifacts/${artifact.id}/preview`;
+  const downloadUrl = artifact.download_url.startsWith("/api/")
+    ? artifact.download_url
+    : `${API_BASE}${artifact.download_url}`;
+
+  async function handleCopyLink() {
+    setDlError(null);
+    const absUrl =
+      typeof window !== "undefined" && downloadUrl.startsWith("/")
+        ? `${window.location.origin}${downloadUrl}`
+        : downloadUrl;
+    try {
+      await navigator.clipboard.writeText(absUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      setDlError("Could not copy link.");
+    }
+  }
 
   async function handleDownload() {
     setDownloading(true);
@@ -115,6 +98,17 @@ export function CopilotArtifactPane({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {["md", "pdf", "html", "png", "svg"].includes(kind) && (
+            <a
+              href={previewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[11px] font-medium text-[var(--rl-text-strong)] hover:bg-neutral-100"
+            >
+              <ArrowSquareOut size={12} weight="bold" />
+              <span>Open Tab</span>
+            </a>
+          )}
           <Button
             type="button"
             size="sm"
@@ -125,6 +119,14 @@ export function CopilotArtifactPane({
           >
             Download .{kind}
           </Button>
+          <button
+            type="button"
+            onClick={() => void handleCopyLink()}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[11px] font-medium text-[var(--rl-text-strong)] hover:bg-neutral-100 cursor-pointer"
+          >
+            {copiedLink ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+            <span>{copiedLink ? "Copied" : "Copy Link"}</span>
+          </button>
           <button
             type="button"
             onClick={onClose}

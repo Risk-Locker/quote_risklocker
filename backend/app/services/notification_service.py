@@ -19,7 +19,9 @@ def create_notification(
     delivery_state: str = "sent",
     delivery_error: str | None = None,
     audit_event_id: str | None = None,
+    portal: str = "platform",
 ) -> Notification:
+    clean_portal = portal if portal in ("platform", "motor", "non_motor") else "platform"
     notification = Notification(
         recipient_id=recipient_id,
         event_type=event_type,
@@ -28,33 +30,41 @@ def create_notification(
         delivery_state=delivery_state,
         delivery_error=delivery_error,
         audit_event_id=audit_event_id,
+        portal=clean_portal,
     )
     db.add(notification)
     db.flush()
     return notification
 
 
-def get_notifications(db: Session, user_id: str) -> list[Notification]:
-    return list(
-        db.scalars(
-            select(Notification)
-            .where(Notification.recipient_id == user_id)
-            .order_by(Notification.created_at.desc())
-        ).all()
-    )
+def _portal_filter_values(portal: str | None) -> list[str] | None:
+    clean = (portal or "").strip().lower()
+    if clean == "motor":
+        return ["motor", "platform"]
+    if clean == "non_motor":
+        return ["non_motor", "platform"]
+    if clean == "platform":
+        return ["platform"]
+    return None
 
 
-def get_unread_count(db: Session, user_id: str) -> int:
-    return len(
-        list(
-            db.scalars(
-                select(Notification).where(
-                    Notification.recipient_id == user_id,
-                    Notification.read_at.is_(None),
-                )
-            ).all()
-        )
+def get_notifications(db: Session, user_id: str, *, portal: str | None = None) -> list[Notification]:
+    stmt = select(Notification).where(Notification.recipient_id == user_id)
+    allowed = _portal_filter_values(portal)
+    if allowed:
+        stmt = stmt.where(Notification.portal.in_(allowed))
+    return list(db.scalars(stmt.order_by(Notification.created_at.desc())).all())
+
+
+def get_unread_count(db: Session, user_id: str, *, portal: str | None = None) -> int:
+    stmt = select(Notification).where(
+        Notification.recipient_id == user_id,
+        Notification.read_at.is_(None),
     )
+    allowed = _portal_filter_values(portal)
+    if allowed:
+        stmt = stmt.where(Notification.portal.in_(allowed))
+    return len(list(db.scalars(stmt).all()))
 
 
 def mark_read(db: Session, notification_id: str, user_id: str) -> Notification:
@@ -99,6 +109,7 @@ def serialize_notification(notification: Notification) -> dict:
         "event_type": notification.event_type,
         "title": notification.title,
         "body": notification.body,
+        "portal": getattr(notification, "portal", "platform") or "platform",
         "read_at": notification.read_at.isoformat() if notification.read_at else None,
         "delivery_state": notification.delivery_state,
         "created_at": notification.created_at.isoformat(),

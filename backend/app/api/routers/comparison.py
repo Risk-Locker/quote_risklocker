@@ -483,6 +483,14 @@ class WhatsAppTeaserTemplateCompileRequest(BaseModel):
     options: dict[str, Any] | None = None
 
 
+class WhatsAppTeaserBlueprintPreviewRequest(BaseModel):
+    tenure_id: str = Field(..., min_length=1)
+    template_body: str = Field(..., min_length=1, max_length=8000)
+    entry_block_body: str = Field("", max_length=4000)
+    selected_entry_ids: list[str] | None = None
+    options: dict[str, Any] | None = None
+
+
 class WhatsAppTeaserTemplateCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
     description: str | None = Field(None, max_length=240)
@@ -561,6 +569,42 @@ def compile_whatsapp_teaser_template_preview_route(
             options=payload.options,
             actor_user_id=user.id,
         )
+    except ValueError as exc:
+        msg = str(exc)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg) from exc
+
+
+@router.post("/whatsapp-teaser-templates/preview-blueprint")
+def preview_whatsapp_teaser_blueprint_route(
+    payload: WhatsAppTeaserBlueprintPreviewRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Render a blueprint preview against live comparison data (pure read-only, 0 AI tokens)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    try:
+        from app.services.marketing_comparison.whatsapp_teaser_service import (
+            build_teaser_fact_pack,
+            render_blueprint,
+            verify_teaser_numbers,
+        )
+
+        data = read_marketing_comparison(db, payload.tenure_id)
+        fact_pack = build_teaser_fact_pack(data, selected_entry_ids=payload.selected_entry_ids)
+        preview_text = render_blueprint(
+            payload.template_body,
+            payload.entry_block_body,
+            fact_pack,
+            payload.options,
+        )
+        ver = verify_teaser_numbers(preview_text, fact_pack)
+        return {
+            "preview_text": preview_text,
+            "math_verified": ver["math_verified"],
+            "math_warnings": ver["math_warnings"],
+        }
     except ValueError as exc:
         msg = str(exc)
         if "not found" in msg.lower():
@@ -1307,6 +1351,7 @@ def get_whatsapp_teaser(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Return confirmed WhatsApp teaser if locked for this comparison, else default template output (pure read-only)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
         return get_quick_whatsapp_teaser(db, tenure_id, read_marketing_comparison, user=user)
     except ValueError as e:

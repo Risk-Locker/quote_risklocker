@@ -1,0 +1,164 @@
+"use client";
+
+import { ArrowsInSimple, ArrowsOutSimple, FilePdf, NotePencil, Robot, Sparkle } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { LAYOUT_OPTIONS, SLOT_META, SLOT_ORDER, type NonMotorLayoutVariant, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
+import { ToolbarIdentityGroup } from "./ToolbarIdentityGroup";
+import { ToolbarOverflowMenu } from "./ToolbarOverflowMenu";
+import type { NonMotorDockPaneId } from "./useNonMotorWorkspaceLayout";
+
+export type { NonMotorDockPaneId };
+
+type NonMotorToolbarProps = {
+  session: NonMotorSessionDetail;
+  sampleMode: boolean;
+  viewMode: NonMotorLayoutVariant;
+  openPanes: Record<NonMotorDockPaneId, boolean>;
+  visibleSlots: NonMotorSlotKey[];
+  allCollapsed: boolean;
+  editingTitle: boolean;
+  titleDraft: string;
+  savingTitle: boolean;
+  runningCompare: boolean;
+  notesOpen: boolean;
+  hasNotes: boolean;
+  onTitleDraftChange: (v: string) => void;
+  onStartEditTitle: () => void;
+  onCancelEditTitle: () => void;
+  onSaveTitle: () => void;
+  onToggleSample: () => void;
+  onRunCompare: () => void;
+  onToggleNotes: () => void;
+  onSelectView: (v: NonMotorLayoutVariant) => void;
+  onTogglePane: (id: NonMotorDockPaneId) => void;
+  onOpenCopilot: () => void;
+  onResetLayout: () => void;
+  onCopyQuoteSheet?: () => void;
+  onToggleSlot: (slot: NonMotorSlotKey) => void;
+  onToggleAllSections: () => void;
+};
+
+function ToolbarRightDock({
+  session, sampleMode, openPanes, runningCompare, notesOpen, hasNotes,
+  onRunCompare, onTogglePane, onOpenCopilot, onToggleNotes, onCopyQuoteSheet, onToggleSample, onResetLayout,
+}: Pick<
+  NonMotorToolbarProps,
+  "session" | "sampleMode" | "openPanes" | "runningCompare" | "notesOpen" | "hasNotes" | "onRunCompare" | "onTogglePane" | "onOpenCopilot" | "onToggleNotes" | "onCopyQuoteSheet" | "onToggleSample" | "onResetLayout"
+>) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {!sampleMode && session.ready_count >= 2 && (
+        <Button size="sm" variant="primary" loading={runningCompare || session.comparison_status === "running"} icon={<Sparkle size={12} weight="bold" />} onClick={onRunCompare}>
+          {session.comparison_status === "ready" ? "Refresh AI Review" : "Run AI Review"}
+        </Button>
+      )}
+      <div className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-0.5 gap-0.5">
+        <button
+          type="button"
+          onClick={() => onTogglePane("review")}
+          className={`inline-flex items-center gap-1 rounded-[4px] px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+            openPanes.review ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+          }`}
+        >
+          <Sparkle size={12} weight={openPanes.review ? "fill" : "regular"} />
+          Review
+        </button>
+        {!sampleMode && (
+          <button
+            type="button"
+            onClick={() => onTogglePane("pdf")}
+            className={`inline-flex items-center gap-1 rounded-[4px] px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              openPanes.pdf ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+            }`}
+          >
+            <FilePdf size={12} weight={openPanes.pdf ? "fill" : "regular"} />
+            PDF
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onOpenCopilot}
+          className="inline-flex items-center gap-1 rounded-[4px] px-2.5 py-1 text-[11px] font-semibold bg-[var(--rl-red)] text-white hover:opacity-90 transition-opacity cursor-pointer"
+          title="Open Non-Motor AI Copilot with this policy loaded"
+        >
+          <Robot size={12} weight="fill" />
+          Copilot
+        </button>
+      </div>
+      {!sampleMode && (
+        <Button size="sm" variant={notesOpen ? "primary" : "secondary"} icon={<NotePencil size={13} weight="bold" />} onClick={onToggleNotes}>
+          Notes{hasNotes ? " •" : ""}
+        </Button>
+      )}
+      <ToolbarOverflowMenu
+        sampleMode={sampleMode}
+        canCopyQuoteSheet={Boolean(session.comparison_summary?.quote_input_sheet)}
+        onCopyQuoteSheet={onCopyQuoteSheet}
+        onToggleSample={onToggleSample}
+        onResetLayout={onResetLayout}
+      />
+    </div>
+  );
+}
+
+export function NonMotorToolbar(props: NonMotorToolbarProps) {
+  const mismatchCount = props.session.mismatch_count || 0;
+  return (
+    <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-3.5 py-2.5 shadow-card space-y-2 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ToolbarIdentityGroup {...props} />
+        <ToolbarRightDock {...props} />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--rl-border)]">
+        <div className="inline-flex flex-wrap rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-0.5 gap-0.5">
+          {LAYOUT_OPTIONS.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => props.onSelectView(opt.key)}
+              title={opt.tagline}
+              className={`rounded-[4px] px-3 py-1 text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                props.viewMode === opt.key ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+              }`}
+            >
+              {opt.key === "changes" && mismatchCount > 0 ? `${opt.shortLabel} (${mismatchCount})` : opt.shortLabel}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-[11px] text-[var(--rl-text-muted)] mr-1">
+            {props.session.uploaded_count}/3 PDFs · {props.session.ready_count}/3 Ready
+          </span>
+          {props.viewMode === "side_by_side" && (
+            <div className="inline-flex items-center gap-1">
+              {SLOT_ORDER.map((slot) => {
+                const shown = props.visibleSlots.includes(slot);
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => props.onToggleSlot(slot)}
+                    title={shown ? `Hide ${SLOT_META[slot].label}` : `Show ${SLOT_META[slot].label}`}
+                    className={`rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                      shown ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)]" : "border-dashed border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)] opacity-60"
+                    }`}
+                  >
+                    {SLOT_META[slot].step} {SLOT_META[slot].shortLabel}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={props.onToggleAllSections}
+                className="inline-flex items-center gap-1 rounded border border-[var(--rl-border)] bg-[var(--rl-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                {props.allCollapsed ? <ArrowsOutSimple size={12} weight="bold" /> : <ArrowsInSimple size={12} weight="bold" />}
+                {props.allCollapsed ? "Expand All" : "Collapse All"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

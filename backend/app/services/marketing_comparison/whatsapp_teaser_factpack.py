@@ -31,7 +31,7 @@ BUILTIN_TEASER_STYLES: list[dict[str, Any]] = [
         "default_options": {
             "format": "executive_points",
             "tone": "professional",
-            "include_perils": True,
+            "include_perils": False,
             "include_specs": True,
             "include_yoy": True,
             "include_recommendation": True,
@@ -379,6 +379,11 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
         if val is not None:
             allowed.add(q2(to_decimal(val, ZERO)))
             allowed.add(_round_ringgit_half_up(val))
+
+    rt_6m = q2(to_decimal(tenure.get("road_tax"), ZERO) / Decimal("2"))
+    if rt_6m > ZERO:
+        allowed.add(rt_6m)
+        allowed.add(_round_ringgit_half_up(rt_6m))
 
     for raw_e in fact_pack.get("_raw_selected_entries") or []:
         for key in (

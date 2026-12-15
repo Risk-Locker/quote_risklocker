@@ -19,6 +19,7 @@ from app.services.catalog_review_service import auto_apply_extracted_benefits, i
 from app.services.document_security import quarantined_pdf
 from app.services.file_validation import display_filename, validate_upload_bytes
 from app.services.session_service import create_session
+from app.shared.text_utils import strip_nul_bytes
 from app.storage.supabase import StorageError, SupabaseStorage
 
 
@@ -101,20 +102,23 @@ def _persist_upload(
     )
     db.add(uploaded)
     db.flush()
+    clean_full = strip_nul_bytes(full)
+    clean_draft_fields = strip_nul_bytes(draft_data["fields"])
+    clean_draft_warnings = strip_nul_bytes(draft_data["warnings"])
     extraction_rec = ExtractionRecord(
         uploaded_file_id=uploaded.id,
-        method_summary=full["method_summary"],
-        raw_text=full["raw_text"],
-        ocr_text=full["ocr_text"],
-        page_text=full["page_text"],
-        words=full["words"],
-        blocks=full["blocks"],
-        tables=full["tables"],
-        images=full["images"],
-        regions=full["regions"],
-        candidates=full["candidates"],
-        warnings=full["warnings"],
-        reading_quality=full["reading_quality"],
+        method_summary=clean_full["method_summary"],
+        raw_text=clean_full["raw_text"],
+        ocr_text=clean_full["ocr_text"],
+        page_text=clean_full["page_text"],
+        words=clean_full["words"],
+        blocks=clean_full["blocks"],
+        tables=clean_full["tables"],
+        images=clean_full["images"],
+        regions=clean_full["regions"],
+        candidates=clean_full["candidates"],
+        warnings=clean_full["warnings"],
+        reading_quality=clean_full["reading_quality"],
     )
     db.add(extraction_rec)
     db.add(
@@ -122,8 +126,8 @@ def _persist_upload(
             uploaded_file_id=uploaded.id,
             owner_id=owner_id,
             status=draft_data["status"],
-            fields=draft_data["fields"],
-            warnings=draft_data["warnings"],
+            fields=clean_draft_fields,
+            warnings=clean_draft_warnings,
         )
     )
     db.flush()

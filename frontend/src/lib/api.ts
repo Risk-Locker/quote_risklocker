@@ -99,10 +99,16 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
         }
       }
     }
+    const rawText = typeof payload === "string" ? payload.trim() : "";
+    const isHtmlError =
+      typeof payload === "string" &&
+      (contentType.toLowerCase().includes("text/html") || /<!doctype|<html\b/i.test(rawText));
     const message =
       typeof payload === "object"
         ? payload?.error?.message || (typeof payload?.detail === "string" ? payload.detail : null) || "Something went wrong."
-        : String(payload);
+        : isHtmlError
+          ? `Server temporarily unavailable (HTTP ${response.status}). Please retry in a moment.`
+          : String(payload);
     if (process.env.NODE_ENV !== "production") {
       console.error(`[api] ${response.status} ${path}: ${message}`);
     }

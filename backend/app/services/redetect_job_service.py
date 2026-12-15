@@ -29,6 +29,7 @@ from app.models.tables import (
 )
 from app.services.pdf_content import load_pdf_bytes
 from app.services.quotation_reference_service import generate_quotation_reference
+from app.shared.text_utils import strip_nul_bytes
 from app.workers.extraction_worker import load_extraction_context
 
 logger = logging.getLogger(__name__)
@@ -230,12 +231,16 @@ def _execute_single_session_redetect(
     draft.scalar_decisions = {}
     draft.warnings = []
 
+    clean_raw_text = strip_nul_bytes(result.native_raw_text or "")
+    clean_gemini_res = strip_nul_bytes(result.gemini_res)
+    clean_brand_verdict = strip_nul_bytes(result.brand_verdict)
+
     if rec is None:
         rec = ExtractionRecord(
             id=new_id(),
             uploaded_file_id=uploaded.id,
             method_summary=["gemini_deep_redetect"],
-            raw_text=result.native_raw_text or "",
+            raw_text=clean_raw_text,
             ocr_text="",
             page_text=[],
             words=[],
@@ -251,6 +256,14 @@ def _execute_single_session_redetect(
         )
         db.add(rec)
         db.flush()
+    else:
+        rec.raw_text = strip_nul_bytes(rec.raw_text or "")
+        rec.ocr_text = strip_nul_bytes(rec.ocr_text or "")
+        rec.page_text = strip_nul_bytes(rec.page_text or [])
+        rec.words = strip_nul_bytes(rec.words or [])
+        rec.blocks = strip_nul_bytes(rec.blocks or [])
+        rec.tables = strip_nul_bytes(rec.tables or [])
+        rec.warnings = strip_nul_bytes(rec.warnings or [])
 
     orig_doc_type = getattr(session, "document_type", None)
 
@@ -261,12 +274,12 @@ def _execute_single_session_redetect(
         session=session,
         uploaded=uploaded,
         extraction=rec,
-        gemini_res=result.gemini_res,
+        gemini_res=clean_gemini_res,
         quotation_ref=quotation_ref,
         db_companies=context.get("db_companies") or [],
         db_benefit_concepts=context.get("db_benefit_concepts") or [],
-        raw_text=result.native_raw_text or "",
-        brand_verdict=result.brand_verdict,
+        raw_text=clean_raw_text,
+        brand_verdict=clean_brand_verdict,
     )
     if orig_doc_type == "covernote":
         session.document_type = "covernote"

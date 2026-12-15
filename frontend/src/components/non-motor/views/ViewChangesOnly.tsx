@@ -13,6 +13,9 @@ export function ViewChangesOnly({
   onInspectPage,
 }: WorkspaceLayoutProps) {
   const aiComp = session.comparison_summary?.ai_comparison || null;
+  const mustCheckRows = session.comparison_summary?.must_check_rows || [];
+  const perilDiffs = (session.comparison_summary?.peril_diffs || []).filter((p) => p.status !== "match" && p.status !== "baseline");
+  const propDiffs = (session.comparison_summary?.property_item_diffs || []).filter((p) => p.status === "changed");
   const fieldDiffs = (session.comparison_summary?.field_diffs || []).filter((r) => r.changed);
 
   if (session.ready_count < 2) {
@@ -47,6 +50,88 @@ export function ViewChangesOnly({
           </Button>
         )}
       </div>
+
+      {/* 10 Must-Check Verification Matrix */}
+      {mustCheckRows.length > 0 && (
+        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
+          <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+            10 Must-Check Verification Summary (Baseline: Existing Policy)
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[12px] border-collapse">
+              <thead>
+                <tr className="border-b border-[var(--rl-border)] bg-[var(--rl-bg)]/60">
+                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">Key Point</th>
+                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">01 Existing</th>
+                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">02 Quote</th>
+                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">03 Renewal</th>
+                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--rl-border)]/70">
+                {mustCheckRows.map((row) => {
+                  const isDangerRow =
+                    row.status === "critical" ||
+                    (row.status === "mismatch" && (row.key === "chargeable_perils" || row.key === "policy_period"));
+                  const isWarnRow = !isDangerRow && (row.status === "mismatch" || row.status === "changed");
+                  return (
+                    <tr key={row.key} className={isDangerRow ? "bg-[var(--rl-red-light)]/40" : isWarnRow ? "bg-amber-50/50" : ""}>
+                      <td className="py-2 px-2.5 font-semibold text-[var(--rl-text-strong)] whitespace-nowrap">{row.label}</td>
+                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.existing_policy || "—"}</td>
+                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.renewal_quotation || "—"}</td>
+                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.renewal_policy || "—"}</td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        <Badge variant={isDangerRow ? "danger" : isWarnRow ? "warning" : row.status === "match" ? "success" : "default"}>
+                          {row.delta_text || row.status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Chargeable Peril & Property Item Differences */}
+      {(perilDiffs.length > 0 || propDiffs.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {perilDiffs.length > 0 && (
+            <div className="rounded-[var(--rl-radius)] border border-[var(--rl-red)]/30 bg-[var(--rl-surface)] p-4 shadow-card space-y-2">
+              <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-red)]">
+                Peril Coverage Differences ({perilDiffs.length})
+              </div>
+              {perilDiffs.map((p) => (
+                <div key={p.key} className="rounded border border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-2.5 text-[12px] space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-bold">
+                    <span>{p.canonical_code ? `${p.canonical_code} · ` : ""}{p.title}</span>
+                    <Badge variant={p.charge_type === "chargeable" ? "danger" : "warning"}>{p.charge_type}</Badge>
+                  </div>
+                  <div className="text-[11px] text-[var(--rl-text-muted)]">
+                    Existing: {p.values.existing_policy || "Not included"} · Quote: {p.values.renewal_quotation || "Not included"} · Policy: {p.values.renewal_policy || "Not included"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {propDiffs.length > 0 && (
+            <div className="rounded-[var(--rl-radius)] border border-amber-300 bg-[var(--rl-surface)] p-4 shadow-card space-y-2">
+              <div className="text-[12px] font-bold uppercase tracking-wider text-amber-900">
+                Property Item Sum Insured Differences ({propDiffs.length})
+              </div>
+              {propDiffs.map((p) => (
+                <div key={p.key} className="rounded border border-[var(--rl-border)] bg-amber-50/40 p-2.5 text-[12px] space-y-1">
+                  <div className="font-bold">{p.item_no} {p.title}</div>
+                  <div className="font-mono text-[11px] text-[var(--rl-text-muted)]">
+                    Existing: {p.values.existing_policy || "—"} · Quote: {p.values.renewal_quotation || "—"} · Policy: {p.values.renewal_policy || "—"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Changed Fields */}
       {fieldDiffs.length > 0 && (

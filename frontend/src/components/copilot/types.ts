@@ -9,9 +9,21 @@ export type CopilotToolStep = {
 };
 
 export type CopilotVerifiedLink = {
-  kind: "ledger_batch" | "comparison" | "ledger" | "session" | "client" | string;
+  kind:
+    | "ledger_batch"
+    | "comparison"
+    | "ledger"
+    | "session"
+    | "client"
+    | "source_pdf"
+    | "covernote_pdf"
+    | "generated_pdf"
+    | string;
   label: string;
   href: string;
+  download_href?: string;
+  filename?: string;
+  subtitle?: string;
 };
 
 export type CopilotArtifactPreview = {
@@ -143,7 +155,7 @@ export type CopilotMessage = {
   content_markdown: string;
   tool_trace: CopilotToolStep[];
   verified_links: CopilotVerifiedLink[];
-  action_cards: Array<Record<string, any>>;
+  action_cards: Array<Record<string, unknown>>;
   artifacts: CopilotArtifact[];
   prompt_tokens?: number;
   candidate_tokens?: number;

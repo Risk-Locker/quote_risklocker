@@ -143,6 +143,14 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/plans/agent-system-reset/01-audit-findings.md` | Empirical token and rule audit of `.agents/` and `AGENTS.md` | Reference audit |
 | `docs/plans/agent-system-reset/02-core-contract-and-model-profiles.md` | Model-tier operating contract and profile specifications (`Argon`, `Hydrogen`, `Claude`, `3.8 Flash`) | Agent harness updates |
 | `docs/plans/agent-system-reset/03-prune-and-migration-spec.md` | Rule and skill vault pruning specification | Agent harness updates |
+| `docs/plans/non-motor-overhaul/00-master-audit-and-roadmap.md` | Non-Motor Portal overhaul master audit, folder separation & 6-plan roadmap | Non-Motor overhaul milestones |
+| `docs/plans/non-motor-overhaul/01-build-fix-dead-code-purge-and-folder-separation.md` | Plan 01: Build fix, dead code purge, `app.shared` & Non-Motor sub-package split | Plan 01 updates |
+| `docs/plans/non-motor-overhaul/02-extraction-clause-rules-and-unified-diff-engine.md` | Plan 02: Extraction sub-package, chargeable peril rules & unified diff engine | Plan 02 updates |
+| `docs/plans/non-motor-overhaul/03-policy-no-renewal-ledger-and-verification-gates.md` | Plan 03: Policy-No Renewal Ledger, flexible durations & verification warnings | Plan 03 updates |
+| `docs/plans/non-motor-overhaul/04-workspace-ui-ux-slim-toolbar-and-subgrid-alignment.md` | Plan 04: Slim 2-row workspace toolbar & 37-track CSS Subgrid alignment | Plan 04 updates |
+| `docs/plans/non-motor-overhaul/05-shared-copilot-ui-non-motor-agent-and-artifacts.md` | Plan 05: Shared Copilot UI, isolated Non-Motor Copilot & `.md`/`.pdf` artifacts | Plan 05 updates |
+| `docs/plans/non-motor-overhaul/06-portal-navigation-settings-trash-inbox-and-final-gate.md` | Plan 06: Settings/Trash decomposition, sticky portal nav, scoped Inbox & Strict Readiness Gate | Plan 06 updates |
+| `docs/plans/2026-12-16-v34-3-full-stabilization-and-release-plan.md` | Full v34.3 stabilization, NUL-byte & AI Fleet fixes, 29 RBAC/CI gate remediations, E2E/test cleanup & release plan | Until v34.3 stabilization & release completes |
 
 ### History & Generated Tooling
 | Document | Purpose | Update when |

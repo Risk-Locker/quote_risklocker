@@ -65,6 +65,10 @@ export interface ReviewHeaderCardProps {
   tenureStage?: string | null;
   tenureCheckedAt?: string | null;
   tenureCheckedBy?: string | null;
+  sessionCheckedAt?: string | null;
+  sessionCheckedBy?: string | null;
+  isSessionChecked?: boolean;
+  isAutoCheckedByPolicy?: boolean;
   markingChecked?: boolean;
   onMarkChecked?: () => void;
   onOpenChangeLog?: () => void;
@@ -105,6 +109,10 @@ export function ReviewHeaderCard({
   tenureStage,
   tenureCheckedAt,
   tenureCheckedBy,
+  sessionCheckedAt,
+  sessionCheckedBy,
+  isSessionChecked = false,
+  isAutoCheckedByPolicy = false,
   markingChecked = false,
   onMarkChecked,
   onOpenChangeLog,
@@ -441,25 +449,53 @@ export function ReviewHeaderCard({
 
           {workspace.tenure_id && !workspace.is_test && docType !== "covernote" && (
             <>
-              {tenureCheckedAt || (tenureStage && tenureStage !== "Quotations") ? (
+              {isSessionChecked ? (
                 <span
                   className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 h-7 text-[11px] font-semibold whitespace-nowrap ${
-                    tenureStage === "Material to Client"
-                      ? "bg-purple-50 text-purple-900 border-purple-200"
-                      : "bg-teal-50 text-teal-900 border-teal-200"
+                    isAutoCheckedByPolicy
+                      ? "bg-neutral-100 text-neutral-900 border-neutral-300"
+                      : tenureStage === "Client Approved"
+                        ? "bg-emerald-50 text-emerald-900 border-emerald-200"
+                        : tenureStage === "Follow Up"
+                          ? "bg-amber-50 text-amber-900 border-amber-200"
+                          : tenureStage === "Material to Client"
+                            ? "bg-purple-50 text-purple-900 border-purple-200"
+                            : "bg-teal-50 text-teal-900 border-teal-200"
                   }`}
                   title={
-                    tenureCheckedAt
-                      ? `Checked${tenureCheckedBy ? ` by ${tenureCheckedBy}` : ""} at ${formatMalaysiaDateTime(tenureCheckedAt)}`
-                      : `Timeline Stage: ${tenureStage}`
+                    isAutoCheckedByPolicy
+                      ? "Auto-checked because policy / Cover Note is already issued"
+                      : sessionCheckedAt || tenureCheckedAt
+                        ? `Checked${sessionCheckedBy || tenureCheckedBy ? ` by ${sessionCheckedBy || tenureCheckedBy}` : ""} at ${formatMalaysiaDateTime((sessionCheckedAt || tenureCheckedAt) as string)}`
+                        : `Timeline Stage: ${tenureStage}`
                   }
                 >
                   <CheckCircle
                     size={13}
                     weight="fill"
-                    className={tenureStage === "Material to Client" ? "text-purple-700" : "text-teal-700"}
+                    className={
+                      isAutoCheckedByPolicy
+                        ? "text-emerald-700"
+                        : tenureStage === "Client Approved"
+                          ? "text-emerald-700"
+                          : tenureStage === "Follow Up"
+                            ? "text-amber-700"
+                            : tenureStage === "Material to Client"
+                              ? "text-purple-700"
+                              : "text-teal-700"
+                    }
                   />
-                  <span>{tenureStage === "Material to Client" ? "Checked · Sent" : "Checked"}</span>
+                  <span>
+                    {isAutoCheckedByPolicy
+                      ? "Checked · Policy Issued"
+                      : tenureStage === "Client Approved"
+                        ? "Checked · Approved"
+                        : tenureStage === "Follow Up"
+                          ? "Checked · Follow Up"
+                          : tenureStage === "Material to Client"
+                            ? "Checked · Sent"
+                            : "Checked"}
+                  </span>
                 </span>
               ) : onMarkChecked ? (
                 <Button

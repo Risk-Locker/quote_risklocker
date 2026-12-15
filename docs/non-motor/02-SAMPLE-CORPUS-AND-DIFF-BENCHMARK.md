@@ -1,6 +1,6 @@
 # Non-Motor Sample Corpus & Diff Benchmark
 
-> **Purpose:** Ground-truth reference built from real Malaysian commercial Non-Motor PDFs provided by the owner. Every upgrade to `backend/app/non_motor/extraction.py` and `backend/app/non_motor/service.py` is verified against these real structures in `tests/non_motor/test_non_motor_sessions_and_ai_scope.py`.
+> **Purpose:** Ground-truth reference built from real Malaysian commercial Non-Motor PDFs provided by the owner. Every upgrade to `backend/app/non_motor/extraction/` and `backend/app/non_motor/comparison/` is verified against these real structures in `tests/non_motor/test_non_motor_sessions_and_ai_scope.py`.
 
 ---
 

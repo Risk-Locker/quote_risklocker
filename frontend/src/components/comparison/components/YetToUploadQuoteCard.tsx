@@ -45,7 +45,7 @@ export function YetToUploadQuoteCard({
             Yet to Upload
           </span>
           <span className="rounded bg-white border border-amber-200 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-900">
-            {task.source === "custom" ? "Custom" : "Template"}
+            {task.source === "custom" ? "Custom" : task.source === "suggested" ? "Suggested" : "Template"}
           </span>
         </div>
 
@@ -90,10 +90,12 @@ export function YetToUploadQuoteCard({
         <div className="p-4 space-y-3 text-xs text-[#6e6e73]">
           <div className="rounded-xl border border-[#e5e5ea] bg-white p-3 space-y-1.5">
             <div className="font-semibold text-[#1b1717] text-[11.5px]">
-              Waiting for {task.short_name || task.company_name} quote
+              Upload {task.short_name || task.company_name} Quote
             </div>
             <p className="text-[11px] leading-relaxed text-[#6e6e73]">
-              Required by your renewal/new quote template. Non-blocking: any teammate can upload or fill this slot if the assigned staff is unavailable.
+              {task.source === "suggested"
+                ? `Empty placeholder column for ${task.short_name || task.company_name}. Upload the quote PDF or enter figures manually below — once uploaded, the quote card replaces this slot automatically.`
+                : `Required by your renewal/new quote template. Non-blocking: any teammate can upload or fill this slot, and the quote card will appear here automatically.`}
             </p>
           </div>
         </div>

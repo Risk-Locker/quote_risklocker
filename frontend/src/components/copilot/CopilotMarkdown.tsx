@@ -165,7 +165,7 @@ function MarkdownTable({
   const [pageSize, setPageSize] = useState<number>(50);
   const [page, setPage] = useState<number>(1);
 
-  const header = rows[0] || [];
+  const header = useMemo(() => rows[0] || [], [rows]);
   const body = useMemo(() => (rows.length >= 2 ? rows.slice(2) : []), [rows]);
   const isLarge = body.length > 25;
 

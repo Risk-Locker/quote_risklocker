@@ -221,7 +221,8 @@ def test_data_driven_select_covers_100_percent_combos() -> None:
 def test_isolated_clone_env_forces_skip_dotenv_and_localhost() -> None:
     env = qa_clone._build_isolated_env(db_port=55432, db_name="risklocker_qa", proxy_port=54399, backend_port=8010, frontend_port=3010)
     assert env["RISKLOCKER_SKIP_DOTENV"] == "1"
-    assert env["DATABASE_URL"] == "postgresql+psycopg://postgres@127.0.0.1:55432/risklocker_qa"
+    assert env["DATABASE_URL"] == "postgresql://postgres@127.0.0.1:55432/risklocker_qa"
+    assert env["AI_READONLY_DATABASE_URL"] == "postgresql://postgres@127.0.0.1:55432/risklocker_qa"
     assert env["SUPABASE_URL"] == "http://127.0.0.1:54399"
     assert env["APP_ORIGIN"] == "http://127.0.0.1:3010"
     assert "127.0.0.1" in env["TRUSTED_HOSTS"]

@@ -6,6 +6,7 @@ import { AppShell } from "@/components/app-shell";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { hasPortalAccess, useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/errors";
 import { formatMalaysiaDateTime } from "@/lib/date-format";
@@ -16,6 +17,7 @@ type NotificationItem = {
   event_type: string;
   title: string;
   body: string;
+  portal?: "platform" | "motor" | "non_motor";
   read_at: string | null;
   delivery_state: string;
   created_at: string;
@@ -33,6 +35,23 @@ function iconFor(event_type: string) {
 }
 
 export default function InboxPage() {
+  const { user, loading: authLoading } = useAuth();
+  const canMotor = hasPortalAccess(user, "motor");
+  const canNonMotor = hasPortalAccess(user, "non_motor");
+  const [portalFilter, setPortalFilter] = useState<"all" | "non_motor" | "motor" | "platform">(() => {
+    if (typeof window !== "undefined") {
+      try {
+        if (window.sessionStorage.getItem("rl_active_portal") === "non_motor") return "non_motor";
+      } catch {}
+    }
+    return "all";
+  });
+  const effectiveFilter: "all" | "non_motor" | "motor" | "platform" =
+    !canMotor && canNonMotor && portalFilter === "all"
+      ? "non_motor"
+      : canMotor && !canNonMotor && portalFilter === "all"
+        ? "motor"
+        : portalFilter;
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -40,11 +59,12 @@ export default function InboxPage() {
   const [marking, setMarking] = useState<Set<string>>(new Set());
   const { toast } = useToast();
 
-  async function load() {
+  async function load(filterOverride = effectiveFilter) {
     setLoading(true);
     setError("");
     try {
-      const result = await api<{ notifications: NotificationItem[] }>("/notifications");
+      const qs = filterOverride && filterOverride !== "all" ? `?portal=${encodeURIComponent(filterOverride)}` : "";
+      const result = await api<{ notifications: NotificationItem[] }>(`/notifications${qs}`);
       setNotifications(result.notifications);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load notifications.");
@@ -92,29 +112,57 @@ export default function InboxPage() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    if (!authLoading && user) {
+      void load(effectiveFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveFilter, authLoading, user]);
 
   const unreadCount = notifications.filter((n) => !n.read_at).length;
 
   return (
     <AppShell>
       <section className="grid gap-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[30px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">Inbox</h1>
-            <p className="mt-2 text-[14px] text-[var(--rl-text-muted)]">Account notifications, invitations, and role updates.</p>
+            <p className="mt-2 text-[14px] text-[var(--rl-text-muted)]">Portal notifications, renewal alerts, invitations, and role updates.</p>
           </div>
-          {unreadCount > 0 && (
-            <Button
-              variant="secondary"
-              loading={markingAll}
-              icon={<EnvelopeOpen aria-hidden="true" size={18} weight="bold" />}
-              onClick={markAllRead}
-            >
-              Mark all read
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {(canMotor || canNonMotor) && (
+              <div className="inline-flex rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-0.5 text-[12px]">
+                {[
+                  ...(canMotor && canNonMotor ? [{ key: "all" as const, label: "All" }] : []),
+                  ...(canNonMotor ? [{ key: "non_motor" as const, label: "Non-Motor" }] : []),
+                  ...(canMotor ? [{ key: "motor" as const, label: "Motor" }] : []),
+                  { key: "platform" as const, label: "Platform" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPortalFilter(opt.key)}
+                    className={`rounded-[4px] px-2.5 py-1 font-semibold cursor-pointer ${
+                      effectiveFilter === opt.key
+                        ? "bg-[var(--rl-black)] text-white"
+                        : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {unreadCount > 0 && (
+              <Button
+                variant="secondary"
+                loading={markingAll}
+                icon={<EnvelopeOpen aria-hidden="true" size={18} weight="bold" />}
+                onClick={markAllRead}
+              >
+                Mark all read
+              </Button>
+            )}
+          </div>
         </div>
 
         {error ? (
@@ -151,6 +199,11 @@ export default function InboxPage() {
                       <span className="font-semibold text-[var(--rl-text-strong)]">
                         {item.title}
                       </span>
+                      {item.portal && (
+                        <Badge variant="default">
+                          {item.portal === "non_motor" ? "Non-Motor" : item.portal === "motor" ? "Motor" : "Platform"}
+                        </Badge>
+                      )}
                       {item.delivery_state === "failed" && (
                         <Badge variant="danger">Email delivery failed</Badge>
                       )}

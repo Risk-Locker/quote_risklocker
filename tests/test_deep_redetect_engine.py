@@ -444,3 +444,56 @@ def test_redetect_jobs_sync_and_http_rbac_ownership(db_setup, tmp_path):
         r_comp_post = client.post(f"/api/comparison/{tenure.id}/redetect", json={"deep": True})
         assert r_comp_post.status_code == 200
         assert "job_id" in r_comp_post.json()
+
+
+def test_redetect_job_strips_nul_bytes_before_extraction_record_persistence(db_setup, tmp_path):
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from app.models.tables import ExtractionRecord
+
+    db, SessionFactory = db_setup
+    user, session, draft, uploaded, rec, _, pdf_path = _seed_session(db, tmp_path)
+    # Remove existing ExtractionRecord so redetect_job_service inserts a fresh one from native_raw_text
+    db.delete(rec)
+    db.commit()
+
+    settings = get_settings()
+    fake_pipeline_result = SimpleNamespace(
+        native_raw_text="SYARIKAT\x00 TAKAFUL MALAYSIA\x00 VBT8329",
+        brand_verdict={"canonical_company": "Liberty\x00", "confidence": 0.99},
+        gemini_res={
+            "insurance_company": "Liberty",
+            "customer_name": "TEST\x00 CLIENT",
+            "vehicle_no": "QBG1431",
+            "coverage_type": "Comprehensive",
+            "coverage_amount": "66000.00",
+            "premium": "1621.00",
+            "total_amount": "1621.00",
+            "detected_benefits": [],
+        },
+        audit_conflicts=[],
+        math_issues=[],
+        passes_used=1,
+        pass_timings={},
+        total_duration_ms=10,
+    )
+
+    with patch("app.services.pdf_content.SupabaseStorage.download_bytes", return_value=pdf_path.read_bytes()), \
+         patch("app.services.redetect_job_service.run_deep_redetect_pipeline", return_value=fake_pipeline_result):
+        started = start_session_redetect_job(
+            db,
+            session.id,
+            user,
+            settings,
+            session_factory=SessionFactory,
+            run_sync=True,
+        )
+        assert started["job"]["status"] == "completed"
+
+    persisted_rec = db.scalar(select(ExtractionRecord).where(ExtractionRecord.uploaded_file_id == uploaded.id))
+    assert persisted_rec is not None
+    assert "\x00" not in (persisted_rec.raw_text or "")
+    assert "VBT8329" in (persisted_rec.raw_text or "")
+    db.refresh(draft)
+    assert "\x00" not in str(draft.fields)
+

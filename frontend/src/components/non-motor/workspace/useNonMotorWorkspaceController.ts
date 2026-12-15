@@ -1,0 +1,155 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "@/lib/api";
+import { useToast } from "@/components/ui/toast";
+import { useNonMotorCopilot } from "../copilot/NonMotorCopilotProvider";
+import { buildSamplePreviewSession } from "../sample-preview-data";
+import { SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
+import { useNonMotorWorkspaceLayout } from "./useNonMotorWorkspaceLayout";
+import { useNonMotorWorkspaceMutations } from "./useNonMotorWorkspaceMutations";
+
+export function useNonMotorWorkspaceController(sessionId: string) {
+  const { toast } = useToast();
+  const { openWithContext, setExplicitContext } = useNonMotorCopilot();
+
+  const [session, setSession] = useState<NonMotorSessionDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [sampleMode, setSampleMode] = useState(false);
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesDraft, setNotesDraft] = useState("");
+  const [savingNotes, setSavingNotes] = useState(false);
+
+  const [inspectedSlot, setInspectedSlot] = useState<NonMotorSlotKey>("existing_policy");
+  const [inspectedPage, setInspectedPage] = useState<number>(1);
+  const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
+
+  const layout = useNonMotorWorkspaceLayout(sampleMode, toast);
+
+  const fetchSession = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(sessionId)}`);
+        setSession(res);
+        setExplicitContext({
+          pathname: `/non-motor/sessions/${res.id}`,
+          session_id: res.id,
+          policy_no: res.existing_policy_no || res.renewal_quote_no || null,
+        });
+        if (typeof window !== "undefined" && res?.id) {
+          try {
+            window.localStorage.setItem("rl_nm_last_session_id", res.id);
+          } catch {}
+        }
+        setTitleDraft((prev) => (editingTitle ? prev : res.title));
+        setNotesDraft((prev) => (notesOpen ? prev : res.notes || ""));
+        setLoadError("");
+      } catch (err) {
+        if (!silent) setLoadError(err instanceof Error ? err.message : "Could not load Non-Motor session.");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [sessionId, editingTitle, notesOpen, setExplicitContext],
+  );
+
+  useEffect(() => {
+    fetchSession(false);
+  }, [fetchSession]);
+
+  const anyBackgroundRunning = useMemo(() => {
+    if (!session || sampleMode) return false;
+    return (
+      SLOT_ORDER.some((s) => session.documents[s]?.extraction_status === "extracting") ||
+      session.comparison_status === "running"
+    );
+  }, [session, sampleMode]);
+
+  useEffect(() => {
+    if (!anyBackgroundRunning) return;
+    const timer = setInterval(() => fetchSession(true), 900);
+    return () => clearInterval(timer);
+  }, [anyBackgroundRunning, fetchSession]);
+
+  const activeSession = useMemo(() => {
+    if (!session) return null;
+    return sampleMode ? buildSamplePreviewSession(session.id) : session;
+  }, [session, sampleMode]);
+
+  const mutations = useNonMotorWorkspaceMutations({
+    session, activeSession, sampleMode, setSession, setInspectedSlot, setInspectedPage,
+    openReviewPane: () => { if (!layout.openPanes.review) layout.togglePane("review"); },
+    toast,
+  });
+
+  async function handleSaveTitle() {
+    if (!session) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === session.title) {
+      setTitleDraft(session.title);
+      setEditingTitle(false);
+      return;
+    }
+    setSavingTitle(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}`, {
+        method: "PATCH", body: JSON.stringify({ title: trimmed }),
+      });
+      setSession(updated);
+      setTitleDraft(updated.title);
+      setEditingTitle(false);
+      toast("Session renamed.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to rename session.", "error");
+    } finally {
+      setSavingTitle(false);
+    }
+  }
+
+  async function handleSaveNotes() {
+    if (!session) return;
+    setSavingNotes(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}`, {
+        method: "PATCH", body: JSON.stringify({ notes: notesDraft }),
+      });
+      setSession(updated);
+      setNotesDraft(updated.notes || "");
+      toast("Notes saved.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save notes.", "error");
+    } finally {
+      setSavingNotes(false);
+    }
+  }
+
+  function handleInspectPage(slot: NonMotorSlotKey, page = 1) {
+    setInspectedSlot(slot);
+    setInspectedPage(Math.max(1, page));
+    if (!sampleMode && !layout.openPanes.pdf) layout.togglePane("pdf");
+  }
+
+  function handleOpenCopilot() {
+    if (!session) return;
+    openWithContext({
+      pathname: `/non-motor/sessions/${session.id}`,
+      session_id: session.id,
+      policy_no: session.existing_policy_no || session.renewal_quote_no || null,
+    });
+  }
+
+  return {
+    ...layout, ...mutations,
+    session, activeSession, loading, loadError, sampleMode, setSampleMode,
+    editingTitle, setEditingTitle, titleDraft, setTitleDraft, savingTitle,
+    notesOpen, setNotesOpen, notesDraft, setNotesDraft, savingNotes,
+    inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage, focusedLabel, setFocusedLabel,
+    handleSaveTitle, handleSaveNotes, handleInspectPage, handleOpenCopilot,
+  };
+}

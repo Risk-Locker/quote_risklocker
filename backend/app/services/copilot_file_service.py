@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 import logging
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 import fitz
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.auth.rbac import can_view_owner_record
+from app.auth.rbac import can_view_owner_record, has_portal_access
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.enums import Role
 from app.models.tables import (
+    CustomerAccount,
     GeneratedPdfVersion,
+    InsuranceTenure,
     Job,
+    QuotationDraft,
     Session as SessionModel,
+    TrackedVehicle,
     UploadedFile,
     User,
     WorkerHeartbeat,
@@ -133,10 +139,17 @@ def resolve_stored_file_record(
         record = ver
         filename = ver.filename or uf.original_filename or "generated.pdf"
         evidence_links.append(
-            {"kind": "source_pdf", "label": f"Open Generated PDF ({filename})", "href": f"/api/versions/{ver.id}/pdf"}
+            {
+                "kind": "generated_pdf",
+                "label": f"Quotation PDF ({filename})",
+                "href": f"/api/generated-versions/{ver.id}/content",
+                "download_href": f"/api/versions/{ver.id}/pdf?download=true",
+                "filename": filename,
+            }
         )
     else:
         uf: UploadedFile | None = None
+        sess: SessionModel | None = None
         if session_id:
             sess = db.get(SessionModel, session_id)
             if not sess:
@@ -160,14 +173,17 @@ def resolve_stored_file_record(
         record = uf
         filename = uf.original_filename or "document.pdf"
         if resolved_session_id:
+            is_cn = str(getattr(sess, "document_type", "") or "").lower() == "covernote"
             evidence_links.append(
                 {"kind": "session", "label": f"Workspace ({filename})", "href": f"/sessions/{resolved_session_id}"}
             )
             evidence_links.append(
                 {
-                    "kind": "source_pdf",
-                    "label": f"Open Source PDF ({filename})",
+                    "kind": "covernote_pdf" if is_cn else "source_pdf",
+                    "label": f"{'Cover Note PDF' if is_cn else 'Source PDF'} ({filename})",
                     "href": f"/api/sessions/{resolved_session_id}/source-pdf",
+                    "download_href": f"/api/sessions/{resolved_session_id}/source-pdf?download=true",
+                    "filename": filename,
                 }
             )
         else:
@@ -176,6 +192,8 @@ def resolve_stored_file_record(
                     "kind": "source_pdf",
                     "label": f"Open Source PDF ({filename})",
                     "href": f"/api/uploaded-files/{uf.id}/content",
+                    "download_href": f"/api/uploaded-files/{uf.id}/content?download=true",
+                    "filename": filename,
                 }
             )
 
@@ -349,7 +367,7 @@ def inspect_stored_file_with_vision(
             "".join(
                 str(p.get("text") or "")
                 for p in (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                if isinstance(p, dict) and "text" in p
+                if isinstance(p, dict) and "text" in p and not p.get("thought")
             ).strip()
             or None
         ),
@@ -367,3 +385,418 @@ def inspect_stored_file_with_vision(
         "evidence_links": evidence_links,
         "tokens_used": tokens_used,
     }
+
+
+_DOC_INTENT_RE = re.compile(
+    r"\b(?:pdf|pdfs|cover\s*note|covernote|covernotes|download|source|file|files|document|documents|attachment|url|urls|link|links|quotation\s*pdf)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_alnum(raw: str | None) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
+
+
+def _valid_uuid(raw: str | None) -> str | None:
+    val = str(raw or "").strip()
+    if not val:
+        return None
+    try:
+        return str(uuid.UUID(val))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _sql_norm_col(col: Any) -> Any:
+    expr = func.upper(func.coalesce(col, ""))
+    for ch in (" ", "-", "/", ".", "_"):
+        expr = func.replace(expr, ch, "")
+    return expr
+
+
+def _build_session_document_entries(
+    db: Session,
+    user: User,
+    rows: list[tuple[SessionModel, UploadedFile, InsuranceTenure | None, TrackedVehicle | None, CustomerAccount | None]],
+    *,
+    doc_kind: str = "all",
+    limit: int = 20,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Assemble verified Source/CoverNote/Generated PDF entries with batch version lookup."""
+    normalized_kind = (doc_kind or "all").strip().lower()
+    if normalized_kind not in {"all", "covernote", "source", "generated"}:
+        normalized_kind = "all"
+
+    permitted: list[tuple[SessionModel, UploadedFile, InsuranceTenure | None, TrackedVehicle | None, CustomerAccount | None]] = []
+    for row in rows:
+        sess = row[0]
+        if has_portal_access(user, "motor") and can_view_owner_record(db, user, sess.owner_id):
+            permitted.append(row)
+
+    draft_ids = [str(row[0].draft_id) for row in permitted if row[0].draft_id]
+    latest_ver_by_draft: dict[str, GeneratedPdfVersion] = {}
+    if draft_ids:
+        versions = list(
+            db.scalars(
+                select(GeneratedPdfVersion)
+                .where(GeneratedPdfVersion.draft_id.in_(draft_ids))
+                .order_by(GeneratedPdfVersion.version_number.desc())
+            ).all()
+        )
+        for ver in versions:
+            did = str(ver.draft_id)
+            if did not in latest_ver_by_draft:
+                latest_ver_by_draft[did] = ver
+
+    documents: list[dict[str, Any]] = []
+    evidence_links: list[dict[str, str]] = []
+    seen_hrefs: set[str] = set()
+
+    for sess, uf, ten, tv, cust in permitted:
+        if len(documents) >= limit:
+            break
+        sid = str(sess.id)
+        is_covernote = (str(getattr(sess, "document_type", "") or "").lower() == "covernote") or (
+            ten is not None and str(getattr(ten, "covernote_session_id", "") or "") == sid
+        )
+        plate_val = (
+            (ten.vehicle_no if ten and ten.vehicle_no else None)
+            or (tv.vehicle_no if tv and tv.vehicle_no else None)
+            or ""
+        ).strip()
+        cust_val = (
+            (ten.customer_name if ten and ten.customer_name else None)
+            or (cust.canonical_name if cust and cust.canonical_name else None)
+            or ""
+        ).strip()
+        company_val = str(sess.detected_company or "").strip()
+        cov_dt = sess.coverage_start_date or (ten.coverage_start_date if ten else None)
+        year_val = cov_dt.year if cov_dt else None
+
+        sub_parts = [p for p in (plate_val, company_val, str(year_val) if year_val else "", cust_val) if p]
+        subtitle = " · ".join(sub_parts)
+        src_fname = uf.original_filename or "source.pdf"
+
+        if normalized_kind in {"all", "source"} or (normalized_kind == "covernote" and is_covernote):
+            src_kind = "covernote_pdf" if is_covernote else "source_pdf"
+            src_href = f"/api/sessions/{sid}/source-pdf"
+            src_dl = f"/api/sessions/{sid}/source-pdf?download=true"
+            if src_href not in seen_hrefs and len(documents) < limit:
+                seen_hrefs.add(src_href)
+                tag_prefix = "Cover Note" if is_covernote else "Source PDF"
+                label = f"{tag_prefix}: {plate_val or src_fname}" + (f" ({year_val})" if year_val else "")
+                doc_entry = {
+                    "doc_kind": src_kind,
+                    "session_id": sid,
+                    "tenure_id": str(sess.tenure_id) if sess.tenure_id else (str(ten.id) if ten else None),
+                    "uploaded_file_id": str(uf.id),
+                    "version_id": None,
+                    "vehicle_no": plate_val or None,
+                    "customer_name": cust_val or None,
+                    "company_name": company_val or None,
+                    "policy_year": year_val,
+                    "policy_number": sess.policy_number,
+                    "quotation_ref": sess.quotation_ref,
+                    "filename": src_fname,
+                    "href": src_href,
+                    "download_href": src_dl,
+                    "workspace_href": f"/sessions/{sid}",
+                    "subtitle": subtitle,
+                }
+                documents.append(doc_entry)
+                evidence_links.append(
+                    {
+                        "kind": src_kind,
+                        "label": label[:72],
+                        "href": src_href,
+                        "download_href": src_dl,
+                        "filename": src_fname,
+                        "subtitle": subtitle,
+                    }
+                )
+
+        latest_ver = latest_ver_by_draft.get(str(sess.draft_id))
+        if latest_ver is not None and normalized_kind in {"all", "generated"} and len(documents) < limit:
+            gen_fname = latest_ver.filename or f"quotation_v{latest_ver.version_number}.pdf"
+            gen_href = f"/api/generated-versions/{latest_ver.id}/content"
+            gen_dl = f"/api/versions/{latest_ver.id}/pdf?download=true"
+            if gen_href not in seen_hrefs:
+                seen_hrefs.add(gen_href)
+                label = f"Quotation PDF: {plate_val or gen_fname}" + (f" ({year_val})" if year_val else "")
+                doc_entry = {
+                    "doc_kind": "generated_pdf",
+                    "session_id": sid,
+                    "tenure_id": str(sess.tenure_id) if sess.tenure_id else (str(ten.id) if ten else None),
+                    "uploaded_file_id": str(uf.id),
+                    "version_id": str(latest_ver.id),
+                    "version_number": int(latest_ver.version_number),
+                    "vehicle_no": plate_val or None,
+                    "customer_name": cust_val or None,
+                    "company_name": company_val or None,
+                    "policy_year": year_val,
+                    "policy_number": sess.policy_number,
+                    "quotation_ref": sess.quotation_ref,
+                    "filename": gen_fname,
+                    "href": gen_href,
+                    "download_href": gen_dl,
+                    "workspace_href": f"/sessions/{sid}",
+                    "subtitle": subtitle,
+                }
+                documents.append(doc_entry)
+                evidence_links.append(
+                    {
+                        "kind": "generated_pdf",
+                        "label": label[:72],
+                        "href": gen_href,
+                        "download_href": gen_dl,
+                        "filename": gen_fname,
+                        "subtitle": subtitle,
+                    }
+                )
+
+    return documents, evidence_links
+
+
+def find_stored_documents(
+    db: Session,
+    user: User,
+    *,
+    query: str | None = None,
+    plate: str | None = None,
+    tenure_id: str | None = None,
+    session_id: str | None = None,
+    doc_kind: str = "all",
+    policy_year: int | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Instant 0-token lookup for Source PDFs, Cover Notes, and Generated Quotation PDFs with RBAC."""
+    capped_limit = max(1, min(int(limit or 20), 40))
+    raw_sid = str(session_id or "").strip()
+    raw_tid = str(tenure_id or "").strip()
+    sid = _valid_uuid(raw_sid) if raw_sid else None
+    tid = _valid_uuid(raw_tid) if raw_tid else None
+    if (raw_sid and not sid) or (raw_tid and not tid):
+        return {"count": 0, "documents": [], "evidence_links": []}
+    plate_norm = _norm_alnum(plate)
+    raw_q = str(query or "").strip()
+    q_low = raw_q.lower()
+    q_norm = _norm_alnum(raw_q)
+
+    stmt = (
+        select(SessionModel, UploadedFile, InsuranceTenure, TrackedVehicle, CustomerAccount)
+        .join(UploadedFile, UploadedFile.id == SessionModel.uploaded_file_id)
+        .join(QuotationDraft, QuotationDraft.id == SessionModel.draft_id)
+        .outerjoin(
+            InsuranceTenure,
+            or_(
+                InsuranceTenure.id == SessionModel.tenure_id,
+                InsuranceTenure.covernote_session_id == SessionModel.id,
+            ),
+        )
+        .outerjoin(TrackedVehicle, TrackedVehicle.id == SessionModel.tracked_vehicle_id)
+        .outerjoin(CustomerAccount, CustomerAccount.id == SessionModel.customer_id)
+        .where(
+            UploadedFile.deleted_at.is_(None),
+            QuotationDraft.deleted_at.is_(None),
+            SessionModel.is_test.is_(False),
+        )
+        .order_by(SessionModel.created_at.desc())
+    )
+    if sid:
+        stmt = stmt.where(SessionModel.id == sid)
+    if tid:
+        stmt = stmt.where(or_(SessionModel.tenure_id == tid, InsuranceTenure.id == tid))
+    if policy_year is not None:
+        yr = int(policy_year)
+        yr_start = datetime(yr, 1, 1, tzinfo=timezone.utc) - timedelta(days=1)
+        yr_end = datetime(yr + 1, 1, 1, tzinfo=timezone.utc) + timedelta(days=1)
+        stmt = stmt.where(
+            or_(
+                and_(SessionModel.coverage_start_date >= yr_start, SessionModel.coverage_start_date < yr_end),
+                and_(
+                    SessionModel.coverage_start_date.is_(None),
+                    InsuranceTenure.coverage_start_date >= yr_start,
+                    InsuranceTenure.coverage_start_date < yr_end,
+                ),
+            )
+        )
+    if plate_norm:
+        plate_pat = f"%{plate_norm}%"
+        stmt = stmt.where(
+            or_(
+                _sql_norm_col(InsuranceTenure.vehicle_no).like(plate_pat),
+                _sql_norm_col(TrackedVehicle.vehicle_no).like(plate_pat),
+                _sql_norm_col(UploadedFile.original_filename).like(plate_pat),
+            )
+        )
+    if raw_q:
+        q_pat = f"%{raw_q}%"
+        q_clauses = [
+            InsuranceTenure.vehicle_no.ilike(q_pat),
+            TrackedVehicle.vehicle_no.ilike(q_pat),
+            InsuranceTenure.customer_name.ilike(q_pat),
+            CustomerAccount.canonical_name.ilike(q_pat),
+            UploadedFile.original_filename.ilike(q_pat),
+            SessionModel.policy_number.ilike(q_pat),
+            SessionModel.quotation_ref.ilike(q_pat),
+            SessionModel.detected_company.ilike(q_pat),
+        ]
+        if q_norm:
+            qn_pat = f"%{q_norm}%"
+            q_clauses.extend(
+                [
+                    _sql_norm_col(InsuranceTenure.vehicle_no).like(qn_pat),
+                    _sql_norm_col(TrackedVehicle.vehicle_no).like(qn_pat),
+                    _sql_norm_col(UploadedFile.original_filename).like(qn_pat),
+                    _sql_norm_col(SessionModel.policy_number).like(qn_pat),
+                    _sql_norm_col(SessionModel.quotation_ref).like(qn_pat),
+                ]
+            )
+        stmt = stmt.where(or_(*q_clauses))
+
+    candidates = list(db.execute(stmt.limit(1200)).all())
+    matched_rows: list[
+        tuple[SessionModel, UploadedFile, InsuranceTenure | None, TrackedVehicle | None, CustomerAccount | None]
+    ] = []
+
+    for row in candidates:
+        sess, uf, ten, tv, cust = row
+        if policy_year is not None:
+            cov_dt = sess.coverage_start_date or (ten.coverage_start_date if ten else None)
+            if not cov_dt or cov_dt.year != int(policy_year):
+                continue
+
+        ten_plate = _norm_alnum(ten.vehicle_no if ten else None)
+        tv_plate = _norm_alnum(tv.vehicle_no if tv else None)
+        fname_norm = _norm_alnum(uf.original_filename)
+
+        if plate_norm:
+            if (
+                plate_norm not in ten_plate
+                and plate_norm not in tv_plate
+                and plate_norm not in fname_norm
+            ):
+                continue
+
+        if raw_q:
+            hay_text = " ".join(
+                p
+                for p in (
+                    ten.vehicle_no if ten else "",
+                    tv.vehicle_no if tv else "",
+                    ten.customer_name if ten else "",
+                    cust.canonical_name if cust else "",
+                    uf.original_filename or "",
+                    sess.policy_number or "",
+                    sess.quotation_ref or "",
+                    sess.detected_company or "",
+                )
+                if p
+            ).lower()
+            hay_norm = _norm_alnum(hay_text)
+            if q_low not in hay_text and (not q_norm or q_norm not in hay_norm):
+                continue
+
+        matched_rows.append(row)
+
+    documents, evidence_links = _build_session_document_entries(
+        db,
+        user,
+        matched_rows,
+        doc_kind=doc_kind,
+        limit=capped_limit,
+    )
+    return {
+        "count": len(documents),
+        "documents": documents,
+        "evidence_links": evidence_links,
+    }
+
+
+def enrich_pdf_links_for_rows(
+    db: Session,
+    user: User,
+    observed_rows: list[dict[str, Any]],
+    *,
+    final_markdown: str = "",
+    user_query: str = "",
+    max_docs: int = 8,
+) -> list[dict[str, str]]:
+    """Attach verified Source/CoverNote/Generated PDF quick-action links for DB rows referenced in an answer."""
+    if not observed_rows:
+        return []
+
+    norm_answer = _norm_alnum(final_markdown)
+    low_answer = (final_markdown or "").lower()
+    relevant: list[dict[str, Any]] = []
+    if len(observed_rows) <= 6 or not final_markdown.strip():
+        relevant = list(observed_rows)
+    else:
+        for r in observed_rows:
+            vno = _norm_alnum(str(r.get("vehicle_no") or ""))
+            cname = str(r.get("customer_name") or r.get("canonical_name") or "").strip().lower()
+            if (len(vno) >= 3 and vno in norm_answer) or (len(cname) >= 4 and cname in low_answer):
+                relevant.append(r)
+        if not relevant:
+            relevant = observed_rows[:6]
+
+    sids: list[str] = []
+    tids: list[str] = []
+    for r in relevant:
+        for key in ("session_id", "covernote_session_id"):
+            val = _valid_uuid(r.get(key))
+            if val and val not in sids:
+                sids.append(val)
+        tval = _valid_uuid(r.get("tenure_id"))
+        if tval and tval not in tids:
+            tids.append(tval)
+
+    has_doc_intent = bool(_DOC_INTENT_RE.search(user_query or ""))
+    if not has_doc_intent and len(relevant) > 4:
+        return []
+    if not sids and not tids:
+        return []
+
+    where_filter = []
+    if sids and tids:
+        where_filter.append(
+            or_(
+                SessionModel.id.in_(sids[:40]),
+                SessionModel.tenure_id.in_(tids[:40]),
+                InsuranceTenure.id.in_(tids[:40]),
+            )
+        )
+    elif sids:
+        where_filter.append(SessionModel.id.in_(sids[:40]))
+    else:
+        where_filter.append(or_(SessionModel.tenure_id.in_(tids[:40]), InsuranceTenure.id.in_(tids[:40])))
+
+    rows = list(
+        db.execute(
+            select(SessionModel, UploadedFile, InsuranceTenure, TrackedVehicle, CustomerAccount)
+            .join(UploadedFile, UploadedFile.id == SessionModel.uploaded_file_id)
+            .join(QuotationDraft, QuotationDraft.id == SessionModel.draft_id)
+            .outerjoin(
+                InsuranceTenure,
+                or_(
+                    InsuranceTenure.id == SessionModel.tenure_id,
+                    InsuranceTenure.covernote_session_id == SessionModel.id,
+                ),
+            )
+            .outerjoin(TrackedVehicle, TrackedVehicle.id == SessionModel.tracked_vehicle_id)
+            .outerjoin(CustomerAccount, CustomerAccount.id == SessionModel.customer_id)
+            .where(
+                UploadedFile.deleted_at.is_(None),
+                QuotationDraft.deleted_at.is_(None),
+                SessionModel.is_test.is_(False),
+                *where_filter,
+            )
+            .order_by(SessionModel.created_at.desc())
+            .limit(40)
+        ).all()
+    )
+    if not rows:
+        return []
+
+    _docs, links = _build_session_document_entries(db, user, rows, doc_kind="all", limit=max_docs)
+    return links

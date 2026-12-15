@@ -1,0 +1,197 @@
+"""CRUD and Renewal Ledger list queries for Non-Motor sessions (`rl_nonmotor`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import desc, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.core.errors import AppError
+from app.non_motor.domain.flexible_dates import DEFAULT_THRESHOLDS
+from app.non_motor.ledger.benchmarks import load_clause_rules, load_nm_settings
+from app.non_motor.models import VALID_SESSION_STATUSES, VALID_SLOTS, NonMotorSession, utcnow
+from app.non_motor.sessions.serializers import serialize_session_detail, serialize_session_list_item
+
+
+def get_active_session(db: Session, session_id: str) -> NonMotorSession:
+    stmt = (
+        select(NonMotorSession)
+        .options(selectinload(NonMotorSession.documents), selectinload(NonMotorSession.warnings))
+        .where(NonMotorSession.id == session_id, NonMotorSession.deleted_at.is_(None))
+        .execution_options(populate_existing=True)
+    )
+    obj = db.scalar(stmt)
+    if obj is None:
+        raise AppError("Non-Motor session not found.", 404)
+    return obj
+
+
+_get_active_session = get_active_session
+
+
+def validate_slot(slot: str) -> str:
+    cleaned = (slot or "").strip().lower()
+    if cleaned not in VALID_SLOTS:
+        raise AppError(f"Invalid document slot '{slot}'. Expected one of {', '.join(VALID_SLOTS)}.", 400)
+    return cleaned
+
+
+_validate_slot = validate_slot
+
+
+def _apply_urgency_filter(items: list[dict[str, Any]], urgency: str | None, thresholds: dict[str, int]) -> list[dict[str, Any]]:
+    urg = (urgency or "").strip().lower()
+    if not urg or urg == "all":
+        return items
+    prep_d = int(thresholds.get("prepare_days", 90))
+    issue_d = int(thresholds.get("issue_window_days", 60))
+    urgent_d = int(thresholds.get("urgent_days", 30))
+    filters = {
+        "expiring_90": lambda i: i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d,
+        "urgent_60": lambda i: i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d,
+        "urgent_30": lambda i: i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d,
+        "open_warnings": lambda i: (i.get("open_warnings_count") or 0) > 0,
+        "expired": lambda i: i["urgency"] == "expired",
+        "quote_check": lambda i: i["workflow_stage"] in ("baseline_ready", "quote_uploaded"),
+        "policy_check": lambda i: i["workflow_stage"] in ("quote_verified", "policy_uploaded"),
+        "verified": lambda i: i["workflow_stage"] == "verified_complete",
+    }
+    pred = filters.get(urg)
+    return [i for i in items if pred(i)] if pred else items
+
+
+def list_sessions(
+    db: Session,
+    *,
+    query: str | None = None,
+    urgency: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(NonMotorSession)
+        .options(selectinload(NonMotorSession.documents), selectinload(NonMotorSession.warnings))
+        .where(NonMotorSession.deleted_at.is_(None))
+    )
+    q = (query or "").strip()
+    if q:
+        like_q = f"%{q}%"
+        stmt = stmt.where(
+            or_(
+                NonMotorSession.title.ilike(like_q),
+                NonMotorSession.policy_class.ilike(like_q),
+                NonMotorSession.notes.ilike(like_q),
+                NonMotorSession.existing_policy_no.ilike(like_q),
+                NonMotorSession.renewal_quote_no.ilike(like_q),
+                NonMotorSession.renewal_policy_no.ilike(like_q),
+                NonMotorSession.insured_name.ilike(like_q),
+                NonMotorSession.insurer_name.ilike(like_q),
+                NonMotorSession.risk_location_short.ilike(like_q),
+                NonMotorSession.piam_code.ilike(like_q),
+            )
+        )
+    if stage and stage.strip().lower() != "all":
+        stmt = stmt.where(NonMotorSession.workflow_stage == stage.strip().lower())
+    rows = db.scalars(stmt.order_by(desc(NonMotorSession.updated_at))).all()
+    thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
+    items = [serialize_session_list_item(r, thresholds=thresholds) for r in rows]
+    return _apply_urgency_filter(items, urgency, thresholds)
+
+
+def list_sessions_ledger(
+    db: Session,
+    *,
+    query: str | None = None,
+    urgency: str | None = None,
+    stage: str | None = None,
+) -> dict[str, Any]:
+    thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
+    all_items = list_sessions(db, query=query, urgency=None, stage=None)
+    filtered = list_sessions(db, query=query, urgency=urgency, stage=stage)
+    prep_d = int(thresholds.get("prepare_days", 90))
+    issue_d = int(thresholds.get("issue_window_days", 60))
+    urgent_d = int(thresholds.get("urgent_days", 30))
+    counts = {
+        "all": len(all_items),
+        "expiring_90": sum(1 for i in all_items if i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d),
+        "urgent_60": sum(1 for i in all_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d),
+        "urgent_30": sum(1 for i in all_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d),
+        "open_warnings": sum(1 for i in all_items if (i.get("open_warnings_count") or 0) > 0),
+        "quote_check": sum(1 for i in all_items if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
+        "policy_check": sum(1 for i in all_items if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
+        "verified": sum(1 for i in all_items if i["workflow_stage"] == "verified_complete"),
+    }
+    return {"sessions": filtered, "counts": counts, "thresholds": thresholds}
+
+
+def create_session(
+    db: Session,
+    *,
+    title: str | None,
+    policy_class: str | None,
+    notes: str | None,
+    user_id: str | None,
+    user_email: str | None,
+) -> dict[str, Any]:
+    session_obj = NonMotorSession(
+        title=(title or "").strip()[:200] or "Untitled Session",
+        policy_class=(policy_class or "").strip()[:80] or None,
+        notes=(notes or "").strip(),
+        status="draft",
+        comparison_status="idle",
+        created_by_user_id=user_id,
+        created_by_email=user_email,
+    )
+    db.add(session_obj)
+    db.commit()
+    db.refresh(session_obj)
+    return serialize_session_detail(get_active_session(db, str(session_obj.id)))
+
+
+def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
+    rules = load_clause_rules(db)
+    thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
+    return serialize_session_detail(get_active_session(db, session_id), clause_rules=rules, thresholds=thresholds)
+
+
+def update_session(
+    db: Session,
+    session_id: str,
+    *,
+    title: str | None = None,
+    policy_class: str | None = None,
+    notes: str | None = None,
+    status: str | None = None,
+    clear_policy_class: bool = False,
+) -> dict[str, Any]:
+    session_obj = get_active_session(db, session_id)
+    if title is not None:
+        clean_title = title.strip()[:200]
+        if not clean_title:
+            raise AppError("Session title cannot be empty.", 400)
+        session_obj.title = clean_title
+    if clear_policy_class:
+        session_obj.policy_class = None
+    elif policy_class is not None:
+        session_obj.policy_class = policy_class.strip()[:80] or None
+    if notes is not None:
+        session_obj.notes = notes
+    if status is not None:
+        clean_status = status.strip().lower()
+        if clean_status not in VALID_SESSION_STATUSES:
+            raise AppError("Invalid session status.", 400)
+        session_obj.status = clean_status
+    session_obj.updated_at = utcnow()
+    db.commit()
+    return serialize_session_detail(get_active_session(db, session_id))
+
+
+def delete_session(db: Session, session_id: str) -> dict[str, Any]:
+    session_obj = get_active_session(db, session_id)
+    now = utcnow()
+    session_obj.deleted_at = now
+    for doc in session_obj.documents or []:
+        if doc.deleted_at is None:
+            doc.deleted_at = now
+    db.commit()
+    return {"ok": True, "id": str(session_obj.id)}
