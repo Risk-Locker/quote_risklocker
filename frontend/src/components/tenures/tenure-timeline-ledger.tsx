@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowsClockwise, Pause, Play } from "@phosphor-icons/react";
 import { useLedgerState } from "./useLedgerState";
 import { useLedgerModals } from "./useLedgerModals";
 import { LedgerKpiCards } from "./LedgerKpiCards";
@@ -162,12 +163,22 @@ export function TenureTimelineLedger() {
   const pendingSelectIdsRef = useRef<string[]>([]);
   const pendingScrollIdRef = useRef<string | null>(null);
   const [, setTicker] = useState(0);
+  const [isHeld, setIsHeld] = useState<boolean>(false);
 
-  // Tick relative timestamps every 5 seconds
   useEffect(() => {
-    const timer = setInterval(() => setTicker((t) => t + 1), 5000);
-    return () => clearInterval(timer);
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage.getItem("rl_ledger_hold") === "1") {
+        setIsHeld(true);
+      }
+    } catch {}
   }, []);
+
+  // Refresh relative timestamps once per minute while live (paused while Held to avoid jitter)
+  useEffect(() => {
+    if (isHeld) return;
+    const timer = setInterval(() => setTicker((t) => t + 1), 60000);
+    return () => clearInterval(timer);
+  }, [isHeld]);
 
   // Listen for highlight / tenure_ids / select / search deep-link parameters
   useEffect(() => {
@@ -284,17 +295,56 @@ export function TenureTimelineLedger() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.loadingTenures, state.tenures]);
 
+  const hasOpenLedgerModal = Boolean(
+    modals.activeDrawerTenureId ||
+      modals.addVehicleModalOpen ||
+      modals.editingTenure ||
+      modals.covernoteUploadTenure ||
+      modals.hitConfirmTenure ||
+      modals.issuePolicyModalTenure ||
+      modals.missModalTenure ||
+      modals.revertHitModalTenure ||
+      modals.amendPlateModalOpen ||
+      subagentDialogOpen ||
+      activeChangeLogTenure
+  );
+
   const realtime = useRealtimeSync({
     scope: "ledger",
     resourceId: "all",
-    hasUnsavedChanges: Boolean(modals.activeDrawerTenureId || modals.addVehicleModalOpen),
+    paused: isHeld,
+    debounceMs: 1500,
+    hasUnsavedChanges: hasOpenLedgerModal,
     onRemoteUpdate: () => {
-      state.loadMonths();
-      state.loadStageSummary();
-      state.loadTenures();
-      state.loadYoyStats();
+      void state.loadMonths({ silent: true });
+      void state.loadStageSummary({ silent: true });
+      void state.loadTenures({ silent: true });
+      void state.loadPinnedTenures({ silent: true });
+      void state.loadYoyStats({ silent: true });
     },
   });
+
+  const handleToggleHold = useCallback(() => {
+    const next = !isHeld;
+    setIsHeld(next);
+    try {
+      if (typeof window !== "undefined") {
+        if (next) {
+          window.sessionStorage.setItem("rl_ledger_hold", "1");
+        } else {
+          window.sessionStorage.removeItem("rl_ledger_hold");
+        }
+      }
+    } catch {}
+    if (next) {
+      toast("Ledger held — automatic refreshes paused.", "info");
+    } else if (realtime.pendingUpdateCount > 0) {
+      void realtime.refreshNow();
+      toast("Ledger resumed & synced.", "success");
+    } else {
+      toast("Ledger resumed live sync.", "info");
+    }
+  }, [isHeld, realtime, toast]);
 
   useEffect(() => {
     if (modals.activeDrawerTenureId) {
@@ -314,10 +364,47 @@ export function TenureTimelineLedger() {
         otherEditors={realtime.otherEditors}
         primaryEditor={realtime.primaryEditor}
         isPrimaryEditor={realtime.isPrimaryEditor}
-        pendingUpdate={realtime.pendingUpdate}
+        pendingUpdate={isHeld ? null : realtime.pendingUpdate}
         onRefreshNow={() => void realtime.refreshNow()}
         onDismissPending={realtime.dismissPendingUpdate}
       />
+
+      {isHeld && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Pause size={14} weight="fill" className="text-amber-700 shrink-0" />
+            <span className="font-semibold">
+              Ledger Held — automatic background refreshes are paused while you work.
+            </span>
+            {realtime.pendingUpdateCount > 0 && (
+              <span className="rounded bg-white border border-amber-300 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-900">
+                {realtime.pendingUpdateCount} update{realtime.pendingUpdateCount === 1 ? "" : "s"} waiting
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void realtime.refreshNow()}
+              className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-amber-400 bg-white hover:bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-950 cursor-pointer transition-colors"
+            >
+              <ArrowsClockwise className={`w-3 h-3 ${state.isRefreshingTenures ? "animate-spin" : ""}`} />
+              <span>Refresh Once</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleHold}
+              className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer transition-colors"
+            >
+              <Play size={11} weight="fill" />
+              <span>Resume Live</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {state.loadError && (
         <div
@@ -385,11 +472,16 @@ export function TenureTimelineLedger() {
         onScrollMonths={state.scrollMonths}
         monthScrollRef={state.monthScrollRef}
         onRefresh={() => {
-          state.loadMonths();
-          state.loadStageSummary();
-          state.loadTenures();
-          state.loadYoyStats();
+          void state.loadMonths({ silent: true });
+          void state.loadStageSummary({ silent: true });
+          void state.loadTenures({ silent: true });
+          void state.loadPinnedTenures({ silent: true });
+          void state.loadYoyStats({ silent: true });
         }}
+        isRefreshing={state.isRefreshingTenures}
+        isHeld={isHeld}
+        pendingUpdateCount={realtime.pendingUpdateCount}
+        onToggleHold={handleToggleHold}
         category={state.category}
         onSelectCategory={state.setCategory}
         policyFilter={state.policyFilter}
@@ -419,6 +511,7 @@ export function TenureTimelineLedger() {
         tenures={state.tenures}
         onBulkConfirmHit={state.handleBulkConfirmHit}
         onBulkDelete={state.handleBulkDelete}
+        onPinSelected={state.pinSelectedTenures}
         onClearSelection={() => state.setSelectedTenureIds([])}
         confirmingBulk={state.confirmingBulk}
         deletingBulk={state.deletingBulk}
@@ -460,6 +553,11 @@ export function TenureTimelineLedger() {
       {state.viewMode === "ledger" && (
         <LedgerTable
           loadingTenures={state.loadingTenures}
+          isRefreshing={state.isRefreshingTenures}
+          isHeld={isHeld}
+          pendingUpdateCount={realtime.pendingUpdateCount}
+          onToggleHold={handleToggleHold}
+          onApplyPendingUpdates={() => void realtime.refreshNow()}
           tenures={state.tenures}
           totalTenures={state.totalTenures}
           page={state.page}
@@ -482,7 +580,13 @@ export function TenureTimelineLedger() {
           onResetSort={state.resetSort}
           onToggleSelectAll={state.handleToggleSelectAll}
           onToggleSelectGroup={state.handleToggleSelectGroup}
-          onDeleteTarget={(target) => modals.setDeleteConfirmTarget(target)}
+          pinnedTenureIds={state.pinnedTenureIds}
+          onTogglePinTenure={state.togglePinTenure}
+          onPinSelected={state.pinSelectedTenures}
+          onClearPinned={state.clearPinnedTenures}
+          onBulkDelete={state.handleBulkDelete}
+          onClearSelection={() => state.setSelectedTenureIds([])}
+          deletingBulk={state.deletingBulk}
           onPatchField={state.patchTenureField}
           onOpenCovernoteUpload={(tenure) => modals.setCovernoteUploadTenure(tenure)}
           onOpenHitModal={modals.handleOpenHitModal}
@@ -494,6 +598,14 @@ export function TenureTimelineLedger() {
           onOpenWorkspace={handleOpenWorkspace}
           quoteStaffOptions={state.quoteStaffOptions}
           quoteInsurerOptions={state.quoteInsurerOptions}
+          stageFilter={state.stageFilter}
+          onSelectStageFilter={state.setStageFilter}
+          quoteTaskStatus={state.quoteTaskStatus}
+          onSelectQuoteTaskStatus={state.setQuoteTaskStatus}
+          quoteTaskCompanyId={state.quoteTaskCompanyId}
+          onSelectQuoteTaskCompanyId={state.setQuoteTaskCompanyId}
+          pendingStaffId={state.pendingStaffId}
+          onSelectPendingStaffId={state.setPendingStaffId}
           onUpsertQuoteTask={state.addOrUpdateQuoteTask}
           onRemoveQuoteTask={state.removeQuoteTask}
           onOpenChangeLog={setActiveChangeLogTenure}
@@ -549,32 +661,20 @@ export function TenureTimelineLedger() {
         }}
       />
 
-      {/* 6. ACCESSIBLE BULK ACTION CONFIRMATION DIALOG */}
+      {/* 6. ACCESSIBLE BULK HIT CONFIRMATION DIALOG (Delete uses DeleteConfirmModal) */}
       <Dialog
-        open={Boolean(state.pendingBulkAction)}
+        open={state.pendingBulkAction === "hit"}
         onOpenChange={(open) => {
-          if (!open && !state.deletingBulk && !state.confirmingBulk) {
+          if (!open && !state.confirmingBulk) {
             state.setPendingBulkAction(null);
           }
         }}
-        title={
-          state.pendingBulkAction === "delete"
-            ? `Move ${state.selectedTenureIds.length} deal(s) to Trash?`
-            : `Confirm HIT for ${state.selectedTenureIds.length} deal(s)?`
-        }
-        description={
-          state.pendingBulkAction === "delete"
-            ? "Associated quotation sessions, comparisons, and PDFs will be archived for 30 days."
-            : "This marks all selected deals as Won / Issued Policy and creates upcoming renewal tenures for next year where applicable."
-        }
+        title={`Confirm HIT for ${state.selectedTenureIds.length} deal(s)?`}
+        description="This marks all selected deals as Won / Issued Policy and creates upcoming renewal tenures for next year where applicable."
         onConfirm={state.confirmPendingBulkAction}
-        confirmLabel={
-          state.pendingBulkAction === "delete"
-            ? "Move to Trash"
-            : `Confirm Hit (${state.selectedTenureIds.length})`
-        }
-        confirmVariant={state.pendingBulkAction === "delete" ? "danger" : "primary"}
-        loading={state.deletingBulk || state.confirmingBulk}
+        confirmLabel={`Confirm Hit (${state.selectedTenureIds.length})`}
+        confirmVariant="primary"
+        loading={state.confirmingBulk}
       />
 
       <WorkspaceChangeLogDrawer

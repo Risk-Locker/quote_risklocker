@@ -408,7 +408,8 @@ def execute_action_plan(
             zip_items.append(item)
             continue
         try:
-            res = _execute_single_item(db, settings, user, plan, item)
+            with db.begin_nested():
+                res = _execute_single_item(db, settings, user, plan, item)
             item_results[iid] = res
             applied_count += 1
         except Exception as exc:
@@ -425,9 +426,12 @@ def execute_action_plan(
                 iid = str(item.get("item_id"))
                 payload = dict(item.get("payload") or {})
                 sid = payload.get("session_id")
-                fid = payload.get("file_id") or (item.get("target_id") if not sid else None)
+                vid = payload.get("version_id")
+                fid = payload.get("file_id") or (item.get("target_id") if not sid and not vid else None)
                 try:
-                    _, raw_bytes, fname, _ = resolve_stored_file_record(db, user, file_id=fid, session_id=sid)
+                    _, raw_bytes, fname, _ = resolve_stored_file_record(
+                        db, user, file_id=fid, session_id=sid, version_id=vid
+                    )
                     arc_name = Path(fname).name or f"document_{idx}.pdf"
                     if arc_name in used_names:
                         arc_name = f"{Path(arc_name).stem}_{idx}{Path(arc_name).suffix or '.pdf'}"

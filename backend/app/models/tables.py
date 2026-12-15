@@ -332,9 +332,12 @@ class Session(Base, TimestampMixin):
     document_type: Mapped[str] = mapped_column(String(50), nullable=False, default="quotation", server_default=text("'quotation'"), index=True)
     policy_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
     upload_run_id: Mapped[str | None] = mapped_column(ForeignKey("upload_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     owner: Mapped[User] = relationship(foreign_keys=[owner_id])
     last_edited_by: Mapped[User | None] = relationship(foreign_keys=[last_edited_by_id])
+    checked_by: Mapped[User | None] = relationship(foreign_keys=[checked_by_id])
     uploaded_file: Mapped[UploadedFile] = relationship()
     draft: Mapped[QuotationDraft] = relationship()
     tracked_vehicle: Mapped["TrackedVehicle | None"] = relationship(back_populates="sessions")
@@ -975,6 +978,7 @@ class Notification(Base, TimestampMixin):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivery_state: Mapped[str] = mapped_column(String(20), nullable=False, default="sent")
     delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    portal: Mapped[str] = mapped_column(String(24), nullable=False, default="platform")
     audit_event_id: Mapped[str | None] = mapped_column(ForeignKey("audit_events.id", ondelete="SET NULL"), nullable=True)
 
 
@@ -2429,11 +2433,19 @@ class TenureQuoteTask(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assignment_overridden: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     tenure: Mapped["InsuranceTenure"] = relationship(foreign_keys=[tenure_id])
     company: Mapped["InsuranceCompany"] = relationship(foreign_keys=[company_id])
     assigned_user: Mapped["User | None"] = relationship(foreign_keys=[assigned_user_id])
     uploaded_by: Mapped["User | None"] = relationship(foreign_keys=[uploaded_by_id])
+    checked_by: Mapped["User | None"] = relationship(foreign_keys=[checked_by_id])
 
 
 class WorkspaceChangeLog(Base, TimestampMixin):

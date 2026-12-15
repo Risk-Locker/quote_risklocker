@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    SmallInteger,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -31,8 +45,18 @@ def new_nm_id() -> str:
 
 VALID_SLOTS: tuple[str, ...] = ("existing_policy", "renewal_quotation", "renewal_policy")
 VALID_SESSION_STATUSES: tuple[str, ...] = ("draft", "in_progress", "completed", "archived")
+VALID_WORKFLOW_STAGES: tuple[str, ...] = (
+    "draft",
+    "baseline_ready",
+    "quote_uploaded",
+    "quote_verified",
+    "policy_uploaded",
+    "verified_complete",
+    "not_renewing",
+)
 VALID_EXTRACTION_STATUSES: tuple[str, ...] = ("uploaded", "extracting", "ready", "failed")
 VALID_COMPARISON_STATUSES: tuple[str, ...] = ("idle", "running", "ready", "failed")
+VALID_CHARGE_TYPES: tuple[str, ...] = ("chargeable", "free", "warranty", "exclusion")
 
 
 class NonMotorBase(DeclarativeBase):
@@ -46,14 +70,14 @@ class NonMotorPortalMeta(NonMotorBase):
     __table_args__ = (CheckConstraint("id = 1", name="non_motor_portal_meta_id_check"),)
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
-    schema_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="sessions_v1")
+    schema_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="ledger_v3")
     initialized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
 class NonMotorSession(NonMotorBase):
-    """Lightweight ChatGPT-style Non-Motor comparison session holding 3 policy/quote slots."""
+    """Policy-No-anchored Non-Motor Renewal Ledger deal holding 3 policy/quote slots."""
 
     __tablename__ = "nm_sessions"
     __table_args__ = (
@@ -65,7 +89,20 @@ class NonMotorSession(NonMotorBase):
             "comparison_status IN ('idle', 'running', 'ready', 'failed')",
             name="nm_sessions_comparison_status_check",
         ),
+        CheckConstraint(
+            "workflow_stage IN ('draft', 'baseline_ready', 'quote_uploaded', 'quote_verified', 'policy_uploaded', 'verified_complete', 'not_renewing')",
+            name="nm_sessions_workflow_stage_check",
+        ),
+        Index(
+            "uq_nm_sessions_existing_policy_no_norm",
+            "existing_policy_no_norm",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND existing_policy_no_norm IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL AND existing_policy_no_norm IS NOT NULL"),
+        ),
         Index("idx_nm_sessions_active_updated", "updated_at", postgresql_where=text("deleted_at IS NULL")),
+        Index("idx_nm_sessions_existing_period_to", "existing_period_to", postgresql_where=text("deleted_at IS NULL")),
+        Index("idx_nm_sessions_workflow_stage", "workflow_stage", postgresql_where=text("deleted_at IS NULL")),
     )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
@@ -77,6 +114,43 @@ class NonMotorSession(NonMotorBase):
     comparison_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     comparison_payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     comparison_meta: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+
+    # Policy-No-anchored Ledger identity & key metrics
+    existing_policy_no: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    existing_policy_no_norm: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    renewal_quote_no: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    renewal_policy_no: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    insured_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    insurer_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    location_no: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    risk_location_short: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    occupied_as: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    piam_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    existing_period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    existing_period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    renewal_period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    renewal_period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    existing_total_sum_insured: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    renewal_total_sum_insured: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    existing_gross_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    renewal_gross_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    existing_total_due: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    renewal_total_due: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    workflow_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+    mismatch_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    critical_alert_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    assigned_pic_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    assigned_pic_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    quote_verified_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    quote_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    policy_verified_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    policy_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    previous_session_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     created_by_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -88,6 +162,10 @@ class NonMotorSession(NonMotorBase):
         cascade="all, delete-orphan",
     )
     messages: Mapped[list["NonMotorSessionMessage"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+    warnings: Mapped[list["NonMotorVerificationWarning"]] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
     )
@@ -171,3 +249,190 @@ class NonMotorSessionMessage(NonMotorBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     session: Mapped[NonMotorSession] = relationship(back_populates="messages")
+
+
+class NonMotorClauseRule(NonMotorBase):
+    """DB-driven Non-Motor peril & clause classification rule (chargeable vs free/warranty/exclusion)."""
+
+    __tablename__ = "nm_clause_rules"
+    __table_args__ = (
+        CheckConstraint(
+            "charge_type IN ('chargeable', 'free', 'warranty', 'exclusion')",
+            name="nm_clause_rules_charge_type_check",
+        ),
+        Index("uq_nm_clause_rules_norm_code", "normalized_code", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    normalized_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    aliases: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    charge_type: Mapped[str] = mapped_column(String(24), nullable=False, default="chargeable")
+    match_base_prefix: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class NonMotorSetting(NonMotorBase):
+    """Key-value Non-Motor operational settings inside rl_nonmotor."""
+
+    __tablename__ = "nm_settings"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    updated_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class NonMotorVerificationWarning(NonMotorBase):
+    """Non-Motor Verification Gate warning (duplicate Policy No., peril gaps, date gaps, quote/policy diffs)."""
+
+    __tablename__ = "nm_verification_warnings"
+    __table_args__ = (
+        CheckConstraint("severity IN ('critical', 'warning', 'info')", name="nm_verification_warnings_severity_check"),
+        CheckConstraint("status IN ('open', 'resolved', 'dismissed')", name="nm_verification_warnings_status_check"),
+        Index("idx_nm_verification_warnings_session_status", "session_id", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    session_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    document_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_session_documents.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    warning_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="warning")
+    title: Mapped[str] = mapped_column(String(220), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    conflicting_session_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="open")
+    resolved_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    session: Mapped[NonMotorSession] = relationship(back_populates="warnings")
+
+
+class NonMotorCopilotThread(NonMotorBase):
+    """Persistent thread for Non-Motor Autonomous AI Copilot."""
+
+    __tablename__ = "nm_copilot_threads"
+    __table_args__ = (
+        Index("idx_nm_copilot_threads_user_updated", "user_id", "updated_at", postgresql_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="New Non-Motor Chat")
+    linked_session_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    messages: Mapped[list["NonMotorCopilotMessage"]] = relationship(
+        back_populates="thread",
+        cascade="all, delete-orphan",
+    )
+
+
+class NonMotorCopilotMessage(NonMotorBase):
+    """Persisted user/assistant message inside Non-Motor Copilot."""
+
+    __tablename__ = "nm_copilot_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="nm_copilot_messages_role_check"),
+        Index("idx_nm_copilot_messages_thread_created", "thread_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    thread_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_copilot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content_markdown: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tool_trace: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    verified_links: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    artifacts_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    model_used: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    feedback: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    thread: Mapped[NonMotorCopilotThread] = relationship(back_populates="messages")
+
+
+class NonMotorCopilotArtifact(NonMotorBase):
+    """Downloadable & previewable file artifact (.md, .pdf, .xlsx, .docx, .html, etc.) for Non-Motor Copilot."""
+
+    __tablename__ = "nm_copilot_artifacts"
+    __table_args__ = (Index("idx_nm_copilot_artifacts_thread_created", "thread_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    thread_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_copilot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
+    owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    preview_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class NonMotorCopilotMemory(NonMotorBase):
+    """Persistent Non-Motor Brain memory item."""
+
+    __tablename__ = "nm_copilot_memories"
+    __table_args__ = (CheckConstraint("scope IN ('personal', 'global')", name="nm_copilot_memories_scope_check"),)
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    owner_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="global")
+    category: Mapped[str] = mapped_column(String(60), nullable=False, default="general")
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class NonMotorCopilotSkill(NonMotorBase):
+    """Reusable Non-Motor Copilot skill playbook."""
+
+    __tablename__ = "nm_copilot_skills"
+    __table_args__ = (CheckConstraint("scope IN ('personal', 'global')", name="nm_copilot_skills_scope_check"),)
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    owner_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="global")
+    slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    instructions_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    trigger_keywords: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle, Trash, DownloadSimple } from "@phosphor-icons/react";
+import { CheckCircle, DownloadSimple, PushPin, Trash } from "@phosphor-icons/react";
 import { useToast } from "@/components/ui/toast";
 import type { TenureRow } from "./types";
 import { formatDateSafe } from "./types";
@@ -12,6 +12,7 @@ export interface TenureBulkActionsProps {
   tenures: TenureRow[];
   onBulkConfirmHit: () => Promise<void>;
   onBulkDelete: () => Promise<void>;
+  onPinSelected?: () => void;
   onClearSelection: () => void;
   confirmingBulk?: boolean;
   deletingBulk?: boolean;
@@ -22,6 +23,7 @@ export function TenureBulkActions({
   tenures,
   onBulkConfirmHit,
   onBulkDelete,
+  onPinSelected,
   onClearSelection,
   confirmingBulk = false,
   deletingBulk = false,
@@ -134,6 +136,17 @@ export function TenureBulkActions({
             : `Bulk Confirm Hit (${selectedTenureIds.length})`}
         </span>
       </button>
+      {onPinSelected && (
+        <button
+          type="button"
+          onClick={onPinSelected}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-[#1b1717] text-xs font-bold transition-all shadow-xs cursor-pointer"
+          title="Pin selected ledgers to the top so they stay in front of you"
+        >
+          <PushPin size={13} weight="fill" />
+          <span>Pin ({selectedTenureIds.length})</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={onBulkDelete}

@@ -1175,6 +1175,7 @@ def session_mark_checked(
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     from app.services.insurance_tenure_service import mark_tenure_checked
     from app.services.quotation_activity_service import log_quotation_activity
+    from app.services.quote_task_service import mark_tenure_quote_task_checked
 
     session = get_session(db, session_id)
     if not can_view_owner_record(db, user, session.owner_id):
@@ -1195,8 +1196,12 @@ def session_mark_checked(
             400,
         )
 
+    now = datetime.now(timezone.utc)
     previous_stage = tenure.stage
-    mark_tenure_checked(db, tenure, user=user, session_id=session.id, advance_stage=True)
+    session.checked_at = now
+    session.checked_by_id = user.id
+    mark_tenure_quote_task_checked(db, tenure, session, user=user, now=now)
+    mark_tenure_checked(db, tenure, user=user, session_id=session.id, advance_stage=True, now=now)
 
     company_label = session.detected_company or "Quotation"
     log_quotation_activity(
@@ -1219,6 +1224,7 @@ def session_mark_checked(
             "previous_stage": previous_stage,
             "stage": tenure.stage,
             "checked_at": tenure.checked_at.isoformat() if tenure.checked_at else None,
+            "session_checked_at": session.checked_at.isoformat() if session.checked_at else None,
         },
         request=request,
     )
@@ -1239,6 +1245,8 @@ def session_mark_checked(
         "checked_at": tenure.checked_at.isoformat() if tenure.checked_at else None,
         "checked_by": user.name,
         "checked_session_id": tenure.checked_session_id,
+        "session_checked_at": session.checked_at.isoformat() if session.checked_at else None,
+        "session_checked_by": user.name,
     }
 
 

@@ -57,9 +57,12 @@ export function SaveTemplateDialog({
 
   const [compiling, setCompiling] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [activeField, setActiveField] = useState<"root" | "entry">("root");
+  const [editingStyleConfig, setEditingStyleConfig] = useState<Partial<TeaserOptions> | null>(null);
+  const [editingExampleOutput, setEditingExampleOutput] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -75,6 +78,8 @@ export function SaveTemplateDialog({
       setIsDefault(Boolean(editingTemplate.is_default_single || editingTemplate.is_default_multi));
       setTemplateBody(editingTemplate.template_body);
       setEntryBlockBody(editingTemplate.entry_block_body || "");
+      setEditingStyleConfig(editingTemplate.style_config || {});
+      setEditingExampleOutput(editingTemplate.example_output ?? null);
       setTestPreview(editingTemplate.example_output || "");
       return;
     }
@@ -87,6 +92,8 @@ export function SaveTemplateDialog({
     setIsDefault(false);
     setTemplateBody("");
     setEntryBlockBody("");
+    setEditingStyleConfig(null);
+    setEditingExampleOutput(null);
     setTestPreview("");
 
     let cancelled = false;
@@ -125,6 +132,50 @@ export function SaveTemplateDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingTemplate, tenureId]);
 
+  // Live blueprint preview as user edits template body, repeating block, or inserts tokens
+  useEffect(() => {
+    if (!open || compiling || !tenureId || !templateBody.trim()) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setPreviewing(true);
+      api<{ preview_text: string }>(
+        "/comparison/whatsapp-teaser-templates/preview-blueprint",
+        {
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify({
+            tenure_id: tenureId,
+            template_body: templateBody,
+            entry_block_body: tplQuoteMode === "single" ? "" : entryBlockBody,
+            selected_entry_ids: selectedEntryIds,
+            options: editingTemplate ? editingStyleConfig ?? options : options,
+          }),
+        }
+      )
+        .then((res) => {
+          if (res?.preview_text !== undefined) {
+            setTestPreview(res.preview_text);
+          }
+        })
+        .catch((err: unknown) => {
+          if (err instanceof Error && err.name !== "AbortError") {
+            // Keep last valid preview if live preview call fails
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setPreviewing(false);
+          }
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, compiling, tenureId, templateBody, entryBlockBody, tplQuoteMode]);
+
   const handleInsertToken = (token: string) => {
     const snippet = `{{${token}}}`;
     if (activeField === "entry") {
@@ -158,8 +209,10 @@ export function SaveTemplateDialog({
         is_default_multi: tplQuoteMode === "single" ? false : isDefault,
         template_body: templateBody.trim(),
         entry_block_body: entryBlockBody.trim(),
-        style_config: options,
-        example_output: sampleText.trim() || editingTemplate?.example_output || null,
+        style_config: editingTemplate ? editingStyleConfig ?? options : options,
+        example_output: editingTemplate
+          ? testPreview.trim() || editingExampleOutput
+          : sampleText.trim() || null,
       };
 
       const saved = editingTemplate
@@ -265,9 +318,17 @@ export function SaveTemplateDialog({
             ) : (
               <>
                 <div className="grid gap-1.5">
-                  <label className="text-[12px] font-semibold text-[var(--rl-text-strong)]">
-                    Live Preview on Current Vehicle
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-semibold text-[var(--rl-text-strong)]">
+                      Live Preview on Current Vehicle
+                    </label>
+                    {previewing && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--rl-text-muted)]">
+                        <SpinnerGap size={12} className="animate-spin" />
+                        Updating...
+                      </span>
+                    )}
+                  </div>
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 text-[12px] whitespace-pre-wrap leading-relaxed text-[#111b21] max-h-56 overflow-y-auto">
                     {testPreview || sampleText || "Preview will appear here."}
                   </div>

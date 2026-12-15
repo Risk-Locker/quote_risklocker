@@ -611,4 +611,98 @@ def test_stmb_company_1day_vs_other_companies_7day_validity():
     assert etiqa_takaful["source"] == "workspace_today_plus_6d"
 
 
+def test_strip_nul_bytes_and_extract_native_sanitizes_control_nuls(tmp_path) -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.extraction.native_pdf import extract_native
+    from app.shared.text_utils import strip_nul_bytes
+
+    nested = {
+        "raw\x00": ["a\x00b", ("c\x00d", 123)],
+        "nested": {"inner": "hello\x00world"},
+        "num": 42,
+    }
+    cleaned = strip_nul_bytes(nested)
+    assert cleaned == {
+        "raw": ["ab", ("cd", 123)],
+        "nested": {"inner": "helloworld"},
+        "num": 42,
+    }
+
+    class _FakeRect:
+        width = 595.0
+        height = 842.0
+
+    class _FakePage:
+        rect = _FakeRect()
+
+        def get_text(self, mode: str):
+            if mode == "text":
+                return "STMB\x00 Cover Note\x00 VBT8329"
+            if mode == "blocks":
+                return [(0, 0, 100, 20, "Block\x00Text")]
+            if mode == "words":
+                return [(0, 0, 50, 10, "VBT\x008329")]
+            return []
+
+        def get_images(self, full: bool = True):
+            return []
+
+    class _FakeDoc:
+        def __enter__(self):
+            return [_FakePage()]
+
+        def __exit__(self, *_args):
+            return False
+
+    fake_pdf = tmp_path / "stmb_nul.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4\n")
+
+    fake_fitz = SimpleNamespace(open=lambda _path: _FakeDoc())
+    with patch.dict(sys.modules, {"fitz": fake_fitz}):
+        bundle = extract_native(fake_pdf)
+
+    assert "\x00" not in bundle.raw_text
+    assert bundle.raw_text == "STMB Cover Note VBT8329"
+    assert "\x00" not in bundle.page_text[0]["text"]
+    assert bundle.blocks[0]["text"] == "BlockText"
+    assert bundle.words[0]["text"] == "VBT8329"
+
+    # Also verify pdfplumber fallback path strips \x00 from words, tables, and page_text
+    class _FakePlumberPage:
+        width = 595.0
+        height = 842.0
+
+        def extract_words(self):
+            return [{"text": "TAKAFUL\x00", "x0": 1, "top": 1, "x1": 10, "bottom": 10}]
+
+        def extract_tables(self):
+            return [[["Header\x00", "Value\x001"]]]
+
+        def extract_text(self):
+            return "Fallback\x00 Page"
+
+    class _FakePlumberDoc:
+        pages = [_FakePlumberPage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    fake_fitz_empty = SimpleNamespace(open=lambda _path: (_ for _ in ()).throw(RuntimeError("empty")))
+    fake_plumber = SimpleNamespace(open=lambda _path: _FakePlumberDoc())
+    with patch.dict(sys.modules, {"fitz": fake_fitz_empty, "pdfplumber": fake_plumber}):
+        pb_bundle = extract_native(fake_pdf)
+
+    assert "\x00" not in pb_bundle.raw_text
+    assert pb_bundle.raw_text == "Fallback Page"
+    assert pb_bundle.words[0]["text"] == "TAKAFUL"
+    assert pb_bundle.tables[0]["rows"] == [["Header", "Value1"]]
+
+
+
 

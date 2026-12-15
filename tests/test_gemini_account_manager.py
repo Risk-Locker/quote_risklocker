@@ -377,3 +377,57 @@ def test_gemini_independent_key_pausing_and_dynamic_capacity_scaling():
     assert stats3["fleet_summary"]["active_parallel_endpoints"] == 2
 
 
+def test_probe_single_key_never_masks_model_404_as_200(monkeypatch):
+    import httpx
+    from unittest.mock import patch
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, **_kwargs):
+            if "/models/gemini-3.1-flash-lite" in url:
+                return _FakeResp(404, {"error": {"message": "models/gemini-3.1-flash-lite is not found"}})
+            if "/models?" in url:
+                return _FakeResp(200, {"models": [{"name": "models/gemini-3.5-flash-lite"}]})
+            return _FakeResp(500, {})
+
+    with patch.object(httpx, "Client", _FakeClient):
+        res = GeminiAccountManager._probe_single_key_http("AIzaFakeValidKey1234567890", "gemini-3.1-flash-lite")
+
+    assert res["ok"] is False
+    assert res["status_code"] == 404
+    assert res.get("error_kind") == "model_not_found"
+    assert "404" in (res["error"] or "")
+
+    # Also verify probe_model records model_not_found cleanly when probe_single_key returns 404
+    mgr = GeminiAccountManager(("AIzaSyKeyProbe404Test11111111111111111",))
+    monkeypatch.setattr(
+        GeminiAccountManager,
+        "probe_single_key",
+        staticmethod(lambda key, model=None: res),
+    )
+    probe_out = mgr.probe_model(model="gemini-3.1-flash-lite")
+    assert probe_out["overall_ok"] is False
+    assert probe_out["all_ok"] is False
+    assert probe_out["results"][0]["status_code"] == 404
+    assert probe_out["results"][0]["error_kind"] == "model_not_found"
+    assert mgr.get_accounts()[0].status == "model_not_found"
+
+
+

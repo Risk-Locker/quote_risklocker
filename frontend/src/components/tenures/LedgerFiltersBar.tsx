@@ -9,6 +9,8 @@ import {
   ArrowsLeftRight,
   Archive,
   Columns,
+  Pause,
+  Play,
   Table,
   Plus,
 } from "@phosphor-icons/react";
@@ -43,6 +45,10 @@ export interface LedgerFiltersBarProps {
   onScrollMonths: (direction: "left" | "right") => void;
   monthScrollRef: React.RefObject<HTMLDivElement | null>;
   onRefresh: () => void;
+  isRefreshing?: boolean;
+  isHeld?: boolean;
+  pendingUpdateCount?: number;
+  onToggleHold?: () => void;
 
   // Category & Policy status
   category: "active" | "lost" | "all";
@@ -86,6 +92,7 @@ export interface LedgerFiltersBarProps {
   tenures: TenureRow[];
   onBulkConfirmHit: () => Promise<void>;
   onBulkDelete: () => Promise<void>;
+  onPinSelected?: () => void;
   onClearSelection: () => void;
   confirmingBulk?: boolean;
   deletingBulk?: boolean;
@@ -114,6 +121,10 @@ export function LedgerFiltersBar({
   onScrollMonths,
   monthScrollRef,
   onRefresh,
+  isRefreshing = false,
+  isHeld = false,
+  pendingUpdateCount = 0,
+  onToggleHold,
 
   category,
   onSelectCategory,
@@ -152,6 +163,7 @@ export function LedgerFiltersBar({
   tenures,
   onBulkConfirmHit,
   onBulkDelete,
+  onPinSelected,
   onClearSelection,
   confirmingBulk = false,
   deletingBulk = false,
@@ -279,12 +291,38 @@ export function LedgerFiltersBar({
               <CaretRight size={12} weight="bold" />
             </button>
           </div>
+          {onToggleHold && (
+            <button
+              type="button"
+              onClick={onToggleHold}
+              aria-pressed={isHeld}
+              className={`inline-flex items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                isHeld
+                  ? "border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200"
+                  : "border-[#e5e5ea] bg-white text-[#454545] hover:text-[#1b1717] hover:bg-[#f2f2f7]"
+              }`}
+              title={
+                isHeld
+                  ? "Ledger is held (automatic refreshes paused). Click to resume live sync."
+                  : "Hold the ledger to pause automatic background refreshes"
+              }
+            >
+              {isHeld ? <Play size={11} weight="fill" /> : <Pause size={11} weight="fill" />}
+              <span>
+                {isHeld
+                  ? pendingUpdateCount > 0
+                    ? `Held (${pendingUpdateCount} new)`
+                    : "Held"
+                  : "Hold Ledger"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefresh}
             className="text-[11px] font-medium text-[#6e6e73] hover:text-[#1b1717] flex items-center gap-1 px-1.5 py-1 cursor-pointer"
           >
-            <ArrowsClockwise className="w-3 h-3" /> Refresh
+            <ArrowsClockwise className={`w-3 h-3 ${isRefreshing ? "animate-spin text-[#1b1717]" : ""}`} /> Refresh
           </button>
         </div>
       </div>
@@ -448,6 +486,7 @@ export function LedgerFiltersBar({
             tenures={tenures}
             onBulkConfirmHit={onBulkConfirmHit}
             onBulkDelete={onBulkDelete}
+            onPinSelected={onPinSelected}
             onClearSelection={onClearSelection}
             confirmingBulk={confirmingBulk}
             deletingBulk={deletingBulk}

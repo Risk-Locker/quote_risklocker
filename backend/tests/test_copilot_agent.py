@@ -477,6 +477,7 @@ def test_react_loop_multi_year_comparison_and_self_healing_sql(sqlite_db, monkey
         }
 
     monkeypatch.setattr(gw, "execute_gemini_request", fake_execute_gemini_request)
+    monkeypatch.setattr(gw, "execute_gemini_stream_request", fake_execute_gemini_request)
 
     with sqlite_db() as db:
         thread = CopilotThread(id=new_id(), user_id=ids["staff_a"], title="New Chat")
@@ -564,9 +565,11 @@ def test_copilot_threads_privacy_and_artifact_download_api(sqlite_db, monkeypatc
     assert r_patch.status_code == 200
     assert r_patch.json()["thread"]["is_pinned"] is True
 
+    from app.services.ai_fleet_gateway import DEFAULT_COPILOT_QUOTA_POLICY
+
     r_quota = client_a.get("/api/copilot/quota", headers=headers_a)
     assert r_quota.status_code == 200
-    assert r_quota.json()["turns_limit"] == 40
+    assert r_quota.json()["turns_limit"] == DEFAULT_COPILOT_QUOTA_POLICY["staff_daily_turns"]
 
     # Artifact export & owner-only download RBAC check
     with sqlite_db() as db:
@@ -1070,4 +1073,542 @@ def test_stream_agent_turn_deterministic_bulk_fastpath_and_4000_scale(sqlite_db,
     done_5001 = next(e for e in events_5001 if e["type"] == "done")
     assert "5,001" in done_5001["message"]["content_markdown"]
     assert "5,000" in done_5001["message"]["content_markdown"]
+
+
+# ---------------------------------------------------------------------------
+# 6. Phase 3 Tests: PDF Finder / Enrichment, Stream Reset, Date Guard, Cancel & Plan Savepoints
+# ---------------------------------------------------------------------------
+
+
+def _seed_document_sessions(sqlite_db, ids, tmp_path: Path):
+    from app.models.tables import Batch, GeneratedPdfVersion, QuotationDraft, Session as SessionModel, UploadedFile
+
+    with sqlite_db() as db:
+        batch = Batch(id=new_id(), owner_id=ids["staff_a"], name="Docs Batch")
+        db.add(batch)
+        db.flush()
+
+        p_quote = tmp_path / "JWX1234_STMB_Quote.pdf"
+        p_cn = tmp_path / "JWX1234_Lonpac_CN.pdf"
+        p_gen = tmp_path / "JWX1234_STMB_Generated_v2.pdf"
+        p_priv = tmp_path / "VAA888_Private_Quote.pdf"
+        for p in (p_quote, p_cn, p_gen, p_priv):
+            p.write_bytes(b"%PDF-1.4\n%test\n")
+
+        uf_quote = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=ids["staff_a"],
+            original_filename="JWX1234_STMB_Quote.pdf",
+            content_type="application/pdf",
+            storage_path=str(p_quote),
+            storage_provider="local",
+            size_bytes=p_quote.stat().st_size,
+        )
+        uf_cn = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=ids["staff_a"],
+            original_filename="JWX1234_Lonpac_CN.pdf",
+            content_type="application/pdf",
+            storage_path=str(p_cn),
+            storage_provider="local",
+            size_bytes=p_cn.stat().st_size,
+        )
+        uf_priv = UploadedFile(
+            id=new_id(),
+            batch_id=batch.id,
+            owner_id=ids["staff_b"],
+            original_filename="VAA888_Private_Quote.pdf",
+            content_type="application/pdf",
+            storage_path=str(p_priv),
+            storage_provider="local",
+            size_bytes=p_priv.stat().st_size,
+        )
+        db.add_all([uf_quote, uf_cn, uf_priv])
+        db.flush()
+
+        d_quote = QuotationDraft(id=new_id(), uploaded_file_id=uf_quote.id, owner_id=ids["staff_a"])
+        d_cn = QuotationDraft(id=new_id(), uploaded_file_id=uf_cn.id, owner_id=ids["staff_a"])
+        d_priv = QuotationDraft(id=new_id(), uploaded_file_id=uf_priv.id, owner_id=ids["staff_b"])
+        db.add_all([d_quote, d_cn, d_priv])
+        db.flush()
+
+        s_quote = SessionModel(
+            id=new_id(),
+            owner_id=ids["staff_a"],
+            uploaded_file_id=uf_quote.id,
+            draft_id=d_quote.id,
+            tenure_id=ids["t_2026"],
+            tracked_vehicle_id=ids["veh1"],
+            detected_company="STMB",
+            document_type="quotation",
+            quotation_ref="Q-STMB-2026",
+            coverage_start_date=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        )
+        s_cn = SessionModel(
+            id=new_id(),
+            owner_id=ids["staff_a"],
+            uploaded_file_id=uf_cn.id,
+            draft_id=d_cn.id,
+            tenure_id=ids["t_2025"],
+            tracked_vehicle_id=ids["veh1"],
+            detected_company="Lonpac",
+            document_type="covernote",
+            policy_number="POL-LON-2025",
+            coverage_start_date=datetime(2025, 12, 15, tzinfo=timezone.utc),
+        )
+        s_priv = SessionModel(
+            id=new_id(),
+            owner_id=ids["staff_b"],
+            uploaded_file_id=uf_priv.id,
+            draft_id=d_priv.id,
+            tenure_id=ids["t_888"],
+            tracked_vehicle_id=ids["veh2"],
+            detected_company="Lonpac",
+            document_type="quotation",
+            coverage_start_date=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        )
+        db.add_all([s_quote, s_cn, s_priv])
+        db.flush()
+
+        ten_2025 = db.get(InsuranceTenure, ids["t_2025"])
+        if ten_2025:
+            ten_2025.covernote_session_id = s_cn.id
+
+        gen_v2 = GeneratedPdfVersion(
+            id=new_id(),
+            draft_id=d_quote.id,
+            uploaded_file_id=uf_quote.id,
+            version_number=2,
+            filename="JWX1234_STMB_Generated_v2.pdf",
+            storage_path=str(p_gen),
+            storage_provider="local",
+            generated_by=ids["staff_a"],
+        )
+        db.add(gen_v2)
+        db.commit()
+        return {
+            "s_quote": s_quote.id,
+            "s_cn": s_cn.id,
+            "s_priv": s_priv.id,
+            "gen_v2": gen_v2.id,
+        }
+
+
+def test_find_documents_tool_and_verified_pdf_links_rbac(sqlite_db, tmp_path, monkeypatch):
+    from app.services.copilot_file_service import enrich_pdf_links_for_rows, find_stored_documents
+
+    ids = _seed_agency_data(sqlite_db)
+    docs_ids = _seed_document_sessions(sqlite_db, ids, tmp_path)
+
+    with sqlite_db() as db:
+        staff_a = db.get(User, ids["staff_a"])
+        staff_b = db.get(User, ids["staff_b"])
+        admin = db.get(User, ids["admin"])
+
+        # Staff A finds JWX1234 source, cover note, and generated quotation PDFs
+        res_all = find_stored_documents(db, staff_a, plate="JWX1234")
+        kinds = {d["doc_kind"] for d in res_all["documents"]}
+        assert kinds == {"source_pdf", "covernote_pdf", "generated_pdf"}
+        cn_doc = next(d for d in res_all["documents"] if d["doc_kind"] == "covernote_pdf")
+        assert cn_doc["href"] == f"/api/sessions/{docs_ids['s_cn']}/source-pdf"
+        assert cn_doc["download_href"] == f"/api/sessions/{docs_ids['s_cn']}/source-pdf?download=true"
+        gen_doc = next(d for d in res_all["documents"] if d["doc_kind"] == "generated_pdf")
+        assert gen_doc["download_href"] == f"/api/versions/{docs_ids['gen_v2']}/pdf?download=true"
+
+        # Cover note filter returns only cover note
+        res_cn = find_stored_documents(db, staff_a, plate="JWX1234", doc_kind="covernote")
+        assert res_cn["count"] == 1 and res_cn["documents"][0]["doc_kind"] == "covernote_pdf"
+
+        # RBAC: Agency Motor staff share session access, while Non-Motor-only / non-business users see 0 Motor PDFs
+        assert find_stored_documents(db, staff_b, plate="JWX1234")["count"] == 3
+        nm_only = SimpleNamespace(
+            id=new_id(),
+            role=Role.STAFF.value,
+            portal_roles={"motor": "none", "non_motor": "staff"},
+        )
+        assert find_stored_documents(db, nm_only, plate="JWX1234")["count"] == 0
+        assert find_stored_documents(db, admin, doc_kind="all")["count"] >= 4
+
+        # Enrich helper attaches PDF cards when db_query rows reference a tenure/session with PDF intent
+        enriched = enrich_pdf_links_for_rows(
+            db,
+            staff_a,
+            [{"tenure_id": ids["t_2025"], "vehicle_no": "JWX 1234"}],
+            final_markdown="Here is the JWX 1234 cover note.",
+            user_query="Give me the cover note PDF download link for JWX 1234",
+        )
+        assert any(lnk["kind"] == "covernote_pdf" and lnk["download_href"].endswith("?download=true") for lnk in enriched)
+
+    # Full stream_agent_turn test calling find_documents -> structured verified_links with download_href + filename
+    gw = GeminiFleetGateway(force_memory=True)
+    fake_pool = SimpleNamespace(
+        _parallel_models=("gemini-3.1-flash-lite",),
+        _max_rpd_per_key=480,
+        _max_rpm_per_key=13,
+        _max_tpm_per_key=200_000,
+        sync_accounts=lambda **kw: None,
+        get_accounts=lambda: [GeminiAccount(id="k1", key="AIzaSyTestKey1234567890123456", label="K1", status="ready")],
+        get_all_keys=lambda: ["AIzaSyTestKey1234567890123456"],
+        record_success=lambda **kw: None,
+        record_failure=lambda *a, **kw: None,
+    )
+    monkeypatch.setattr("app.services.ai_fleet_gateway.get_key_pool", lambda: fake_pool)
+    monkeypatch.setattr("app.services.copilot_agent_service.get_key_pool", lambda: fake_pool)
+
+    step = {"n": 0}
+
+    def fake_doc_stream(**kwargs):
+        step["n"] += 1
+        if kwargs.get("telemetry_log") is not None:
+            kwargs["telemetry_log"].append(
+                {"model": "gemini-3.1-flash-lite", "prompt_tokens": 120, "candidate_tokens": 40, "total_tokens": 160}
+            )
+        if step["n"] == 1:
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"functionCall": {"name": "find_documents", "args": {"plate": "JWX1234"}}}
+                            ]
+                        }
+                    }
+                ]
+            }
+        return {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": "Here are the verified PDFs for **JWX 1234**."}]
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr(gw, "execute_gemini_stream_request", fake_doc_stream)
+
+    with sqlite_db() as db:
+        th = CopilotThread(id=new_id(), user_id=ids["staff_a"], title="New Chat")
+        db.add(th)
+        db.commit()
+        tid = th.id
+
+    evts = list(
+        stream_agent_turn(
+            session_factory=sqlite_db,
+            user_id=ids["staff_a"],
+            thread_id=tid,
+            message_text="Download cover note and quotation PDF for JWX1234",
+            gateway=gw,
+        )
+    )
+    done = next(e for e in evts if e["type"] == "done")
+    vlinks = done["message"]["verified_links"]
+    assert any(l["kind"] == "covernote_pdf" and l.get("download_href") and l.get("filename") for l in vlinks)
+    assert any(l["kind"] == "generated_pdf" and l.get("download_href") and l.get("filename") for l in vlinks)
+
+
+def test_copilot_midhop_reset_thought_filtering_date_guard_and_cancel(sqlite_db, monkeypatch):
+    from app.api import deps as api_deps
+    from app.services.copilot_agent_service import (
+        _ACTIVE_USER_STREAMS,
+        _STREAM_LOCK,
+        _extract_bulk_plates_from_message,
+        _is_pure_bulk_plate_check,
+    )
+
+    # 1. Dates like JAN 2026..JUN 2026 must NOT trigger false bulk-plate detection
+    date_prompt = "Summarize renewals for JAN 2026, FEB 2026, MAR 2026, APR 2026, MAY 2026, JUN 2026"
+    extracted_dates, _ = _extract_bulk_plates_from_message(date_prompt)
+    assert extracted_dates == []
+
+    # 2. Plate list asking for PDF download must NOT be hijacked by plain text existence fast-path
+    dl_prompt = "Download cover note PDFs for these plates:\nJWX1234\nVAA888\nABC1111\nDEF2222\nGHI3333"
+    extracted_dl, _ = _extract_bulk_plates_from_message(dl_prompt)
+    assert len(extracted_dl) == 5
+    assert _is_pure_bulk_plate_check(dl_prompt, extracted_dl, enable_web_research=False) is False
+
+    # 3. Mid-hop chatter emits reset_draft & stays excluded from saved markdown; web_search thought parts filtered
+    ids = _seed_agency_data(sqlite_db)
+    gw = GeminiFleetGateway(force_memory=True)
+    fake_pool = SimpleNamespace(
+        _parallel_models=("gemini-3.1-flash-lite",),
+        _max_rpd_per_key=480,
+        _max_rpm_per_key=13,
+        _max_tpm_per_key=200_000,
+        sync_accounts=lambda **kw: None,
+        get_accounts=lambda: [GeminiAccount(id="k1", key="AIzaSyTestKey1234567890123456", label="K1", status="ready")],
+        get_all_keys=lambda: ["AIzaSyTestKey1234567890123456"],
+        record_success=lambda **kw: None,
+        record_failure=lambda *a, **kw: None,
+    )
+    monkeypatch.setattr("app.services.ai_fleet_gateway.get_key_pool", lambda: fake_pool)
+    monkeypatch.setattr("app.services.copilot_agent_service.get_key_pool", lambda: fake_pool)
+
+    hop_state = {"n": 0}
+
+    def fake_stream_with_midhop(**kwargs):
+        hop_state["n"] += 1
+        if kwargs.get("telemetry_log") is not None:
+            kwargs["telemetry_log"].append(
+                {"model": "gemini-3.1-flash-lite", "prompt_tokens": 100, "candidate_tokens": 20, "total_tokens": 120}
+            )
+        if hop_state["n"] == 1:
+            if kwargs.get("on_delta_cb"):
+                kwargs["on_delta_cb"]("Checking web sources now...")
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "Checking web sources now..."},
+                                {"functionCall": {"name": "web_search", "args": {"query": "JPJ road tax rates"}}},
+                            ]
+                        }
+                    }
+                ]
+            }
+        if kwargs.get("on_delta_cb"):
+            kwargs["on_delta_cb"]("Verified final answer.")
+        return {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "hidden chain of thought", "thought": True},
+                            {"text": "Verified final answer."},
+                        ]
+                    }
+                }
+            ]
+        }
+
+    def fake_web_exec(**kwargs):
+        parse_fn = kwargs.get("parse_fn")
+        raw = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "internal search reasoning", "thought": True},
+                            {"text": "JPJ base rate RM90."},
+                        ]
+                    }
+                }
+            ]
+        }
+        return parse_fn(raw) if parse_fn else raw
+
+    monkeypatch.setattr(gw, "execute_gemini_stream_request", fake_stream_with_midhop)
+    monkeypatch.setattr(gw, "execute_gemini_request", fake_web_exec)
+
+    with sqlite_db() as db:
+        th = CopilotThread(id=new_id(), user_id=ids["admin"], title="New Chat")
+        db.add(th)
+        db.commit()
+        tid = th.id
+
+    evts = list(
+        stream_agent_turn(
+            session_factory=sqlite_db,
+            user_id=ids["admin"],
+            thread_id=tid,
+            message_text="Check JPJ rules online",
+            enable_web_research=True,
+            gateway=gw,
+        )
+    )
+    assert any(e["type"] == "reset_draft" for e in evts)
+    done = next(e for e in evts if e["type"] == "done")
+    assert done["message"]["content_markdown"] == "Verified final answer."
+    assert "Checking web sources now" not in done["message"]["content_markdown"]
+    assert "hidden chain of thought" not in done["message"]["content_markdown"]
+
+    # 4. POST /api/copilot/streams/cancel flips active user stream cancel event
+    import threading
+
+    cancel_ev = threading.Event()
+    with _STREAM_LOCK:
+        _ACTIVE_USER_STREAMS[ids["staff_a"]] = cancel_ev
+
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: next(iter([sqlite_db()]))
+    with sqlite_db() as db:
+        staff_user = db.get(User, ids["staff_a"])
+    app.dependency_overrides[api_deps.current_user] = lambda: staff_user
+    settings = get_settings()
+    tok = generate_session_token()
+    csrf = csrf_token_for_session(tok, settings.auth_hash_secret)
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, tok)
+    client.cookies.set(settings.csrf_cookie_name, csrf)
+    try:
+        r_cancel = client.post("/api/copilot/streams/cancel", headers={"X-CSRF-Token": csrf})
+        assert r_cancel.status_code == 200
+        assert r_cancel.json()["cancelled"] is True
+        assert cancel_ev.is_set() is True
+    finally:
+        app.dependency_overrides.clear()
+        with _STREAM_LOCK:
+            _ACTIVE_USER_STREAMS.pop(ids["staff_a"], None)
+
+
+def test_copilot_plan_savepoint_isolation_and_version_zip(sqlite_db, tmp_path, monkeypatch):
+    from app.services import copilot_excel_service
+    from app.services.copilot_plan_service import create_action_plan, execute_action_plan
+
+    monkeypatch.setattr(copilot_excel_service, "COPILOT_EXPORTS_DIR", tmp_path.resolve())
+    ids = _seed_agency_data(sqlite_db)
+    docs_ids = _seed_document_sessions(sqlite_db, ids, tmp_path)
+
+    with sqlite_db() as db:
+        admin = db.get(User, ids["admin"])
+        th = CopilotThread(id=new_id(), user_id=admin.id, title="Plan Test")
+        db.add(th)
+        db.commit()
+
+        # Mixed valid + failing item + generated version ZIP bundle in one plan
+        plan = create_action_plan(
+            db,
+            user=admin,
+            thread_id=th.id,
+            title="Mixed Savepoint & ZIP Plan",
+            plan_kind="mixed",
+            items=[
+                {
+                    "item_id": "bad_1",
+                    "action_type": "update_insurance_tenure",
+                    "target_id": "00000000-0000-0000-0000-000000000000",
+                    "field": "stage",
+                    "proposed_value": "Hit",
+                    "label": "Missing Tenure",
+                },
+                {
+                    "item_id": "good_1",
+                    "action_type": "update_insurance_tenure",
+                    "target_id": ids["t_2026"],
+                    "field": "comment",
+                    "proposed_value": "Verified PDF checked",
+                    "label": "JWX1234 comment",
+                },
+                {
+                    "item_id": "zip_1",
+                    "action_type": "bundle_files_to_zip",
+                    "target_id": docs_ids["gen_v2"],
+                    "label": "Bundle Generated Quote v2",
+                    "payload": {"version_id": docs_ids["gen_v2"]},
+                },
+            ],
+        )
+
+        executed = execute_action_plan(
+            db,
+            get_settings(),
+            admin,
+            plan.id,
+            approved_item_ids=["bad_1", "good_1", "zip_1"],
+        )
+        assert executed["status"] == "partially_applied"
+        res_map = executed["execution_result"]["item_results"]
+        assert res_map["bad_1"]["status"] == "failed"
+        assert res_map["good_1"]["status"] == "applied"
+        assert res_map["zip_1"]["status"] == "applied"
+        assert len(executed["execution_result"]["artifacts"]) == 1
+        assert executed["execution_result"]["artifacts"][0]["kind"] == "zip"
+
+    with sqlite_db() as fresh_db:
+        ten = fresh_db.get(InsuranceTenure, ids["t_2026"])
+        assert ten is not None and ten.comment == "Verified PDF checked"
+
+
+def test_find_documents_tenure_isolation_and_uuid_guards(sqlite_db, tmp_path):
+    from app.services.copilot_file_service import enrich_pdf_links_for_rows, find_stored_documents
+
+    ids = _seed_agency_data(sqlite_db)
+    docs_ids = _seed_document_sessions(sqlite_db, ids, tmp_path)
+
+    with sqlite_db() as db:
+        staff_a = db.get(User, ids["staff_a"])
+        assert staff_a is not None
+
+        # Filtering by t_2026 must return ONLY t_2026 documents, never t_2025's cover note
+        t2026_res = find_stored_documents(db, staff_a, tenure_id=ids["t_2026"])
+        t2026_sids = {d["session_id"] for d in t2026_res["documents"]}
+        assert t2026_sids == {docs_ids["s_quote"]}
+        assert docs_ids["s_cn"] not in t2026_sids
+
+        # Filtering by t_2025 includes its cover note (even if session only linked via covernote_session_id)
+        t2025_res = find_stored_documents(db, staff_a, tenure_id=ids["t_2025"])
+        t2025_sids = {d["session_id"] for d in t2025_res["documents"]}
+        assert t2025_sids == {docs_ids["s_cn"]}
+
+        # Invalid UUIDs must short-circuit cleanly instead of raising PostgreSQL InvalidTextRepresentation
+        bad_tid = find_stored_documents(db, staff_a, tenure_id="not-a-uuid")
+        assert bad_tid == {"count": 0, "documents": [], "evidence_links": []}
+        bad_sid = find_stored_documents(db, staff_a, session_id="not-a-uuid")
+        assert bad_sid == {"count": 0, "documents": [], "evidence_links": []}
+
+        # enrich_pdf_links_for_rows ignores non-UUID noise and still resolves valid PDFs
+        links = enrich_pdf_links_for_rows(
+            db,
+            staff_a,
+            [
+                {"session_id": "invalid-id", "tenure_id": "bad"},
+                {"session_id": docs_ids["s_quote"], "tenure_id": ids["t_2026"]},
+            ],
+            user_query="download pdf",
+        )
+        hrefs = {lnk["href"] for lnk in links}
+        assert f"/api/sessions/{docs_ids['s_quote']}/source-pdf" in hrefs
+        assert f"/api/sessions/{docs_ids['s_cn']}/source-pdf" not in hrefs
+
+
+def test_motor_copilot_markdown_preview_uses_shared_sanitized_html(sqlite_db, tmp_path, monkeypatch):
+    from app.api import deps as api_deps
+    from app.services import copilot_excel_service
+
+    monkeypatch.setattr(copilot_excel_service, "COPILOT_EXPORTS_DIR", tmp_path.resolve())
+    ids = _seed_agency_data(sqlite_db)
+    md_path = tmp_path / "motor_report.md"
+    md_path.write_text("# Motor Report\n<script>alert(1)</script>\n- [x] Ready", encoding="utf-8")
+
+    with sqlite_db() as db:
+        staff_user = db.get(User, ids["staff_a"])
+        th = CopilotThread(id=new_id(), user_id=ids["staff_a"], title="MD Preview Thread")
+        db.add(th)
+        db.flush()
+        art = CopilotArtifact(
+            id=new_id(),
+            thread_id=th.id,
+            owner_id=ids["staff_a"],
+            kind="md",
+            filename="motor_report.md",
+            mime_type="text/markdown; charset=utf-8",
+            storage_path=str(md_path),
+            size_bytes=md_path.stat().st_size,
+            row_count=3,
+            preview_json={"text_preview": md_path.read_text(encoding="utf-8")},
+        )
+        db.add(art)
+        db.commit()
+        art_id = art.id
+
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: next(iter([sqlite_db()]))
+    app.dependency_overrides[api_deps.current_user] = lambda: staff_user
+    try:
+        client = TestClient(app)
+        resp = client.get(f"/api/copilot/artifacts/{art_id}/preview")
+        assert resp.status_code == 200
+        assert "text/html" in resp.headers["content-type"]
+        assert "<h1>Motor Report</h1>" in resp.text
+        assert "<script>alert(1)</script>" not in resp.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text
+        assert f"/api/copilot/artifacts/{art_id}/download" in resp.text
+    finally:
+        app.dependency_overrides.clear()
+
+
 

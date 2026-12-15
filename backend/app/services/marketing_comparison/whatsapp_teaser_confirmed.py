@@ -279,7 +279,7 @@ def get_whatsapp_teaser_studio_state(
             f"Insurance Expiry : {expiry_fmt}",
             f"Roadtax for {period_label}",
         ]
-        if est_amount is not None:
+        if est_amount is not None and est_amount > ZERO:
             lines.append(f"Estimated Roadtax RM{est_amount:.2f}")
         return "\n".join(lines)
 

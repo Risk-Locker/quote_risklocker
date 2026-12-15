@@ -256,6 +256,8 @@ export function SocMapCanvas({
       if (!mounted || !containerRef.current) return;
 
       mlModuleRef.current = ml;
+      // Bundling maplibre-gl rewrites import.meta.url to build-machine file:// paths; serve the module worker from /public under self CSP.
+      ml.setWorkerUrl("/maplibre-gl-worker.mjs");
       const initialStyle =
         currentStyleRef.current === "satellite"
           ? buildSatelliteHybridStyle()

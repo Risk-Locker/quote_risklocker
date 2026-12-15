@@ -666,10 +666,34 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         else {}
     )
 
+    from app.services.company_names import display_staff_name
+    from app.services.quote_task_service import is_tenure_policy_updated
+
     checked_by_name = None
     if tenure_obj is not None and tenure_obj.checked_by_id:
         checked_by_user = tenure_obj.checked_by or db.get(User, tenure_obj.checked_by_id)
-        checked_by_name = checked_by_user.name if checked_by_user else None
+        checked_by_name = display_staff_name(checked_by_user)
+
+    session_checked_at = getattr(session, "checked_at", None)
+    session_checked_by_id = getattr(session, "checked_by_id", None)
+    session_checked_by_name = None
+    if session_checked_by_id:
+        s_chk_user = getattr(session, "checked_by", None) or db.get(User, session_checked_by_id)
+        session_checked_by_name = display_staff_name(s_chk_user)
+
+    is_policy_updated = bool(tenure_obj is not None and is_tenure_policy_updated(tenure_obj))
+    is_legacy_checked_session = bool(
+        tenure_obj is not None and tenure_obj.checked_session_id == session.id and tenure_obj.checked_at
+    )
+    is_session_checked = bool(session_checked_at or is_policy_updated or is_legacy_checked_session)
+    is_auto_checked_by_policy = bool(is_policy_updated and not session_checked_at and not is_legacy_checked_session)
+    effective_session_checked_at = (
+        session_checked_at
+        or (tenure_obj.checked_at if (tenure_obj is not None and is_legacy_checked_session) else None)
+    )
+    effective_session_checked_by = session_checked_by_name or (
+        checked_by_name if is_legacy_checked_session else None
+    )
 
     return {
         "session_id": session.id,
@@ -689,6 +713,10 @@ def build_workspace_snapshot(db, user, session_id: str) -> dict:
         "tenure_checked_at": tenure_obj.checked_at.isoformat() if (tenure_obj and tenure_obj.checked_at) else None,
         "tenure_checked_by": checked_by_name,
         "tenure_checked_session_id": tenure_obj.checked_session_id if tenure_obj is not None else None,
+        "session_checked_at": effective_session_checked_at.isoformat() if effective_session_checked_at else None,
+        "session_checked_by": effective_session_checked_by,
+        "is_session_checked": is_session_checked,
+        "is_auto_checked_by_policy": is_auto_checked_by_policy,
         "tenure_version": getattr(session, "tenure_version", 1),
         "is_tenure_active": getattr(session, "is_tenure_active", True),
         "subagent": subagent_info,

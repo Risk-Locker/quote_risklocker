@@ -48,7 +48,7 @@ SCENARIO_LABELS = {
     "all": "All Quotes",
 }
 
-_CHECKED_OR_LATER_STAGES = {"Checked", "Material to Client", "Issue Policy", "Close - Win"}
+_CHECKED_OR_LATER_STAGES = {"Checked", "Material to Client", "Follow Up", "Client Approved", "Issue Policy", "Close - Win"}
 _STATUS_ORDER = {
     "policy_issued": 0,
     "checked": 1,
@@ -729,7 +729,7 @@ def save_quote_assignments_settings(
 def _select_matching_special_rule(
     rules: list[QuoteSpecialAccountRule],
     *,
-    window_id: str,
+    window_id: str | None,
     scenario: str,
     bucket: str,
     customer_id: str | None,
@@ -741,7 +741,7 @@ def _select_matching_special_rule(
     for r in rules:
         if not r.is_active:
             continue
-        if r.window_id is not None and str(r.window_id) != str(window_id):
+        if window_id is not None and r.window_id is not None and str(r.window_id) != str(window_id):
             continue
         if r.scenario != "all" and r.scenario != scenario:
             continue
@@ -768,6 +768,21 @@ def _select_matching_special_rule(
     return candidates[0][1]
 
 
+def is_tenure_policy_updated(
+    t: InsuranceTenure,
+    *,
+    has_covernote_session: bool = False,
+) -> bool:
+    """Return True when the tenure already has an updated/issued policy (Cover Note, policy no, or HIT)."""
+    return bool(
+        getattr(t, "covernote_session_id", None)
+        or has_covernote_session
+        or (getattr(t, "policy_number", None) and str(t.policy_number).strip())
+        or getattr(t, "stage", None) == "Close - Win"
+        or getattr(t, "status", None) == "hit"
+    )
+
+
 def _resolve_quoted_and_policy_for_tenure(
     t: InsuranceTenure,
     *,
@@ -792,6 +807,10 @@ def _resolve_quoted_and_policy_for_tenure(
         if not cid:
             continue
         prev = quoted_by_comp.get(cid)
+        s_chk_at = getattr(s, "checked_at", None)
+        s_chk_uid = getattr(s, "checked_by_id", None)
+        s_chk_user = getattr(s, "checked_by", None) or (staff_map.get(s_chk_uid) if s_chk_uid else None)
+        s_chk_name = display_staff_name(s_chk_user)
         if prev is None or ((_as_utc(s.created_at) or _utcnow()) > (_as_utc(prev.get("uploaded_at")) or _utcnow())):
             up_uid = getattr(s, "owner_id", None)
             up_user = getattr(s, "owner", None) or (staff_map.get(up_uid) if up_uid else None)
@@ -800,7 +819,14 @@ def _resolve_quoted_and_policy_for_tenure(
                 "uploaded_by_id": up_uid,
                 "uploaded_by_name": display_staff_name(up_user),
                 "uploaded_at": s.created_at,
+                "checked_at": s_chk_at,
+                "checked_by_id": s_chk_uid,
+                "checked_by_name": s_chk_name,
             }
+        elif s_chk_at and not prev.get("checked_at"):
+            prev["checked_at"] = s_chk_at
+            prev["checked_by_id"] = s_chk_uid
+            prev["checked_by_name"] = s_chk_name
 
     for entry in comp_entries:
         cid = None
@@ -817,11 +843,20 @@ def _resolve_quoted_and_policy_for_tenure(
             if linked_sess
             else None
         )
+        l_chk_uid = getattr(linked_sess, "checked_by_id", None) if linked_sess else None
+        l_chk_user = (
+            getattr(linked_sess, "checked_by", None) or (staff_map.get(l_chk_uid) if l_chk_uid else None)
+            if linked_sess
+            else None
+        )
         quoted_by_comp[cid] = {
             "session_id": getattr(entry, "session_id", None),
             "uploaded_by_id": up_uid,
             "uploaded_by_name": display_staff_name(up_user),
             "uploaded_at": getattr(linked_sess, "created_at", None) or getattr(entry, "created_at", None),
+            "checked_at": getattr(linked_sess, "checked_at", None) if linked_sess else None,
+            "checked_by_id": l_chk_uid,
+            "checked_by_name": display_staff_name(l_chk_user),
         }
 
     # Resolve Cover Note / Policy Issued insurer
@@ -925,7 +960,11 @@ def resolve_quote_tasks_for_tenures_batch(
         auto_sess_by_tenure: dict[str, list[SessionModel]] = defaultdict(list)
         for s in db.scalars(
             select(SessionModel)
-            .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
             .where(SessionModel.tenure_id.in_(tenure_ids), SessionModel.status != "trash")
         ).all():
             if s.tenure_id:
@@ -950,7 +989,11 @@ def resolve_quote_tasks_for_tenures_batch(
     if needed_sess_ids:
         for s in db.scalars(
             select(SessionModel)
-            .options(selectinload(SessionModel.draft), selectinload(SessionModel.owner))
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
             .where(SessionModel.id.in_(list(needed_sess_ids)))
         ).all():
             loaded_sess_by_id[s.id] = s
@@ -983,12 +1026,16 @@ def resolve_quote_tasks_for_tenures_batch(
                 extra_uid_candidates.add(r.assigned_user_id)
             if r.uploaded_by_id:
                 extra_uid_candidates.add(r.uploaded_by_id)
+            if getattr(r, "checked_by_id", None):
+                extra_uid_candidates.add(r.checked_by_id)
     for uid in assign_by_comp.values():
         if uid:
             extra_uid_candidates.add(uid)
     for s in loaded_sess_by_id.values():
         if getattr(s, "owner_id", None):
             extra_uid_candidates.add(s.owner_id)
+        if getattr(s, "checked_by_id", None):
+            extra_uid_candidates.add(s.checked_by_id)
     for t in tenures:
         if getattr(t, "checked_by_id", None):
             extra_uid_candidates.add(t.checked_by_id)
@@ -1021,11 +1068,6 @@ def resolve_quote_tasks_for_tenures_batch(
             or t.covernote_session_id
             or (t.policy_number and str(t.policy_number).strip())
         )
-        is_checked_stage = bool(
-            getattr(t, "checked_at", None)
-            or t.stage in _CHECKED_OR_LATER_STAGES
-            or t.status == "hit"
-        )
         checked_by_user = getattr(t, "checked_by", None) or (
             staff_map.get(t.checked_by_id) if getattr(t, "checked_by_id", None) else None
         )
@@ -1044,6 +1086,10 @@ def resolve_quote_tasks_for_tenures_batch(
                 staff_map=staff_map,
                 extra_sessions_by_id=loaded_sess_by_id,
             )
+        )
+        policy_updated = is_tenure_policy_updated(
+            t,
+            has_covernote_session=(cn_sess is not None or policy_comp_id is not None),
         )
 
         # Resolve Policy Start-Date Window + Special Rule ONLY for open tenures
@@ -1103,16 +1149,23 @@ def resolve_quote_tasks_for_tenures_batch(
             if not comp:
                 continue
             seen_cids.add(comp.id)
-            eff_uid = r.assigned_user_id or (assign_by_comp.get(comp.id) if r.source != "seeded" else None)
+            is_override = bool(getattr(r, "assignment_overridden", False))
+            if r.assigned_user_id is not None or is_override or r.source in ("seeded", "custom"):
+                eff_uid = r.assigned_user_id
+            else:
+                eff_uid = assign_by_comp.get(comp.id)
             raw_items.append({
                 "id": r.id,
                 "comp": comp,
                 "assigned_user_id": eff_uid,
+                "assignment_overridden": is_override,
                 "explicit_status": r.status,
                 "source": r.source or "template",
                 "stored_session_id": r.uploaded_session_id,
                 "stored_uploaded_by_id": r.uploaded_by_id,
                 "stored_uploaded_at": r.uploaded_at,
+                "stored_checked_at": getattr(r, "checked_at", None),
+                "stored_checked_by_id": getattr(r, "checked_by_id", None),
             })
 
         if not is_closed and not has_explicit_template_rows and template_cids:
@@ -1128,11 +1181,14 @@ def resolve_quote_tasks_for_tenures_batch(
                     "id": None,
                     "comp": comp,
                     "assigned_user_id": assign_by_comp.get(cid),
+                    "assignment_overridden": False,
                     "explicit_status": None,
                     "source": "template",
                     "stored_session_id": None,
                     "stored_uploaded_by_id": None,
                     "stored_uploaded_at": None,
+                    "stored_checked_at": None,
+                    "stored_checked_by_id": None,
                 })
 
         # Add any insurers present in Comparison Workspace, Sessions, or Cover Note that aren't already listed
@@ -1152,11 +1208,14 @@ def resolve_quote_tasks_for_tenures_batch(
                 "id": None,
                 "comp": comp,
                 "assigned_user_id": None,  # Never invent default PIC on historical seeded items
+                "assignment_overridden": False,
                 "explicit_status": None,
                 "source": "seeded",
                 "stored_session_id": None,
                 "stored_uploaded_by_id": None,
                 "stored_uploaded_at": None,
+                "stored_checked_at": None,
+                "stored_checked_by_id": None,
             })
 
         tasks: list[dict[str, Any]] = []
@@ -1168,6 +1227,15 @@ def resolve_quote_tasks_for_tenures_batch(
             assigned_name = display_staff_name(eff_user)
             qinfo = quoted_by_comp.get(cid)
             explicit_st = item["explicit_status"]
+
+            stored_chk_at = item.get("stored_checked_at")
+            stored_chk_uid = item.get("stored_checked_by_id")
+            stored_chk_user = staff_map.get(stored_chk_uid) if stored_chk_uid else None
+            stored_chk_name = display_staff_name(stored_chk_user)
+
+            eff_checked_at: datetime | None = None
+            eff_checked_by_name: str | None = None
+            auto_checked_by_policy = False
 
             if explicit_st == "skipped" and cid != policy_comp_id and qinfo is None:
                 eff_status = "skipped"
@@ -1186,6 +1254,8 @@ def resolve_quote_tasks_for_tenures_batch(
                 up_name = (qinfo or {}).get("uploaded_by_name") or display_staff_name(up_user)
                 up_at = policy_issued_at or (qinfo or {}).get("uploaded_at") or item["stored_uploaded_at"]
                 up_sid = policy_session_id or (qinfo or {}).get("session_id") or item["stored_session_id"]
+                eff_checked_at = (qinfo or {}).get("checked_at") or stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
+                eff_checked_by_name = (qinfo or {}).get("checked_by_name") or stored_chk_name or checked_by_name or policy_issuer_name
                 display_actor = policy_issuer_name or up_name
             elif qinfo is not None:
                 up_uid = qinfo.get("uploaded_by_id") or item["stored_uploaded_by_id"]
@@ -1193,29 +1263,66 @@ def resolve_quote_tasks_for_tenures_batch(
                 up_name = qinfo.get("uploaded_by_name") or display_staff_name(up_user)
                 up_at = qinfo.get("uploaded_at") or item["stored_uploaded_at"]
                 up_sid = qinfo.get("session_id") or item["stored_session_id"]
-                if is_checked_stage:
+                quote_explicitly_checked = bool(
+                    qinfo.get("checked_at")
+                    or stored_chk_at
+                    or (t.checked_session_id and qinfo.get("session_id") == t.checked_session_id)
+                )
+                if policy_updated:
                     eff_status = "checked"
                     stage_label = "Checked"
-                    display_actor = checked_by_name or up_name
+                    eff_checked_at = (
+                        qinfo.get("checked_at")
+                        or stored_chk_at
+                        or policy_issued_at
+                        or getattr(t, "checked_at", None)
+                    )
+                    eff_checked_by_name = (
+                        qinfo.get("checked_by_name")
+                        or stored_chk_name
+                        or checked_by_name
+                        or up_name
+                        or policy_issuer_name
+                    )
+                    auto_checked_by_policy = not quote_explicitly_checked
+                    display_actor = eff_checked_by_name or up_name
+                elif quote_explicitly_checked:
+                    eff_status = "checked"
+                    stage_label = "Checked"
+                    eff_checked_at = qinfo.get("checked_at") or stored_chk_at or getattr(t, "checked_at", None)
+                    eff_checked_by_name = (
+                        qinfo.get("checked_by_name")
+                        or stored_chk_name
+                        or checked_by_name
+                    )
+                    display_actor = eff_checked_by_name or up_name
                 else:
                     eff_status = "uploaded"
                     stage_label = "Uploaded"
                     display_actor = up_name
             elif explicit_st in ("uploaded", "checked", "policy_issued"):
-                eff_status = explicit_st
-                stage_label = (
-                    "Policy"
-                    if explicit_st == "policy_issued"
-                    else "Checked"
-                    if explicit_st == "checked"
-                    else "Uploaded"
-                )
                 up_uid = item["stored_uploaded_by_id"]
                 up_user = staff_map.get(up_uid) if up_uid else None
                 up_name = display_staff_name(up_user)
                 up_at = item["stored_uploaded_at"]
                 up_sid = item["stored_session_id"]
-                display_actor = up_name or assigned_name
+                if explicit_st == "policy_issued":
+                    eff_status = "policy_issued"
+                    stage_label = "Policy"
+                    eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
+                    eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
+                    display_actor = up_name or assigned_name
+                elif explicit_st == "checked" and (policy_updated or stored_chk_at):
+                    eff_status = "checked"
+                    stage_label = "Checked"
+                    eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
+                    eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
+                    auto_checked_by_policy = bool(policy_updated and not stored_chk_at)
+                    display_actor = eff_checked_by_name or up_name or assigned_name
+                else:
+                    eff_status = "uploaded"
+                    stage_label = "Uploaded"
+                    display_actor = up_name or assigned_name
             elif is_closed:
                 eff_status = "closed"
                 stage_label = "Closed"
@@ -1243,14 +1350,18 @@ def resolve_quote_tasks_for_tenures_batch(
                 "compact_name": get_insurer_compact_name(comp.name),
                 "assigned_user_id": eff_uid,
                 "assigned_user_name": assigned_name,
+                "assignment_overridden": bool(item.get("assignment_overridden", False)),
                 "status": eff_status,
+                "is_done": eff_status in ("checked", "policy_issued"),
                 "stage_label": stage_label,
                 "source": item["source"],
                 "uploaded_session_id": up_sid,
                 "uploaded_by_id": up_uid,
                 "uploaded_by_name": up_name,
                 "uploaded_at": up_at.isoformat() if up_at else None,
-                "checked_by_name": checked_by_name if eff_status in ("checked", "policy_issued") else None,
+                "checked_at": eff_checked_at.isoformat() if eff_checked_at else None,
+                "checked_by_name": eff_checked_by_name if eff_status in ("checked", "policy_issued") else None,
+                "auto_checked_by_policy": auto_checked_by_policy,
                 "policy_issued_by_name": policy_issuer_name if eff_status == "policy_issued" else None,
                 "display_actor": display_actor,
             })
@@ -1267,6 +1378,87 @@ def resolve_quote_tasks_for_tenures_batch(
         checked_cnt = sum(1 for item in tasks if item["status"] == "checked")
         policy_cnt = sum(1 for item in tasks if item["status"] == "policy_issued")
         required_cnt = sum(1 for item in tasks if item["status"] in ("pending", "uploaded", "checked", "policy_issued"))
+
+        # Guided placeholder slots for Comparison Workspace on empty future tenures outside active date windows
+        suggested_tasks: list[dict[str, Any]] = []
+        suggested_rule_label: str | None = None
+        if not is_closed and required_cnt == 0:
+            skipped_cids = {r.company_id for r in t_explicit if r.status == "skipped"}
+            tv_obj = getattr(t, "tracked_vehicle", None)
+            t_cust_id = getattr(t, "customer_id", None) or (
+                getattr(tv_obj, "customer_id", None) if tv_obj else None
+            )
+            suggested_cids: list[str] = []
+
+            sug_special = _select_matching_special_rule(
+                special_rules,
+                window_id=None,
+                scenario=scenario,
+                bucket=bucket,
+                customer_id=t_cust_id,
+                customer_name=getattr(t, "customer_name", None) or "",
+            )
+            if sug_special is not None and sug_special.company_ids:
+                suggested_cids = list(sug_special.company_ids or [])
+                suggested_rule_label = f"Special: {sug_special.customer_name_pattern}"
+            elif active_windows:
+                fallback_win = active_windows[-1]
+                win_tpl = tpl_by_win_slot.get((fallback_win.id, scenario, bucket))
+                if win_tpl and win_tpl.company_ids:
+                    suggested_cids = list(win_tpl.company_ids or [])
+                    suggested_rule_label = f"Suggested ({fallback_win.name})"
+            else:
+                legacy_tpl = tpl_by_win_slot.get((None, scenario, bucket))
+                if legacy_tpl and legacy_tpl.company_ids:
+                    suggested_cids = list(legacy_tpl.company_ids or [])
+                    suggested_rule_label = "Suggested Template"
+
+            if not suggested_cids:
+                slug_priority = ("takaful-malaysia", "liberty", "etiqa")
+                by_slug = {
+                    (getattr(c, "slug", "") or "").strip().lower(): c.id
+                    for c in companies
+                }
+                for sl in slug_priority:
+                    if sl in by_slug:
+                        suggested_cids.append(by_slug[sl])
+                if suggested_cids:
+                    suggested_rule_label = "Recommended Insurers"
+
+            for raw_cid in suggested_cids:
+                cid = str(raw_cid or "").strip()
+                if not cid or cid in skipped_cids or cid in quoted_by_comp:
+                    continue
+                comp = companies_by_id.get(cid)
+                if not comp:
+                    continue
+                eff_uid = assign_by_comp.get(cid)
+                eff_user = staff_map.get(eff_uid) if eff_uid else None
+                assigned_name = display_staff_name(eff_user)
+                suggested_tasks.append({
+                    "id": None,
+                    "company_id": cid,
+                    "company_name": comp.name,
+                    "short_name": get_insurer_short_name(comp.name),
+                    "compact_name": get_insurer_compact_name(comp.name),
+                    "assigned_user_id": eff_uid,
+                    "assigned_user_name": assigned_name,
+                    "assignment_overridden": False,
+                    "status": "pending",
+                    "is_done": False,
+                    "stage_label": "To Quote",
+                    "source": "suggested",
+                    "uploaded_session_id": None,
+                    "uploaded_by_id": None,
+                    "uploaded_by_name": None,
+                    "uploaded_at": None,
+                    "checked_at": None,
+                    "checked_by_name": None,
+                    "auto_checked_by_policy": False,
+                    "policy_issued_by_name": None,
+                    "display_actor": assigned_name,
+                })
+
         out[t.id] = {
             "scenario": scenario,
             "scenario_label": SCENARIO_LABELS[scenario],
@@ -1276,6 +1468,8 @@ def resolve_quote_tasks_for_tenures_batch(
             "window_name": matched_window.name if matched_window else None,
             "applied_rule_label": applied_rule_label,
             "tasks": tasks,
+            "suggested_tasks": suggested_tasks,
+            "suggested_rule_label": suggested_rule_label,
             "pending_count": pending_cnt,
             "uploaded_count": uploaded_cnt,
             "checked_count": checked_cnt,
@@ -1300,7 +1494,13 @@ def materialize_template_tasks_for_tenure(
 
     sessions = list(
         db.scalars(
-            select(SessionModel).where(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(
                 SessionModel.tenure_id == tenure.id,
                 SessionModel.status != "trash",
             )
@@ -1321,17 +1521,77 @@ def materialize_template_tasks_for_tenure(
             tenure_id=tenure.id,
             company_id=cid,
             assigned_user_id=item.get("assigned_user_id"),
+            assignment_overridden=bool(item.get("assignment_overridden", False)),
             status=db_status,
             source="template",
             uploaded_session_id=item.get("uploaded_session_id"),
             uploaded_by_id=item.get("uploaded_by_id"),
             uploaded_at=datetime.fromisoformat(item["uploaded_at"]) if item.get("uploaded_at") else None,
+            checked_at=datetime.fromisoformat(item["checked_at"]) if item.get("checked_at") else None,
         )
         db.add(row)
         existing_by_cid[cid] = row
         created.append(row)
     db.flush()
     return created
+
+
+def mark_tenure_quote_task_checked(
+    db: Session,
+    tenure: InsuranceTenure,
+    session: SessionModel,
+    *,
+    user: User,
+    now: datetime | None = None,
+) -> None:
+    """Mark the specific insurer quote task for this quotation session as Checked."""
+    if getattr(session, "document_type", "quotation") == "covernote":
+        return
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    cid = _match_session_company_id(session, companies_by_id, companies_by_norm)
+    if not cid:
+        return
+    materialize_template_tasks_for_tenure(db, tenure)
+    ts = _utcnow(now)
+    row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == cid,
+        )
+    )
+    if row is None:
+        default_assign = db.scalar(
+            select(InsurerStaffAssignment.assigned_user_id).where(
+                InsurerStaffAssignment.insurance_company_id == cid
+            )
+        )
+        row = TenureQuoteTask(
+            id=new_id(),
+            tenure_id=tenure.id,
+            company_id=cid,
+            assigned_user_id=default_assign,
+            assignment_overridden=False,
+            status="checked",
+            source="custom",
+            uploaded_session_id=session.id,
+            uploaded_by_id=getattr(session, "owner_id", None),
+            uploaded_at=session.created_at or ts,
+            checked_at=ts,
+            checked_by_id=user.id,
+        )
+        db.add(row)
+    else:
+        if row.status != "policy_issued":
+            row.status = "checked"
+        if not row.uploaded_session_id:
+            row.uploaded_session_id = session.id
+        if not row.uploaded_by_id:
+            row.uploaded_by_id = getattr(session, "owner_id", None)
+        if not row.uploaded_at:
+            row.uploaded_at = session.created_at or ts
+        row.checked_at = ts
+        row.checked_by_id = user.id
+    db.flush()
 
 
 def upsert_tenure_quote_task(
@@ -1362,6 +1622,7 @@ def upsert_tenure_quote_task(
             TenureQuoteTask.company_id == company_id,
         )
     )
+    has_explicit_assign = assigned_user_id is not ...
     if row is None:
         resolved_map = resolve_quote_tasks_for_tenures_batch(db, [tenure])
         existing_resolved = next(
@@ -1403,7 +1664,8 @@ def upsert_tenure_quote_task(
             id=new_id(),
             tenure_id=tenure.id,
             company_id=company_id,
-            assigned_user_id=default_assign if assigned_user_id is ... else assigned_user_id,
+            assigned_user_id=assigned_user_id if has_explicit_assign else default_assign,
+            assignment_overridden=has_explicit_assign,
             status=effective_status,
             source=effective_source,
             uploaded_session_id=existing_resolved.get("uploaded_session_id") if existing_resolved else None,
@@ -1412,15 +1674,22 @@ def upsert_tenure_quote_task(
         )
         db.add(row)
     else:
-        if assigned_user_id is not ...:
+        if has_explicit_assign:
             row.assigned_user_id = assigned_user_id
+            row.assignment_overridden = True
         if status is not None:
             row.status = status
 
     db.commit()
     sessions = list(
         db.scalars(
-            select(SessionModel).where(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(
                 SessionModel.tenure_id == tenure.id,
                 SessionModel.status != "trash",
             )
@@ -1450,7 +1719,13 @@ def delete_tenure_quote_task(
         db.commit()
     sessions = list(
         db.scalars(
-            select(SessionModel).where(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(
                 SessionModel.tenure_id == tenure.id,
                 SessionModel.status != "trash",
             )
@@ -1539,8 +1814,9 @@ def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:
             staff_map={},
             extra_sessions_by_id=sess_by_id,
         )
-        is_checked_stage = bool(
-            getattr(t, "checked_at", None) or t.stage in _CHECKED_OR_LATER_STAGES or t.status == "hit"
+        policy_updated = is_tenure_policy_updated(
+            t,
+            has_covernote_session=(cn_sess is not None or policy_comp_id is not None),
         )
         all_cids: list[str] = []
         if policy_comp_id:
@@ -1558,11 +1834,20 @@ def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:
                 up_sid = policy_sid or (qinfo or {}).get("session_id")
                 up_uid = getattr(cn_sess, "owner_id", None) if cn_sess else (qinfo or {}).get("uploaded_by_id")
                 up_at = policy_at or (qinfo or {}).get("uploaded_at")
+                chk_at = policy_at or (qinfo or {}).get("checked_at") or getattr(t, "checked_at", None)
+                chk_uid = (qinfo or {}).get("checked_by_id") or getattr(t, "checked_by_id", None)
             else:
-                st = "checked" if is_checked_stage else "uploaded"
-                up_sid = (qinfo or {}).get("session_id")
+                q_sid = (qinfo or {}).get("session_id")
+                quote_explicit_chk = bool(
+                    (qinfo or {}).get("checked_at")
+                    or (t.checked_session_id and q_sid == t.checked_session_id)
+                )
+                st = "checked" if (policy_updated or quote_explicit_chk) else "uploaded"
+                up_sid = q_sid
                 up_uid = (qinfo or {}).get("uploaded_by_id")
                 up_at = (qinfo or {}).get("uploaded_at")
+                chk_at = (qinfo or {}).get("checked_at") or (policy_at or getattr(t, "checked_at", None) if st == "checked" else None)
+                chk_uid = (qinfo or {}).get("checked_by_id") or (getattr(t, "checked_by_id", None) if st == "checked" else None)
 
             db.add(
                 TenureQuoteTask(
@@ -1570,11 +1855,14 @@ def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:
                     tenure_id=t.id,
                     company_id=cid,
                     assigned_user_id=None,
+                    assignment_overridden=False,
                     status=st,
                     source="seeded",
                     uploaded_session_id=up_sid,
                     uploaded_by_id=up_uid,
                     uploaded_at=up_at,
+                    checked_at=chk_at,
+                    checked_by_id=chk_uid,
                 )
             )
             existing_pairs.add((t.id, cid))

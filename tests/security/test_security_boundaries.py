@@ -130,8 +130,18 @@ def test_fastapi_mutating_routes_require_authentication_or_documented_exemptions
         if route.path in DOCUMENTED_EXEMPTIONS:
             continue
 
-        # Check dependencies for current_auth, current_user, or require_role
-        dep_names = [d.call.__name__ for d in route.dependant.dependencies if hasattr(d, "call") and hasattr(d.call, "__name__")]
+        # Check transitive dependencies for current_auth, current_user, or require_role
+        dep_names: list[str] = []
+        seen_deps: set[int] = set()
+        stack = list(route.dependant.dependencies)
+        while stack:
+            dep = stack.pop()
+            if id(dep) in seen_deps:
+                continue
+            seen_deps.add(id(dep))
+            if hasattr(dep, "call") and hasattr(dep.call, "__name__"):
+                dep_names.append(dep.call.__name__)
+            stack.extend(getattr(dep, "dependencies", ()) or ())
         has_auth_dep = any(
             name in {"current_user", "current_auth", "require_role", "require_dev", "require_admin"}
             for name in dep_names

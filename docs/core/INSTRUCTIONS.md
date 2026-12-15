@@ -8,6 +8,7 @@ How the owner talks, how to interpret him, and how every interaction must run. T
 - Example: "there should be around 156 unique chats" is a reference about scale, not a request to find or reconstruct 156 logs. Do not hunt for things he did not ask for.
 - If a request seems impossible, excessive, or asks you to invent history — stop, interpret intent, and ask. Never guess and never fabricate.
 - He expects agents to think realistically, not mechanically.
+- **Terminology / Shorthand:** Whenever the owner says **"QRL"**, he means the **Quote RiskLocker website** (`quote_risklocker` — this web app / repo).
 
 ## Interaction Rules
  

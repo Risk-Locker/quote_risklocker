@@ -42,6 +42,8 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { CopilotProvider } from "@/components/copilot/CopilotProvider";
 import { GlobalAiCopilot } from "@/components/global-ai-copilot";
+import { NonMotorCopilotProvider } from "@/components/non-motor/copilot/NonMotorCopilotProvider";
+import { GlobalNonMotorCopilot } from "@/components/non-motor/copilot/GlobalNonMotorCopilot";
 import { GeminiHeaderMeter } from "@/components/gemini-header-meter";
 import { AdminFollowProvider } from "@/components/realtime/AdminFollowProvider";
 import { AdminFollowHud } from "@/components/realtime/AdminFollowHud";
@@ -92,14 +94,7 @@ const navSections: NavSection[] = [
   },
 ];
 
-const nonMotorNavSections: NavSection[] = [
-  {
-    title: "NON-MOTOR WORKSPACE",
-    items: [
-      { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },
-      { href: "/non-motor" as Route, label: "Sessions", icon: ClockCounterClockwise },
-    ],
-  },
+const platformOnlySections: NavSection[] = [
   {
     title: "PLATFORM",
     staffRestricted: true,
@@ -113,6 +108,33 @@ const nonMotorNavSections: NavSection[] = [
   },
 ];
 
+const nonMotorNavSections: NavSection[] = [
+  {
+    title: "NON-MOTOR OPERATIONS",
+    items: [
+      { href: "/non-motor" as Route, label: "Renewal Ledger", icon: CalendarBlank },
+      { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },
+      { href: "/non-motor/copilot" as Route, label: "AI Copilot", icon: Robot },
+    ],
+  },
+  {
+    title: "CONFIGURATION",
+    staffRestricted: true,
+    items: [
+      { href: "/non-motor/settings" as Route, label: "Non-Motor Settings", icon: SlidersHorizontal, staffRestricted: true },
+    ],
+  },
+  {
+    title: "SYSTEM",
+    staffRestricted: true,
+    items: [
+      { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
+      { href: "/inbox" as Route, label: "Inbox", icon: Bell, staffRestricted: true },
+      { href: "/non-motor/trash" as Route, label: "Trash", icon: Trash, staffRestricted: true },
+    ],
+  },
+];
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -121,6 +143,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [activePortal, setActivePortal] = useState<"motor" | "non_motor">("motor");
+  const [portalSynced, setPortalSynced] = useState(false);
   const [latestPolicyIssue, setLatestPolicyIssue] = useState<{
     tenure_id?: string;
     vehicle_no?: string;
@@ -202,10 +226,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const isNonMotorRoute = Boolean(pathname?.startsWith("/non-motor"));
   const isSettingsRoute = Boolean(pathname?.startsWith("/settings"));
+  const isSharedSystemRoute = isSettingsRoute || pathname === "/inbox";
   const canMotor = hasPortalAccess(user, "motor");
   const canNonMotor = hasPortalAccess(user, "non_motor");
   const isPlatformAdmin = user?.role === "dev" || user?.role === "admin";
   const isStaff = user?.role === "staff";
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (isNonMotorRoute) {
+        window.sessionStorage.setItem("rl_active_portal", "non_motor");
+        setActivePortal("non_motor");
+      } else if (!isSharedSystemRoute && !pathname?.startsWith("/hub")) {
+        window.sessionStorage.setItem("rl_active_portal", "motor");
+        setActivePortal("motor");
+      } else if (isSharedSystemRoute) {
+        const stored = window.sessionStorage.getItem("rl_active_portal");
+        if (stored === "non_motor" || stored === "motor") {
+          setActivePortal(stored);
+        }
+      }
+    } catch {
+      // Best effort
+    } finally {
+      setPortalSynced(true);
+    }
+  }, [pathname, isNonMotorRoute, isSharedSystemRoute]);
 
   // Client-side route guard:
   // 1) Staff users cannot view platform admin/builder/settings/extraction/system pages
@@ -220,10 +267,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       pathname === "/inbox" ||
       pathname === "/trash");
 
-  const isMotorRoute = !isNonMotorRoute && !isSettingsRoute && !pathname?.startsWith("/hub");
+  const isMotorRoute = !isNonMotorRoute && !isSharedSystemRoute && !pathname?.startsWith("/hub");
   const isPortalDenied =
     Boolean(user) &&
     ((isNonMotorRoute && !canNonMotor) || (isMotorRoute && !canMotor));
+
+  const useNonMotorSidebar =
+    isNonMotorRoute ||
+    (isSharedSystemRoute && canNonMotor && (!canMotor || activePortal === "non_motor"));
 
   const isRestrictedForStaff = isRestrictedPlatformRoute || isPortalDenied;
 
@@ -231,13 +282,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!authLoading && user && isRestrictedForStaff) {
       if (isPortalDenied) {
         router.replace("/hub" as Route);
-      } else if (isNonMotorRoute) {
+      } else if (useNonMotorSidebar) {
         router.replace("/non-motor" as Route);
       } else {
         router.replace("/upload/marketing-comparison" as Route);
       }
     }
-  }, [authLoading, user, isRestrictedForStaff, isPortalDenied, isNonMotorRoute, router]);
+  }, [authLoading, user, isRestrictedForStaff, isPortalDenied, useNonMotorSidebar, router]);
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -246,18 +297,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const loadUnread = useCallback(async () => {
     try {
-      const result = await api<{ unread_count: number }>("/notifications/unread-count");
+      const portalParam = useNonMotorSidebar ? "non_motor" : "motor";
+      const result = await api<{ unread_count: number }>(
+        `/notifications/unread-count?portal=${portalParam}`,
+      );
       setUnreadCount(result.unread_count);
     } catch {
       setUnreadCount(0);
     }
-  }, []);
+  }, [useNonMotorSidebar]);
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (!authLoading && user && portalSynced) {
       loadUnread();
     }
-  }, [loadUnread, pathname, authLoading, user]);
+  }, [loadUnread, pathname, authLoading, user, portalSynced]);
 
   async function signOut() {
     setSigningOut(true);
@@ -292,10 +346,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const useNonMotorSidebar = isNonMotorRoute || (isSettingsRoute && !canMotor && canNonMotor);
   const filteredSections =
     isSettingsRoute && !canMotor && !canNonMotor
-      ? nonMotorNavSections.filter((s) => s.title === "PLATFORM")
+      ? platformOnlySections
       : useNonMotorSidebar
         ? nonMotorNavSections
         : navSections;
@@ -313,10 +366,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ? "/non-motor"
         : "/upload/marketing-comparison"
   ) as Route;
-  const showMotorCopilot = !isNonMotorRoute && !isSettingsRoute && canMotor;
+  const showMotorCopilot = !useNonMotorSidebar && !isNonMotorRoute && !isSettingsRoute && canMotor;
+  const showNonMotorCopilot = useNonMotorSidebar && canNonMotor;
 
   return (
     <CopilotProvider>
+    <NonMotorCopilotProvider>
     <AdminFollowProvider>
     <div className="min-h-screen bg-[var(--rl-bg)]">
       {stageLabel ? (
@@ -363,7 +418,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     href={"/upload/marketing-comparison" as Route}
                     className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                      !isNonMotorRoute && !isSettingsRoute
+                      !useNonMotorSidebar && !isSettingsRoute
                         ? "bg-[var(--rl-black)] text-white"
                         : "text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)]"
                     }`}
@@ -376,7 +431,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     href={"/non-motor" as Route}
                     className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                      isNonMotorRoute
+                      useNonMotorSidebar
                         ? "bg-[var(--rl-red)] text-white"
                         : "text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)]"
                     }`}
@@ -756,9 +811,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
       {/* Global AI Copilot & Admin Live Follow Overlay */}
       {showMotorCopilot ? <GlobalAiCopilot /> : null}
+      {showNonMotorCopilot ? <GlobalNonMotorCopilot /> : null}
       <AdminFollowHud />
     </div>
     </AdminFollowProvider>
+    </NonMotorCopilotProvider>
     </CopilotProvider>
   );
 }

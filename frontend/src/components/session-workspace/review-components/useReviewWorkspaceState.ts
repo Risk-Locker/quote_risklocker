@@ -88,6 +88,10 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     checked_at: string | null;
     checked_by: string | null;
   } | null>(null);
+  const [sessionCheckedOverride, setSessionCheckedOverride] = useState<{
+    checked_at: string | null;
+    checked_by: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -775,13 +779,32 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
   useEffect(() => {
     setTenureStageOverride(null);
     setCheckedMetaOverride(null);
+    setSessionCheckedOverride(null);
     setMarkCheckedModalOpen(false);
     setMarkCheckedError(null);
-  }, [workspace?.session_id, workspace?.tenure_stage, workspace?.tenure_checked_at]);
+  }, [
+    workspace?.session_id,
+    workspace?.tenure_stage,
+    workspace?.tenure_checked_at,
+    workspace?.session_checked_at,
+    workspace?.is_session_checked,
+  ]);
 
   const effectiveTenureStage = tenureStageOverride ?? workspace?.tenure_stage ?? null;
   const effectiveCheckedAt = checkedMetaOverride?.checked_at ?? workspace?.tenure_checked_at ?? null;
   const effectiveCheckedBy = checkedMetaOverride?.checked_by ?? workspace?.tenure_checked_by ?? null;
+  const isCurrentSessionChecked = Boolean(
+    sessionCheckedOverride?.checked_at ||
+      workspace?.is_session_checked ||
+      workspace?.session_checked_at
+  );
+  const effectiveSessionCheckedAt =
+    sessionCheckedOverride?.checked_at ?? workspace?.session_checked_at ?? null;
+  const effectiveSessionCheckedBy =
+    sessionCheckedOverride?.checked_by ?? workspace?.session_checked_by ?? null;
+  const isAutoCheckedByPolicy = Boolean(
+    workspace?.is_auto_checked_by_policy && !sessionCheckedOverride?.checked_at
+  );
 
   async function saveAndCheckLearning() {
     setActionError(null);
@@ -790,13 +813,23 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       const savedSnap = await save();
       const targetSnap = savedSnap || workspace;
       const currentStage = tenureStageOverride ?? targetSnap?.tenure_stage ?? "Quotations";
+      const alreadyCheckedForSession = Boolean(
+        sessionCheckedOverride?.checked_at ||
+          targetSnap?.is_session_checked ||
+          targetSnap?.session_checked_at
+      );
+      const isPolicyTerminal =
+        currentStage === "Issue Policy" ||
+        currentStage === "Close - Win" ||
+        currentStage === "Close - Lose";
       if (
         hadPendingEdits &&
         targetSnap &&
         !targetSnap.is_test &&
         targetSnap.tenure_id &&
         targetSnap.document_type !== "covernote" &&
-        (!currentStage || currentStage === "Quotations")
+        !alreadyCheckedForSession &&
+        !isPolicyTerminal
       ) {
         setMarkCheckedError(null);
         setMarkCheckedModalOpen(true);
@@ -818,6 +851,8 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
         stage: string;
         checked_at: string | null;
         checked_by: string | null;
+        session_checked_at?: string | null;
+        session_checked_by?: string | null;
       }>(`/sessions/${targetId}/mark-checked`, {
         method: "POST",
       });
@@ -825,6 +860,10 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
       setCheckedMetaOverride({
         checked_at: res.checked_at || new Date().toISOString(),
         checked_by: res.checked_by || null,
+      });
+      setSessionCheckedOverride({
+        checked_at: res.session_checked_at || res.checked_at || new Date().toISOString(),
+        checked_by: res.session_checked_by || res.checked_by || null,
       });
       setMarkCheckedModalOpen(false);
       setToastMessage("Marked as Checked — ready to send to client.");
@@ -912,6 +951,10 @@ export function useReviewWorkspaceState(props: UseReviewWorkspaceStateProps = {}
     effectiveTenureStage,
     effectiveCheckedAt,
     effectiveCheckedBy,
+    isCurrentSessionChecked,
+    effectiveSessionCheckedAt,
+    effectiveSessionCheckedBy,
+    isAutoCheckedByPolicy,
     handleSyncTenureFromActivity,
     syncForm,
     mutation,

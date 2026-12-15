@@ -50,6 +50,8 @@ export function TeaserControlsPane({
   onOptionChange,
 }: TeaserControlsPaneProps) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const hasEntries = studio.entries.length > 0;
   const recommendedCount = studio.entries.filter((e) => e.is_recommended).length;
   const rt12m = studio.tenure.road_tax_12m ?? studio.tenure.road_tax ?? 0;
   const rt6m = studio.tenure.road_tax_6m ?? 0;
@@ -62,59 +64,67 @@ export function TeaserControlsPane({
           <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
             1. Quotation &amp; Roadtax
           </span>
-          <div className="flex items-center gap-1.5 text-[11px]">
-            <button
-              type="button"
-              onClick={onSelectAllVisible}
-              className="font-semibold text-[var(--rl-text-strong)] hover:underline"
-            >
-              All ({studio.entries.length})
-            </button>
-            {recommendedCount > 0 && (
-              <>
-                <span className="text-[var(--rl-text-muted)]">·</span>
-                <button
-                  type="button"
-                  onClick={onSelectRecommended}
-                  className="font-semibold text-emerald-700 hover:underline"
-                >
-                  Recommended ({recommendedCount})
-                </button>
-              </>
-            )}
-          </div>
+          {hasEntries && (
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={onSelectAllVisible}
+                className="font-semibold text-[var(--rl-text-strong)] hover:underline"
+              >
+                All ({studio.entries.length})
+              </button>
+              {recommendedCount > 0 && (
+                <>
+                  <span className="text-[var(--rl-text-muted)]">·</span>
+                  <button
+                    type="button"
+                    onClick={onSelectRecommended}
+                    className="font-semibold text-emerald-700 hover:underline"
+                  >
+                    Recommended ({recommendedCount})
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {studio.entries.map((e) => {
-            const active = !activeRoadtaxPreset && selectedEntryIds.includes(e.id);
-            return (
-              <button
-                key={e.id}
-                type="button"
-                onClick={() => onToggleEntry(e.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-all ${
-                  active
-                    ? "border-emerald-600 bg-emerald-50 text-emerald-950 shadow-2xs"
-                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-muted)] hover:bg-neutral-50"
-                }`}
-              >
-                <span
-                  className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border text-[9px] ${
-                    active ? "border-emerald-600 bg-emerald-600 text-white" : "border-neutral-300 bg-white"
+        {!hasEntries ? (
+          <div className="rounded-lg border border-dashed border-[var(--rl-border)] bg-white px-3 py-2 text-[11.5px] text-[var(--rl-text-muted)]">
+            No visible quotations yet — select a Roadtax Message below or upload a quote.
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {studio.entries.map((e) => {
+              const active = !activeRoadtaxPreset && selectedEntryIds.includes(e.id);
+              return (
+                <button
+                  key={e.id}
+                  type="button"
+                  onClick={() => onToggleEntry(e.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-all ${
+                    active
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-950 shadow-2xs"
+                      : "border-[var(--rl-border)] bg-white text-[var(--rl-text-muted)] hover:bg-neutral-50"
                   }`}
                 >
-                  {active ? "✓" : ""}
-                </span>
-                <span className="truncate max-w-[140px]">{e.display_company_name}</span>
-                {e.is_recommended && <span className="text-amber-500">★</span>}
-                <span className="font-mono text-[11px] opacity-80">
-                  RM {e.final_payable.toLocaleString("en-MY", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span
+                    className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border text-[9px] ${
+                      active ? "border-emerald-600 bg-emerald-600 text-white" : "border-neutral-300 bg-white"
+                    }`}
+                  >
+                    {active ? "✓" : ""}
+                  </span>
+                  <span className="truncate max-w-[140px]">{e.display_company_name}</span>
+                  {e.is_recommended && <span className="text-amber-500">★</span>}
+                  <span className="font-mono text-[11px] opacity-80">
+                    RM {e.final_payable.toLocaleString("en-MY", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Roadtax Quick Message Buttons */}
         {studio.roadtax_presets && (
@@ -133,9 +143,11 @@ export function TeaserControlsPane({
                 }`}
               >
                 <span>Roadtax - 12 months</span>
-                <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "12m" ? "text-emerald-300" : "text-neutral-500"}`}>
-                  RM {rt12m.toFixed(2)}
-                </span>
+                {rt12m > 0 && (
+                  <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "12m" ? "text-emerald-300" : "text-neutral-500"}`}>
+                    RM {rt12m.toFixed(2)}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -147,9 +159,11 @@ export function TeaserControlsPane({
                 }`}
               >
                 <span>Roadtax - 6 months</span>
-                <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "6m" ? "text-emerald-300" : "text-neutral-500"}`}>
-                  RM {rt6m.toFixed(2)}
-                </span>
+                {rt6m > 0 && (
+                  <span className={`font-mono text-[10.5px] ${activeRoadtaxPreset === "6m" ? "text-emerald-300" : "text-neutral-500"}`}>
+                    RM {rt6m.toFixed(2)}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -168,18 +182,19 @@ export function TeaserControlsPane({
       </section>
 
       {/* 2. Message Style & Saved Templates */}
-      <section className="grid gap-2.5">
+      <section className={`grid gap-2.5 ${!hasEntries ? "opacity-50 pointer-events-none" : ""}`}>
         <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-          2. Style & Templates
+          2. Style &amp; Templates
         </span>
 
         <div className="grid grid-cols-2 gap-1.5">
           {studio.builtin_styles.map((style) => {
-            const active = !activeTemplateId && activeBuiltinId === style.id;
+            const active = !activeRoadtaxPreset && !activeTemplateId && activeBuiltinId === style.id;
             return (
               <button
                 key={style.id}
                 type="button"
+                disabled={!hasEntries}
                 title={style.description}
                 onClick={() => onSelectBuiltin(style.id)}
                 className={`text-left rounded-lg border px-3 py-2 text-[12px] font-bold transition-all ${
@@ -197,8 +212,9 @@ export function TeaserControlsPane({
         {studio.templates.length > 0 && (
           <div className="grid gap-1.5 pt-0.5 max-h-40 overflow-y-auto pr-0.5">
             {studio.templates.map((tpl) => {
-              const active = activeTemplateId === tpl.id;
+              const active = !activeRoadtaxPreset && activeTemplateId === tpl.id;
               const isDefault = tpl.is_default_single || tpl.is_default_multi;
+              const isConfirmingDel = confirmDeleteId === tpl.id;
               return (
                 <div
                   key={tpl.id}
@@ -210,7 +226,11 @@ export function TeaserControlsPane({
                 >
                   <button
                     type="button"
-                    onClick={() => onSelectSavedTemplate(tpl)}
+                    disabled={!hasEntries}
+                    onClick={() => {
+                      setConfirmDeleteId(null);
+                      onSelectSavedTemplate(tpl);
+                    }}
                     className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
                   >
                     <span className="text-[12px] font-semibold text-[var(--rl-text-strong)] truncate">
@@ -222,24 +242,49 @@ export function TeaserControlsPane({
                       </span>
                     )}
                   </button>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      title="Edit template"
-                      onClick={() => onEditTemplate(tpl)}
-                      className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-black/5 hover:text-[var(--rl-text-strong)]"
-                    >
-                      <PencilSimple size={13} weight="bold" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete template"
-                      disabled={deletingTemplateId === tpl.id}
-                      onClick={() => onDeleteTemplate(tpl.id)}
-                      className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
-                    >
-                      <Trash size={13} weight="bold" />
-                    </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isConfirmingDel ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={deletingTemplateId === tpl.id}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDeleteTemplate(tpl.id);
+                          }}
+                          className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+                        >
+                          {deletingTemplateId === tpl.id ? "..." : "Confirm"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[var(--rl-text-muted)] hover:bg-neutral-50"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          title="Edit template"
+                          onClick={() => onEditTemplate(tpl)}
+                          className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-black/5 hover:text-[var(--rl-text-strong)]"
+                        >
+                          <PencilSimple size={13} weight="bold" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete template"
+                          disabled={deletingTemplateId === tpl.id}
+                          onClick={() => setConfirmDeleteId(tpl.id)}
+                          className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                        >
+                          <Trash size={13} weight="bold" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -249,7 +294,7 @@ export function TeaserControlsPane({
       </section>
 
       {/* 3. Quick Settings */}
-      <section className="grid gap-2">
+      <section className={`grid gap-2 ${!hasEntries ? "opacity-50 pointer-events-none" : ""}`}>
         <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
           3. Language & Tone
         </span>
@@ -290,7 +335,7 @@ export function TeaserControlsPane({
       </section>
 
       {/* 4. Collapsible More Options */}
-      <section className="rounded-lg border border-[var(--rl-border)] bg-white overflow-hidden">
+      <section className={`rounded-lg border border-[var(--rl-border)] bg-white overflow-hidden ${!hasEntries ? "opacity-50 pointer-events-none" : ""}`}>
         <button
           type="button"
           onClick={() => setShowMoreOptions((v) => !v)}

@@ -301,8 +301,31 @@ export function KeysAndModelsTab({
     }
   }
 
+  const unpausedHealthy = accounts.filter(
+    (a) => !a.is_paused && a.status !== "denied" && a.status !== "invalid_key"
+  );
+  const missingWorkloads: string[] = [];
+  if (accounts.length > 0) {
+    if (!unpausedHealthy.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "extraction_only")) {
+      missingWorkloads.push("Motor Extraction");
+    }
+    if (!unpausedHealthy.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "copilot_only")) {
+      missingWorkloads.push("Copilot");
+    }
+    if (!unpausedHealthy.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "non_motor_only")) {
+      missingWorkloads.push("Non-Motor");
+    }
+  }
+
   return (
     <div className="space-y-5">
+      {missingWorkloads.length > 0 ? (
+        <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-amber)] bg-[var(--rl-surface)] px-4 py-3 text-xs text-[var(--rl-text-strong)]">
+          <span className="font-semibold text-[var(--rl-amber)]">Workload Key Gap:</span>{" "}
+          {missingWorkloads.join(", ")} currently {missingWorkloads.length === 1 ? "has" : "have"} 0 eligible unpaused keys under active Workload Scope assignments (check paused keys, 401/403 auth quarantine, or key scope).
+        </div>
+      ) : null}
+
       {/* Configured Fleet Keys Table */}
       <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)]">
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--rl-border)]">
@@ -545,15 +568,22 @@ export function KeysAndModelsTab({
                 </div>
 
                 {pr ? (
-                  <div className="pt-2 border-t border-[var(--rl-border)] space-y-1 text-xs font-mono">
+                  <div className="pt-2 border-t border-[var(--rl-border)] space-y-1.5 text-xs font-mono">
                     {pr.results.map((r) => (
-                      <div key={r.account_id} className="flex items-center justify-between gap-2">
-                        <span className="text-[var(--rl-text-muted)]">
-                          {r.label} ({r.masked_key})
-                        </span>
-                        <span className={r.ok ? "text-[var(--rl-text-strong)]" : "text-[var(--rl-red)] font-semibold"}>
-                          {r.ok ? `200 OK · ${r.latency_ms}ms` : `HTTP ${r.status_code} · ${r.latency_ms}ms`}
-                        </span>
+                      <div key={r.account_id} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[var(--rl-text-muted)]">
+                            {r.label} ({r.masked_key})
+                          </span>
+                          <span className={r.ok ? "text-[var(--rl-text-strong)]" : "text-[var(--rl-red)] font-semibold"}>
+                            {r.ok ? `200 OK · ${r.latency_ms}ms` : `HTTP ${r.status_code} · ${r.latency_ms}ms`}
+                          </span>
+                        </div>
+                        {!r.ok && r.error ? (
+                          <div className="text-[11px] text-[var(--rl-red)] break-words">
+                            {r.error}
+                          </div>
+                        ) : null}
                       </div>
                     ))}
                   </div>

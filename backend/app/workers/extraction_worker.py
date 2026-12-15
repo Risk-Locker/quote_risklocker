@@ -37,6 +37,7 @@ from app.extraction.referred_case import (
 )
 from app.extraction.sandbox import extract_with_limits
 from app.models.enums import AccountStatus, RecordStatus
+from app.shared.text_utils import strip_nul_bytes
 from app.services.token_preflight_service import estimate_pdf_tokens
 from app.models.tables import (
     AppSetting,
@@ -150,7 +151,7 @@ def _company_resolution(fields: dict, companies: list[dict]) -> dict:
 
 
 def _record_values(full: dict) -> dict:
-    return {
+    return strip_nul_bytes({
         "method_summary": full.get("method_summary") or [],
         "raw_text": full.get("raw_text") or "",
         "ocr_text": full.get("ocr_text") or "",
@@ -165,7 +166,7 @@ def _record_values(full: dict) -> dict:
         "company_resolution": full.get("company_resolution") or {},
         "warnings": full.get("warnings") or [],
         "reading_quality": full.get("reading_quality") or "check_needed",
-    }
+    })
 
 
 def _release_db_before_blocking_io(db) -> None:
@@ -421,6 +422,7 @@ def process_extraction_job(
     if not values["company_resolution"]:
         values["company_resolution"] = _company_resolution(draft_data.get("fields") or {}, context.get("db_companies") or [])
 
+    values = strip_nul_bytes(values)
     record = db.scalar(select(ExtractionRecord).where(ExtractionRecord.uploaded_file_id == uploaded.id))
     if record is None:
         record = ExtractionRecord(id=new_id(), uploaded_file_id=uploaded.id, **values)
@@ -548,8 +550,8 @@ def process_extraction_job(
             raw_text=raw_evidence,
         )
 
-    draft.fields = fields
-    draft.warnings = list(draft_data.get("warnings") or []) + referee_notices
+    draft.fields = strip_nul_bytes(fields)
+    draft.warnings = strip_nul_bytes(list(draft_data.get("warnings") or []) + referee_notices)
     draft.status = draft_data.get("status") or RecordStatus.CHECK_NEEDED.value
     draft.scalar_decisions = {
         name: {

@@ -765,3 +765,157 @@ def test_saved_template_option_override_and_regenerate_fallback(db_session_facto
             )
     assert "Pelanggan:" in rendered_bm["teaser_text"] or "Perbandingan" in rendered_bm["teaser_text"]
     assert rendered_bm["math_verified"] is True
+
+
+def test_whatsapp_teaser_thought_filtering_thinking_budget_and_6m_roadtax() -> None:
+    from app.services.marketing_comparison.whatsapp_teaser_ai import _call_gemini_text
+
+    captured_payloads: list[dict] = []
+
+    class _FakeGateway:
+        def execute_gemini_request(self, *, payload, parse_fn, priority, **kwargs):
+            captured_payloads.append({"payload": payload, "priority": priority})
+            return parse_fn(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "Internal reasoning RM 99999", "thought": True},
+                                    {"text": "Hi Ahmad, "},
+                                    {"text": "quote WXX1234 is RM 1,470.00."},
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+
+    class _FakePool:
+        def get_all_keys(self):
+            return ["k1"]
+
+    fake_pool = _FakePool()
+    with (
+        patch("app.services.marketing_comparison.whatsapp_teaser_ai.get_key_pool", return_value=fake_pool),
+        patch("app.services.marketing_comparison.whatsapp_teaser_ai.GeminiAccountManager", _FakePool),
+        patch("app.services.ai_fleet_gateway.get_fleet_gateway", return_value=_FakeGateway()),
+    ):
+        txt = _call_gemini_text(system_instruction="sys", user_prompt="usr")
+
+    assert txt == "Hi Ahmad, quote WXX1234 is RM 1,470.00."
+    assert captured_payloads[0]["priority"] == 15
+    assert captured_payloads[0]["payload"]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 6-month roadtax (road_tax / 2) is accepted by numeric verifier
+    fp = build_teaser_fact_pack(_sample_comparison_data(road_tax=438.0, runner_fee=20.0))
+    ver = verify_teaser_numbers("WXX1234 Estimated Roadtax RM 219.00", fp)
+    assert ver["math_verified"] is True
+
+
+def test_whatsapp_teaser_prefers_shared_all_lane_and_sets_yield(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from app.services import ai_fleet_gateway as gw_mod
+    from app.services.ai_fleet_gateway import GeminiFleetGateway
+    from app.services.gemini_account_service import GeminiAccount
+
+    accs = [
+        GeminiAccount(id="ext_0", key="AIzaExtOnlyKey12345678", label="Extraction", status="ready", workload_scope="extraction_only"),
+        GeminiAccount(id="cop_0", key="AIzaCopOnlyKey12345678", label="Copilot", status="ready", workload_scope="copilot_only"),
+        GeminiAccount(id="nm_0", key="AIzaNonMotorKey1234567", label="NonMotor", status="ready", workload_scope="non_motor_only"),
+        GeminiAccount(id="all_0", key="AIzaSharedAllKey123456", label="Shared", status="ready", workload_scope="all"),
+    ]
+    fake_pool = SimpleNamespace(
+        _parallel_models=("gemini-3.1-flash-lite",),
+        sync_accounts=lambda db=None: None,
+        get_accounts=lambda: list(accs),
+        get_all_keys=lambda: [a.key for a in accs],
+        record_success=lambda **kwargs: None,
+        record_failure=lambda *args, **kwargs: None,
+        get_last_error_message=lambda: None,
+    )
+    monkeypatch.setattr(gw_mod, "get_key_pool", lambda: fake_pool)
+    gateway = GeminiFleetGateway(force_memory=True)
+
+    res, wait_s, daily = gateway.reserve_lane(purpose="whatsapp_teaser", priority=15)
+    assert res is not None
+    assert wait_s == 0.0
+    assert daily is False
+    assert res.account_id == "all_0"
+    assert res.account_id not in {"cop_0", "nm_0"}
+    assert (gateway._mem_lanes[res.lane_id].interactive_yield_until or 0.0) > 0.0
+
+
+def test_whatsapp_teaser_zero_roadtax_blueprint_preview_and_role_guard(db_session_factory) -> None:
+    with db_session_factory() as db:
+        staff = _create_user(db, "Teaser Staff", role="staff")
+        guest = _create_user(db, "Viewer Guest", role="guest")
+        veh = TrackedVehicle(id=new_id(), vehicle_no="VAA1122")
+        db.add(veh)
+        db.flush()
+        tenure = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=veh.id,
+            vehicle_no="VAA1122",
+            customer_name="Siti Aminah",
+            coverage_start_date=datetime(2027, 3, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2028, 2, 29, tzinfo=timezone.utc),
+            expiry_month="2028-02",
+            status="draft",
+            road_tax=Decimal("0.00"),
+            runner_fee=Decimal("0.00"),
+            include_road_tax=False,
+            include_runner_fee=False,
+        )
+        db.add(tenure)
+        db.flush()
+        entry = TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=tenure.id,
+            company_name="Allianz",
+            sum_insured=Decimal("50000.00"),
+            motor_premium=Decimal("1000.00"),
+            total_payable=Decimal("1000.00"),
+            towing_limit="Unlimited",
+            waiver_betterment=True,
+            excess=Decimal("0.00"),
+            is_recommended=True,
+        )
+        db.add(entry)
+        db.commit()
+
+        active_user = staff
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(routes.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: active_user
+        client = TestClient(app)
+
+        # 1. Zero roadtax hides Estimated Roadtax RM0.00
+        state_res = client.get(f"/api/comparison/{tenure.id}/whatsapp-teaser/state")
+        assert state_res.status_code == 200
+        presets = state_res.json()["roadtax_presets"]
+        assert "Estimated Roadtax" not in presets["12m"]
+        assert "Estimated Roadtax" not in presets["6m"]
+
+        # 2. Read-only live blueprint preview endpoint renders tokens accurately
+        prev_res = client.post(
+            "/api/comparison/whatsapp-teaser-templates/preview-blueprint",
+            json={
+                "tenure_id": tenure.id,
+                "template_body": "Hi {{customer_name}} ({{plate}})\n{{entries_block}}",
+                "entry_block_body": "*{{display_company_name}}*: {{final_payable}}",
+                "selected_entry_ids": [entry.id],
+            },
+        )
+        assert prev_res.status_code == 200
+        prev_data = prev_res.json()
+        assert "Hi Siti Aminah (VAA1122)" in prev_data["preview_text"]
+        assert "*Allianz*: RM 1,000.00" in prev_data["preview_text"]
+        assert prev_data["math_verified"] is True
+
+        # 3. GET /{tenure_id}/whatsapp-teaser enforces role guard
+        active_user = guest
+        denied_res = client.get(f"/api/comparison/{tenure.id}/whatsapp-teaser")
+        assert denied_res.status_code == 403

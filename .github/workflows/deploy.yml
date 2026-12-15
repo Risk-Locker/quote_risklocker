@@ -173,7 +173,7 @@ jobs:
         working-directory: frontend
         run: |
           npx playwright install chromium
-          npx playwright test e2e/a11y-and-responsive.spec.ts --project=chromium
+          npx playwright test e2e/a11y-and-responsive.spec.ts e2e/non-motor-portal.spec.ts --project=chromium
 
   deploy:
     name: Deploy main to VPS
@@ -393,6 +393,14 @@ jobs:
               sudo systemctl disable --now clamav-daemon clamav-daemon.socket clamav-freshclam 2>/dev/null || true
               sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y clamav clamav-daemon clamav-freshclam >/dev/null 2>&1 || true
               sudo rm -rf /var/lib/clamav /var/log/clamav
+            fi
+
+            # Deduplicate any repeated CSP child-src directives in VPS nginx config without disturbing Certbot SSL
+            NGINX_SITE="/etc/nginx/sites-available/quote-risklocker"
+            if [ -f "$NGINX_SITE" ] && sudo grep -qE "(; child-src 'self' blob:){2,}" "$NGINX_SITE"; then
+              echo "== Cleaning duplicate CSP child-src directives in $NGINX_SITE..."
+              sudo sed -i -E "s|(; child-src 'self' blob:){2,}|; child-src 'self' blob:|g" "$NGINX_SITE"
+              sudo nginx -t && sudo systemctl reload nginx
             fi
 
             # Reload all three processes; delete rl-quote-frontend first so PM2

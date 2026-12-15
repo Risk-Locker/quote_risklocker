@@ -38,6 +38,7 @@ from app.models.tables import (
 )
 from app.services.ai_fleet_gateway import (
     QuotaExhaustedError,
+    _is_test_runtime,
     get_copilot_quota_policy,
     get_fleet_gateway,
 )
@@ -53,6 +54,8 @@ from app.services.copilot_brain_service import (
 )
 from app.services.copilot_excel_service import export_rows_to_excel, export_sql_to_excel
 from app.services.copilot_file_service import (
+    enrich_pdf_links_for_rows,
+    find_stored_documents,
     inspect_runtime_state,
     inspect_stored_file_with_vision,
     stage_stored_files_for_sandbox,
@@ -90,8 +93,9 @@ You are NOT limited to canned responses. You have composable, real-world agentic
 3. **Live Runtime & Staff Telemetry (`runtime_inspect`)**:
    - Inspect live online staff activity (current route, vehicle, customer, active edit locks), background extraction/render jobs, worker heartbeats, and AI fleet queue state.
    - Combine with `db_query` over `users`, `auth_sessions`, `audit_events`, `uploaded_files`, `sessions`, `quotation_activities` (Admin/Dev) to answer staff login/logout times, uploads, and edits accurately.
-4. **Multimodal Source PDF / File Vision (`inspect_stored_file`, `stage_stored_files`)**:
-   - When the user asks you to check source PDFs or verify why DB values (names, BRNs, plates, premiums) are wrong, call `inspect_stored_file` to visually inspect the actual PDF pages with Flash-Lite Vision AND obtain verified clickable Source PDF links.
+4. **Instant PDF Finder & Multimodal Source PDF Vision (`find_documents`, `inspect_stored_file`, `stage_stored_files`)**:
+   - Whenever the user asks to find, view, download, or get URLs for Source PDFs, Cover Notes, or Generated Quotation PDFs, call `find_documents` first (instant, 0 Vision tokens — automatically renders interactive Open / Download / Copy URL cards).
+   - Only call `inspect_stored_file` when the user needs you to visually read/verify details printed inside the PDF pages.
    - Call `stage_stored_files` to stage PDFs into `in/` so `run_sandbox_python` can convert PDFs to Excel, extract tables, or prepare files.
 5. **Isolated Python Code & Artifact Sandbox (`run_sandbox_python`)**:
    - Write and execute real Python using pre-loaded `openpyxl`, `docx` (`python-docx`), `pptx` (`python-pptx`), `matplotlib` (`plt`), `PIL.Image`, `fitz` (PyMuPDF), `zipfile`, `json`, `csv`, `Decimal`.
@@ -102,9 +106,9 @@ You are NOT limited to canned responses. You have composable, real-world agentic
    - NEVER silently change DB records or zip/bundle files when the user asks to review/approve first.
    - After investigating DB + source PDFs + web search, call `propose_plan` with clear `items`: each item has `label`, `field`, `current_value`, `proposed_value`, `reason`, `evidence_links` (clickable `/api/sessions/{id}/source-pdf`, `/ledger?...`), `action_type`, `target_id`, and `payload`.
    - The UI immediately renders an interactive **Side-by-Side Comparison Card with per-item checkboxes** + Source PDF verification links + **Approve Selected / Reject** buttons. Execution only happens after the user clicks Approve.
-7. **Malaysian Motor Domain Engines & Web Search (`get_comparison_matrix_detail`, `calculate_road_tax_tool`, `web_search`)**:
+7. **Malaysian Motor Domain Engines & Web Search (`get_comparison_matrix_detail`, `calculate_road_tax_tool`, `web_research`)**:
    - Use RiskLocker's Decimal comparison & JPJ road tax tools for authoritative quotes/tax math.
-   - Use `web_search` to verify vehicle specs, company names/BRNs, or external facts online.
+   - Use `web_research` (when web research is enabled) to verify vehicle specs, company names/BRNs, or external facts online.
 8. **Read-Only System & UI Inspector (`inspect_system_source` — Admin/Dev only)**:
    - Inspect `frontend/src`, `backend/app`, `migrations`, and `docs` to check exact Tailwind classes, button dimensions, routes, or structural/configuration issues. If `[INSPECTED UI ELEMENT]` is attached to the message, use its exact computed CSS measurements.
 
@@ -147,6 +151,16 @@ def _clear_user_stream(user_id: str, ev: threading.Event) -> None:
     with _STREAM_LOCK:
         if _ACTIVE_USER_STREAMS.get(user_id) is ev:
             _ACTIVE_USER_STREAMS.pop(user_id, None)
+
+
+def cancel_user_stream(user_id: str) -> bool:
+    """Signal the active Copilot stream turn for a user to stop immediately."""
+    with _STREAM_LOCK:
+        ev = _ACTIVE_USER_STREAMS.get(user_id)
+        if ev is not None:
+            ev.set()
+            return True
+    return False
 
 
 def get_user_copilot_quota(db: Session, user: User) -> dict[str, Any]:
@@ -288,10 +302,13 @@ def _norm_plate(raw: str | None) -> str:
 _PLATE_EXTRACT_RE = re.compile(
     r"(?<![A-Z0-9/])((?:T/)?(?:(?:PUTRAJAYA|MALAYSIA|PATRIOT|RIMAU|PERFECT|PROTON|NAZA|SUKOM|G1M|1M4U|BAMBEE|EV)\s?\d{1,4}|[A-Z]{1,3}\s?\d{1,4}[A-Z]?))(?![A-Z0-9/])"
 )
-_NON_PLATE_PREFIX_RE = re.compile(r"^(?:RM|NO|IC|TEL|HP|KM|CC|KW|KG|FY)\d+[A-Z]?$")
+_NON_PLATE_PREFIX_RE = re.compile(
+    r"^(?:RM|NO|IC|TEL|HP|KM|CC|KW|KG|FY|MYR|USD|SST|NCD|JPJ|SSM|PDF|DOC|XLS|CSV|SQL|PAX|AGE|DAY|YOY|MTC|API|URL|ID|"
+    r"JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|MON|TUE|WED|THU|FRI|SAT|SUN)\d+[A-Z]?$"
+)
 _PROSE_LABEL_RE = re.compile(r"^(?:M[12]|V\d{1,2}|Q[1-4]|A4|H[1-6])$")
 _ANALYTICAL_INTENT_RE = re.compile(
-    r"\b(?:whatsapp|draft|road\s*tax|calculate|betterment|towing|windscreen|special\s*perils|yoy|compare\s+insurer|best\s+quote|recommend|sum\s+insured|why|explain|analy[sz]e|duplicate\s+upload|clean\s*up)\b",
+    r"\b(?:whatsapp|draft|road\s*tax|calculate|betterment|towing|windscreen|special\s*perils|yoy|compare\s+insurer|best\s+quote|recommend|sum\s+insured|why|explain|analy[sz]e|duplicate\s+upload|clean\s*up|pdf|pdfs|download|cover\s*note|covernote|covernotes|source\s*file|quotation\s*pdf|document|attachment|url|link)\b",
     re.IGNORECASE,
 )
 _BULK_EXISTENCE_INTENT_RE = re.compile(
@@ -1110,6 +1127,25 @@ def _tool_declarations(*, include_web_research: bool, is_admin: bool = False) ->
             },
         },
         {
+            "name": "find_documents",
+            "description": (
+                "Instant 0-token lookup for Source PDFs, Cover Notes, and Generated Quotation PDFs matching a plate, "
+                "customer, filename, tenure_id, session_id, or year. Automatically emits downloadable and copyable URL cards."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": {"type": "STRING", "description": "Search text (plate, customer name, insurer, policy/quote ref, filename)."},
+                    "plate": {"type": "STRING", "description": "Exact or partial vehicle registration plate."},
+                    "tenure_id": {"type": "STRING"},
+                    "session_id": {"type": "STRING"},
+                    "doc_kind": {"type": "STRING", "description": "'all' (default), 'covernote', 'source', or 'generated'."},
+                    "policy_year": {"type": "INTEGER"},
+                    "limit": {"type": "INTEGER"},
+                },
+            },
+        },
+        {
             "name": "inspect_stored_file",
             "description": (
                 "Inspect an uploaded PDF/image or generated PDF using PyMuPDF + Flash-Lite multimodal Vision. "
@@ -1228,18 +1264,6 @@ def _tool_declarations(*, include_web_research: bool, is_admin: bool = False) ->
                     "reason": {"type": "STRING"},
                 },
                 "required": ["reason"],
-            },
-        },
-        {
-            "name": "run_readonly_sql",
-            "description": "Legacy alias for inline SQL over the 6 ai_v_* views (returns up to 50 rows). Prefer db_query for full schema or >50 rows.",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "sql": {"type": "STRING"},
-                    "reason": {"type": "STRING"},
-                },
-                "required": ["sql", "reason"],
             },
         },
         {
@@ -1448,9 +1472,11 @@ def _maybe_compact_thread(
             priority=25,
             allow_quota_raise=False,
             parse_fn=lambda d: (
-                (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0]
-                .get("text", "")
-                .strip()
+                "".join(
+                    str(p.get("text") or "")
+                    for p in (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                    if isinstance(p, dict) and "text" in p and not p.get("thought")
+                ).strip()
                 or None
             ),
         )
@@ -1514,7 +1540,7 @@ def stream_agent_turn(
     thread_id: str,
     message_text: str,
     page_context: dict[str, Any] | None = None,
-    enable_web_research: bool = True,
+    enable_web_research: bool = False,
     gateway: Any = None,
 ) -> Generator[dict[str, Any], None, None]:
     """Run the autonomous ReAct Copilot loop with real SSE streaming, Brain context, Sandbox, and Plan Mode."""
@@ -1670,7 +1696,7 @@ def stream_agent_turn(
         elif _is_pure_bulk_plate_check(
             cleaned_query,
             extracted_plates,
-            enable_web_research=False,
+            enable_web_research=enable_web_research,
         ):
             step_id = new_id()[:8]
             step_label = f"Verify {len(extracted_plates):,} vehicle plates across ledger & records"
@@ -1808,18 +1834,14 @@ def stream_agent_turn(
                     hop_telemetry: list[dict[str, Any]] = []
                     status_q: queue.Queue[dict[str, Any]] = queue.Queue()
                     worker_result: dict[str, Any] = {}
-                    hop_has_prev_text = bool(streamed_text_chunks)
+                    hop_streamed_chunks: list[str] = []
 
                     def _emit_delta(txt: str) -> None:
-                        nonlocal streamed_live, hop_has_prev_text
                         if not txt:
                             return
-                        if hop_has_prev_text:
+                        if not hop_streamed_chunks and streamed_text_chunks:
                             status_q.put({"type": "delta", "text": "\n\n"})
-                            streamed_text_chunks.append("\n\n")
-                            hop_has_prev_text = False
-                        streamed_live = True
-                        streamed_text_chunks.append(txt)
+                        hop_streamed_chunks.append(txt)
                         status_q.put({"type": "delta", "text": txt})
 
                     def _run_orchestrated_hop() -> None:
@@ -1931,7 +1953,11 @@ def stream_agent_turn(
 
                     if not function_calls:
                         hop_text = "".join(text_parts).strip()
-                        if streamed_live:
+                        if hop_streamed_chunks:
+                            streamed_live = True
+                            if streamed_text_chunks:
+                                streamed_text_chunks.append("\n\n")
+                            streamed_text_chunks.extend(hop_streamed_chunks)
                             final_markdown = "".join(streamed_text_chunks).strip()
                         elif hop_text:
                             final_markdown = f"{final_markdown}\n\n{hop_text}".strip() if final_markdown else hop_text
@@ -1945,6 +1971,9 @@ def stream_agent_turn(
                             )
                             continue
                         break
+
+                    if hop_streamed_chunks and not streamed_live:
+                        yield {"type": "reset_draft"}
 
                     # Execute each tool call requested by Flash-Lite inside a short-lived DB session
                     function_response_parts: list[dict[str, Any]] = []
@@ -2131,6 +2160,40 @@ def stream_agent_turn(
                                         tool_db, tool_user, domain=str(fn_args.get("domain") or "all")
                                     )
                                     tool_out = rt_data
+                                except Exception as exc:
+                                    step_status = "error"
+                                    tool_out = {"error": str(exc)}
+
+                            elif fn_name == "find_documents":
+                                try:
+                                    py_raw = fn_args.get("policy_year")
+                                    doc_res = find_stored_documents(
+                                        tool_db,
+                                        tool_user,
+                                        query=fn_args.get("query"),
+                                        plate=fn_args.get("plate"),
+                                        tenure_id=fn_args.get("tenure_id"),
+                                        session_id=fn_args.get("session_id"),
+                                        doc_kind=str(fn_args.get("doc_kind") or "all"),
+                                        policy_year=int(py_raw) if py_raw is not None else None,
+                                        limit=int(fn_args.get("limit") or 20),
+                                    )
+                                    extra_evidence_links.extend(doc_res.get("evidence_links") or [])
+                                    for d_item in doc_res.get("documents") or []:
+                                        observed_rows.append(
+                                            {
+                                                "tenure_id": d_item.get("tenure_id"),
+                                                "session_id": d_item.get("session_id"),
+                                                "vehicle_no": d_item.get("vehicle_no"),
+                                                "customer_name": d_item.get("customer_name"),
+                                                "policy_year": d_item.get("policy_year"),
+                                            }
+                                        )
+                                    step_rows = int(doc_res.get("count") or 0)
+                                    tool_out = {
+                                        "count": step_rows,
+                                        "documents": doc_res.get("documents") or [],
+                                    }
                                 except Exception as exc:
                                     step_status = "error"
                                     tool_out = {"error": str(exc)}
@@ -2373,7 +2436,7 @@ def stream_agent_turn(
                                     step_status = "error"
                                     tool_out = {"error": str(exc)}
 
-                            elif fn_name == "web_research" and enable_web_research:
+                            elif fn_name in {"web_research", "web_search"} and enable_web_research:
                                 q_str = str(fn_args.get("query") or cleaned_query)
                                 web_tel: list[dict[str, Any]] = []
                                 try:
@@ -2406,7 +2469,7 @@ def stream_agent_turn(
                                             "".join(
                                                 str(p.get("text") or "")
                                                 for p in (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                                                if isinstance(p, dict) and "text" in p
+                                                if isinstance(p, dict) and "text" in p and not p.get("thought")
                                             ).strip()
                                             or None
                                         ),
@@ -2465,24 +2528,54 @@ def stream_agent_turn(
             if streamed_live:
                 yield {"type": "delta", "text": suffix_note}
 
-        verified_links = _collect_verified_links(
+        if observed_rows:
+            try:
+                with session_factory() as enrich_db:
+                    enrich_user = enrich_db.get(User, user_id)
+                    if enrich_user:
+                        pdf_links = enrich_pdf_links_for_rows(
+                            enrich_db,
+                            enrich_user,
+                            observed_rows,
+                            final_markdown=final_markdown,
+                            user_query=cleaned_query,
+                            max_docs=8,
+                        )
+                        if pdf_links:
+                            extra_evidence_links.extend(pdf_links)
+            except Exception as exc:
+                logger.debug("PDF link enrichment skipped: %s", exc)
+
+        verified_links: list[dict[str, str]] = []
+        seen_hrefs: set[str] = set()
+        for ev_lnk in extra_evidence_links:
+            href = str(ev_lnk.get("href") or "")
+            if not href or href in seen_hrefs or len(verified_links) >= 24:
+                continue
+            seen_hrefs.add(href)
+            item_lnk: dict[str, str] = {
+                "kind": str(ev_lnk.get("kind") or "source_pdf"),
+                "label": str(ev_lnk.get("label") or "Open Document")[:72],
+                "href": href,
+            }
+            for opt_key in ("download_href", "filename", "subtitle"):
+                if ev_lnk.get(opt_key):
+                    item_lnk[opt_key] = str(ev_lnk[opt_key])
+            verified_links.append(item_lnk)
+
+        nav_links = _collect_verified_links(
             observed_rows,
             final_markdown=final_markdown,
             max_links=12,
             prefer_all_ledger_rows=prefer_all_ledger_rows,
         )
-        seen_hrefs = {l["href"] for l in verified_links}
-        for ev_lnk in extra_evidence_links:
-            href = str(ev_lnk.get("href") or "")
-            if href and href not in seen_hrefs and len(verified_links) < 16:
+        for nav_lnk in nav_links:
+            href = str(nav_lnk.get("href") or "")
+            if href and href not in seen_hrefs and len(verified_links) >= 24:
+                break
+            if href and href not in seen_hrefs:
                 seen_hrefs.add(href)
-                verified_links.append(
-                    {
-                        "kind": str(ev_lnk.get("kind") or "source_pdf"),
-                        "label": str(ev_lnk.get("label") or "Open Document")[:72],
-                        "href": href,
-                    }
-                )
+                verified_links.append(nav_lnk)
 
         if verified_links:
             yield {"type": "links", "links": verified_links}
@@ -2542,7 +2635,6 @@ def stream_agent_turn(
             db.refresh(a_msg)
             db.refresh(thread)
 
-            _maybe_compact_thread(db, thread=thread, user=user_obj, gateway=gw)
             updated_quota = get_user_copilot_quota(db, user_obj)
 
             yield {
@@ -2551,6 +2643,22 @@ def stream_agent_turn(
                 "message": serialize_message(a_msg, attached_artifacts),
                 "quota": updated_quota,
             }
+
+            if not _is_test_runtime():
+                t_id_bg = str(thread.id)
+                u_id_bg = str(user_obj.id)
+
+                def _bg_compact() -> None:
+                    try:
+                        with session_factory() as c_db:
+                            c_thread = c_db.get(CopilotThread, t_id_bg)
+                            c_user = c_db.get(User, u_id_bg)
+                            if c_thread and c_user:
+                                _maybe_compact_thread(c_db, thread=c_thread, user=c_user, gateway=gw)
+                    except Exception as exc:
+                        logger.debug("Background Copilot thread compaction note: %s", exc)
+
+                threading.Thread(target=_bg_compact, daemon=True).start()
     finally:
         _clear_user_stream(user_id, cancel_event)
         try:

@@ -15,7 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
-import { formatClock, useElapsedSeconds } from "./NonMotorProgressBanner";
+import { formatClock, useElapsedSeconds } from "./workspace/progress-primitives";
 import {
   SLOT_META,
   type NonMotorSessionDetail,

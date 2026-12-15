@@ -75,6 +75,8 @@ type CopilotContextValue = {
     text: string,
     opts?: { enableWebResearch?: boolean; usePageContext?: boolean }
   ) => Promise<void>;
+  webResearch: boolean;
+  setWebResearch: (enabled: boolean) => void;
   stopStreaming: () => void;
   submitFeedback: (messageId: string, feedback: "up" | "down" | null) => Promise<void>;
 };
@@ -141,6 +143,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
   const [quota, setQuota] = useState<CopilotUserQuota | null>(null);
   const [pageContext, setPageContext] = useState<CopilotPageContext>({ pathname });
   const [contextPinned, setContextPinned] = useState(true);
+  const [webResearch, setWebResearch] = useState(false);
   const [inspectedElement, setInspectedElement] = useState<CopilotInspectedElement | null>(null);
   const [activeArtifact, setActiveArtifact] = useState<CopilotArtifact | null>(null);
 
@@ -503,6 +506,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
   );
 
   const stopStreaming = useCallback(() => {
+    void api("/copilot/streams/cancel", { method: "POST" }).catch(() => {});
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -574,7 +578,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
           signal: controller.signal,
           body: JSON.stringify({
             message: cleaned,
-            enable_web_research: opts?.enableWebResearch ?? true,
+            enable_web_research: opts?.enableWebResearch ?? webResearch,
             page_context: effectivePageContext,
           }),
         });
@@ -610,16 +614,38 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
               .split("\n")
               .find((l) => l.startsWith("data: "));
             if (!line) continue;
-            let evt: any;
+            let evt: {
+              type?: string;
+              reason?: string;
+              position?: number;
+              active_users?: number;
+              inflight_turns?: number;
+              wait_seconds?: number;
+              estimated_tokens?: number;
+              thread?: CopilotThread;
+              step_id?: string;
+              status?: "running" | "done" | "error";
+              tool?: string;
+              label?: string;
+              sql?: string | null;
+              row_count?: number | null;
+              elapsed_ms?: number | null;
+              artifact?: CopilotArtifact;
+              links?: CopilotVerifiedLink[];
+              actions?: Array<Record<string, unknown>>;
+              text?: string;
+              message?: CopilotMessage | string;
+              quota?: CopilotUserQuota;
+            };
             try {
-              evt = JSON.parse(line.slice(6));
+              evt = JSON.parse(line.slice(6)) as typeof evt;
             } catch {
               continue;
             }
 
             if (evt.type === "queue_status") {
               setQueueStatus({
-                reason: evt.reason,
+                reason: evt.reason || "",
                 position: evt.position,
                 active_users: evt.active_users,
                 inflight_turns: evt.inflight_turns,
@@ -627,14 +653,15 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
                 estimated_tokens: evt.estimated_tokens,
               });
             } else if (evt.type === "thread" && evt.thread) {
-              setThreads((prev) => prev.map((t) => (t.id === evt.thread.id ? evt.thread : t)));
+              const evtThread = evt.thread;
+              setThreads((prev) => prev.map((t) => (t.id === evtThread.id ? evtThread : t)));
             } else if (evt.type === "step") {
               setQueueStatus(null);
               const step: CopilotToolStep = {
-                step_id: evt.step_id,
-                status: evt.status,
-                tool: evt.tool,
-                label: evt.label,
+                step_id: evt.step_id || "",
+                status: evt.status || "running",
+                tool: evt.tool || "",
+                label: evt.label || "",
                 sql: evt.sql,
                 row_count: evt.row_count,
                 elapsed_ms: evt.elapsed_ms,
@@ -660,8 +687,13 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
                 prev.map((m) => (m.id === tempAssistantId ? { ...m, verified_links: links } : m))
               );
             } else if (evt.type === "actions" && Array.isArray(evt.actions)) {
+              const actions = evt.actions;
               setMessages((prev) =>
-                prev.map((m) => (m.id === tempAssistantId ? { ...m, action_cards: evt.actions } : m))
+                prev.map((m) => (m.id === tempAssistantId ? { ...m, action_cards: actions } : m))
+              );
+            } else if (evt.type === "reset_draft") {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === tempAssistantId ? { ...m, content_markdown: "" } : m))
               );
             } else if (evt.type === "delta" && typeof evt.text === "string") {
               setQueueStatus(null);
@@ -675,14 +707,16 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
             } else if (evt.type === "done") {
               setQueueStatus(null);
               if (evt.thread) {
+                const doneThread = evt.thread;
                 setThreads((prev) => {
-                  const others = prev.filter((t) => t.id !== evt.thread.id);
-                  return [evt.thread, ...others].sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned));
+                  const others = prev.filter((t) => t.id !== doneThread.id);
+                  return [doneThread, ...others].sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned));
                 });
               }
-              if (evt.message) {
+              if (evt.message && typeof evt.message === "object") {
+                const doneMsg = evt.message;
                 setMessages((prev) =>
-                  prev.map((m) => (m.id === tempAssistantId ? { ...evt.message, isStreaming: false } : m))
+                  prev.map((m) => (m.id === tempAssistantId ? { ...doneMsg, isStreaming: false } : m))
                 );
               }
               if (evt.quota) {
@@ -690,14 +724,14 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
               }
             } else if (evt.type === "error") {
               setQueueStatus(null);
-              setError(evt.message || "Copilot request failed.");
+              setError(typeof evt.message === "string" && evt.message ? evt.message : "Copilot request failed.");
               if (evt.quota) setQuota(evt.quota);
               setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
             }
           }
         }
-      } catch (err: any) {
-        if (err?.name !== "AbortError") {
+      } catch (err: unknown) {
+        if (!(err instanceof Error && err.name === "AbortError")) {
           setError(err instanceof Error ? err.message : "Failed to stream Copilot response.");
           setMessages((prev) =>
             prev.map((m) =>
@@ -718,7 +752,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)));
       }
     },
-    [activeThreadId, contextPinned, createNewThread, inspectedElement, isStaffOrAdmin, isReadOnlyOversight, pageContext, streaming]
+    [activeThreadId, contextPinned, createNewThread, inspectedElement, isStaffOrAdmin, isReadOnlyOversight, pageContext, streaming, webResearch]
   );
 
   const submitFeedback = useCallback(async (messageId: string, feedback: "up" | "down" | null) => {
@@ -785,6 +819,8 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
     togglePinThread,
     deleteThread,
     sendMessage,
+    webResearch,
+    setWebResearch,
     stopStreaming,
     submitFeedback,
   };

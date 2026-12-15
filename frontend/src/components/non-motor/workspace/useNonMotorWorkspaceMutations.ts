@@ -1,0 +1,178 @@
+"use client";
+
+import type { Route } from "next";
+import { useRouter } from "next/navigation";
+import { useState, type Dispatch, type SetStateAction } from "react";
+import { api } from "@/lib/api";
+import { SLOT_META, SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey, type NonMotorWorkflowStage } from "../types";
+
+export function useNonMotorWorkspaceMutations({
+  session,
+  activeSession,
+  sampleMode,
+  setSession,
+  setInspectedSlot,
+  setInspectedPage,
+  openReviewPane,
+  toast,
+}: {
+  session: NonMotorSessionDetail | null;
+  activeSession: NonMotorSessionDetail | null;
+  sampleMode: boolean;
+  setSession: Dispatch<SetStateAction<NonMotorSessionDetail | null>>;
+  setInspectedSlot: Dispatch<SetStateAction<NonMotorSlotKey>>;
+  setInspectedPage: Dispatch<SetStateAction<number>>;
+  openReviewPane: () => void;
+  toast: (msg: string, type?: "success" | "error" | "info") => void;
+}) {
+  const router = useRouter();
+  const [uploadingSlot, setUploadingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [extractingSlot, setExtractingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [runningCompare, setRunningCompare] = useState(false);
+  const [verifyingStage, setVerifyingStage] = useState(false);
+
+  async function handleUploadFile(slot: NonMotorSlotKey, file: File) {
+    if (!session || sampleMode) return;
+    setUploadingSlot(slot);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}`,
+        { method: "POST", body: form },
+      );
+      setSession(updated);
+      setInspectedSlot(slot);
+      setInspectedPage(1);
+      toast(`${SLOT_META[slot].label} PDF uploaded.`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to upload PDF.", "error");
+    } finally {
+      setUploadingSlot(null);
+    }
+  }
+
+  async function handleTriggerExtract(slot: NonMotorSlotKey) {
+    if (!session || sampleMode) return;
+    setExtractingSlot(slot);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/extract`,
+        { method: "POST" },
+      );
+      setSession(updated);
+      toast(`Reading ${SLOT_META[slot].label} PDF…`, "info");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not start extraction.", "error");
+    } finally {
+      setExtractingSlot(null);
+    }
+  }
+
+  async function handleRemoveDocument(slot: NonMotorSlotKey) {
+    if (!session || sampleMode) return;
+    setRemovingSlot(slot);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}`,
+        { method: "DELETE" },
+      );
+      setSession(updated);
+      const nextAvail = SLOT_ORDER.find((s) => updated.documents[s] !== null);
+      if (nextAvail) setInspectedSlot((prev) => (prev === slot ? nextAvail : prev));
+      toast(`${SLOT_META[slot].label} PDF moved to Trash.`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to remove PDF.", "error");
+    } finally {
+      setRemovingSlot(null);
+    }
+  }
+
+  async function handleRunCompare() {
+    if (!session || sampleMode) return;
+    setRunningCompare(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/compare`,
+        { method: "POST" },
+      );
+      setSession(updated);
+      openReviewPane();
+      toast("Running AI Review…", "info");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to start AI Review.", "error");
+    } finally {
+      setRunningCompare(false);
+    }
+  }
+
+  async function handleVerifyStage(stage: NonMotorWorkflowStage) {
+    if (!session || sampleMode) return;
+    setVerifyingStage(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/verify-stage`,
+        { method: "POST", body: JSON.stringify({ stage }) },
+      );
+      setSession(updated);
+      toast(stage === "verified_complete" ? "Renewal Policy verified & sealed." : "Quote verified against baseline.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to update verification stage.", "error");
+    } finally {
+      setVerifyingStage(false);
+    }
+  }
+
+  async function handleChainNextRenewal() {
+    if (!session || sampleMode) return;
+    try {
+      const nextSess = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/chain-next-renewal`,
+        { method: "POST" },
+      );
+      toast("Created next renewal session.", "success");
+      router.push(`/non-motor/sessions/${nextSess.id}` as Route);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to chain next renewal.", "error");
+    }
+  }
+
+  async function handleResolveWarning(
+    warningId: string,
+    action: "dismiss" | "keep_separate_ref" | "resolve",
+    overridePolicyNo?: string,
+  ) {
+    if (!session || sampleMode) return;
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/warnings/${encodeURIComponent(warningId)}/resolve`,
+        { method: "POST", body: JSON.stringify({ action, override_policy_no: overridePolicyNo || null }) },
+      );
+      setSession(updated);
+      toast("Verification warning updated.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not resolve warning.", "error");
+    }
+  }
+
+  async function handleCopyQuoteInputSheet() {
+    const txt = activeSession?.comparison_summary?.quote_input_sheet;
+    if (!txt) {
+      toast("Extract Existing Policy first to generate the Quote Input Sheet.", "info");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast("Quote Input Sheet copied to clipboard.", "success");
+    } catch {
+      toast("Could not copy Quote Input Sheet.", "error");
+    }
+  }
+
+  return {
+    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage,
+    handleUploadFile, handleTriggerExtract, handleRemoveDocument, handleRunCompare,
+    handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleCopyQuoteInputSheet,
+  };
+}

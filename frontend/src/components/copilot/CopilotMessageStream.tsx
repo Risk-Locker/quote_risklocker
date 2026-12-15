@@ -15,6 +15,7 @@ import {
   Columns,
   Copy,
   DownloadSimple,
+  FilePdf,
   FileText,
   HourglassMedium,
   Robot,
@@ -36,7 +37,14 @@ import { useAuth } from "@/lib/auth";
 import { CopilotMarkdown } from "./CopilotMarkdown";
 import { CopilotPlanCard } from "./CopilotPlanCard";
 import { artifactIcon } from "./CopilotArtifactPane";
-import type { CopilotActionPlan, CopilotArtifact, CopilotMessage, CopilotPageContext, CopilotQueueStatus } from "./types";
+import type {
+  CopilotActionPlan,
+  CopilotArtifact,
+  CopilotMessage,
+  CopilotPageContext,
+  CopilotQueueStatus,
+  CopilotVerifiedLink,
+} from "./types";
 
 type CopilotMessageStreamProps = {
   messages: CopilotMessage[];
@@ -77,11 +85,33 @@ function getContextStarterPrompts(ctx: CopilotPageContext): Array<{ label: strin
     ];
   }
   return [
+    { label: "Find & Download PDFs", prompt: "Find all source PDFs, cover notes, and generated quotation PDFs for " },
     { label: "Bulk Check Pasted Plates", prompt: "Check which of these vehicle plates exist in our database and which are missing:\n" },
     { label: "Top Insurer Quote Share", prompt: "Which insurance companies had the most quotes and highest Hit rate across our database?" },
     { label: "Export Full Comparison Excel", prompt: "Generate an Excel workbook of all comparison quotes with premiums, towing, and totals." },
-    { label: "Check Duplicate Uploads", prompt: "Check if there are duplicate quotation uploads we can safely clean up." },
   ];
+}
+
+function isPdfDocumentLink(lnk: CopilotVerifiedLink): boolean {
+  if (lnk.kind === "source_pdf" || lnk.kind === "covernote_pdf" || lnk.kind === "generated_pdf") {
+    return true;
+  }
+  return /^\/api\/(?:sessions\/[^/]+\/(?:source-pdf|pdf)|versions\/[^/]+\/pdf|generated-versions\/[^/]+\/content|uploaded-files\/[^/]+\/content)/.test(
+    lnk.href || ""
+  );
+}
+
+function resolvePdfDownloadHref(lnk: CopilotVerifiedLink): string {
+  if (lnk.download_href) return lnk.download_href;
+  const href = lnk.href || "";
+  if (href.includes("download=")) return href;
+  return `${href}${href.includes("?") ? "&" : "?"}download=true`;
+}
+
+function pdfBadgeLabel(kind: string): string {
+  if (kind === "covernote_pdf") return "Cover Note";
+  if (kind === "generated_pdf") return "Quotation PDF";
+  return "Source PDF";
 }
 
 function linkIcon(kind: string) {
@@ -94,6 +124,8 @@ function linkIcon(kind: string) {
     case "client":
       return <Users size={13} weight="bold" />;
     case "source_pdf":
+    case "covernote_pdf":
+    case "generated_pdf":
     case "session":
       return <FileText size={13} weight="bold" />;
     default:
@@ -126,9 +158,17 @@ export function CopilotMessageStream({
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [waCopiedId, setWaCopiedId] = useState<string | null>(null);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{ messageId: string; message: string } | null>(null);
   const [actionBusy, setActionBusy] = useState<Record<string, boolean>>({});
   const [actionResult, setActionResult] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<Record<string, string>>({});
+
+  const lastMsg = messages[messages.length - 1];
+  const streamProgressKey = lastMsg
+    ? `${lastMsg.id}:${lastMsg.content_markdown.length}:${lastMsg.tool_trace.length}:${lastMsg.verified_links.length}:${lastMsg.artifacts.length}`
+    : "";
 
   function handleScroll() {
     const el = scrollContainerRef.current;
@@ -139,28 +179,71 @@ export function CopilotMessageStream({
 
   useEffect(() => {
     if (isAtBottom) {
-      endRef.current?.scrollIntoView({ behavior: "smooth" });
+      endRef.current?.scrollIntoView({ behavior: streaming ? "auto" : "smooth" });
     }
-  }, [messages.length, streaming, isAtBottom]);
+  }, [messages.length, streamProgressKey, streaming, isAtBottom]);
 
   function jumpToLatest() {
     setIsAtBottom(true);
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }
 
-  async function handleDownloadArtifact(art: CopilotArtifact) {
-    const url = art.download_url.startsWith("/api/") ? art.download_url : `${API_BASE}${art.download_url}`;
-    const res = await fetch(url, { credentials: "include" });
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = objUrl;
-    a.download = art.filename || "risklocker_export.xlsx";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objUrl);
+  async function copyAbsoluteUrl(messageId: string, key: string, href: string) {
+    setDownloadError(null);
+    const absUrl =
+      typeof window !== "undefined" && href.startsWith("/") ? `${window.location.origin}${href}` : href;
+    try {
+      await navigator.clipboard.writeText(absUrl);
+      setCopiedLinkKey(key);
+      window.setTimeout(() => setCopiedLinkKey((cur) => (cur === key ? null : cur)), 1800);
+    } catch {
+      setDownloadError({ messageId, message: "Could not copy URL to clipboard." });
+    }
+  }
+
+  async function downloadFileFromUrl(messageId: string, key: string, urlPath: string, fallbackFilename: string) {
+    setDownloadingKey(key);
+    setDownloadError(null);
+    try {
+      const url = urlPath.startsWith("/api/") || urlPath.startsWith("http") ? urlPath : `${API_BASE}${urlPath}`;
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) {
+        let errText = `Download failed (${res.status})`;
+        try {
+          const j = await res.json();
+          errText = j?.error?.message || j?.detail || errText;
+        } catch {}
+        throw new Error(errText);
+      }
+      const cd = res.headers.get("content-disposition") || "";
+      const fnMatch = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+      const resolvedName = fnMatch?.[1] ? decodeURIComponent(fnMatch[1].trim()) : fallbackFilename;
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = resolvedName || fallbackFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    } catch (err) {
+      setDownloadError({
+        messageId,
+        message: err instanceof Error ? err.message : "Could not download file.",
+      });
+    } finally {
+      setDownloadingKey((cur) => (cur === key ? null : cur));
+    }
+  }
+
+  async function handleDownloadArtifact(messageId: string, art: CopilotArtifact) {
+    await downloadFileFromUrl(
+      messageId,
+      `art_${art.id}`,
+      art.download_url,
+      art.filename || `risklocker_export.${art.kind || "xlsx"}`
+    );
   }
 
   async function handleCleanDuplicates(actionKey: string, sessionIds: string[]) {
@@ -250,6 +333,8 @@ export function CopilotMessageStream({
                 ? messages[idx - 1].content_markdown
                 : "";
             const stepsOpen = expandedSteps[m.id] ?? !!m.isStreaming;
+            const pdfLinks = (m.verified_links || []).filter(isPdfDocumentLink);
+            const navLinks = (m.verified_links || []).filter((lnk) => !isPdfDocumentLink(lnk));
 
             // Collapsible long user pasted prompt (>6 lines or >500 chars)
             const userLines = isUser ? m.content_markdown.split(/\r?\n/).length : 0;
@@ -392,10 +477,80 @@ export function CopilotMessageStream({
                     </div>
                   ) : null}
 
+                  {/* Verified Document & PDF Quick-Action Cards */}
+                  {pdfLinks.length > 0 && (
+                    <div className="pt-2.5 border-t border-neutral-100 flex flex-col gap-2">
+                      {pdfLinks.map((lnk, pIdx) => {
+                        const docKey = `${m.id}_pdf_${pIdx}`;
+                        const dlHref = resolvePdfDownloadHref(lnk);
+                        const fallbackName = lnk.filename || `${lnk.kind || "document"}.pdf`;
+                        const badgeText = pdfBadgeLabel(lnk.kind);
+                        const isBusy = downloadingKey === docKey;
+                        const isCopied = copiedLinkKey === docKey;
+                        return (
+                          <div
+                            key={docKey}
+                            className="rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="size-8 rounded bg-[var(--rl-black)] text-white grid place-items-center shrink-0">
+                                <FilePdf size={17} weight="fill" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="rounded border border-neutral-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--rl-text-strong)]">
+                                    {badgeText}
+                                  </span>
+                                  <span className="text-xs font-bold text-[var(--rl-text-strong)] truncate">
+                                    {lnk.filename || lnk.label}
+                                  </span>
+                                </div>
+                                {lnk.subtitle && (
+                                  <div className="text-[11px] text-[var(--rl-text-muted)] truncate mt-0.5">
+                                    {lnk.subtitle}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <a
+                                href={lnk.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2.5 text-xs font-medium text-[var(--rl-text-strong)] hover:bg-neutral-100 transition-colors"
+                              >
+                                <ArrowSquareOut size={12} weight="bold" />
+                                <span>Open</span>
+                              </a>
+                              <Button
+                                type="button"
+                                size="sm"
+                                loading={isBusy}
+                                onClick={() => void downloadFileFromUrl(m.id, docKey, dlHref, fallbackName)}
+                                icon={<DownloadSimple size={13} weight="bold" />}
+                                className="h-7 text-xs"
+                              >
+                                Download
+                              </Button>
+                              <button
+                                type="button"
+                                onClick={() => void copyAbsoluteUrl(m.id, docKey, lnk.href)}
+                                className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2.5 text-xs font-medium text-[var(--rl-text-strong)] hover:bg-neutral-100 transition-colors cursor-pointer"
+                              >
+                                {isCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                                <span>{isCopied ? "Copied" : "Copy Link"}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Verified Navigation & Auto-Select Deep-Links */}
-                  {m.verified_links && m.verified_links.length > 0 && (
+                  {navLinks.length > 0 && (
                     <div className="pt-2.5 border-t border-neutral-100 flex flex-wrap gap-1.5">
-                      {m.verified_links.map((lnk, lIdx) => {
+                      {navLinks.map((lnk, lIdx) => {
                         const isBatch = lnk.kind === "ledger_batch";
                         const isApiOrExternal =
                           lnk.href.startsWith("/api/") || lnk.href.startsWith("http://") || lnk.href.startsWith("https://");
@@ -438,46 +593,84 @@ export function CopilotMessageStream({
                   {/* Multi-Format Artifacts (xlsx, docx, pptx, pdf, zip, json, png, svg, html) */}
                   {m.artifacts && m.artifacts.length > 0 && (
                     <div className="flex flex-col gap-2">
-                      {m.artifacts.map((art) => (
-                        <div
-                          key={art.id}
-                          className="rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50/70 p-3 flex flex-wrap items-center justify-between gap-2"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="size-8 rounded bg-[var(--rl-black)] text-white grid place-items-center shrink-0">
-                              {artifactIcon(art.kind, 18)}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-[var(--rl-text-strong)] truncate">{art.filename}</div>
-                              <div className="text-[11px] text-[var(--rl-text-muted)] font-mono">
-                                {art.kind.toUpperCase()}
-                                {art.row_count > 0 ? ` · ${art.row_count.toLocaleString()} items` : ""} ·{" "}
-                                {(art.size_bytes / 1024).toFixed(1)} KB
+                      {m.artifacts.map((art) => {
+                        const artKey = `art_${art.id}`;
+                        const isArtBusy = downloadingKey === artKey;
+                        const isArtCopied = copiedLinkKey === artKey;
+                        const dlUrl = art.download_url.startsWith("/api/")
+                          ? art.download_url
+                          : `${API_BASE}${art.download_url}`;
+                        const artKind = (art.kind || "").toLowerCase();
+                        const previewHref =
+                          art.preview?.preview_url || `/api/copilot/artifacts/${art.id}/preview`;
+                        const canOpenNewTab = ["md", "pdf", "html", "png", "svg"].includes(artKind);
+                        return (
+                          <div
+                            key={art.id}
+                            className="rounded-[var(--rl-radius-sm)] border border-neutral-200 bg-neutral-50/70 p-3 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="size-8 rounded bg-[var(--rl-black)] text-white grid place-items-center shrink-0">
+                                {artifactIcon(art.kind, 18)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[var(--rl-text-strong)] truncate">{art.filename}</div>
+                                <div className="text-[11px] text-[var(--rl-text-muted)] font-mono">
+                                  {art.kind.toUpperCase()}
+                                  {art.row_count > 0 ? ` · ${art.row_count.toLocaleString()} items` : ""} ·{" "}
+                                  {(art.size_bytes / 1024).toFixed(1)} KB
+                                </div>
                               </div>
                             </div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {canOpenNewTab && (
+                                <a
+                                  href={previewHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] bg-[var(--rl-black)] px-2.5 text-xs font-semibold text-white hover:opacity-90 transition-opacity"
+                                >
+                                  <ArrowSquareOut size={12} weight="bold" />
+                                  <span>Open New Tab</span>
+                                </a>
+                              )}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => onOpenArtifact(art)}
+                                className="h-7 text-xs"
+                              >
+                                Preview
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                loading={isArtBusy}
+                                onClick={() => void handleDownloadArtifact(m.id, art)}
+                                icon={<DownloadSimple size={13} weight="bold" />}
+                                className="h-7 text-xs"
+                              >
+                                Download .{art.kind || "file"}
+                              </Button>
+                              <button
+                                type="button"
+                                onClick={() => void copyAbsoluteUrl(m.id, artKey, dlUrl)}
+                                className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2.5 text-xs font-medium text-[var(--rl-text-strong)] hover:bg-neutral-100 transition-colors cursor-pointer"
+                              >
+                                {isArtCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                                <span>{isArtCopied ? "Copied" : "Copy Link"}</span>
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => onOpenArtifact(art)}
-                              className="h-7 text-xs"
-                            >
-                              Preview
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => handleDownloadArtifact(art)}
-                              icon={<DownloadSimple size={13} weight="bold" />}
-                              className="h-7 text-xs"
-                            >
-                              Download .{art.kind || "file"}
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {downloadError?.messageId === m.id && (
+                    <div role="alert" className="rounded-[var(--rl-radius-sm)] border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+                      {downloadError.message}
                     </div>
                   )}
 
@@ -486,28 +679,33 @@ export function CopilotMessageStream({
                     <div className="flex flex-col gap-2">
                       {m.action_cards.map((act, aIdx) => {
                         const aKey = `${m.id}_${aIdx}`;
-                        if (act.type === "action_plan" && act.plan_id) {
+                        if (act.type === "action_plan" && typeof act.plan_id === "string" && act.plan_id) {
                           return (
                             <CopilotPlanCard
                               key={act.plan_id}
-                              plan={act as CopilotActionPlan}
+                              plan={act as unknown as CopilotActionPlan}
                               readOnly={readOnly}
                               onNavigateDeepLink={onNavigateDeepLink}
                             />
                           );
                         }
                         if (act.type === "session_cleanup") {
+                          const cleanupTitle = typeof act.title === "string" ? act.title : "";
+                          const redundantCount = typeof act.redundant_count === "number" ? act.redundant_count : 0;
+                          const sessionIdsToTrash = Array.isArray(act.session_ids_to_trash)
+                            ? act.session_ids_to_trash.map(String)
+                            : [];
                           return (
                             <Card key={aIdx} className="p-3 border border-[var(--rl-border)] bg-neutral-50 flex flex-col gap-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <ShieldCheck size={16} weight="fill" className="text-[var(--rl-black)]" />
                                   <span className="text-xs font-bold text-[var(--rl-text-strong)]">
-                                    {act.title || `Clean ${act.redundant_count} Duplicate Uploads`}
+                                    {cleanupTitle || `Clean ${redundantCount} Duplicate Uploads`}
                                   </span>
                                 </div>
                                 <Badge variant="default" className="text-[10px]">
-                                  {act.redundant_count} Redundant
+                                  {redundantCount} Redundant
                                 </Badge>
                               </div>
                               {actionResult[aKey] ? (
@@ -522,11 +720,11 @@ export function CopilotMessageStream({
                                       type="button"
                                       size="sm"
                                       loading={!!actionBusy[aKey]}
-                                      onClick={() => handleCleanDuplicates(aKey, act.session_ids_to_trash || [])}
+                                      onClick={() => handleCleanDuplicates(aKey, sessionIdsToTrash)}
                                       icon={<Trash size={13} />}
                                       className="h-7 text-xs w-fit"
                                     >
-                                      Confirm &amp; Move {act.redundant_count} Duplicates to Trash
+                                      Confirm &amp; Move {redundantCount} Duplicates to Trash
                                     </Button>
                                   )}
                                 </div>

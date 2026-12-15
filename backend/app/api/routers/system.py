@@ -517,14 +517,22 @@ def system_backups_run(
 
 
 @router.get("/notifications")
-def notifications_list(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    return {"notifications": [serialize_notification(n) for n in get_notifications(db, user.id)]}
+def notifications_list(
+    portal: str | None = Query(default=None, max_length=24),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    return {"notifications": [serialize_notification(n) for n in get_notifications(db, user.id, portal=portal)]}
 
 
 
 @router.get("/notifications/unread-count")
-def notifications_unread_count(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    return {"unread_count": get_unread_count(db, user.id)}
+def notifications_unread_count(
+    portal: str | None = Query(default=None, max_length=24),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    return {"unread_count": get_unread_count(db, user.id, portal=portal)}
 
 
 

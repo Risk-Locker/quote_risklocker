@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models.tables import AppSetting, AuditEvent, Base, User
+from app.models.tables import AppSetting, AuditEvent, Base, User, UserPortalRole
 from app.services.snapshot_preferences_service import (
     DEFAULT_BETTERMENT_NOTES,
     DEFAULT_BETTERMENT_NOTE_VERSIONS,
@@ -30,7 +30,7 @@ def db_session() -> Session:
     engine = create_engine("sqlite:///:memory:", future=True)
     Base.metadata.create_all(
         engine,
-        tables=[User.__table__, AppSetting.__table__, AuditEvent.__table__],
+        tables=[User.__table__, UserPortalRole.__table__, AppSetting.__table__, AuditEvent.__table__],
     )
     TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     session = TestingSession()
@@ -254,7 +254,7 @@ def test_betterment_notes_persist_in_profiles_and_sync_default(db_session: Sessi
             "visibility": {"betterment_waiver_note": True},
             "betterment_notes": {
                 "waived": "  Waived   for replacement parts. ",
-                "copay": "Pay {rate} for new original parts.",
+                "copay": "Pay co-payment for new original parts.",
                 "not_covered": "",
                 "selected_version_ids": {"waived": None, "copay": "builtin_copay_pct", "not_covered": None},
             },
@@ -262,7 +262,7 @@ def test_betterment_notes_persist_in_profiles_and_sync_default(db_session: Sessi
     )["profile"]
 
     assert p["betterment_notes"]["waived"] == "Waived for replacement parts."
-    assert p["betterment_notes"]["copay"] == "Pay {rate} for new original parts."
+    assert p["betterment_notes"]["copay"] == "Pay co-payment for new original parts."
     assert p["betterment_notes"]["not_covered"] == ""
 
     save_global_snapshot_preferences(
@@ -285,14 +285,14 @@ def test_betterment_notes_persist_in_profiles_and_sync_default(db_session: Sessi
             "visibility": {"betterment_waiver_note": False},
             "betterment_notes": {
                 "waived": "All betterment waived.",
-                "copay": "Pay {rate} for brand-new replacement parts.",
+                "copay": "Pay co-payment for brand-new replacement parts.",
                 "not_covered": "Full cost borne by owner.",
                 "selected_version_ids": {"waived": None, "copay": "builtin_copay_pct", "not_covered": None},
             },
         },
     )
     assert updated["visibility"]["betterment_waiver_note"] is False
-    assert updated["betterment_notes"]["copay"] == "Pay {rate} for brand-new replacement parts."
+    assert updated["betterment_notes"]["copay"] == "Pay co-payment for brand-new replacement parts."
     assert updated["betterment_notes"]["not_covered"] == "Full cost borne by owner."
 
 
@@ -305,12 +305,12 @@ def test_betterment_note_versions_crud_and_dangling_cleanup(db_session: Session)
         {
             "case_key": "copay",
             "label": "  Concise Co-Pay  ",
-            "text": "  Customer pays {rate} on new parts. ",
+            "text": "  Customer pays co-payment on new parts. ",
         },
     )
     ver = created["version"]
     assert ver["label"] == "Concise Co-Pay"
-    assert ver["text"] == "Customer pays {rate} on new parts."
+    assert ver["text"] == "Customer pays co-payment on new parts."
     assert any(v["id"] == ver["id"] for v in created["betterment_note_versions"]["copay"])
 
     with pytest.raises(ValueError, match="already exists"):
@@ -325,10 +325,10 @@ def test_betterment_note_versions_crud_and_dangling_cleanup(db_session: Session)
         alice,
         "copay",
         ver["id"],
-        {"label": "Short Co-Pay", "text": "Pay {rate} on brand-new parts."},
+        {"label": "Short Co-Pay", "text": "Pay co-payment on brand-new parts."},
     )
     assert updated["version"]["label"] == "Short Co-Pay"
-    assert updated["version"]["text"] == "Pay {rate} on brand-new parts."
+    assert updated["version"]["text"] == "Pay co-payment on brand-new parts."
 
     # Link Team Default and a profile to this custom version, then delete it.
     profile = create_snapshot_profile(
@@ -339,7 +339,7 @@ def test_betterment_note_versions_crud_and_dangling_cleanup(db_session: Session)
             "name": "With Custom Version",
             "betterment_notes": {
                 "waived": DEFAULT_BETTERMENT_NOTES["waived"],
-                "copay": "Pay {rate} on brand-new parts.",
+                "copay": "Pay co-payment on brand-new parts.",
                 "not_covered": DEFAULT_BETTERMENT_NOTES["not_covered"],
                 "selected_version_ids": {
                     "waived": "builtin_waived_v1",
@@ -364,7 +364,7 @@ def test_betterment_note_versions_crud_and_dangling_cleanup(db_session: Session)
     after_del = delete_betterment_note_version(db_session, alice, "copay", ver["id"])
     assert not any(v["id"] == ver["id"] for v in after_del["betterment_note_versions"]["copay"])
     assert after_del["betterment_notes"]["selected_version_ids"]["copay"] is None
-    assert after_del["betterment_notes"]["copay"] == "Pay {rate} on brand-new parts."
+    assert after_del["betterment_notes"]["copay"] == "Pay co-payment on brand-new parts."
     assert after_del["profiles"][0]["betterment_notes"]["selected_version_ids"]["copay"] is None
 
     # Cannot delete the last remaining version for a case ("waived" starts with 1 built-in version).

@@ -60,8 +60,8 @@ PII_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 
-ADMIN_GUARD_NAMES = frozenset({"require_admin"})
-BUSINESS_GUARD_NAMES = frozenset({"require_business_setup", "_require_business", "can_view_owner", "can_view_owner_record"})
+ADMIN_GUARD_NAMES = frozenset({"require_admin", "require_nonmotor_portal_admin", "require_motor_portal_admin", "_require_nonmotor_admin"})
+BUSINESS_GUARD_NAMES = frozenset({"require_business_setup", "_require_business", "can_view_owner", "can_view_owner_record", "require_nonmotor_operator", "require_nonmotor_portal_user", "require_motor_portal_user"})
 ROLE_DISPATCH_NAMES = frozenset({"require_role"})
 AUTH_DEP_NAMES = frozenset({"current_user", "current_auth"})
 COMMIT_CALL_NAMES = frozenset({"commit", "flush"})

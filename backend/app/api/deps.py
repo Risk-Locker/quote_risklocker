@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from app.auth.cookies import read_verified_device_token_hash, set_session_cookies
-from app.auth.rbac import require_portal_access
+from app.auth.rbac import has_portal_admin, require_portal_access, require_role
 from app.core.client_address import resolve_request_client_ip
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.http_security import is_trusted_request_origin
 from app.db.session import get_db
+from app.models.enums import Role
 from app.models.tables import AuthSession, User
 from app.services.auth_service import authenticate_session
 
@@ -94,8 +95,28 @@ def require_motor_portal_user(user: User = Depends(current_user)) -> User:
     return user
 
 
+def require_motor_portal_admin(user: User = Depends(current_user)) -> User:
+    require_portal_access(user, "motor")
+    if not has_portal_admin(user, "motor"):
+        raise AppError("Motor Admin access required.", 403)
+    return user
+
+
 def require_nonmotor_portal_user(user: User = Depends(current_user)) -> User:
     require_portal_access(user, "non_motor")
+    return user
+
+
+def require_nonmotor_portal_admin(user: User = Depends(current_user)) -> User:
+    require_portal_access(user, "non_motor")
+    if not has_portal_admin(user, "non_motor"):
+        raise AppError("Non-Motor Admin access required.", 403)
+    return user
+
+
+def require_nonmotor_operator(user: User = Depends(current_user)) -> User:
+    require_portal_access(user, "non_motor")
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     return user
 
 

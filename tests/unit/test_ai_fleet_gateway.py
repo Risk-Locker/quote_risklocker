@@ -312,3 +312,327 @@ def test_gateway_sse_stream_and_strict_flash_lite_model_lock(monkeypatch):
     assert tel[-1]["total_tokens"] == 135
     assert tel[-1]["model"] in ALLOWED_PRODUCTION_MODELS
 
+
+def test_copilot_governance_honesty_and_shared_spillover_routing(monkeypatch, sqlite_session_factory):
+    from app.models.tables import AppSetting
+
+    accounts = [
+        GeminiAccount(id="cop_1", key="AIzaCopilotKey1111111", label="Copilot Key", status="ready", workload_scope="copilot_only"),
+        GeminiAccount(id="sh_1", key="AIzaSharedKey11111111", label="Shared Key 1", status="ready", workload_scope="all"),
+        GeminiAccount(id="sh_2", key="AIzaSharedKey22222222", label="Shared Key 2", status="ready", workload_scope="all"),
+        GeminiAccount(id="ext_1", key="AIzaExtractKey1111111", label="Extract Key", status="ready", workload_scope="extraction_only"),
+    ]
+    fake_pool = _mock_pool_accounts(monkeypatch, accounts)
+    fake_pool._max_rpd_per_key = 480
+    monkeypatch.setattr(gw_mod, "_is_test_runtime", lambda: False)
+
+    gateway = GeminiFleetGateway(session_factory=sqlite_session_factory)
+
+    # 1. Default strict isolation (copilot_allow_shared_spillover=False):
+    #    1 dedicated copilot key (2 models * 480 = 960 RPD), 2 shared keys (1920 RPD), 1 extraction key (960 RPD).
+    with sqlite_session_factory() as db:
+        summary = gateway.get_copilot_governance_summary(db)
+        assert summary["policy"]["copilot_allow_shared_spillover"] is False
+        assert summary["copilot_can_use_shared"] is False
+        assert summary["copilot_spillover_active"] is False
+        assert summary["dedicated_copilot_rpd"] == 960
+        assert summary["shared_copilot_cap_rpd"] == 0
+        assert summary["copilot_rpd_limit"] == 960
+        assert summary["extraction_rpd_limit"] == 2880
+        assert summary["shared_reserve_rpd"] == 0
+
+        barrels = gateway.get_copilot_barrel_snapshot(db)
+        assert len(barrels) == 2
+        assert {b["account_id"] for b in barrels} == {"cop_1"}
+
+        # Put cop_1 lanes into cooldown -> copilot must return None (never spills onto sh_1/sh_2/ext_1)
+        # AND must NOT place interactive_yield_until onto sh_1/sh_2.
+        for lane in db.query(AIFleetLane).all():
+            if lane.account_id == "cop_1":
+                lane.cooling_until = time.time() + 30.0
+        db.commit()
+
+    res_cop_iso, _, daily_cop_iso = gateway.reserve_lane(purpose="copilot_agent", priority=10)
+    assert res_cop_iso is None
+    assert daily_cop_iso is False
+
+    res_ext_ok, wait_ext_ok, _ = gateway.reserve_lane(purpose="extraction", priority=100)
+    assert res_ext_ok is not None
+    assert wait_ext_ok == 0.0
+    assert res_ext_ok.account_id in {"sh_1", "sh_2", "ext_1"}
+    gateway.release_lane(res_ext_ok, status_code=200, error_message="")
+
+    # 2. Enable spillover (25% shared cap -> 480 RPD, 10% reserve floor -> 192 RPD) in AppSetting:
+    with sqlite_session_factory() as db:
+        db.add(
+            AppSetting(
+                key="copilot_quota_policy",
+                value={
+                    "enabled": True,
+                    "copilot_allow_shared_spillover": True,
+                    "shared_copilot_rpd_pct": 25,
+                    "shared_interactive_reserve_pct": 10,
+                },
+            )
+        )
+        for lane in db.query(AIFleetLane).all():
+            lane.cooling_until = None
+            lane.last_dispatched_at = 0.0
+            lane.interactive_yield_until = None
+            lane.status = "ready"
+        db.commit()
+
+        summary_on = gateway.get_copilot_governance_summary(db)
+        assert summary_on["policy"]["copilot_allow_shared_spillover"] is True
+        assert summary_on["copilot_can_use_shared"] is True
+        assert summary_on["copilot_spillover_active"] is True
+        assert summary_on["dedicated_copilot_rpd"] == 960
+        assert summary_on["shared_copilot_cap_rpd"] == 480
+        assert summary_on["copilot_rpd_limit"] == 1440
+        assert summary_on["extraction_rpd_limit"] == 2400
+        assert summary_on["shared_reserve_rpd"] == 192
+
+        barrels_on = gateway.get_copilot_barrel_snapshot(db)
+        assert {b["account_id"] for b in barrels_on} == {"cop_1", "sh_1", "sh_2"}
+
+    # When cop_1 is healthy, Copilot still picks cop_1 FIRST
+    res_pref, wait_pref, _ = gateway.reserve_lane(purpose="copilot_agent", priority=10)
+    assert res_pref is not None and wait_pref == 0.0
+    assert res_pref.account_id == "cop_1"
+    gateway.commit_lane(res_pref, prompt_tokens=10, candidate_tokens=5, total_tokens=15, purpose="copilot_agent")
+
+    # When cop_1 lanes are cooling, Copilot cleanly spills onto shared ("all") keys (never extraction_only)
+    with sqlite_session_factory() as db:
+        for lane in db.query(AIFleetLane).all():
+            if lane.account_id == "cop_1":
+                lane.cooling_until = time.time() + 30.0
+        db.commit()
+
+    res_spill, wait_spill, _ = gateway.reserve_lane(purpose="copilot_agent", priority=10)
+    assert res_spill is not None and wait_spill == 0.0
+    assert res_spill.account_id in {"sh_1", "sh_2"}
+    gateway.commit_lane(res_spill, prompt_tokens=10, candidate_tokens=5, total_tokens=15, purpose="copilot_agent")
+
+    # Once shared_copilot_cap (480) is reached, Copilot stops spilling onto shared keys
+    with sqlite_session_factory() as db:
+        sh_lanes = [l for l in db.query(AIFleetLane).all() if l.account_id in {"sh_1", "sh_2"}]
+        sh_lanes[0].copilot_rpd_used = 480
+        db.commit()
+
+    res_capped, _, _ = gateway.reserve_lane(purpose="copilot_agent", priority=10)
+    assert res_capped is None
+
+
+def test_copilot_policy_api_persists_spillover_across_fresh_session(monkeypatch, sqlite_session_factory):
+    from fastapi.testclient import TestClient
+
+    from app.api.deps import AuthContext, current_auth, current_user
+    from app.db.session import get_db
+    from app.main import app
+    from app.models.tables import AppSetting, AuthSession, User
+
+    accounts = [
+        GeminiAccount(id="cop_1", key="AIzaCopilotKey1111111", label="Copilot Key", status="ready", workload_scope="copilot_only"),
+        GeminiAccount(id="sh_1", key="AIzaSharedKey11111111", label="Shared Key 1", status="ready", workload_scope="all"),
+        GeminiAccount(id="sh_2", key="AIzaSharedKey22222222", label="Shared Key 2", status="ready", workload_scope="all"),
+    ]
+    fake_pool = _mock_pool_accounts(monkeypatch, accounts)
+    fake_pool._max_rpd_per_key = 480
+    monkeypatch.setattr(gw_mod, "_is_test_runtime", lambda: False)
+
+    gateway = GeminiFleetGateway(session_factory=sqlite_session_factory)
+    monkeypatch.setattr(gw_mod, "get_fleet_gateway", lambda: gateway)
+
+    with sqlite_session_factory() as seed_db:
+        admin_user = User(
+            id="00000000-0000-0000-0000-0000000000a1",
+            name="Admin Governance",
+            email="admin.gov@risklocker.test",
+            role="admin",
+            status="active",
+            password_hash="x",
+        )
+        staff_user = User(
+            id="00000000-0000-0000-0000-0000000000b1",
+            name="Staff Governance",
+            email="staff.gov@risklocker.test",
+            role="staff",
+            status="active",
+            password_hash="x",
+        )
+        seed_db.add_all([admin_user, staff_user])
+        seed_db.commit()
+        seed_db.refresh(admin_user)
+        seed_db.refresh(staff_user)
+        seed_db.expunge_all()
+
+    active_box = {"user": staff_user}
+
+    def _override_db():
+        s = sqlite_session_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[current_user] = lambda: active_box["user"]
+    app.dependency_overrides[current_auth] = lambda: AuthContext(
+        user=active_box["user"],
+        session=AuthSession(id="sess-gov", user_id=active_box["user"].id, token_hash="h"),
+        raw_token="tok",
+    )
+
+    try:
+        client = TestClient(app)
+
+        # Staff must be blocked 403
+        assert client.get("/api/settings/copilot-policy").status_code == 403
+        assert client.put("/api/settings/copilot-policy", json={"copilot_allow_shared_spillover": True}).status_code == 403
+
+        # Admin reads default strict-isolated honest governance summary
+        active_box["user"] = admin_user
+        r_get1 = client.get("/api/settings/copilot-policy")
+        assert r_get1.status_code == 200
+        d1 = r_get1.json()
+        assert d1["policy"]["copilot_allow_shared_spillover"] is False
+        assert d1["copilot_rpd_limit"] == 960
+        assert d1["shared_copilot_cap_rpd"] == 0
+
+        # Admin enables spillover + 25% shared cap
+        r_put1 = client.put(
+            "/api/settings/copilot-policy",
+            json={"copilot_allow_shared_spillover": True, "shared_copilot_rpd_pct": 25},
+        )
+        assert r_put1.status_code == 200
+        p1 = r_put1.json()
+        assert p1["policy"]["copilot_allow_shared_spillover"] is True
+        assert p1["policy"]["shared_copilot_rpd_pct"] == 25
+        assert p1["copilot_rpd_limit"] == 1440
+        assert p1["shared_copilot_cap_rpd"] == 480
+
+        # Fresh GET + fresh DB session confirm persistence
+        r_get2 = client.get("/api/settings/copilot-policy")
+        assert r_get2.status_code == 200
+        assert r_get2.json()["policy"]["copilot_allow_shared_spillover"] is True
+        assert r_get2.json()["copilot_rpd_limit"] == 1440
+        with sqlite_session_factory() as fresh_db:
+            row = fresh_db.get(AppSetting, "copilot_quota_policy")
+            assert row is not None
+            assert row.value["copilot_allow_shared_spillover"] is True
+            assert row.value["shared_copilot_rpd_pct"] == 25
+
+        # Admin disables spillover -> reverts cleanly
+        r_put2 = client.put(
+            "/api/settings/copilot-policy",
+            json={"copilot_allow_shared_spillover": False},
+        )
+        assert r_put2.status_code == 200
+        assert r_put2.json()["policy"]["copilot_allow_shared_spillover"] is False
+        assert r_put2.json()["copilot_rpd_limit"] == 960
+        assert r_put2.json()["shared_copilot_cap_rpd"] == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_gateway_spillover_on_503_and_504_and_honest_no_eligible_keys(monkeypatch):
+    import httpx
+
+    acc1 = GeminiAccount(id="env_0", key="AIzaKeyOne1234567890", label="Key 1", status="ready", workload_scope="all")
+    _mock_pool_accounts(monkeypatch, [acc1])
+    gateway = GeminiFleetGateway(force_memory=True)
+
+    # 1. HTTP 503 on requested_model clears requested_model so next attempt succeeds on sibling model
+    seen_models_503: list[str] = []
+
+    class _FakeHttpResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    def _post_503_then_ok(url: str, payload_arg: dict, timeout: float):
+        model_name = url.split("/models/")[1].split(":")[0]
+        seen_models_503.append(model_name)
+        if len(seen_models_503) == 1:
+            return _FakeHttpResp(503, {"error": {"message": "Service overloaded"}})
+        return _FakeHttpResp(
+            200,
+            {
+                "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7},
+            },
+        )
+
+    res_503 = gateway.execute_gemini_request(
+        payload={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+        requested_model="gemini-3.1-flash-lite",
+        purpose="extraction",
+        http_post_fn=_post_503_then_ok,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_503 is not None
+    assert seen_models_503 == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+
+    # 2. TimeoutException (504) on requested_model also clears requested_model and fails over to sibling
+    gateway2 = GeminiFleetGateway(force_memory=True)
+    seen_models_504: list[str] = []
+
+    def _post_timeout_then_ok(url: str, payload_arg: dict, timeout: float):
+        model_name = url.split("/models/")[1].split(":")[0]
+        seen_models_504.append(model_name)
+        if len(seen_models_504) == 1:
+            raise httpx.ReadTimeout("timed out")
+        return _FakeHttpResp(
+            200,
+            {
+                "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7},
+            },
+        )
+
+    res_504 = gateway2.execute_gemini_request(
+        payload={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+        requested_model="gemini-3.1-flash-lite",
+        purpose="extraction",
+        http_post_fn=_post_timeout_then_ok,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_504 is not None
+    assert seen_models_504 == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+
+    # 3. Scope mismatch (only copilot_only key for non_motor purpose) raises non-RPD diagnostic error
+    cop_only = GeminiAccount(id="cop_only", key="AIzaCopKey1234567890", label="Copilot Only", status="ready", workload_scope="copilot_only")
+    _mock_pool_accounts(monkeypatch, [cop_only])
+    gateway3 = GeminiFleetGateway(force_memory=True)
+    with pytest.raises(QuotaExhaustedError) as exc_scope:
+        gateway3.execute_gemini_request(
+            payload={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+            purpose="non_motor_extract",
+            allow_quota_raise=True,
+        )
+    assert exc_scope.value.is_daily_exhausted is False
+    assert "No active Gemini keys eligible" in str(exc_scope.value)
+    assert "daily RPD quota" not in str(exc_scope.value)
+
+    # 4. All lanes quarantined_auth (401/403) also raises non-RPD diagnostic error
+    shared = GeminiAccount(id="sh_q", key="AIzaShKey12345678901", label="Shared", status="ready", workload_scope="all")
+    _mock_pool_accounts(monkeypatch, [shared])
+    gateway4 = GeminiFleetGateway(force_memory=True)
+    r_q, _, _ = gateway4.reserve_lane(purpose="extraction")
+    assert r_q is not None
+    gateway4.release_lane(r_q, status_code=403, error_message="PERMISSION_DENIED")
+    with pytest.raises(QuotaExhaustedError) as exc_auth:
+        gateway4.execute_gemini_request(
+            payload={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+            purpose="extraction",
+            allow_quota_raise=True,
+        )
+    assert exc_auth.value.is_daily_exhausted is False
+    assert "No active Gemini keys eligible" in str(exc_auth.value)
+
+
+

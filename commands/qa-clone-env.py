@@ -468,7 +468,7 @@ def _build_isolated_env(
         if secret_key in env_file_map and env_file_map[secret_key]:
             env[secret_key] = env_file_map[secret_key]
 
-    local_db_url = f"postgresql+psycopg://postgres@127.0.0.1:{int(db_port)}/{db_name}"
+    local_db_url = f"postgresql://postgres@127.0.0.1:{int(db_port)}/{db_name}"
     local_proxy_url = f"http://127.0.0.1:{int(proxy_port)}"
     assert urlparse(local_db_url).hostname == "127.0.0.1"
     assert urlparse(local_proxy_url).hostname == "127.0.0.1"

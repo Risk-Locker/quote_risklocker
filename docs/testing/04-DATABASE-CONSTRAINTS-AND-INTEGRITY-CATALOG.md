@@ -156,3 +156,19 @@ Every audit run executes a dedicated isolated constraint suite against the **clo
   - Added hot-path indexes `ix_tenure_comp_tenure_hidden`, `ix_sessions_is_test_created`, `ix_sessions_tenure_status`, and partial index `ix_tenures_open_start_date`.
   - **ORM PostgreSQL UUID Safety Guards:** `AuditEvent` enforces `@validates("entity_id")` (coercing non-UUID settings keys to `None`, while settings routers record `setting_key` inside `details` via `record_audit_event()`), and `ledger_query_service.py` validates UUID syntax on `subagent_filter` and `tenure_ids` filters (returning `false()` instead of `InvalidTextRepresentation`).
 
+## Migration 134 Per-Quotation Checked Tracking & Task Assignment Override (`migrations/134_per_quotation_checked_and_task_override.sql`)
+- `public.sessions`: added `checked_at TIMESTAMPTZ`, `checked_by_id UUID` (`ON DELETE SET NULL`), and partial index `ix_sessions_checked_at` (`WHERE checked_at IS NOT NULL`), plus idempotent backfill from `insurance_tenures.checked_session_id`.
+- `public.tenure_quote_tasks`: added `checked_at TIMESTAMPTZ`, `checked_by_id UUID` (`ON DELETE SET NULL`), and `assignment_overridden BOOLEAN NOT NULL DEFAULT FALSE` so explicit manual staff reassignment or `Unassigned` (`NULL`) persists without snapping back to `insurer_staff_assignments`.
+
+## Migration 135 Portal-Scoped Notifications (`migrations/135_notification_portal_scope.sql`)
+- `public.notifications`: added `portal VARCHAR(24) NOT NULL DEFAULT 'platform'` with `notifications_portal_check` (`portal IN ('platform', 'motor', 'non_motor')`) and composite index `idx_notifications_recipient_portal_created` (`recipient_id, portal, created_at DESC`) for `/api/notifications?portal=...` filtering.
+
+## Non-Motor Migration 004 Policy-No Ledger, Chargeable Perils & Warnings (`migrations_non_motor/004_non_motor_ledger_rules_and_verification.sql`)
+- `rl_nonmotor.public.nm_sessions`: added Policy-No Ledger identity & financial columns (`existing_policy_no`, `existing_policy_no_norm`, `existing_total_sum_insured NUMERIC(14,2)`, `existing_gross_premium NUMERIC(12,2)`, `existing_total_due NUMERIC(12,2)`, renewal equivalents, `workflow_stage` check `nm_sessions_workflow_stage_check`, `previous_session_id` self-FK `ON DELETE SET NULL`), plus partial unique index `uq_nm_sessions_existing_policy_no_norm` (`WHERE deleted_at IS NULL AND existing_policy_no_norm IS NOT NULL`).
+- `rl_nonmotor.public.nm_clause_rules`: `uq_nm_clause_rules_norm_code`, `charge_type IN ('chargeable', 'free', 'warranty', 'exclusion')`, seeded with 8 chargeable perils (`FP003`, `FP005A`, `FP006B`, `FP008V`, `FP008B`, `FP012B` w/ alias `FPO12B`, `FP013`, `FEA01`).
+- `rl_nonmotor.public.nm_settings` & `nm_verification_warnings`: operational JSONB settings (`renewal_thresholds`, `must_check_policy`) and non-blocking verification warnings (`severity IN ('critical', 'warning', 'info')`, `status IN ('open', 'resolved', 'dismissed')`, cascade FK to `nm_sessions`); all 3 tables have RLS enabled + `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`.
+
+## Non-Motor Migration 005 Isolated Copilot, Artifacts & Brain (`migrations_non_motor/005_non_motor_copilot_and_artifacts.sql`)
+- `rl_nonmotor.public.nm_copilot_threads`, `nm_copilot_messages`, `nm_copilot_artifacts`, `nm_copilot_memories`, `nm_copilot_skills`: persistent Non-Motor Copilot conversations (`role IN ('user', 'assistant')`), downloadable/previewable artifacts (cascade FK to `nm_copilot_threads`), and `scope IN ('personal', 'global')` Brain items — all 5 tables enforce RLS enabled + `REVOKE ALL PRIVILEGES ... FROM anon, authenticated`.
+
+

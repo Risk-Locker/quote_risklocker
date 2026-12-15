@@ -22,6 +22,22 @@ export type TeaserDraftItem = {
   aiFallbackReason: string | null;
 };
 
+export type TeaserUndoSnapshot = {
+  draft: TeaserDraftItem;
+  activeRoadtaxPreset: RoadtaxPresetKey | null;
+  selectedEntryIds: string[];
+  activeTemplateId: string | null;
+  activeBuiltinId: TeaserOptions["format"];
+  options: TeaserOptions;
+};
+
+export type QuickChipPayload = {
+  label: string;
+  instruction: string;
+  patch?: Partial<TeaserOptions>;
+  deterministicOnly?: boolean;
+};
+
 const EMPTY_DRAFT: TeaserDraftItem = {
   text: "",
   sourceMode: "deterministic",
@@ -78,18 +94,25 @@ export function useWhatsAppTeaserStudio({
   const [isViewingConfirmed, setIsViewingConfirmed] = useState(false);
   const [previewMode, setPreviewMode] = useState<"bubble" | "edit">("bubble");
   const [currentDraft, setCurrentDraft] = useState<TeaserDraftItem>(EMPTY_DRAFT);
-  const [undoStack, setUndoStack] = useState<TeaserDraftItem[]>([]);
+  const [undoStack, setUndoStack] = useState<TeaserUndoSnapshot[]>([]);
   const [instruction, setInstruction] = useState("");
   const [copied, setCopied] = useState(false);
   const [waMenuOpen, setWaMenuOpen] = useState(false);
+  const [confirmWarningOpen, setConfirmWarningOpen] = useState(false);
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<WhatsAppTeaserTemplate | null>(null);
   const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
 
   const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const currentDraftRef = useRef<TeaserDraftItem>(EMPTY_DRAFT);
-  const undoStackRef = useRef<TeaserDraftItem[]>([]);
+  const undoStackRef = useRef<TeaserUndoSnapshot[]>([]);
+  const selectedEntryIdsRef = useRef<string[]>([]);
+  const activeTemplateIdRef = useRef<string | null>(null);
+  const activeBuiltinIdRef = useRef<TeaserOptions["format"]>("executive_points");
+  const activeRoadtaxPresetRef = useRef<RoadtaxPresetKey | null>(null);
+  const optionsRef = useRef<TeaserOptions>(DEFAULT_OPTIONS);
 
   useEffect(() => {
     currentDraftRef.current = currentDraft;
@@ -102,23 +125,65 @@ export function useWhatsAppTeaserStudio({
   const quoteMode: TeaserQuoteMode = selectedEntryIds.length === 1 ? "single" : "multi";
   const canUndo = undoStack.length > 0;
 
-  const applyDraft = useCallback((nextItem: TeaserDraftItem, recordUndo: boolean) => {
-    const prevItem = currentDraftRef.current;
-    if (recordUndo && prevItem.text.trim() && prevItem.text !== nextItem.text) {
-      setUndoStack((stack) => [...stack.slice(-2), prevItem]);
+  const applyDraft = useCallback(
+    (
+      nextItem: TeaserDraftItem,
+      recordUndo: boolean,
+      prevSnapshotOverride?: Partial<Omit<TeaserUndoSnapshot, "draft">>
+    ) => {
+      const prevItem = currentDraftRef.current;
+      if (recordUndo && prevItem.text.trim() && prevItem.text !== nextItem.text) {
+        const snap: TeaserUndoSnapshot = {
+          draft: prevItem,
+          activeRoadtaxPreset:
+            prevSnapshotOverride?.activeRoadtaxPreset !== undefined
+              ? prevSnapshotOverride.activeRoadtaxPreset
+              : activeRoadtaxPresetRef.current,
+          selectedEntryIds: prevSnapshotOverride?.selectedEntryIds ?? selectedEntryIdsRef.current,
+          activeTemplateId:
+            prevSnapshotOverride?.activeTemplateId !== undefined
+              ? prevSnapshotOverride.activeTemplateId
+              : activeTemplateIdRef.current,
+          activeBuiltinId: prevSnapshotOverride?.activeBuiltinId ?? activeBuiltinIdRef.current,
+          options: prevSnapshotOverride?.options ?? optionsRef.current,
+        };
+        setUndoStack((stack) => [...stack.slice(-9), snap]);
+      }
+      currentDraftRef.current = nextItem;
+      setCurrentDraft(nextItem);
+      setConfirmWarningOpen(false);
+    },
+    []
+  );
+
+  const handleCancelRender = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
-    currentDraftRef.current = nextItem;
-    setCurrentDraft(nextItem);
+    requestSeqRef.current += 1;
+    setRendering(false);
   }, []);
 
   const loadStudio = useCallback(async () => {
     if (!tenureId) return;
-    requestSeqRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const reqSeq = ++requestSeqRef.current;
     setLoading(true);
+    setRendering(false);
     setError(null);
+    setConfirmWarningOpen(false);
     try {
       const q = initialSessionId ? `?session_id=${encodeURIComponent(initialSessionId)}` : "";
-      const res = await api<TeaserStudioState>(`/comparison/${tenureId}/whatsapp-teaser/state${q}`);
+      const res = await api<TeaserStudioState>(`/comparison/${tenureId}/whatsapp-teaser/state${q}`, {
+        signal: controller.signal,
+      });
+      if (reqSeq !== requestSeqRef.current) return;
       setStudio(res);
 
       const init = res.initial_render;
@@ -127,35 +192,73 @@ export function useWhatsAppTeaserStudio({
         ...(init.options || {}),
         ...(defaultCtaMode && !res.confirmed ? { cta_mode: defaultCtaMode } : {}),
       };
-      setSelectedEntryIds(init.selected_entry_ids || res.entries.map((e) => e.id));
+      const initEntryIds = init.selected_entry_ids || res.entries.map((e) => e.id);
+      const initBuiltin =
+        (init.builtin_style_id as TeaserOptions["format"]) || initOpts.format || "executive_points";
+
+      selectedEntryIdsRef.current = initEntryIds;
+      activeTemplateIdRef.current = init.template_id;
+      activeBuiltinIdRef.current = initBuiltin;
+      optionsRef.current = initOpts;
+
+      setSelectedEntryIds(initEntryIds);
       setActiveTemplateId(init.template_id);
-      setActiveBuiltinId((init.builtin_style_id as TeaserOptions["format"]) || initOpts.format || "executive_points");
-      setActiveRoadtaxPreset(null);
+      setActiveBuiltinId(initBuiltin);
       setOptions(initOpts);
       setIsViewingConfirmed(Boolean(res.confirmed && !initialSessionId));
       setInstruction("");
       setPreviewMode("bubble");
       setUndoStack([]);
-      const initDraft: TeaserDraftItem = {
-        text: init.teaser_text,
-        sourceMode: init.source_mode,
-        mathVerified: init.math_verified,
-        mathWarnings: init.math_warnings || [],
-        aiFallbackReason: init.ai_fallback_reason || null,
-      };
-      currentDraftRef.current = initDraft;
-      setCurrentDraft(initDraft);
-    } catch (err) {
+
+      if (res.entries.length === 0 && res.roadtax_presets?.["12m"]) {
+        activeRoadtaxPresetRef.current = "12m";
+        setActiveRoadtaxPreset("12m");
+        const rtDraft: TeaserDraftItem = {
+          text: res.roadtax_presets["12m"],
+          sourceMode: "deterministic",
+          mathVerified: true,
+          mathWarnings: [],
+          aiFallbackReason: null,
+        };
+        currentDraftRef.current = rtDraft;
+        setCurrentDraft(rtDraft);
+      } else {
+        activeRoadtaxPresetRef.current = null;
+        setActiveRoadtaxPreset(null);
+        const initDraft: TeaserDraftItem = {
+          text: init.teaser_text,
+          sourceMode: init.source_mode,
+          mathVerified: init.math_verified,
+          mathWarnings: init.math_warnings || [],
+          aiFallbackReason: init.ai_fallback_reason || null,
+        };
+        currentDraftRef.current = initDraft;
+        setCurrentDraft(initDraft);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(apiErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (reqSeq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [tenureId, initialSessionId, defaultCtaMode]);
 
   useEffect(() => {
     if (open) {
       loadStudio();
+    } else if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setRendering(false);
     }
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
   }, [open, loadStudio]);
 
   const runRender = useCallback(
@@ -167,25 +270,40 @@ export function useWhatsAppTeaserStudio({
       useAi?: boolean;
       customPrompt?: string;
       regenerate?: boolean;
+      clearInstructionOnSuccess?: boolean;
+      prevSnapshotOverride?: Partial<Omit<TeaserUndoSnapshot, "draft">>;
     }) => {
       if (!tenureId) return;
-      const effIds = params.entryIds ?? selectedEntryIds;
+      const effIds = params.entryIds ?? selectedEntryIdsRef.current;
       if (effIds.length === 0) return;
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const effTemplateId =
+        params.templateId !== undefined ? params.templateId : activeTemplateIdRef.current;
+      const effBuiltinId =
+        params.builtinStyleId !== undefined ? params.builtinStyleId : activeBuiltinIdRef.current;
+      const effOpts = params.opts ?? optionsRef.current;
 
       const reqSeq = ++requestSeqRef.current;
       setRendering(true);
       setError(null);
       try {
         const prevTexts = params.regenerate
-          ? [...undoStackRef.current.map((h) => h.text), currentDraftRef.current.text].filter(Boolean)
+          ? [...undoStackRef.current.map((h) => h.draft.text), currentDraftRef.current.text].filter(Boolean)
           : [];
         const res = await api<TeaserRenderResult>(`/comparison/${tenureId}/whatsapp-teaser/render`, {
           method: "POST",
+          signal: controller.signal,
           body: JSON.stringify({
             selected_entry_ids: effIds,
-            template_id: params.templateId !== undefined ? params.templateId : activeTemplateId,
-            builtin_style_id: params.builtinStyleId !== undefined ? params.builtinStyleId : activeBuiltinId,
-            options: params.opts ?? options,
+            template_id: effTemplateId,
+            builtin_style_id: effBuiltinId,
+            options: effOpts,
             use_ai: Boolean(params.useAi),
             instruction: params.customPrompt ?? "",
             current_draft: params.useAi || params.regenerate ? currentDraftRef.current.text : null,
@@ -196,6 +314,9 @@ export function useWhatsAppTeaserStudio({
         if (reqSeq !== requestSeqRef.current) return;
 
         setIsViewingConfirmed(false);
+        if (params.clearInstructionOnSuccess) {
+          setInstruction("");
+        }
         applyDraft(
           {
             text: res.teaser_text,
@@ -204,10 +325,11 @@ export function useWhatsAppTeaserStudio({
             mathWarnings: res.math_warnings || [],
             aiFallbackReason: res.ai_fallback_reason || null,
           },
-          true
+          true,
+          params.prevSnapshotOverride
         );
-      } catch (err) {
-        if (reqSeq !== requestSeqRef.current) return;
+      } catch (err: unknown) {
+        if ((err instanceof Error && err.name === "AbortError") || reqSeq !== requestSeqRef.current) return;
         setError(apiErrorMessage(err));
       } finally {
         if (reqSeq === requestSeqRef.current) {
@@ -215,48 +337,89 @@ export function useWhatsAppTeaserStudio({
         }
       }
     },
-    [tenureId, selectedEntryIds, activeTemplateId, activeBuiltinId, options, applyDraft]
+    [tenureId, applyDraft]
   );
 
   const handleUndo = useCallback(() => {
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
+    handleCancelRender();
     const prev = stack[stack.length - 1];
     setUndoStack(stack.slice(0, -1));
-    currentDraftRef.current = prev;
-    setCurrentDraft(prev);
+
+    activeRoadtaxPresetRef.current = prev.activeRoadtaxPreset;
+    selectedEntryIdsRef.current = prev.selectedEntryIds;
+    activeTemplateIdRef.current = prev.activeTemplateId;
+    activeBuiltinIdRef.current = prev.activeBuiltinId;
+    optionsRef.current = prev.options;
+    currentDraftRef.current = prev.draft;
+
+    setActiveRoadtaxPreset(prev.activeRoadtaxPreset);
+    setSelectedEntryIds(prev.selectedEntryIds);
+    setActiveTemplateId(prev.activeTemplateId);
+    setActiveBuiltinId(prev.activeBuiltinId);
+    setOptions(prev.options);
+    setCurrentDraft(prev.draft);
     setIsViewingConfirmed(false);
-  }, []);
+    setConfirmWarningOpen(false);
+  }, [handleCancelRender]);
 
   const handleToggleEntry = (entryId: string) => {
-    const exists = selectedEntryIds.includes(entryId);
-    if (exists && selectedEntryIds.length === 1 && !activeRoadtaxPreset) return;
+    const curIds = selectedEntryIdsRef.current;
+    const exists = curIds.includes(entryId);
+    if (exists && curIds.length === 1 && !activeRoadtaxPresetRef.current) return;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      selectedEntryIds: curIds,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
-    const next = exists && selectedEntryIds.length > 1 ? selectedEntryIds.filter((id) => id !== entryId) : exists ? selectedEntryIds : [...selectedEntryIds, entryId];
+    const next =
+      exists && curIds.length > 1
+        ? curIds.filter((id) => id !== entryId)
+        : exists
+        ? curIds
+        : [...curIds, entryId];
+    selectedEntryIdsRef.current = next;
     setSelectedEntryIds(next);
-    runRender({ entryIds: next, useAi: false });
+    runRender({ entryIds: next, useAi: false, prevSnapshotOverride: prevSnap });
   };
 
   const handleSelectAllVisible = () => {
-    if (!studio) return;
+    if (!studio || studio.entries.length === 0) return;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      selectedEntryIds: selectedEntryIdsRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
     const allIds = studio.entries.map((e) => e.id);
+    selectedEntryIdsRef.current = allIds;
     setSelectedEntryIds(allIds);
-    runRender({ entryIds: allIds, useAi: false });
+    runRender({ entryIds: allIds, useAi: false, prevSnapshotOverride: prevSnap });
   };
 
   const handleSelectRecommended = () => {
     if (!studio) return;
     const recIds = studio.entries.filter((e) => e.is_recommended).map((e) => e.id);
     if (recIds.length === 0) return;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      selectedEntryIds: selectedEntryIdsRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
+    selectedEntryIdsRef.current = recIds;
     setSelectedEntryIds(recIds);
-    runRender({ entryIds: recIds, useAi: false });
+    runRender({ entryIds: recIds, useAi: false, prevSnapshotOverride: prevSnap });
   };
 
   const handleSelectRoadtaxPreset = (key: RoadtaxPresetKey) => {
     const presetText = studio?.roadtax_presets?.[key];
     if (!presetText) return;
+    handleCancelRender();
+    const prevPreset = activeRoadtaxPresetRef.current;
+    activeRoadtaxPresetRef.current = key;
     setActiveRoadtaxPreset(key);
     setIsViewingConfirmed(false);
     applyDraft(
@@ -267,76 +430,178 @@ export function useWhatsAppTeaserStudio({
         mathWarnings: [],
         aiFallbackReason: null,
       },
-      true
+      true,
+      { activeRoadtaxPreset: prevPreset }
     );
   };
 
+  const handleExitRoadtaxPreset = () => {
+    if (!studio || studio.entries.length === 0) return;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
+    setActiveRoadtaxPreset(null);
+    runRender({ useAi: false, prevSnapshotOverride: prevSnap });
+  };
+
   const handleSelectBuiltin = (styleId: TeaserOptions["format"]) => {
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      activeTemplateId: activeTemplateIdRef.current,
+      activeBuiltinId: activeBuiltinIdRef.current,
+      options: optionsRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
     const def = studio?.builtin_styles.find((s) => s.id === styleId)?.default_options || {};
-    const nextOpts: TeaserOptions = { ...options, ...def, format: styleId };
+    const nextOpts: TeaserOptions = { ...optionsRef.current, ...def, format: styleId };
+    activeTemplateIdRef.current = null;
+    activeBuiltinIdRef.current = styleId;
+    optionsRef.current = nextOpts;
     setActiveTemplateId(null);
     setActiveBuiltinId(styleId);
     setOptions(nextOpts);
-    runRender({ templateId: null, builtinStyleId: styleId, opts: nextOpts, useAi: false });
+    runRender({
+      templateId: null,
+      builtinStyleId: styleId,
+      opts: nextOpts,
+      useAi: false,
+      prevSnapshotOverride: prevSnap,
+    });
   };
 
   const handleSelectSavedTemplate = (tpl: WhatsAppTeaserTemplate) => {
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      activeTemplateId: activeTemplateIdRef.current,
+      options: optionsRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
-    const nextOpts: TeaserOptions = { ...options, ...(tpl.style_config || {}) };
+    const nextOpts: TeaserOptions = { ...optionsRef.current, ...(tpl.style_config || {}) };
+    activeTemplateIdRef.current = tpl.id;
+    optionsRef.current = nextOpts;
     setActiveTemplateId(tpl.id);
     setOptions(nextOpts);
-    runRender({ templateId: tpl.id, builtinStyleId: null, opts: nextOpts, useAi: tpl.render_mode === "ai_styled" });
+    runRender({
+      templateId: tpl.id,
+      builtinStyleId: null,
+      opts: nextOpts,
+      useAi: tpl.render_mode === "ai_styled",
+      prevSnapshotOverride: prevSnap,
+    });
   };
 
   const handleOptionChange = <K extends keyof TeaserOptions>(key: K, value: TeaserOptions[K]) => {
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      options: optionsRef.current,
+    };
+    activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
-    const nextOpts = { ...options, [key]: value };
+    const nextOpts = { ...optionsRef.current, [key]: value };
+    optionsRef.current = nextOpts;
     setOptions(nextOpts);
-    runRender({ opts: nextOpts, useAi: false });
+    runRender({ opts: nextOpts, useAi: false, prevSnapshotOverride: prevSnap });
+  };
+
+  const handleQuickChip = (chip: QuickChipPayload) => {
+    if (activeRoadtaxPresetRef.current) return;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      activeTemplateId: activeTemplateIdRef.current,
+      activeBuiltinId: activeBuiltinIdRef.current,
+      options: optionsRef.current,
+    };
+    const nextOpts = chip.patch ? { ...optionsRef.current, ...chip.patch } : optionsRef.current;
+    if (chip.patch?.format) {
+      activeTemplateIdRef.current = null;
+      setActiveTemplateId(null);
+      activeBuiltinIdRef.current = chip.patch.format;
+      setActiveBuiltinId(chip.patch.format);
+    }
+    optionsRef.current = nextOpts;
+    setOptions(nextOpts);
+
+    const canRunDeterministic =
+      Boolean(chip.deterministicOnly) ||
+      (activeTemplateIdRef.current === null && currentDraftRef.current.sourceMode === "deterministic");
+
+    runRender({
+      templateId: activeTemplateIdRef.current,
+      builtinStyleId: activeTemplateIdRef.current ? null : activeBuiltinIdRef.current,
+      opts: nextOpts,
+      useAi: !canRunDeterministic,
+      customPrompt: canRunDeterministic ? "" : chip.instruction,
+      regenerate: false,
+      prevSnapshotOverride: prevSnap,
+    });
   };
 
   const handleAiRewrite = (customInst?: string, patch?: Partial<TeaserOptions>) => {
+    if (activeRoadtaxPresetRef.current) return;
     const effectiveInst = (customInst !== undefined ? customInst : instruction).trim();
     if (!effectiveInst && !patch) return;
-    setActiveRoadtaxPreset(null);
 
-    const nextOpts = patch ? { ...options, ...patch } : options;
+    const prevSnap: Partial<Omit<TeaserUndoSnapshot, "draft">> = {
+      activeRoadtaxPreset: activeRoadtaxPresetRef.current,
+      activeTemplateId: activeTemplateIdRef.current,
+      activeBuiltinId: activeBuiltinIdRef.current,
+      options: optionsRef.current,
+    };
+    const nextOpts = patch ? { ...optionsRef.current, ...patch } : optionsRef.current;
     if (patch) {
-      setOptions(nextOpts);
-      if (patch.format && !activeTemplateId) {
+      if (patch.format) {
+        activeTemplateIdRef.current = null;
+        setActiveTemplateId(null);
+        activeBuiltinIdRef.current = patch.format;
         setActiveBuiltinId(patch.format);
       }
+      optionsRef.current = nextOpts;
+      setOptions(nextOpts);
     }
     runRender({
+      templateId: activeTemplateIdRef.current,
+      builtinStyleId: activeTemplateIdRef.current ? null : activeBuiltinIdRef.current,
       opts: nextOpts,
-      builtinStyleId: patch?.format && !activeTemplateId ? patch.format : undefined,
       useAi: true,
       customPrompt: effectiveInst,
       regenerate: false,
+      clearInstructionOnSuccess: customInst === undefined,
+      prevSnapshotOverride: prevSnap,
     });
   };
 
   const handleRegenerate = () => {
-    setActiveRoadtaxPreset(null);
-    runRender({ useAi: true, customPrompt: instruction.trim(), regenerate: true });
+    if (activeRoadtaxPresetRef.current) return;
+    runRender({ useAi: true, customPrompt: "", regenerate: true });
   };
 
   const handleGenerateNewFromLocked = () => {
+    activeRoadtaxPresetRef.current = null;
+    setActiveRoadtaxPreset(null);
     setIsViewingConfirmed(false);
-    runRender({ useAi: true, regenerate: true });
+    if (studio?.confirmed?.is_stale) {
+      runRender({ useAi: false });
+    } else {
+      runRender({ useAi: true, customPrompt: "", regenerate: true });
+    }
   };
 
   const handleUnlockConfirmed = async () => {
     if (!tenureId) return;
     setConfirming(true);
     setError(null);
+    setConfirmWarningOpen(false);
     try {
       await api(`/comparison/${tenureId}/whatsapp-teaser/confirm`, { method: "DELETE" });
       setStudio((prev) => (prev ? { ...prev, confirmed: null } : prev));
       setIsViewingConfirmed(false);
       onConfirmedChange?.(null);
-      runRender({ useAi: false });
+      if (selectedEntryIdsRef.current.length > 0) {
+        runRender({ useAi: false });
+      }
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -344,28 +609,40 @@ export function useWhatsAppTeaserStudio({
     }
   };
 
-  const handleConfirmAndFix = async () => {
+  const handleConfirmAndFix = async (forceConfirm = false) => {
     const draft = currentDraftRef.current;
-    if (!tenureId || !draft.text.trim()) return;
+    if (!tenureId || !draft.text.trim() || activeRoadtaxPresetRef.current) return;
+    if (!forceConfirm && !draft.mathVerified && draft.mathWarnings.length > 0) {
+      setConfirmWarningOpen(true);
+      return;
+    }
     setConfirming(true);
     setError(null);
+    setConfirmWarningOpen(false);
     try {
       const confirmed = await api<ConfirmedTeaserRecord>(`/comparison/${tenureId}/whatsapp-teaser/confirm`, {
         method: "POST",
         body: JSON.stringify({
           teaser_text: draft.text,
-          selected_entry_ids: selectedEntryIds,
-          template_id: activeTemplateId,
-          builtin_style_id: activeTemplateId ? null : activeBuiltinId,
-          options,
+          selected_entry_ids: selectedEntryIdsRef.current,
+          template_id: activeTemplateIdRef.current,
+          builtin_style_id: activeTemplateIdRef.current ? null : activeBuiltinIdRef.current,
+          options: optionsRef.current,
           source_mode: draft.sourceMode,
         }),
       });
-      await navigator.clipboard.writeText(confirmed.teaser_text).catch(() => {});
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      let copiedOk = false;
+      try {
+        await navigator.clipboard.writeText(confirmed.teaser_text);
+        copiedOk = true;
+      } catch {
+        copiedOk = false;
+      }
+      if (copiedOk) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2500);
+      }
       setStudio((prev) => (prev ? { ...prev, confirmed } : prev));
-      // Remove all old draft versions so only this 1 confirmed teaser remains
       setUndoStack([]);
       const lockedDraft: TeaserDraftItem = {
         text: confirmed.teaser_text,
@@ -378,7 +655,13 @@ export function useWhatsAppTeaserStudio({
       setCurrentDraft(lockedDraft);
       setIsViewingConfirmed(true);
       onConfirmedChange?.(confirmed);
-      onNotify?.("success", "Teaser Confirmed & Copied", "Locked for this comparison and old drafts cleared.");
+      onNotify?.(
+        "success",
+        copiedOk ? "Teaser Confirmed & Copied" : "Teaser Confirmed",
+        copiedOk
+          ? "Locked for this comparison and old drafts cleared."
+          : "Locked for this comparison. Click Copy Text if clipboard copy was blocked."
+      );
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -408,9 +691,10 @@ export function useWhatsAppTeaserStudio({
       setStudio((prev) =>
         prev ? { ...prev, templates: prev.templates.filter((t) => t.id !== tplId) } : prev
       );
-      if (activeTemplateId === tplId) {
+      if (activeTemplateIdRef.current === tplId) {
+        activeTemplateIdRef.current = null;
         setActiveTemplateId(null);
-        runRender({ templateId: null, builtinStyleId: activeBuiltinId, useAi: false });
+        runRender({ templateId: null, builtinStyleId: activeBuiltinIdRef.current, useAi: false });
       }
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -433,8 +717,12 @@ export function useWhatsAppTeaserStudio({
         : [savedTpl, ...cleared];
       return { ...prev, templates: updatedList };
     });
+    activeRoadtaxPresetRef.current = null;
+    setActiveRoadtaxPreset(null);
+    activeTemplateIdRef.current = savedTpl.id;
+    const nextOpts: TeaserOptions = { ...optionsRef.current, ...(savedTpl.style_config || {}) };
+    optionsRef.current = nextOpts;
     setActiveTemplateId(savedTpl.id);
-    const nextOpts: TeaserOptions = { ...options, ...(savedTpl.style_config || {}) };
     setOptions(nextOpts);
     runRender({
       templateId: savedTpl.id,
@@ -448,18 +736,25 @@ export function useWhatsAppTeaserStudio({
   const whatsappTargets = useMemo(() => {
     if (!studio) return [];
     const list: Array<{ label: string; href: string }> = [];
+    const encoded = encodeURIComponent(currentDraft.text);
     const subHref = normalizeWhatsAppHref(studio.whatsapp_contacts.subagent_whatsapp);
     if (subHref) {
       list.push({
         label: `Subagent: ${studio.whatsapp_contacts.subagent_name || "Assigned Subagent"}`,
-        href: `${subHref}?text=${encodeURIComponent(currentDraft.text)}`,
+        href: `${subHref}?text=${encoded}`,
       });
     }
     const cliHref = normalizeWhatsAppHref(studio.whatsapp_contacts.client_phone);
     if (cliHref) {
       list.push({
         label: `Client: ${studio.whatsapp_contacts.client_name || "Customer"}`,
-        href: `${cliHref}?text=${encodeURIComponent(currentDraft.text)}`,
+        href: `${cliHref}?text=${encoded}`,
+      });
+    }
+    if (list.length === 0 && currentDraft.text.trim()) {
+      list.push({
+        label: "Open in WhatsApp",
+        href: `https://wa.me/?text=${encoded}`,
       });
     }
     return list;
@@ -473,7 +768,7 @@ export function useWhatsAppTeaserStudio({
       {
         text: nextText,
         sourceMode: "manual_edit",
-        mathVerified: true,
+        mathVerified: false,
         mathWarnings: [],
         aiFallbackReason: null,
       },
@@ -504,20 +799,25 @@ export function useWhatsAppTeaserStudio({
     copied,
     waMenuOpen,
     setWaMenuOpen,
+    confirmWarningOpen,
+    setConfirmWarningOpen,
     saveDialogOpen,
     setSaveDialogOpen,
     editingTemplate,
     setEditingTemplate,
     deletingTemplateId,
     whatsappTargets,
+    handleCancelRender,
     handleUndo,
     handleToggleEntry,
     handleSelectAllVisible,
     handleSelectRecommended,
     handleSelectRoadtaxPreset,
+    handleExitRoadtaxPreset,
     handleSelectBuiltin,
     handleSelectSavedTemplate,
     handleOptionChange,
+    handleQuickChip,
     handleAiRewrite,
     handleRegenerate,
     handleGenerateNewFromLocked,

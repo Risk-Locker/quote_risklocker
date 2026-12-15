@@ -18,6 +18,8 @@ type CopilotComposerProps = {
   pageContext: CopilotPageContext;
   contextPinned: boolean;
   onToggleContextPinned: (pinned: boolean) => void;
+  webResearch?: boolean;
+  onToggleWebResearch?: (enabled: boolean) => void;
   inspectedElement?: CopilotInspectedElement | null;
   onSetInspectedElement?: (el: CopilotInspectedElement | null) => void;
   onSend: (text: string, opts: { enableWebResearch: boolean; usePageContext: boolean }) => void;
@@ -32,6 +34,8 @@ export function CopilotComposer({
   pageContext,
   contextPinned,
   onToggleContextPinned,
+  webResearch: controlledWebResearch,
+  onToggleWebResearch,
   inspectedElement,
   onSetInspectedElement,
   onSend,
@@ -40,7 +44,13 @@ export function CopilotComposer({
   onConsumeExternalDraft,
 }: CopilotComposerProps) {
   const [text, setText] = useState("");
-  const [webResearch, setWebResearch] = useState(true);
+  const [localWebResearch, setLocalWebResearch] = useState(false);
+  const webResearch = controlledWebResearch ?? localWebResearch;
+  const toggleWebResearch = () => {
+    const next = !webResearch;
+    if (onToggleWebResearch) onToggleWebResearch(next);
+    else setLocalWebResearch(next);
+  };
   const [pickingElement, setPickingElement] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -142,7 +152,7 @@ export function CopilotComposer({
 
           <button
             type="button"
-            onClick={() => setWebResearch((v) => !v)}
+            onClick={toggleWebResearch}
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
               webResearch
                 ? "border-blue-600 bg-blue-50 text-blue-800"

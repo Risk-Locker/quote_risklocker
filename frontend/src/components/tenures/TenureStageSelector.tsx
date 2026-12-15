@@ -15,14 +15,26 @@ export interface TenureStageSelectorProps {
   onOpenHitModal: (tenure: TenureRow) => void;
   onOpenRevertHitModal: (tenure: TenureRow) => void;
   onOpenMissModal: (tenure: TenureRow) => void;
+  onOpenWorkspace?: (url: string, tenure: TenureRow, openInNewTab?: boolean) => void;
 }
 
 const NODES = [
   { id: "Quotations", short: "Upload", full: "Upload Quotations" },
   { id: "Checked", short: "Check", full: "Quotation Checked" },
   { id: "Material to Client", short: "Material", full: "Material to Client" },
+  { id: "Follow Up", short: "Follow Up", full: "Follow Up with Client / Client Approved" },
   { id: "Issue Policy", short: "Policy", full: "Issue Policy (Auto-HIT)" },
 ] as const;
+
+const STAGE_ORDER_INDEX: Record<string, number> = {
+  Quotations: 0,
+  Checked: 1,
+  "Material to Client": 2,
+  "Follow Up": 3,
+  "Client Approved": 4,
+  "Issue Policy": 5,
+  "Close - Win": 6,
+};
 
 export function TenureStageSelector({
   tenure: t,
@@ -32,6 +44,7 @@ export function TenureStageSelector({
   onOpenCovernoteUpload,
   onOpenRevertHitModal,
   onOpenMissModal,
+  onOpenWorkspace,
 }: TenureStageSelectorProps) {
   const { toast } = useToast();
   const isHit = t.stage === "Close - Win" || t.status === "hit";
@@ -87,26 +100,88 @@ export function TenureStageSelector({
       }
       return `${fullLabel}\nNo quotations uploaded yet`;
     }
+    if (stId === "Follow Up") {
+      const fuTs = t.stage_history?.["Follow Up"];
+      const appTs = t.stage_history?.["Client Approved"];
+      const lines = [fullLabel];
+      if (fuTs) lines.push(`Follow Up: ${formatDateTimeSafe(fuTs)}`);
+      if (appTs) lines.push(`Client Approved: ${formatDateTimeSafe(appTs)}`);
+      if (!fuTs && !appTs) lines.push("Post-MTC client follow-up & approval");
+      return lines.join("\n");
+    }
     if (ts) return `${fullLabel}\nUpdated: ${formatDateTimeSafe(ts)}`;
     return `${fullLabel}\nNot reached yet`;
   };
 
-  // Determine active index & explicit node completion on the 4-node string
-  const activeIdx = isHit
-    ? 3
-    : NODES.findIndex((n) => n.id === t.stage);
-  const uploadDone = isHit || quoteCount > 0 || activeIdx > 0;
-  const checkDone = isHit || activeIdx > 1;
-  const materialDone = isHit || activeIdx > 2;
+  // Determine stage rank & explicit node completion on the 5-node string
+  const stageRank = isHit ? 6 : (STAGE_ORDER_INDEX[t.stage] ?? 0);
+  const isFollowUp = t.stage === "Follow Up";
+  const isClientApproved = t.stage === "Client Approved";
+  const uploadDone = isHit || quoteCount > 0 || stageRank > 0;
+  // Checked is ONLY done when (1) Policy is already updated/issued OR (2) Checked inside Quotation Workspace
+  const hasWorkspaceCheckedQuote = Boolean(
+    (t.checked_at && t.checked_session_id) ||
+      (t.quote_tasks?.checked_count ?? 0) > 0,
+  );
+  const checkDone = isHit || hasCn || hasWorkspaceCheckedQuote;
+  const materialDone = isHit || stageRank > 2;
+  const followUpDone = isHit || isClientApproved || t.stage === "Issue Policy";
   const policyDone = isHit;
-  const doneByIdx = [uploadDone, checkDone, materialDone, policyDone];
-  // Once >=1 quote PDF exists at Quotations, highlight Check as the active next milestone
+  const doneByIdx = [uploadDone, checkDone, materialDone, followUpDone, policyDone];
+  // Once >=1 quote PDF exists and isn't checked yet, highlight Check as the active next milestone
   const currentIdx =
     isHit || isMiss
       ? -1
-      : quoteCount > 0 && activeIdx <= 0
-        ? 1
-        : activeIdx;
+      : t.stage === "Issue Policy"
+        ? 4
+        : isFollowUp || isClientApproved
+          ? 3
+          : stageRank === 2
+            ? 2
+            : quoteCount > 0 && !checkDone
+              ? 1
+              : stageRank;
+
+  const openQuoteForChecking = () => {
+    const uncheckedTasks = (t.quote_tasks?.tasks || []).filter(
+      (qt) => qt.status === "uploaded" && qt.uploaded_session_id,
+    );
+    const quoteSessions = (t.sourced_quotes || []).filter(
+      (q) => q.document_type !== "covernote" && q.session_id,
+    );
+    if (uncheckedTasks.length === 1 && uncheckedTasks[0].uploaded_session_id) {
+      const targetUrl = `/sessions/${uncheckedTasks[0].uploaded_session_id}/review`;
+      toast("Open the quotation workspace and click 'Mark Checked' inside it to complete Check.", "info");
+      if (onOpenWorkspace) {
+        onOpenWorkspace(targetUrl, t, true);
+      } else if (typeof window !== "undefined") {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    if (quoteSessions.length === 1 && quoteSessions[0].session_id && !checkDone) {
+      const targetUrl = `/sessions/${quoteSessions[0].session_id}/review`;
+      toast("Open the quotation workspace and click 'Mark Checked' inside it to complete Check.", "info");
+      if (onOpenWorkspace) {
+        onOpenWorkspace(targetUrl, t, true);
+      } else if (typeof window !== "undefined") {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    const compUrl = `/comparison?tenure_id=${t.id}`;
+    toast(
+      quoteCount > 0
+        ? "Open a quotation from Comparison and click 'Mark Checked' inside its workspace."
+        : "Upload a quotation first, then open it and click 'Mark Checked' inside its workspace.",
+      "info",
+    );
+    if (onOpenWorkspace) {
+      onOpenWorkspace(compUrl, t, true);
+    } else if (typeof window !== "undefined") {
+      window.open(compUrl, "_blank", "noopener,noreferrer");
+    }
+  };
 
   const handleNodeClick = (nodeId: (typeof NODES)[number]["id"]) => {
     if (isHit && nodeId !== "Issue Policy") {
@@ -121,11 +196,21 @@ export function TenureStageSelector({
       void onPatchField(t.id, { stage: "Issue Policy" });
       return;
     }
-    if (hasCn && (nodeId === "Quotations" || nodeId === "Checked" || nodeId === "Material to Client")) {
+    if (
+      hasCn &&
+      (nodeId === "Quotations" ||
+        nodeId === "Checked" ||
+        nodeId === "Material to Client" ||
+        nodeId === "Follow Up")
+    ) {
       toast(
         `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink it in Comparison first.`,
         "warning",
       );
+      return;
+    }
+    if (nodeId === "Checked" && !checkDone) {
+      openQuoteForChecking();
       return;
     }
     void onPatchField(t.id, { stage: nodeId, ...(isMiss ? { status: "draft" } : {}) });
@@ -167,7 +252,11 @@ export function TenureStageSelector({
               <span>
                 {node.id === "Quotations" && quoteCount > 0
                   ? `${node.short} (${quoteCount})`
-                  : node.short}
+                  : node.id === "Follow Up" && (isClientApproved || isHit)
+                    ? "Approved"
+                    : compact && node.id === "Material to Client"
+                      ? "MTC"
+                      : node.short}
               </span>
             </button>
             {idx < NODES.length - 1 && (
@@ -201,9 +290,17 @@ export function TenureStageSelector({
     centerTitle = "Policy Issue Pending";
     centerSub = hasCn ? "Confirm Cover Note → HIT" : "Upload Cover Note PDF";
     boxClass = "border-amber-200 bg-amber-50/75 text-amber-950";
+  } else if (isClientApproved) {
+    centerTitle = "Client Approved · Proceed Policy";
+    centerSub = hasCn ? "Confirm Cover Note → HIT" : "Approved — upload Cover Note to issue policy";
+    boxClass = "border-emerald-200 bg-emerald-50/75 text-emerald-950";
+  } else if (isFollowUp) {
+    centerTitle = "Follow Up with Client";
+    centerSub = "No reply yet — follow up for client approval";
+    boxClass = "border-amber-200 bg-amber-50/75 text-amber-950";
   } else if (t.stage === "Material to Client") {
-    centerTitle = "Material Sent → Policy Pending";
-    centerSub = "Awaiting client confirmation / Cover Note";
+    centerTitle = "Material Sent to Client";
+    centerSub = "Follow up for reply or mark Client Approved";
     boxClass = "border-indigo-200 bg-indigo-50/75 text-indigo-950";
   } else if (t.stage === "Checked") {
     centerTitle = "Quotation Checked";
@@ -215,24 +312,48 @@ export function TenureStageSelector({
     boxClass = "border-amber-200 bg-amber-50/65 text-amber-950";
   }
 
-  // Primary next-step action
+  // Primary + secondary next-step actions
   let nextActionLabel: string | null = null;
+  let nextActionClass = "bg-[#1b1717] hover:bg-black text-white";
   let onNextAction: (() => void) | null = null;
+  let secondaryActionLabel: string | null = null;
+  let secondaryActionClass =
+    "border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-800";
+  let onSecondaryAction: (() => void) | null = null;
+
   if (!isHit && !isMiss) {
     if (t.stage === "Quotations" || !t.stage) {
-      nextActionLabel = "Mark Checked";
-      onNextAction = () => handleNodeClick("Checked");
+      nextActionLabel = quoteCount > 0 ? "Check Quote" : "Upload Quote";
+      onNextAction = () => openQuoteForChecking();
     } else if (t.stage === "Checked") {
       nextActionLabel = "Material Sent";
       onNextAction = () => handleNodeClick("Material to Client");
-    } else if (t.stage === "Material to Client" || t.stage === "Issue Policy") {
+    } else if (t.stage === "Material to Client") {
+      nextActionLabel = "Follow Up";
+      onNextAction = () => handleNodeClick("Follow Up");
+      secondaryActionLabel = "Client Approved";
+      secondaryActionClass =
+        "border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900";
+      onSecondaryAction = () => void onPatchField(t.id, { stage: "Client Approved" });
+    } else if (isFollowUp) {
+      nextActionLabel = "Client Approved";
+      nextActionClass = "bg-emerald-700 hover:bg-emerald-800 text-white";
+      onNextAction = () => void onPatchField(t.id, { stage: "Client Approved" });
+    } else if (isClientApproved) {
+      nextActionLabel = "Issue Policy";
+      onNextAction = () => handleNodeClick("Issue Policy");
+      secondaryActionLabel = "Follow Up";
+      secondaryActionClass =
+        "border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900";
+      onSecondaryAction = () => handleNodeClick("Follow Up");
+    } else if (t.stage === "Issue Policy") {
       nextActionLabel = "Issue Policy";
       onNextAction = () => handleNodeClick("Issue Policy");
     }
   }
 
   return (
-    <div className={`flex flex-col gap-1.5 ${compact ? "min-w-[196px]" : "min-w-[224px]"}`}>
+    <div className={`flex flex-col gap-1.5 ${compact ? "min-w-[232px]" : "min-w-[268px]"}`}>
       {milestoneString}
 
       {/* Center Status Box */}
@@ -285,14 +406,24 @@ export function TenureStageSelector({
                 <button
                   type="button"
                   onClick={onNextAction}
-                  className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] bg-[#1b1717] hover:bg-black text-white px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer"
+                  className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${nextActionClass}`}
                 >
-                  {t.stage === "Material to Client" && !hasCn ? (
+                  {(isClientApproved || t.stage === "Issue Policy") && !hasCn ? (
                     <UploadSimple size={10} weight="bold" />
                   ) : (
                     <ArrowRight size={10} weight="bold" />
                   )}
                   <span>{nextActionLabel}</span>
+                </button>
+              )}
+              {secondaryActionLabel && onSecondaryAction && (
+                <button
+                  type="button"
+                  onClick={onSecondaryAction}
+                  className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${secondaryActionClass}`}
+                >
+                  <Check size={10} weight="bold" />
+                  <span>{secondaryActionLabel}</span>
                 </button>
               )}
               <button

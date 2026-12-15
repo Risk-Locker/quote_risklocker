@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   ChatCircleDots,
@@ -52,6 +52,29 @@ export function WhatsAppTeaserModal({
     onConfirmedChange,
     onNotify,
   });
+
+  const waMenuRef = useRef<HTMLDivElement | null>(null);
+  const { waMenuOpen, setWaMenuOpen } = s;
+
+  useEffect(() => {
+    if (!waMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (waMenuRef.current && !waMenuRef.current.contains(e.target as Node)) {
+        setWaMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setWaMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [waMenuOpen, setWaMenuOpen]);
 
   return (
     <>
@@ -209,6 +232,9 @@ export function WhatsAppTeaserModal({
                   canUndo={s.canUndo}
                   onUndo={s.handleUndo}
                   rendering={s.rendering}
+                  activeRoadtaxPreset={s.activeRoadtaxPreset}
+                  hasEntries={s.studio.entries.length > 0}
+                  onExitRoadtaxPreset={s.handleExitRoadtaxPreset}
                   recipientLabel={
                     s.options.audience === "subagent" && s.studio.whatsapp_contacts.subagent_name
                       ? `${s.studio.whatsapp_contacts.subagent_name} (Subagent)`
@@ -217,9 +243,38 @@ export function WhatsAppTeaserModal({
                   instruction={s.instruction}
                   setInstruction={s.setInstruction}
                   onManualEditChange={s.handleManualEditChange}
+                  onQuickChip={s.handleQuickChip}
                   onAiRewrite={s.handleAiRewrite}
                   onRegenerate={s.handleRegenerate}
+                  onCancelRender={s.handleCancelRender}
                 />
+              </div>
+            )}
+
+            {/* Confirm Numeric Warning Bar */}
+            {s.confirmWarningOpen && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-t border-amber-200 bg-amber-50 text-[12px] text-amber-900 shrink-0">
+                <div className="flex items-center gap-2">
+                  <Warning size={16} weight="fill" className="text-amber-600 shrink-0" />
+                  <span>Unverified amounts detected in this message — confirm and lock anyway?</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => s.setConfirmWarningOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={s.confirming}
+                    onClick={() => s.handleConfirmAndFix(true)}
+                  >
+                    Confirm Anyway
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -229,7 +284,12 @@ export function WhatsAppTeaserModal({
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={s.loading || !s.currentDraft.text.trim()}
+                  disabled={s.loading || !s.currentDraft.text.trim() || s.activeRoadtaxPreset !== null}
+                  title={
+                    s.activeRoadtaxPreset !== null
+                      ? "Roadtax presets are sent directly via Copy Text or Open in WhatsApp without overwriting your locked Quotation Teaser."
+                      : undefined
+                  }
                   icon={<FloppyDisk size={15} weight="bold" />}
                   onClick={() => {
                     s.setEditingTemplate(null);
@@ -269,7 +329,7 @@ export function WhatsAppTeaserModal({
                 )}
 
                 {s.whatsappTargets.length > 1 && (
-                  <div className="relative">
+                  <div className="relative" ref={waMenuRef}>
                     <Button
                       variant="secondary"
                       size="sm"
@@ -306,9 +366,14 @@ export function WhatsAppTeaserModal({
                   variant="primary"
                   size="sm"
                   loading={s.confirming}
-                  disabled={s.loading || !s.currentDraft.text.trim()}
+                  disabled={s.loading || !s.currentDraft.text.trim() || s.activeRoadtaxPreset !== null}
+                  title={
+                    s.activeRoadtaxPreset !== null
+                      ? "Roadtax presets are sent directly via Copy Text or Open in WhatsApp without overwriting your locked Quotation Teaser."
+                      : undefined
+                  }
                   icon={<CheckCircle size={15} weight="bold" />}
-                  onClick={s.handleConfirmAndFix}
+                  onClick={() => s.handleConfirmAndFix(false)}
                 >
                   Confirm & Fix
                 </Button>

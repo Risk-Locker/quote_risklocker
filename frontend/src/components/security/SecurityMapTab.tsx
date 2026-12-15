@@ -91,7 +91,7 @@ export function SecurityMapTab({ refreshNonce, hours, onHoursChange }: SecurityM
             <span className="h-2 w-2 rounded-[2px] bg-[var(--rl-success)]" />
             <span>Active</span>
             <span className="font-mono tabular-nums text-[11.5px] text-[var(--rl-text-muted)]">
-              {feed?.counts.active_sessions ?? 0}
+              {feed?.counts?.active_sessions ?? 0}
             </span>
           </button>
 
@@ -108,7 +108,7 @@ export function SecurityMapTab({ refreshNonce, hours, onHoursChange }: SecurityM
             <span className="h-2 w-2 rounded-[2px] bg-[var(--rl-black)]" />
             <span>Recent</span>
             <span className="font-mono tabular-nums text-[11.5px] text-[var(--rl-text-muted)]">
-              {feed?.counts.recent_logins ?? 0}
+              {feed?.counts?.recent_logins ?? 0}
             </span>
           </button>
 
@@ -125,7 +125,7 @@ export function SecurityMapTab({ refreshNonce, hours, onHoursChange }: SecurityM
             <span className="h-2 w-2 rounded-[2px] bg-[var(--rl-red)]" />
             <span>Threats</span>
             <span className="font-mono tabular-nums text-[11.5px] text-[var(--rl-text-muted)]">
-              {feed?.counts.blocked_threats ?? 0}
+              {feed?.counts?.blocked_threats ?? 0}
             </span>
           </button>
         </div>

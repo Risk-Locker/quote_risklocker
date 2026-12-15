@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import type { Route } from "next";
 import {
@@ -64,16 +64,23 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
     togglePinThread,
     deleteThread,
     sendMessage,
+    webResearch,
+    setWebResearch,
     stopStreaming,
     submitFeedback,
   } = useCopilot();
 
-  const [showInboxInSidecar, setShowInboxInSidecar] = useState(
+  const [showSidebar, setShowSidebar] = useState(
     variant === "fullscreen" || drawerMode === "modal" || drawerMode === "wide"
   );
   const [externalDraft, setExternalDraft] = useState<string>("");
 
-  const showSidebar = variant === "fullscreen" || drawerMode === "modal" || showInboxInSidecar;
+  useEffect(() => {
+    if (variant === "fullscreen" || drawerMode === "modal" || drawerMode === "wide") {
+      setShowSidebar(true);
+    }
+  }, [variant, drawerMode]);
+
   const centeredReading = variant === "fullscreen" || drawerMode === "modal" || drawerMode === "wide";
 
   return (
@@ -83,7 +90,7 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={() => setShowInboxInSidecar((v) => !v)}
+            onClick={() => setShowSidebar((v) => !v)}
             title="Toggle Chat Inbox"
             className="p-1.5 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] hover:bg-neutral-100 text-[var(--rl-text-strong)] cursor-pointer shrink-0"
           >
@@ -211,7 +218,7 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
               onSelectThread={(id) => {
                 selectThread(id);
                 if (variant === "sidecar" && drawerMode === "compact") {
-                  setShowInboxInSidecar(false);
+                  setShowSidebar(false);
                 }
               }}
               onNewChat={() => createNewThread(contextPinned ? pageContext : undefined)}
@@ -239,7 +246,7 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
             onSelectStarterPrompt={(prompt) => setExternalDraft(prompt)}
             onOpenArtifact={(art) => setActiveArtifact(art)}
             onFeedback={submitFeedback}
-            onRegenerate={(prompt) => sendMessage(prompt)}
+            onRegenerate={(prompt) => sendMessage(prompt, { enableWebResearch: webResearch })}
             onNavigateDeepLink={() => dockAfterNavigation()}
           />
 
@@ -254,6 +261,8 @@ export function CopilotWorkspace({ variant, onCloseDrawer }: CopilotWorkspacePro
               pageContext={pageContext}
               contextPinned={contextPinned}
               onToggleContextPinned={setContextPinned}
+              webResearch={webResearch}
+              onToggleWebResearch={setWebResearch}
               inspectedElement={inspectedElement}
               onSetInspectedElement={setInspectedElement}
               onSend={(text, opts) => sendMessage(text, opts)}

@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
+  ArrowSquareOut,
   ArrowUp,
   Check,
   CircleDashed,
@@ -34,22 +35,26 @@ interface ToQuoteCellProps {
 }
 
 function getTaskSubtitle(task: QuoteTaskItem): string {
+  const picSuffix = task.assigned_user_name ? ` · PIC: ${task.assigned_user_name}` : "";
   if (task.status === "policy_issued") {
     const actor = task.policy_issued_by_name || task.display_actor || task.uploaded_by_name;
-    return actor ? `Policy issued by ${actor}` : "Policy issued (Cover Note)";
+    return `${actor ? `Policy issued by ${actor}` : "Policy issued (Cover Note)"}${picSuffix}`;
   }
   if (task.status === "checked") {
+    if (task.auto_checked_by_policy) {
+      return `Auto-checked (Policy Issued)${picSuffix}`;
+    }
     const actor = task.checked_by_name || task.display_actor || task.uploaded_by_name;
-    return actor ? `Checked · ${actor}` : "Quotation checked";
+    return `${actor ? `Checked · ${actor}` : "Quotation checked"}${picSuffix}`;
   }
   if (task.status === "uploaded") {
     const actor = task.uploaded_by_name || task.display_actor;
-    return actor ? `Uploaded by ${actor}` : "Quote uploaded";
+    return `${actor ? `Uploaded by ${actor}` : "Quote uploaded"} (Needs Check)${picSuffix}`;
   }
   if (task.status === "closed") {
-    return "Deal closed";
+    return `Deal closed${picSuffix}`;
   }
-  return task.assigned_user_name ? `Pending · ${task.assigned_user_name}` : "Pending quote";
+  return task.assigned_user_name ? `Pending · ${task.assigned_user_name}` : "Pending · Unassigned";
 }
 
 export function ToQuoteCell({
@@ -62,11 +67,14 @@ export function ToQuoteCell({
 }: ToQuoteCellProps) {
   const [open, setOpen] = useState(false);
   const [busyCompanyId, setBusyCompanyId] = useState<string | null>(null);
+  const [savedCompanyId, setSavedCompanyId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [newCompanyId, setNewCompanyId] = useState("");
   const [newUserId, setNewUserId] = useState("");
   const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const qt = tenure.quote_tasks;
   const allTasks = qt?.tasks || [];
@@ -111,12 +119,28 @@ export function ToQuoteCell({
     };
   }, [open]);
 
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  const flashSaved = (companyId: string) => {
+    setSavedCompanyId(companyId);
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSavedCompanyId(null), 1800);
+  };
+
   const handleAssignChange = async (task: QuoteTaskItem, nextUid: string) => {
     setBusyCompanyId(task.company_id);
+    setErrorMsg(null);
     try {
       await onUpsertTask(tenure.id, task.company_id, {
         assigned_user_id: nextUid || null,
       });
+      flashSaved(task.company_id);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not save staff assignment.");
     } finally {
       setBusyCompanyId(null);
     }
@@ -124,8 +148,12 @@ export function ToQuoteCell({
 
   const handleRemove = async (companyId: string) => {
     setBusyCompanyId(companyId);
+    setErrorMsg(null);
     try {
       await onRemoveTask(tenure.id, companyId);
+      flashSaved(companyId);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not remove insurer slot.");
     } finally {
       setBusyCompanyId(null);
     }
@@ -134,17 +162,30 @@ export function ToQuoteCell({
   const handleAddCustom = async () => {
     if (!newCompanyId) return;
     setBusyCompanyId(newCompanyId);
+    setErrorMsg(null);
     try {
-      const defaultOwner =
-        newUserId ||
-        insurerOptions.find((i) => i.id === newCompanyId)?.assigned_user_id ||
-        null;
       await onUpsertTask(tenure.id, newCompanyId, {
-        assigned_user_id: defaultOwner,
+        assigned_user_id: newUserId || null,
         status: "pending",
       });
+      flashSaved(newCompanyId);
       setNewCompanyId("");
       setNewUserId("");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not assign insurer.");
+    } finally {
+      setBusyCompanyId(null);
+    }
+  };
+
+  const handleRestoreSkipped = async (companyId: string) => {
+    setBusyCompanyId(companyId);
+    setErrorMsg(null);
+    try {
+      await onUpsertTask(tenure.id, companyId, { status: "pending" });
+      flashSaved(companyId);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not restore insurer slot.");
     } finally {
       setBusyCompanyId(null);
     }
@@ -182,11 +223,11 @@ export function ToQuoteCell({
               rightTag = actor ? `Policy · ${actor}` : "Policy";
             } else if (isChecked) {
               pillClass = "bg-emerald-50/85 text-emerald-950 border border-emerald-200/70 hover:bg-emerald-100/80";
-              const actor = task.display_actor || task.uploaded_by_name || task.checked_by_name;
+              const actor = task.checked_by_name || task.display_actor || task.uploaded_by_name;
               rightTag = actor ? `${actor} · Checked` : "Checked";
             } else if (isUploaded) {
               pillClass = "bg-sky-50/85 text-sky-950 border border-sky-200/70 hover:bg-sky-100/80";
-              const actor = task.uploaded_by_name || task.display_actor;
+              const actor = task.assigned_user_name || task.uploaded_by_name || task.display_actor;
               rightTag = actor ? `${actor} · Uploaded` : "Uploaded";
             } else if (isClosed) {
               pillClass = "bg-neutral-100 text-neutral-600 border border-neutral-200";
@@ -266,7 +307,15 @@ export function ToQuoteCell({
               </button>
             </div>
 
-            <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
+            <div className="space-y-1.5 max-h-[220px] overflow-y-auto">
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10.5px] font-medium text-rose-800"
+                >
+                  {errorMsg}
+                </div>
+              )}
               {visibleTasks.length === 0 ? (
                 <div className="text-[11px] text-neutral-500 py-1 space-y-1">
                   <div>
@@ -287,26 +336,48 @@ export function ToQuoteCell({
               ) : (
                 visibleTasks.map((task) => {
                   const busy = busyCompanyId === task.company_id;
+                  const saved = savedCompanyId === task.company_id;
                   const canRemove = !["uploaded", "checked", "policy_issued"].includes(task.status);
                   return (
                     <div
                       key={task.company_id}
-                      className="flex items-center justify-between gap-1.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 px-2 py-1"
+                      className="flex items-center justify-between gap-1.5 rounded-[var(--rl-radius-sm)] border border-neutral-200 px-2 py-1.5"
                     >
-                      <div className="min-w-0">
-                        <div className="font-bold text-[11px] text-[#1b1717] truncate">
-                          {task.status === "policy_issued"
-                            ? "★ "
-                            : task.status === "checked"
-                              ? "✓ "
-                              : task.status === "uploaded"
-                                ? "↑ "
-                                : "○ "}
-                          {task.compact_name || task.short_name}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-bold text-[11px] text-[#1b1717] truncate">
+                          <span className="truncate">
+                            {task.status === "policy_issued"
+                              ? "★ "
+                              : task.status === "checked"
+                                ? "✓ "
+                                : task.status === "uploaded"
+                                  ? "↑ "
+                                  : "○ "}
+                            {task.compact_name || task.short_name}
+                          </span>
+                          {saved && (
+                            <span className="text-[9.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1 py-0.2 shrink-0">
+                              Saved
+                            </span>
+                          )}
                         </div>
                         <div className="text-[9.5px] text-neutral-500 truncate">
                           {getTaskSubtitle(task)}
                         </div>
+                        {task.uploaded_session_id && (
+                          <Link
+                            href={`/sessions/${task.uploaded_session_id}/review` as never}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setOpen(false)}
+                            className="mt-0.5 inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-sky-700 hover:text-sky-950 hover:underline"
+                          >
+                            <span>
+                              {task.status === "uploaded" ? "Open Quote to Check" : "Open Quote"}
+                            </span>
+                            <ArrowSquareOut size={9} weight="bold" />
+                          </Link>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <select
@@ -314,7 +385,7 @@ export function ToQuoteCell({
                           disabled={busy}
                           onChange={(e) => void handleAssignChange(task, e.target.value)}
                           aria-label={`Reassign ${task.compact_name}`}
-                          className="h-6 min-w-[110px] max-w-[126px] rounded border border-neutral-300 bg-white px-1.5 text-[10.5px] font-medium text-neutral-800 cursor-pointer"
+                          className="h-6 min-w-[110px] max-w-[126px] rounded border border-neutral-300 bg-white px-1.5 text-[10.5px] font-medium text-neutral-800 cursor-pointer disabled:opacity-60"
                         >
                           <option value="">Unassigned</option>
                           {staffOptions.map((st) => (
@@ -328,7 +399,7 @@ export function ToQuoteCell({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleRemove(task.company_id)}
-                            className="p-1 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            className="p-1 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
                             title="Skip / remove insurer slot"
                           >
                             <Trash size={11} weight="bold" />
@@ -348,10 +419,9 @@ export function ToQuoteCell({
                   <button
                     key={st.company_id}
                     type="button"
-                    onClick={() =>
-                      void onUpsertTask(tenure.id, st.company_id, { status: "pending" })
-                    }
-                    className="rounded border border-dashed border-neutral-300 px-1.5 py-0.5 text-[10px] text-neutral-600 hover:border-neutral-800 hover:text-neutral-900 cursor-pointer"
+                    disabled={busyCompanyId === st.company_id}
+                    onClick={() => void handleRestoreSkipped(st.company_id)}
+                    className="rounded border border-dashed border-neutral-300 px-1.5 py-0.5 text-[10px] text-neutral-600 hover:border-neutral-800 hover:text-neutral-900 cursor-pointer disabled:opacity-50"
                   >
                     + Restore {st.compact_name}
                   </button>

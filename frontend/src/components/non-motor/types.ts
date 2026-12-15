@@ -4,7 +4,16 @@ export type NonMotorExtractionStatus = "uploaded" | "extracting" | "ready" | "fa
 
 export type NonMotorComparisonStatus = "idle" | "running" | "ready" | "failed";
 
-export type NonMotorLayoutVariant = "side_by_side" | "table" | "changes" | "reader" | "brief";
+export type NonMotorWorkflowStage =
+  | "draft"
+  | "baseline_ready"
+  | "quote_uploaded"
+  | "quote_verified"
+  | "policy_uploaded"
+  | "verified_complete"
+  | "not_renewing";
+
+export type NonMotorLayoutVariant = "side_by_side" | "changes" | "brief";
 
 export interface NonMotorProgressMeta {
   stage?: string;
@@ -14,10 +23,16 @@ export interface NonMotorProgressMeta {
   completed_at?: string | null;
   pages_total?: number;
   pages_selected?: number;
+  pages_skipped_boilerplate?: number;
+  pages_read_so_far?: number;
+  skipped_boilerplate_pages?: Array<{ page_number: number; brief_label: string }>;
   batches_done?: number;
   batches_total?: number;
   estimated_total_seconds?: number;
+  estimated_remaining_seconds?: number;
   duration_seconds?: number;
+  confirmed_sections?: string[];
+  partial_payload?: NonMotorExtractedPayload;
 }
 
 export interface NonMotorAiEngineStatus {
@@ -52,8 +67,37 @@ export interface NonMotorSessionListItem {
   title: string;
   policy_class: string | null;
   status: "draft" | "in_progress" | "completed" | "archived";
+  workflow_stage: NonMotorWorkflowStage;
   comparison_status?: NonMotorComparisonStatus;
   notes: string;
+  existing_policy_no?: string | null;
+  existing_policy_no_norm?: string | null;
+  renewal_quote_no?: string | null;
+  renewal_policy_no?: string | null;
+  insured_name?: string | null;
+  insurer_name?: string | null;
+  location_no?: string | null;
+  risk_location_short?: string | null;
+  occupied_as?: string | null;
+  piam_code?: string | null;
+  existing_period_from?: string | null;
+  existing_period_to?: string | null;
+  existing_duration_label?: string | null;
+  renewal_period_from?: string | null;
+  renewal_period_to?: string | null;
+  existing_total_sum_insured?: string | null;
+  renewal_total_sum_insured?: string | null;
+  existing_gross_premium?: string | null;
+  renewal_gross_premium?: string | null;
+  existing_total_due?: string | null;
+  renewal_total_due?: string | null;
+  mismatch_count?: number;
+  critical_alert_count?: number;
+  open_warnings_count?: number;
+  days_until_expiry?: number | null;
+  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "unknown";
+  urgency_label?: string;
+  previous_session_id?: string | null;
   created_by_email: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -120,6 +164,10 @@ export interface NonMotorCoverageItem {
 
 export interface NonMotorPerilItem {
   code?: string | null;
+  raw_code?: string | null;
+  canonical_code?: string | null;
+  charge_type?: "chargeable" | "free" | "warranty" | "exclusion";
+  rule_matched?: boolean;
   title: string;
   excess_note?: string | null;
   page_number?: number | null;
@@ -148,6 +196,10 @@ export interface NonMotorExcessItem {
 
 export interface NonMotorClauseItem {
   code?: string | null;
+  raw_code?: string | null;
+  canonical_code?: string | null;
+  charge_type?: "chargeable" | "free" | "warranty" | "exclusion";
+  rule_matched?: boolean;
   title: string;
   category?: "warranty" | "clause" | "endorsement" | "extension" | "exclusion" | "subjectivity" | string;
   sub_limit_or_note?: string | null;
@@ -185,8 +237,10 @@ export interface NonMotorExtractionMeta {
   schema_version?: string;
   extracted_at?: string;
   duration_seconds?: number;
+  sec_per_batch?: number;
   total_pages?: number;
   pages_scanned?: number;
+  pages_skipped_boilerplate?: number;
   skipped_boilerplate_pages?: Array<{ page_number: number; brief_label: string }>;
   batches_processed?: number;
   models_used?: string[];
@@ -228,6 +282,48 @@ export interface NonMotorFieldDiffRow {
   label: string;
   values: Record<NonMotorSlotKey, string | null>;
   changed: boolean;
+}
+
+export interface NonMotorMustCheckRow {
+  key: string;
+  label: string;
+  values: Record<NonMotorSlotKey, string | null>;
+  status: "match" | "mismatch" | "changed" | "critical" | "baseline" | "pending";
+  delta_text?: string | null;
+}
+
+export interface NonMotorPropertyItemDiff {
+  key: string;
+  item_no: string;
+  title: string;
+  values: Record<NonMotorSlotKey, string | null>;
+  descriptions: Record<NonMotorSlotKey, string | null>;
+  status: "match" | "changed" | "baseline";
+}
+
+export interface NonMotorPerilDiffRow {
+  key: string;
+  canonical_code?: string | null;
+  title: string;
+  charge_type: "chargeable" | "free" | "warranty" | "exclusion";
+  values: Record<NonMotorSlotKey, string | null>;
+  status: "match" | "changed" | "critical" | "baseline";
+}
+
+export interface NonMotorVerificationWarning {
+  id: string;
+  session_id: string;
+  document_id?: string | null;
+  warning_type: string;
+  severity: "critical" | "warning" | "info";
+  title: string;
+  detail: string;
+  conflicting_session_id?: string | null;
+  payload?: Record<string, unknown>;
+  status: "open" | "resolved" | "dismissed";
+  resolved_by_email?: string | null;
+  resolved_at?: string | null;
+  created_at?: string | null;
 }
 
 export interface NonMotorCitation {
@@ -300,20 +396,12 @@ export interface NonMotorAiComparison {
   }>;
 }
 
-export interface NonMotorChatMessage {
-  id: string;
-  session_id: string;
-  role: "user" | "assistant";
-  content: string;
-  citations: NonMotorCitation[];
-  created_at: string | null;
-}
-
 export interface NonMotorSessionDetail {
   id: string;
   title: string;
   policy_class: string | null;
   status: "draft" | "in_progress" | "completed" | "archived";
+  workflow_stage: NonMotorWorkflowStage;
   comparison_status?: NonMotorComparisonStatus;
   comparison_error?: string | null;
   comparison_payload?: NonMotorAiComparison | Record<string, never>;
@@ -326,6 +414,38 @@ export interface NonMotorSessionDetail {
     progress?: NonMotorProgressMeta;
   };
   notes: string;
+  existing_policy_no?: string | null;
+  existing_policy_no_norm?: string | null;
+  renewal_quote_no?: string | null;
+  renewal_policy_no?: string | null;
+  insured_name?: string | null;
+  insurer_name?: string | null;
+  location_no?: string | null;
+  risk_location_short?: string | null;
+  occupied_as?: string | null;
+  piam_code?: string | null;
+  existing_period_from?: string | null;
+  existing_period_to?: string | null;
+  existing_duration_label?: string | null;
+  renewal_period_from?: string | null;
+  renewal_period_to?: string | null;
+  existing_total_sum_insured?: string | null;
+  renewal_total_sum_insured?: string | null;
+  existing_gross_premium?: string | null;
+  renewal_gross_premium?: string | null;
+  existing_total_due?: string | null;
+  renewal_total_due?: string | null;
+  mismatch_count?: number;
+  critical_alert_count?: number;
+  days_until_expiry?: number | null;
+  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "unknown";
+  urgency_label?: string;
+  quote_verified_by?: string | null;
+  quote_verified_at?: string | null;
+  policy_verified_by?: string | null;
+  policy_verified_at?: string | null;
+  previous_session_id?: string | null;
+  open_warnings?: NonMotorVerificationWarning[];
   created_by_email: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -337,6 +457,10 @@ export interface NonMotorSessionDetail {
     ready_slots: NonMotorSlotKey[];
     metrics: NonMotorComparisonMetric[];
     field_diffs?: NonMotorFieldDiffRow[];
+    must_check_rows?: NonMotorMustCheckRow[];
+    property_item_diffs?: NonMotorPropertyItemDiff[];
+    peril_diffs?: NonMotorPerilDiffRow[];
+    quote_input_sheet?: string;
     ai_comparison?: NonMotorAiComparison | null;
   };
 }
@@ -350,6 +474,7 @@ export interface WorkspaceLayoutProps {
   extractingSlot: NonMotorSlotKey | null;
   removingSlot: NonMotorSlotKey | null;
   runningCompare: boolean;
+  verifyingStage?: boolean;
   inspectedSlot: NonMotorSlotKey;
   focusedLabel: string | null;
   onFocusLabel: (label: string | null) => void;
@@ -360,6 +485,52 @@ export interface WorkspaceLayoutProps {
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onVerifyStage?: (stage: NonMotorWorkflowStage) => void;
+  onChainNextRenewal?: () => void;
+  onResolveWarning?: (warningId: string, action: "dismiss" | "keep_separate_ref" | "resolve", overridePolicyNo?: string) => void;
+  onCopyQuoteInputSheet?: () => void;
+}
+
+export interface NonMotorChatCitation {
+  slot: NonMotorSlotKey;
+  page_number: number;
+  label?: string;
+}
+
+export interface NonMotorChatMessage {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: NonMotorChatCitation[];
+  created_at: string | null;
+}
+
+export interface NonMotorClauseRule {
+  id: string;
+  code: string;
+  normalized_code: string;
+  aliases: string[];
+  title: string;
+  charge_type: "chargeable" | "free" | "warranty" | "exclusion";
+  match_base_prefix: boolean;
+  notes: string;
+  is_active: boolean;
+}
+
+export interface NonMotorSettingsPayload {
+  settings: {
+    renewal_thresholds: {
+      prepare_days: number;
+      issue_window_days: number;
+      urgent_days: number;
+    };
+    must_check_policy: {
+      strict_char_diff_fields: string[];
+    };
+  };
+  clause_rules: NonMotorClauseRule[];
+  ai_engine: NonMotorAiEngineStatus;
 }
 
 export const SLOT_META: Record<
@@ -377,7 +548,7 @@ export const SLOT_META: Record<
     step: "01",
     label: "Existing Policy",
     shortLabel: "Existing",
-    subtitle: "Current active policy",
+    subtitle: "Baseline source of truth",
     accentBar: "bg-[var(--rl-black)]",
     pillClass: "bg-[var(--rl-black)]/8 text-[var(--rl-text-strong)] border-[var(--rl-border)]",
   },
@@ -385,7 +556,7 @@ export const SLOT_META: Record<
     step: "02",
     label: "Renewal Quote",
     shortLabel: "Quote",
-    subtitle: "Proposed renewal terms",
+    subtitle: "Check against Existing",
     accentBar: "bg-[var(--rl-red)]",
     pillClass: "bg-[var(--rl-red-light)] text-[var(--rl-red)] border-[var(--rl-red)]/25",
   },
@@ -393,7 +564,7 @@ export const SLOT_META: Record<
     step: "03",
     label: "Renewal Policy",
     shortLabel: "Renewal",
-    subtitle: "Final issued policy",
+    subtitle: "Final paper check vs Baseline & Quote",
     accentBar: "bg-[var(--rl-success)]",
     pillClass: "bg-[var(--rl-success-light)] text-[var(--rl-success)] border-[var(--rl-success)]/25",
   },
@@ -411,12 +582,23 @@ export const LAYOUT_OPTIONS: Array<{
   name: string;
   tagline: string;
 }> = [
-  { key: "side_by_side", shortLabel: "Side-by-Side", name: "Side-by-Side Cards", tagline: "Compare all 3 documents column by column" },
-  { key: "table", shortLabel: "Table View", name: "Comparison Table", tagline: "Spreadsheet comparison with Changes Only filter" },
-  { key: "changes", shortLabel: "Changes Only", name: "Changes & Risks", tagline: "Focused Before -> After summary of what changed" },
-  { key: "reader", shortLabel: "Document Reader", name: "Single Document Reader", tagline: "Read one policy in detail alongside its PDF" },
-  { key: "brief", shortLabel: "Executive Brief", name: "Executive Summary", tagline: "One-page broker summary, action checklist & client draft" },
+  { key: "side_by_side", shortLabel: "Side-by-Side", name: "Aligned Side-by-Side", tagline: "Row-locked 3-column comparison anchored to Existing Policy" },
+  { key: "changes", shortLabel: "Changes Only", name: "Changes & Risks", tagline: "Focused Before → After matrix of Must-Check diffs, items & clauses" },
+  { key: "brief", shortLabel: "Brief & Export", name: "Executive Brief", tagline: "One-page broker summary, action checklist & client update draft" },
 ];
+
+export const WORKFLOW_STAGE_META: Record<
+  NonMotorWorkflowStage,
+  { label: string; variant: "default" | "warning" | "success" | "danger" }
+> = {
+  draft: { label: "Draft", variant: "default" },
+  baseline_ready: { label: "Baseline Ready", variant: "default" },
+  quote_uploaded: { label: "Quote Uploaded", variant: "warning" },
+  quote_verified: { label: "Quote Verified", variant: "success" },
+  policy_uploaded: { label: "Final Policy Check", variant: "warning" },
+  verified_complete: { label: "Verified & Closed", variant: "success" },
+  not_renewing: { label: "Not Renewing", variant: "danger" },
+};
 
 export const POLICY_CLASS_PRESETS: string[] = [
   "Fire & Property",

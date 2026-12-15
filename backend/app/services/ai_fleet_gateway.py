@@ -236,6 +236,7 @@ class GeminiFleetGateway:
         self._last_prune_ts: float = 0.0
         self._last_pace_event_ts: float = 0.0
         self._copilot_policy_override: dict[str, Any] | None = None
+        self._last_block_reason: str | None = None
 
     def _use_db(self, db: Any = None) -> bool:
         if db is not None:
@@ -623,9 +624,12 @@ class GeminiFleetGateway:
         purpose_str = (purpose or "extraction").lower()
         is_copilot = purpose_str.startswith("copilot")
         is_non_motor = purpose_str.startswith("non_motor")
+        is_nm_copilot = purpose_str in ("non_motor_copilot", "non_motor_chat")
+        is_whatsapp_teaser = purpose_str.startswith("whatsapp_")
         is_motor_extraction = (not is_copilot) and (not is_non_motor)
         eff_policy = normalize_copilot_quota_policy(policy if policy is not None else self._copilot_policy_override)
         if is_copilot and not eff_policy["enabled"]:
+            self._last_block_reason = "copilot_disabled"
             return None, float("inf"), True
 
         candidates = list(lanes)
@@ -653,10 +657,24 @@ class GeminiFleetGateway:
             elif scope == "all":
                 shared_total_rpd += int(l.rpd_limit or SAFE_RPD_CEILING)
                 shared_used_total += int(l.rpd_used or 0) + int(l.in_flight_count or 0)
-                shared_copilot_used += int(getattr(l, "copilot_rpd_used", 0) or 0)
+                in_flight_copilot = sum(
+                    1
+                    for m in (getattr(l, "in_flight_meta", None) or {}).values()
+                    if isinstance(m, dict) and str(m.get("purpose") or "").lower().startswith("copilot")
+                )
+                shared_copilot_used += int(getattr(l, "copilot_rpd_used", 0) or 0) + in_flight_copilot
 
-        shared_copilot_cap = max(1, int(shared_total_rpd * eff_policy["shared_copilot_rpd_pct"] / 100)) if shared_total_rpd > 0 else 0
-        shared_reserve_floor = int(shared_total_rpd * eff_policy["shared_interactive_reserve_pct"] / 100) if (shared_total_rpd > 0 and not has_dedicated_copilot) else 0
+        can_copilot_use_shared = (not has_dedicated_copilot) or bool(eff_policy["copilot_allow_shared_spillover"])
+        shared_copilot_cap = (
+            max(1, int(shared_total_rpd * eff_policy["shared_copilot_rpd_pct"] / 100))
+            if (shared_total_rpd > 0 and can_copilot_use_shared)
+            else 0
+        )
+        shared_reserve_floor = (
+            int(shared_total_rpd * eff_policy["shared_interactive_reserve_pct"] / 100)
+            if (shared_total_rpd > 0 and can_copilot_use_shared)
+            else 0
+        )
         shared_remaining_rpd = max(0, shared_total_rpd - shared_used_total)
 
         eligible_account_lanes: list[Any] = []
@@ -683,7 +701,8 @@ class GeminiFleetGateway:
             eligible_account_lanes.append(l)
 
         if not eligible_account_lanes:
-            return None, float("inf"), True
+            self._last_block_reason = "no_eligible_keys"
+            return None, float("inf"), False
 
         rpd_available: list[Any] = []
         for l in eligible_account_lanes:
@@ -698,16 +717,18 @@ class GeminiFleetGateway:
             rpd_available.append(l)
 
         if not rpd_available:
+            self._last_block_reason = "daily_rpd_exhausted"
             return None, float("inf"), True
 
         # Order lanes:
         # - For Copilot: Max-Headroom Dual-Barrel Reloader scoring (prefers highest remaining TPM + RPM in 80s window)
         # - For Extraction: Round-robin across RPD-capable lanes, preferring dedicated lanes first
         n = len(rpd_available)
-        if is_copilot:
+        if is_copilot or is_nm_copilot:
             def _copilot_barrel_score(lane_obj: Any) -> tuple[int, int, float, float]:
                 acc_obj = acc_by_id.get(lane_obj.account_id)
-                is_ded = 1 if getattr(acc_obj, "workload_scope", "all") == "copilot_only" else 0
+                target_scope = "non_motor_only" if is_nm_copilot else "copilot_only"
+                is_ded = 1 if getattr(acc_obj, "workload_scope", "all") == target_scope else 0
                 tpm_lim = max(1, int(lane_obj.tpm_limit or SAFE_TPM_CEILING))
                 rpm_lim = max(1, int(lane_obj.rpm_limit or SAFE_RPM_CEILING))
                 recent_tok = sum(
@@ -730,7 +751,7 @@ class GeminiFleetGateway:
                 start_idx = self._rr_seq % n
                 self._rr_seq += 1
             rr_ordered = rpd_available[start_idx:] + rpd_available[:start_idx]
-            preferred_scope = "non_motor_only" if is_non_motor else "extraction_only"
+            preferred_scope = "non_motor_only" if is_non_motor else ("all" if is_whatsapp_teaser else "extraction_only")
             ordered = [l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") == preferred_scope)] + [
                 l for l in rr_ordered if (getattr(acc_by_id.get(l.account_id), "workload_scope", "all") != preferred_scope)
             ]
@@ -753,7 +774,7 @@ class GeminiFleetGateway:
             if gp > global_pause_until:
                 global_pause_until = gp
             iy = float(getattr(l, "interactive_yield_until", 0.0) or 0.0)
-            if iy > shared_interactive_yield:
+            if l_scope == "all" and iy > shared_interactive_yield:
                 shared_interactive_yield = iy
 
         cadence_sec = self._adaptive_cadence_seconds(priority=priority, queued_count=queued_count)
@@ -831,6 +852,7 @@ class GeminiFleetGateway:
                     wait_reasons.append(1.5)
 
             if not wait_reasons:
+                self._last_block_reason = None
                 return l, 0.0, False
 
             lane_wait = max(wait_reasons)
@@ -841,8 +863,10 @@ class GeminiFleetGateway:
             # All lanes cannot ever satisfy this single request (e.g. >220k TPM cap)
             max_tpm_avail = max((int(l.tpm_limit or SAFE_TPM_CEILING) for l in ordered), default=SAFE_TPM_CEILING)
             if estimated_tokens > max_tpm_avail:
+                self._last_block_reason = "tpm_cap_exceeded"
                 return None, float("inf"), False
             min_wait = 2.0
+        self._last_block_reason = "rate_window_cooling"
         return None, max(0.1, min_wait), False
 
     def reserve_lane(
@@ -865,7 +889,9 @@ class GeminiFleetGateway:
             raise ValueError(f"Forbidden model tier: {requested_model}. Allowed models: {sorted(ALLOWED_PRODUCTION_MODELS)}")
 
         now = time.time()
-        is_copilot = (purpose or "extraction").startswith("copilot")
+        purpose_low = (purpose or "extraction").lower()
+        is_copilot = purpose_low.startswith("copilot")
+        is_interactive_yield = is_copilot or purpose_low.startswith("whatsapp_")
         if self._use_db(db):
             owns_db = db is None
             sess = db if db is not None else self._open_db()
@@ -901,8 +927,13 @@ class GeminiFleetGateway:
                         purpose=purpose,
                         policy=policy,
                     )
-                    if is_copilot and chosen is None and not is_daily:
-                        # Ask shared bulk workers to politely yield 2.5s so interactive chat gets priority next tick
+                    has_ded_cop = any(
+                        (not a.is_paused and a.status not in ("denied", "invalid_key") and getattr(a, "workload_scope", "all") == "copilot_only")
+                        for a in accounts
+                    )
+                    can_yield_shared = (not is_copilot) or (not has_ded_cop) or bool(policy.get("copilot_allow_shared_spillover", False))
+                    if is_interactive_yield and can_yield_shared and chosen is None and not is_daily:
+                        # Ask shared bulk workers to politely yield 2.5s so interactive chat/teaser gets priority next tick
                         for fl in lanes:
                             if getattr(acc_by_id.get(fl.account_id), "workload_scope", "all") == "all":
                                 fl.interactive_yield_until = max(float(fl.interactive_yield_until or 0.0), now + 2.5)
@@ -926,7 +957,7 @@ class GeminiFleetGateway:
                     chosen.in_flight_meta = meta
                     chosen.in_flight_count = len(meta)
                     chosen.last_dispatched_at = now
-                    if is_copilot:
+                    if is_interactive_yield and getattr(acc, "workload_scope", "all") == "all":
                         chosen.interactive_yield_until = now + 2.5
                     chosen.status = "in_flight"
                     from sqlalchemy.orm.attributes import flag_modified
@@ -986,7 +1017,13 @@ class GeminiFleetGateway:
                     queued_count=1,
                     purpose=purpose,
                 )
-                if is_copilot and chosen is None and not is_daily:
+                has_ded_cop = any(
+                    (not a.is_paused and a.status not in ("denied", "invalid_key") and getattr(a, "workload_scope", "all") == "copilot_only")
+                    for a in accounts
+                )
+                eff_pol = normalize_copilot_quota_policy(self._copilot_policy_override)
+                can_yield_shared = (not is_copilot) or (not has_ded_cop) or bool(eff_pol.get("copilot_allow_shared_spillover", False))
+                if is_interactive_yield and can_yield_shared and chosen is None and not is_daily:
                     for fl in lanes:
                         if getattr(acc_by_id.get(fl.account_id), "workload_scope", "all") == "all":
                             fl.interactive_yield_until = max(float(fl.interactive_yield_until or 0.0), now + 2.5)
@@ -1005,7 +1042,7 @@ class GeminiFleetGateway:
                 }
                 chosen.in_flight_count = len(chosen.in_flight_meta)
                 chosen.last_dispatched_at = now
-                if is_copilot:
+                if is_interactive_yield and getattr(acc, "workload_scope", "all") == "all":
                     chosen.interactive_yield_until = now + 2.5
                 chosen.status = "in_flight"
                 self._mem_events.appendleft(
@@ -1407,6 +1444,19 @@ class GeminiFleetGateway:
                     return None
 
                 if wait_sec == float("inf"):
+                    if self._last_block_reason == "no_eligible_keys":
+                        msg = (
+                            f"No active Gemini keys eligible for '{purpose}' "
+                            "(check paused keys, 401/403 auth quarantine, or workload scope assignments)."
+                        )
+                        if allow_quota_raise:
+                            raise QuotaExhaustedError(
+                                msg,
+                                is_daily_exhausted=False,
+                                wait_seconds=float("inf"),
+                                resume_at_utc=None,
+                            )
+                        return None
                     msg = f"Single request step (~{est_tok:,} tok) exceeds per-model {SAFE_TPM_CEILING:,} TPM safety cap."
                     if allow_quota_raise:
                         raise QuotaExhaustedError(
@@ -1554,7 +1604,7 @@ class GeminiFleetGateway:
                     )
                 excluded.add(res.lane_id)
                 # Clear model lock if requested model failed so spillover can use sibling model
-                if requested_model is not None and response.status_code in (404, 429):
+                if requested_model is not None and response.status_code in (404, 429, 503, 504):
                     requested_model = None
             except (httpx.TimeoutException, TimeoutError) as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
@@ -1583,6 +1633,8 @@ class GeminiFleetGateway:
                         }
                     )
                 excluded.add(res.lane_id)
+                if requested_model is not None:
+                    requested_model = None
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -1682,6 +1734,19 @@ class GeminiFleetGateway:
                     return None
 
                 if wait_sec == float("inf"):
+                    if self._last_block_reason == "no_eligible_keys":
+                        msg = (
+                            f"No active Gemini keys eligible for '{purpose}' "
+                            "(check paused keys, 401/403 auth quarantine, or workload scope assignments)."
+                        )
+                        if allow_quota_raise:
+                            raise QuotaExhaustedError(
+                                msg,
+                                is_daily_exhausted=False,
+                                wait_seconds=float("inf"),
+                                resume_at_utc=None,
+                            )
+                        return None
                     msg = f"Single request step (~{est_tok:,} tok) exceeds per-model {SAFE_TPM_CEILING:,} TPM safety cap."
                     if allow_quota_raise:
                         raise QuotaExhaustedError(
@@ -1869,7 +1934,7 @@ class GeminiFleetGateway:
                         }
                     )
                 excluded.add(res.lane_id)
-                if requested_model is not None and status_code in (404, 429):
+                if requested_model is not None and status_code in (404, 429, 503, 504):
                     requested_model = None
             except InterruptedError:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
@@ -1905,6 +1970,8 @@ class GeminiFleetGateway:
                         }
                     )
                 excluded.add(res.lane_id)
+                if requested_model is not None:
+                    requested_model = None
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -2123,10 +2190,16 @@ class GeminiFleetGateway:
         dedicated_non_motor_rpd = len(ded_non_motor_accounts) * models_count * rpd_per_lane
         total_fleet_rpd = shared_total_rpd + dedicated_copilot_rpd + dedicated_extraction_rpd + dedicated_non_motor_rpd
 
-        shared_copilot_cap = int(shared_total_rpd * policy["shared_copilot_rpd_pct"] / 100) if shared_total_rpd > 0 else 0
+        can_copilot_use_shared = (len(ded_copilot_accounts) == 0) or bool(policy.get("copilot_allow_shared_spillover", False))
+        raw_shared_copilot_cap = (
+            max(1, int(shared_total_rpd * policy["shared_copilot_rpd_pct"] / 100))
+            if shared_total_rpd > 0
+            else 0
+        )
+        shared_copilot_cap = raw_shared_copilot_cap if can_copilot_use_shared else 0
         shared_reserve_rpd = (
             int(shared_total_rpd * policy["shared_interactive_reserve_pct"] / 100)
-            if (shared_total_rpd > 0 and not ded_copilot_accounts)
+            if (shared_total_rpd > 0 and can_copilot_use_shared)
             else 0
         )
         copilot_rpd_limit = dedicated_copilot_rpd + shared_copilot_cap
@@ -2245,6 +2318,11 @@ class GeminiFleetGateway:
             "dedicated_extraction_keys_count": len(ded_extraction_accounts),
             "dedicated_non_motor_keys_count": len(ded_non_motor_accounts),
             "total_fleet_rpd": total_fleet_rpd,
+            "dedicated_copilot_rpd": dedicated_copilot_rpd,
+            "shared_copilot_cap_rpd": shared_copilot_cap,
+            "copilot_can_use_shared": can_copilot_use_shared,
+            "copilot_spillover_active": bool(ded_copilot_accounts and can_copilot_use_shared and shared_accounts),
+            "copilot_eligible_keys_count": len(ded_copilot_accounts) + (len(shared_accounts) if can_copilot_use_shared else 0),
             "copilot_rpd_limit": copilot_rpd_limit,
             "copilot_rpd_used": copilot_rpd_used,
             "copilot_rpd_remaining": max(0, copilot_rpd_limit - copilot_rpd_used),
@@ -2275,7 +2353,11 @@ class GeminiFleetGateway:
             else:
                 lanes = self._sync_mem_lanes_locked(accounts, active_models, now)
 
-            policy = get_copilot_quota_policy(db)
+            policy = (
+                normalize_copilot_quota_policy(self._copilot_policy_override)
+                if (db is None and self._copilot_policy_override is not None)
+                else get_copilot_quota_policy(db)
+            )
             has_ded = any(
                 (not acc.is_paused and acc.status not in ("denied", "invalid_key") and getattr(acc, "workload_scope", "all") == "copilot_only")
                 for acc in accounts
@@ -2322,6 +2404,65 @@ class GeminiFleetGateway:
                         "in_flight_count": int(l.in_flight_count or 0),
                         "in_flight_tokens": inf_tok,
                         "reload_in_sec": round(reload_in, 1),
+                        "status": l.status,
+                    }
+                )
+            return barrels
+
+    def get_non_motor_copilot_barrel_snapshot(self, db: Any = None) -> list[dict[str, Any]]:
+        """Return live 80-second TPM/RPM/RPD barrel status for Non-Motor-eligible lanes."""
+        now = time.time()
+        with self._lock:
+            accounts, active_models, acc_by_id = self._active_accounts_and_models(db if self._use_db(db) else None)
+            if self._use_db(db):
+                owns_db = db is None
+                sess = db if db is not None else self._open_db()
+                try:
+                    lanes = self._sync_db_lanes_locked(sess, accounts, active_models, now)
+                finally:
+                    if owns_db:
+                        sess.close()
+            else:
+                lanes = self._sync_mem_lanes_locked(accounts, active_models, now)
+
+            has_ded = any(
+                (not acc.is_paused and acc.status not in ("denied", "invalid_key") and getattr(acc, "workload_scope", "all") == "non_motor_only")
+                for acc in accounts
+            )
+            barrels: list[dict[str, Any]] = []
+            for l in lanes:
+                acc = acc_by_id.get(l.account_id)
+                if not acc or acc.is_paused or acc.status in ("denied", "invalid_key"):
+                    continue
+                scope = getattr(acc, "workload_scope", "all") or "all"
+                if scope in ("extraction_only", "copilot_only"):
+                    continue
+                if has_ded and scope != "non_motor_only":
+                    continue
+                calls, tokens = self._prune_rate_windows(l.recent_calls_json, l.recent_tokens_json, now)
+                recent_tok = sum(int(e[1] or 0) for e in tokens)
+                inf_tok = self._sum_inflight_tokens(l.in_flight_meta)
+                tpm_lim = int(l.tpm_limit or SAFE_TPM_CEILING)
+                rpm_lim = int(l.rpm_limit or SAFE_RPM_CEILING)
+                rpd_lim = int(l.rpd_limit or SAFE_RPD_CEILING)
+                tpm_used = recent_tok + inf_tok
+                rpm_used = len(calls) + int(l.in_flight_count or 0)
+                barrels.append(
+                    {
+                        "lane_id": l.lane_id,
+                        "model": l.model,
+                        "account_id": l.account_id,
+                        "account_label": acc.label,
+                        "scope": scope,
+                        "rpm_used": rpm_used,
+                        "rpm_limit": rpm_lim,
+                        "rpm_remaining": max(0, rpm_lim - rpm_used),
+                        "tpm_used": tpm_used,
+                        "tpm_limit": tpm_lim,
+                        "tpm_remaining": max(0, tpm_lim - tpm_used),
+                        "rpd_used": int(l.rpd_used or 0),
+                        "rpd_limit": rpd_lim,
+                        "rpd_remaining": max(0, rpd_lim - int(l.rpd_used or 0)),
                         "status": l.status,
                     }
                 )

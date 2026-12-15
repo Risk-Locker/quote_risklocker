@@ -38,6 +38,7 @@ from app.services.catalog_review_service import (
 )
 from app.services.pdf_content import load_pdf_bytes
 from app.services.quotation_reference_service import generate_quotation_reference
+from app.shared.text_utils import strip_nul_bytes
 from app.workers.extraction_worker import _record_values, load_extraction_context
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,9 @@ def apply_gemini_result(
         normalize_plate,
     )
 
+    raw_text = strip_nul_bytes(raw_text or "")
+    gemini_res = strip_nul_bytes(gemini_res or {})
+    brand_verdict = strip_nul_bytes(brand_verdict)
     is_ref_case = is_referred_case_session(session, uploaded=uploaded, draft=draft)
     if is_ref_case:
         gemini_res = sanitize_referred_case_gemini_result(gemini_res)
@@ -902,13 +906,16 @@ def rescan_session(
         draft.warnings = []
 
     if run_ai and gemini_res:
+        clean_doc_text = strip_nul_bytes(doc_text or "")
+        clean_gemini_res = strip_nul_bytes(gemini_res)
+        clean_brand_verdict = strip_nul_bytes(brand_verdict)
         rec = db.scalar(select(ExtractionRecord).where(ExtractionRecord.uploaded_file_id == target_uploaded.id))
         if rec is None:
             rec = ExtractionRecord(
                 id=new_id(),
                 uploaded_file_id=target_uploaded.id,
                 method_summary=["gemini_deep_rescan" if engine == "deep" else "gemini_ai_rescan"],
-                raw_text=doc_text or "",
+                raw_text=clean_doc_text,
                 ocr_text="",
                 page_text=[],
                 words=[],
@@ -932,16 +939,16 @@ def rescan_session(
             session=target_session,
             uploaded=target_uploaded,
             extraction=rec,
-            gemini_res=gemini_res,
+            gemini_res=clean_gemini_res,
             quotation_ref=quotation_ref,
             db_companies=db_companies,
             db_benefit_concepts=db_benefit_concepts,
-            raw_text=doc_text or "",
-            brand_verdict=brand_verdict,
+            raw_text=clean_doc_text,
+            brand_verdict=clean_brand_verdict,
         )
         engine_used = "deep" if engine == "deep" else "ai"
     else:
-        values = _record_values(full)
+        values = strip_nul_bytes(_record_values(full))
         if not values["company_resolution"]:
             selected_comp = str((draft_fields.get("insurance_company") or {}).get("value") or "").strip()
             values["company_resolution"] = resolve_company(selected_comp, db_companies)

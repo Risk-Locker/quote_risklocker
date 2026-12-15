@@ -40,6 +40,7 @@ interface CopilotGovernanceSummary {
     admin_daily_tokens: number;
     max_tool_hops: number;
     max_input_tokens_per_turn: number;
+    copilot_allow_shared_spillover: boolean;
   };
   pt_cycle_date: string;
   active_keys_count: number;
@@ -48,6 +49,11 @@ interface CopilotGovernanceSummary {
   dedicated_extraction_keys_count: number;
   dedicated_non_motor_keys_count?: number;
   total_fleet_rpd: number;
+  dedicated_copilot_rpd?: number;
+  shared_copilot_cap_rpd?: number;
+  copilot_can_use_shared?: boolean;
+  copilot_spillover_active?: boolean;
+  copilot_eligible_keys_count?: number;
   copilot_rpd_limit: number;
   copilot_rpd_used: number;
   copilot_rpd_remaining: number;
@@ -214,7 +220,7 @@ export default function SettingsAiEnginePage() {
     }
   }
 
-  const accounts = stats?.accounts || [];
+  const accounts = useMemo(() => stats?.accounts || [], [stats?.accounts]);
   const poolRpdUsed = stats?.pool_rpd_used ?? 0;
   const poolRpdLimit = stats?.pool_rpd_limit ?? accounts.length * 480;
   const poolPct = poolRpdLimit > 0 ? Math.min(100, (poolRpdUsed / poolRpdLimit) * 100) : 0;
@@ -242,6 +248,24 @@ export default function SettingsAiEnginePage() {
     if (copilot > 0) parts.push(`${copilot} copilot`);
     if (nonMotor > 0) parts.push(`${nonMotor} non-motor`);
     return parts.join(" · ") || "No active keys";
+  }, [accounts]);
+
+  const missingWorkloadScopes = useMemo(() => {
+    if (accounts.length === 0) return [];
+    const active = accounts.filter(
+      (a) => !a.is_paused && a.status !== "denied" && a.status !== "invalid_key"
+    );
+    const missing: string[] = [];
+    if (!active.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "extraction_only")) {
+      missing.push("Motor Extraction");
+    }
+    if (!active.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "copilot_only")) {
+      missing.push("Copilot");
+    }
+    if (!active.some((a) => (a.workload_scope || "all") === "all" || a.workload_scope === "non_motor_only")) {
+      missing.push("Non-Motor");
+    }
+    return missing;
   }, [accounts]);
 
   const isUpstreamDegraded =
@@ -334,6 +358,13 @@ export default function SettingsAiEnginePage() {
         {error ? (
           <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-red)] px-3 py-2 text-xs font-medium text-[var(--rl-red)]">
             {error}
+          </div>
+        ) : null}
+
+        {missingWorkloadScopes.length > 0 ? (
+          <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-amber)] bg-[var(--rl-surface)] px-3.5 py-2.5 text-xs text-[var(--rl-text-strong)]">
+            <span className="font-semibold text-[var(--rl-amber)]">Workload Coverage Warning:</span>{" "}
+            {missingWorkloadScopes.join(", ")} currently {missingWorkloadScopes.length === 1 ? "has" : "have"} 0 eligible unpaused keys under active Workload Scope assignments.
           </div>
         ) : null}
 
@@ -563,7 +594,15 @@ export default function SettingsAiEnginePage() {
                     </div>
                     <div className="font-mono text-xs text-[var(--rl-text-muted)] mt-0.5">
                       {copilotGov.copilot_tokens_today.toLocaleString()} tok ·{" "}
-                      {copilotGov.dedicated_copilot_keys_count} dedicated
+                      {copilotGov.dedicated_copilot_keys_count > 0 && !copilotGov.policy.copilot_allow_shared_spillover
+                        ? `${copilotGov.dedicated_copilot_keys_count} dedicated (isolated)`
+                        : copilotGov.dedicated_copilot_keys_count > 0 &&
+                            copilotGov.policy.copilot_allow_shared_spillover &&
+                            copilotGov.shared_keys_count > 0
+                          ? `${copilotGov.dedicated_copilot_keys_count} dedicated + ${copilotGov.policy.shared_copilot_rpd_pct}% of ${copilotGov.shared_keys_count} shared`
+                          : copilotGov.dedicated_copilot_keys_count === 0 && copilotGov.shared_keys_count > 0
+                            ? `${copilotGov.policy.shared_copilot_rpd_pct}% of ${copilotGov.shared_keys_count} shared`
+                            : `${copilotGov.dedicated_copilot_keys_count} dedicated`}
                     </div>
                   </div>
 
@@ -573,9 +612,46 @@ export default function SettingsAiEnginePage() {
                       {copilotGov.shared_reserve_rpd.toLocaleString()} RPD
                     </div>
                     <div className="font-mono text-xs text-[var(--rl-text-muted)] mt-0.5">
-                      {copilotGov.shared_keys_count} shared key(s)
+                      {copilotGov.dedicated_copilot_keys_count > 0 &&
+                      !copilotGov.policy.copilot_allow_shared_spillover &&
+                      copilotGov.shared_keys_count > 0
+                        ? `0% reserved · ${copilotGov.shared_keys_count} shared key(s) 100% extraction`
+                        : `${copilotGov.shared_keys_count} shared key(s) · ${copilotGov.policy.shared_interactive_reserve_pct}% floor`}
                     </div>
                   </div>
+                </div>
+
+                {/* Shared Key Spillover Control */}
+                <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5 max-w-2xl">
+                    <div className="text-xs font-semibold text-[var(--rl-text-strong)]">
+                      Shared Key Spillover (Dedicated &rarr; Shared)
+                    </div>
+                    <p className="text-xs text-[var(--rl-text-muted)]">
+                      {copilotGov.dedicated_copilot_keys_count === 0
+                        ? `No dedicated Copilot Only key is assigned, so Copilot currently draws from Shared (All) keys up to ${copilotGov.policy.shared_copilot_rpd_pct}% (${(copilotGov.shared_copilot_cap_rpd ?? 0).toLocaleString()} RPD).`
+                        : copilotGov.shared_keys_count === 0
+                          ? "No Shared (All) keys are currently active for spillover."
+                          : copilotGov.policy.copilot_allow_shared_spillover
+                            ? `Active — Copilot always uses your ${copilotGov.dedicated_copilot_keys_count} dedicated Copilot Only key(s) first and borrows up to ${copilotGov.policy.shared_copilot_rpd_pct}% (${(copilotGov.shared_copilot_cap_rpd ?? 0).toLocaleString()} RPD) from Shared (All) keys only when dedicated lanes are busy or cooling.`
+                            : `Isolated — Copilot is locked strictly to your ${copilotGov.dedicated_copilot_keys_count} dedicated Copilot Only key(s) (${(copilotGov.dedicated_copilot_rpd ?? copilotGov.copilot_rpd_limit).toLocaleString()} RPD). Turn ON to allow controlled spillover onto Shared (All) keys during bursts.`}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={copilotGov.policy.copilot_allow_shared_spillover ? "primary" : "secondary"}
+                    loading={savingPolicy}
+                    onClick={() =>
+                      handleSaveCopilotPolicy({
+                        copilot_allow_shared_spillover: !copilotGov.policy.copilot_allow_shared_spillover,
+                      })
+                    }
+                  >
+                    {copilotGov.policy.copilot_allow_shared_spillover
+                      ? "Spillover: ON (Dedicated First)"
+                      : "Spillover: OFF (Strict Isolated)"}
+                  </Button>
                 </div>
 
                 {/* Policy Controls */}
@@ -601,6 +677,11 @@ export default function SettingsAiEnginePage() {
                       }
                       className="text-xs font-mono"
                     />
+                    {copilotGov.dedicated_copilot_keys_count > 0 && !copilotGov.policy.copilot_allow_shared_spillover ? (
+                      <p className="text-[11px] text-[var(--rl-text-muted)] mt-1">
+                        Applies when Shared Spillover is ON.
+                      </p>
+                    ) : null}
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[var(--rl-text-muted)] block mb-1">
@@ -626,6 +707,11 @@ export default function SettingsAiEnginePage() {
                       }
                       className="text-xs font-mono"
                     />
+                    {copilotGov.dedicated_copilot_keys_count > 0 && !copilotGov.policy.copilot_allow_shared_spillover ? (
+                      <p className="text-[11px] text-[var(--rl-text-muted)] mt-1">
+                        Applies when Shared Spillover is ON.
+                      </p>
+                    ) : null}
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[var(--rl-text-muted)] block mb-1">
