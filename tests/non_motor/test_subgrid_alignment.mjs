@@ -9,6 +9,7 @@ import {
   countAlignedTracks,
   extractDisplayPayload,
   getAlignedTrackSpecs,
+  getOrderedMustCheckKeys,
   isDifferentFromBaseline,
   normCompareText,
   normalizeWhitespace,
@@ -111,4 +112,17 @@ test("Plan 04 modularity caps and legacy monolith removal", () => {
 
   const workspaceLines = fs.readFileSync(path.join(NM_DIR, "NonMotorWorkspace.tsx"), "utf8").split(/\r?\n/).length;
   assert.ok(workspaceLines <= 190, `NonMotorWorkspace.tsx has ${workspaceLines} lines (> 190L cap)`);
+});
+
+test("Issues-First & Issues-Only subgrid sorting maintains identical track counts across columns", () => {
+  const mismatched = new Set(["situation_of_risk", "chargeable_perils"]);
+  const orderedFirst = getOrderedMustCheckKeys("issues_first", mismatched);
+  assert.equal(orderedFirst[0], "risk_location");
+  assert.equal(orderedFirst[1], "chargeable_perils");
+  assert.equal(orderedFirst.length, 10);
+
+  const orderedOnly = getOrderedMustCheckKeys("issues_only", mismatched);
+  assert.deepEqual(orderedOnly, ["risk_location", "chargeable_perils"]);
+  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_first", mismatchedKeys: mismatched }), 37);
+  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_only", mismatchedKeys: mismatched }), 29);
 });

@@ -4,6 +4,7 @@ import { useMemo, useRef } from "react";
 import type {
   NonMotorDocumentDetail,
   NonMotorExtractedPayload,
+  NonMotorIssueSortMode,
   NonMotorMustCheckRow,
   NonMotorPerilDiffRow,
   NonMotorPropertyItemDiff,
@@ -20,6 +21,8 @@ import { SlotColumnHeader, SlotEmptyOrPendingBody } from "./SlotHeaderAndDropzon
 
 type DocumentSlotColumnProps = {
   slot: NonMotorSlotKey;
+  baselineSlot?: NonMotorSlotKey;
+  issueSortMode?: NonMotorIssueSortMode;
   session: NonMotorSessionDetail;
   document: NonMotorDocumentDetail | null;
   baselinePayload: NonMotorExtractedPayload | null;
@@ -38,19 +41,20 @@ type DocumentSlotColumnProps = {
   onHideSlot?: () => void;
   onHoverLabel?: (label: string | null) => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
-  onTriggerExtract: (slot: NonMotorSlotKey) => void;
+  onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
-  onVerifyStage?: (stage: NonMotorWorkflowStage) => void;
+  onVerifyStage?: (stage: NonMotorWorkflowStage | "reactivate", options?: { autoChainNextRenewal?: boolean }) => void;
   onChainNextRenewal?: () => void;
   onCopyQuoteInputSheet?: () => void;
 };
 
 export function DocumentSlotColumn({
-  slot, session, document, baselinePayload, mustCheckRows, propertyItemDiffs, perilDiffs,
-  sampleMode, uploading, extractingRequest, removing, verifyingStage, isInspected, highlightedLabel,
-  sectionCollapsed, onToggleSection, onHideSlot, onHoverLabel, onUploadFile, onTriggerExtract,
-  onRemoveDocument, onInspectPage, onVerifyStage, onChainNextRenewal, onCopyQuoteInputSheet,
+  slot, baselineSlot = "existing_policy", issueSortMode = "all_order", session, document, baselinePayload,
+  mustCheckRows, propertyItemDiffs, perilDiffs, sampleMode, uploading, extractingRequest, removing,
+  verifyingStage, isInspected, highlightedLabel, sectionCollapsed, onToggleSection, onHideSlot,
+  onHoverLabel, onUploadFile, onTriggerExtract, onRemoveDocument, onInspectPage, onVerifyStage,
+  onChainNextRenewal, onCopyQuoteInputSheet,
 }: DocumentSlotColumnProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isExtracting = document?.extraction_status === "extracting" || extractingRequest;
@@ -93,12 +97,13 @@ export function DocumentSlotColumn({
       ) : (
         <>
           <MustCheckTrackSection
-            slot={slot} payload={payload} baselinePayload={baselinePayload} mcMap={mcMap}
+            slot={slot} baselineSlot={baselineSlot} payload={payload} baselinePayload={baselinePayload} mcMap={mcMap}
             chargeablePerils={chargeablePerils} open={!sectionCollapsed.must_check} isPartial={isPartial}
-            highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} onToggleSection={onToggleSection}
+            issueSortMode={issueSortMode} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel}
+            onToggleSection={onToggleSection}
           />
           <PropertyAndPremiumTrackSections
-            slot={slot} document={document} payload={payload} baselinePayload={baselinePayload}
+            slot={slot} baselineSlot={baselineSlot} document={document} payload={payload} baselinePayload={baselinePayload}
             propertyItemDiffs={propertyItemDiffs} summaryOpen={!sectionCollapsed.summary}
             coverageOpen={!sectionCollapsed.coverage} premiumOpen={!sectionCollapsed.premium}
             isPartial={isPartial} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel}
@@ -112,7 +117,8 @@ export function DocumentSlotColumn({
           <ExcessesAndAuditTrackSections
             slot={slot} document={document} payload={payload}
             excessesOpen={!sectionCollapsed.excesses} auditOpen={!sectionCollapsed.audit}
-            onToggleSection={onToggleSection} onInspectPage={onInspectPage}
+            sampleMode={sampleMode} isExtracting={isExtracting}
+            onToggleSection={onToggleSection} onInspectPage={onInspectPage} onTriggerExtract={onTriggerExtract}
           />
         </>
       )}

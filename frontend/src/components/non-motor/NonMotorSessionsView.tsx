@@ -1,6 +1,7 @@
 "use client";
 
 import { CreateNonMotorDealModal } from "./ledger/CreateNonMotorDealModal";
+import { LedgerBulkActionBar } from "./ledger/LedgerBulkActionBar";
 import { LedgerDealsTable } from "./ledger/LedgerDealsTable";
 import { LedgerKpiAndAiStrip } from "./ledger/LedgerKpiAndAiStrip";
 import { LedgerQuickDropCard } from "./ledger/LedgerQuickDropCard";
@@ -11,14 +12,18 @@ export function NonMotorSessionsView() {
   const st = useNonMotorLedgerState();
 
   return (
-    <section className="mx-auto max-w-[1440px] space-y-5">
+    <section className="mx-auto max-w-[1440px] space-y-3.5">
       <LedgerKpiAndAiStrip
         health={st.health}
         counts={st.counts}
         activeTab={st.activeTab}
         quickUploading={st.quickUploading}
+        loading={st.loading}
         quickDropInputRef={st.quickDropInputRef}
         onSelectTab={st.setActiveTab}
+        onRefresh={() => {
+          void st.refresh();
+        }}
         onQuickDropFiles={(files) => {
           void st.handleQuickDropFiles(files);
         }}
@@ -38,18 +43,51 @@ export function NonMotorSessionsView() {
       />
 
       <LedgerUrgencyFilterBar
-        activeTab={st.activeTab}
-        counts={st.counts}
+        availableYears={st.availableYears}
+        monthsOfYear={st.monthsOfYear}
+        selectedYear={st.selectedYear}
+        selectedMonth={st.selectedMonth}
         search={st.search}
-        onSelectTab={st.setActiveTab}
+        insurerFilter={st.insurerFilter}
+        classFilter={st.classFilter}
+        sortBy={st.sortBy}
+        insurerOptions={st.insurerOptions}
+        classOptions={st.classOptions}
+        activeFilterCount={st.activeFilterCount}
+        visibleCount={st.visibleSessions.length}
+        totalCount={st.sessions.length}
+        onSelectYear={st.setSelectedYear}
+        onSelectMonth={st.setSelectedMonth}
+        onJumpToThisMonth={st.jumpToThisMonth}
         onSearchChange={st.setSearch}
+        onInsurerFilterChange={st.setInsurerFilter}
+        onClassFilterChange={st.setClassFilter}
+        onSortByChange={st.setSortBy}
+        onResetFilters={st.resetFilters}
+      />
+
+      <LedgerBulkActionBar
+        selectedCount={st.selectedIds.size}
+        pics={st.pics}
+        busy={st.bulkBusy}
+        onAssignPic={(uid, name) => void st.handleBulkAction("assign_pic", uid, name)}
+        onMarkNotRenewing={() => void st.handleBulkAction("mark_not_renewing")}
+        onMoveToTrash={() => void st.handleBulkAction("move_to_trash")}
+        onClear={st.clearSelection}
       />
 
       <LedgerDealsTable
-        sessions={st.sessions}
+        sessions={st.visibleSessions}
+        pics={st.pics}
+        selectedIds={st.selectedIds}
+        assigningPicId={st.assigningPicId}
         loading={st.loading}
         hasAny={st.hasAny}
-        search={st.search}
+        activeFilterCount={st.activeFilterCount}
+        onToggleSelect={st.toggleSelect}
+        onToggleSelectAll={st.toggleSelectAll}
+        onAssignPic={st.handleAssignPic}
+        onResetFilters={st.resetFilters}
         onRename={(item) => {
           st.setRenameTarget(item);
           st.setRenameTitle(item.title);

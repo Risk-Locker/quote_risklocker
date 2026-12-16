@@ -8,6 +8,11 @@ from app.non_motor.ledger.benchmarks import (
     load_clause_rules,
     load_nm_settings,
 )
+from app.non_motor.ledger.bulk_and_pic_service import (
+    assign_session_pic,
+    bulk_update_sessions,
+    list_nonmotor_pics,
+)
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.ledger.renewal_workflow_service import (
     chain_next_renewal,
@@ -22,9 +27,12 @@ from app.non_motor.ledger.warnings_service import (
 
 __all__ = [
     "DEFAULT_MUST_CHECK_POLICY",
+    "assign_session_pic",
+    "bulk_update_sessions",
     "chain_next_renewal",
     "close_auto_warning",
     "get_historical_benchmarks",
+    "list_nonmotor_pics",
     "load_clause_rules",
     "load_nm_settings",
     "quick_upload_existing_policy",

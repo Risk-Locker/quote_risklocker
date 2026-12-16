@@ -92,10 +92,11 @@ function TotalDueTrackRow({
 }
 
 export function PropertyAndPremiumTrackSections({
-  slot, document, payload, baselinePayload, propertyItemDiffs,
+  slot, baselineSlot = "existing_policy", document, payload, baselinePayload, propertyItemDiffs,
   summaryOpen, coverageOpen, premiumOpen, isPartial, highlightedLabel, onHoverLabel, onToggleSection, onInspectPage,
 }: {
   slot: NonMotorSlotKey;
+  baselineSlot?: NonMotorSlotKey;
   document: NonMotorDocumentDetail | null;
   payload: NonMotorExtractedPayload | null;
   baselinePayload: NonMotorExtractedPayload | null;
@@ -121,7 +122,7 @@ export function PropertyAndPremiumTrackSections({
       {summaryOpen &&
         summaryRows.map((row) => (
           <div key={row.key} className="px-3 bg-[var(--rl-bg)]/35">
-            <AlignedTrackRow slot={slot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} wordDiff={row.wordDiff} critical={row.critical} isLast={row.isLast} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
+            <AlignedTrackRow slot={slot} baselineSlot={baselineSlot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} wordDiff={row.wordDiff} critical={row.critical} isLast={row.isLast} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
           </div>
         ))}
       <PropertyItemsTrackCard slot={slot} open={coverageOpen} coverageItems={coverageItems} propertyItemDiffs={propertyItemDiffs} onToggleSection={onToggleSection} onInspectPage={onInspectPage} />
@@ -132,7 +133,7 @@ export function PropertyAndPremiumTrackSections({
         <>
           {premiumRows.map((row) => (
             <div key={row.key} className="px-3 bg-[var(--rl-bg)]/35">
-              <AlignedTrackRow slot={slot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
+              <AlignedTrackRow slot={slot} baselineSlot={baselineSlot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
             </div>
           ))}
           <TotalDueTrackRow slot={slot} payload={payload} document={document} onInspectPage={onInspectPage} />

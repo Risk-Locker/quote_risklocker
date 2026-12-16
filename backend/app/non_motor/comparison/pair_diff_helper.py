@@ -1,0 +1,140 @@
+"""Focused 2-slot comparison helper (Existing -> Quote or Quote -> Policy) without false carry-over diffs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.non_motor.comparison.formatters import FIELD_DIFF_SPECS, format_policy_period, slot_location_no
+from app.non_motor.extraction.batch_merger import parse_decimal_amount
+from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
+from app.non_motor.models import VALID_SLOTS
+from app.shared.text_utils import normalize_whitespace
+
+
+def _norm_eq(a: Any, b: Any) -> bool:
+    return normalize_whitespace(str(a or "")).lower() == normalize_whitespace(str(b or "")).lower()
+
+
+def _diff_pair_perils(base_p: dict[str, Any], target_p: dict[str, Any], rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    peril_map: dict[str, dict[str, Any]] = {}
+    for slot_key, payload in (("base", base_p), ("target", target_p)):
+        entries = [(p, "peril") for p in (payload.get("perils_covered") or [])] + [
+            (c, c.get("category")) for c in (payload.get("clauses_and_warranties") or []) if isinstance(c, dict)
+        ]
+        for entry, cat in entries:
+            if not isinstance(entry, dict) or not entry.get("title"):
+                continue
+            title = str(entry["title"]).strip()
+            info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules)
+            canon = info["canonical_code"] or info["normalized_code"]
+            key = canon or f"TITLE:{normalize_whitespace(title).lower()}"
+            row = peril_map.setdefault(
+                key,
+                {"key": key, "canonical_code": canon or None, "title": title, "charge_type": info["charge_type"], "values": {}},
+            )
+            note = entry.get("excess_note") or entry.get("sub_limit_or_note")
+            row["values"][slot_key] = f"{(canon + ' · ') if canon else ''}Included{f' ({note})' if note else ''}"
+            if info["charge_type"] == "chargeable":
+                row["charge_type"] = "chargeable"
+    out: list[dict[str, Any]] = []
+    for r in peril_map.values():
+        b_has, t_has = bool(r["values"].get("base")), bool(r["values"].get("target"))
+        status = "match" if b_has == t_has else ("dropped" if b_has else "added")
+        sev = "info" if status == "match" else ("critical" if r["charge_type"] == "chargeable" else ("attention" if r["charge_type"] in ("warranty", "exclusion") else "info"))
+        out.append({**r, "status": status, "severity": sev})
+    return out
+
+
+def _diff_pair_props(base_p: dict[str, Any], target_p: dict[str, Any]) -> list[dict[str, Any]]:
+    prop_map: dict[str, dict[str, Any]] = {}
+    for slot_key, payload in (("base", base_p), ("target", target_p)):
+        for idx, item in enumerate(payload.get("coverage_items") or []):
+            if not isinstance(item, dict) or not item.get("title"):
+                continue
+            item_no, title = str(item.get("item_no") or "").strip(), str(item["title"]).strip()
+            key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{normalize_whitespace(title).lower()[:60]}"
+            row = prop_map.setdefault(key, {"key": key, "item_no": item_no or f"#{idx + 1}", "title": title, "values": {}})
+            row["values"][slot_key] = str(item.get("sum_insured") or "").strip() or "Covered"
+    out: list[dict[str, Any]] = []
+    for r in prop_map.values():
+        bv, tv = r["values"].get("base"), r["values"].get("target")
+        status = "match" if bv and tv and _norm_eq(bv, tv) else "changed"
+        out.append({**r, "status": status})
+    return out
+
+
+def _format_money_delta(left_val: Any, right_val: Any) -> str | None:
+    ld, rd = parse_decimal_amount(left_val), parse_decimal_amount(right_val)
+    if ld is None or rd is None:
+        return None
+    diff = rd - ld
+    return "RM 0.00" if diff == 0 else f"{'+' if diff > 0 else ''}RM {diff:,.2f}"
+
+
+def _build_pair_must_checks(
+    base_slot: str,
+    target_slot: str,
+    base_p: dict[str, Any],
+    target_p: dict[str, Any],
+    prop_diffs: list[dict[str, Any]],
+    peril_diffs: list[dict[str, Any]],
+    period_delta: str | None,
+    period_mismatch: bool,
+) -> list[dict[str, Any]]:
+    def _row(key: str, label: str, getter: Any, *, delta: str | None = None, force_bad: bool = False) -> dict[str, Any]:
+        bv, tv = getter(base_p), getter(target_p)
+        bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
+        tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
+        bad = force_bad or not bv_s or not tv_s or not _norm_eq(bv_s, tv_s)
+        vals = {s: (bv_s if s == base_slot else (tv_s if s == target_slot else None)) for s in VALID_SLOTS}
+        return {"key": key, "label": label, "values": vals, "status": "mismatch" if bad else "match", "delta_text": delta}
+
+    has_prop = any(r["status"] == "changed" for r in prop_diffs)
+    has_peril = any(r["charge_type"] == "chargeable" and r["status"] in ("dropped", "added") for r in peril_diffs)
+    return [
+        _row("policy_period", "Policy Period", lambda p: format_policy_period(p.get("policy_summary") or {}), delta=period_delta, force_bad=period_mismatch),
+        _row("location_no", "Location No.", slot_location_no),
+        _row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location")),
+        _row("occupied_as", "Occupied As", lambda p: (p.get("policy_summary") or {}).get("occupied_as")),
+        _row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group"))),
+        {"key": "property_insured_items", "label": "Property Insured Items", "values": {s: (f"{len((base_p if s == base_slot else target_p).get('coverage_items') or [])} item(s)" if s in (base_slot, target_slot) else None) for s in VALID_SLOTS}, "status": "mismatch" if has_prop else "match", "delta_text": f"{len(prop_diffs)} item(s)"},
+        _row("sum_insured_totals", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured"), delta=_format_money_delta((base_p.get("policy_summary") or {}).get("total_sum_insured"), (target_p.get("policy_summary") or {}).get("total_sum_insured"))),
+        _row("gross_premium", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("gross_premium"), (target_p.get("premium_breakdown") or {}).get("gross_premium"))),
+        _row("total_due", "Total Due", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("total_payable") or (base_p.get("policy_summary") or {}).get("total_payable"), (target_p.get("premium_breakdown") or {}).get("total_payable") or (target_p.get("policy_summary") or {}).get("total_payable"))),
+        {"key": "chargeable_perils", "label": "Chargeable Perils", "values": {s: (f"{sum(1 for r in peril_diffs if r['charge_type'] == 'chargeable' and r['values'].get('base' if s == base_slot else 'target'))} chargeable" if s in (base_slot, target_slot) else None) for s in VALID_SLOTS}, "status": "mismatch" if has_peril else "match", "delta_text": "Mismatch!" if has_peril else "Aligned"},
+    ]
+
+
+def build_focused_pair_view(
+    slot_payloads: dict[str, dict[str, Any]],
+    clause_rules: list[dict[str, Any]] | None,
+    *,
+    base_slot: str,
+    target_slot: str,
+    period_delta: str | None,
+    period_mismatch: bool,
+) -> dict[str, Any] | None:
+    """Build an isolated pair diff between `base_slot` and `target_slot`."""
+    base_p, target_p = slot_payloads.get(base_slot), slot_payloads.get(target_slot)
+    if not base_p or not target_p:
+        return None
+    rules = clause_rules if clause_rules is not None else DEFAULT_CHARGEABLE_RULES
+    peril_diffs = _diff_pair_perils(base_p, target_p, rules)
+    prop_diffs = _diff_pair_props(base_p, target_p)
+    must_check = _build_pair_must_checks(base_slot, target_slot, base_p, target_p, prop_diffs, peril_diffs, period_delta, period_mismatch)
+    field_diffs = []
+    for section, label, getter in FIELD_DIFF_SPECS:
+        bv, tv = getter(base_p), getter(target_p)
+        bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
+        tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
+        if bv_s or tv_s:
+            field_diffs.append({"section": section, "label": label, "base_value": bv_s, "target_value": tv_s, "changed": not _norm_eq(bv_s, tv_s)})
+    return {
+        "base_slot": base_slot,
+        "target_slot": target_slot,
+        "mismatch_count": sum(1 for r in must_check if r["status"] == "mismatch"),
+        "must_check_rows": must_check,
+        "field_diffs": field_diffs,
+        "property_item_diffs": [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in prop_diffs],
+        "peril_diffs": [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in peril_diffs],
+    }

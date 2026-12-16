@@ -5,12 +5,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
-import type { NonMotorHealthResponse, NonMotorSessionDetail, NonMotorSessionListItem } from "../types";
+import type { NonMotorHealthResponse, NonMotorPicOption, NonMotorSessionDetail, NonMotorSessionListItem } from "../types";
 
-export type UrgencyTab = "all" | "expiring_90" | "urgent_60" | "urgent_30" | "open_warnings" | "quote_check" | "policy_check" | "verified";
+export type UrgencyTab = "all" | "expiring_90" | "urgent_60" | "urgent_30" | "open_warnings" | "quote_check" | "policy_check" | "verified" | "not_renewing";
+export type LedgerSortKey = "expiry_asc" | "issues_desc" | "sum_insured_desc" | "total_due_desc" | "updated_desc";
 export type LedgerCounts = Record<UrgencyTab, number>;
 
-const EMPTY_COUNTS: LedgerCounts = { all: 0, expiring_90: 0, urgent_60: 0, urgent_30: 0, open_warnings: 0, quote_check: 0, policy_check: 0, verified: 0 };
+export interface MonthBucket {
+  month: string;
+  label: string;
+  count: number;
+  urgentCount: number;
+  isCurrent: boolean;
+}
+
+const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const EMPTY_COUNTS: LedgerCounts = { all: 0, expiring_90: 0, urgent_60: 0, urgent_30: 0, open_warnings: 0, quote_check: 0, policy_check: 0, verified: 0, not_renewing: 0 };
+
+function parseMoney(raw?: string | null): number {
+  if (!raw) return 0;
+  const n = Number(String(raw).replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function extractYearMonth(isoDate?: string | null): { year: string; month: string } | null {
+  if (!isoDate || isoDate.length < 7) return null;
+  const year = isoDate.slice(0, 4);
+  const month = isoDate.slice(5, 7);
+  if (!/^\d{4}$/.test(year) || !/^\d{2}$/.test(month)) return null;
+  return { year, month };
+}
 
 export function useNonMotorLedgerState() {
   const router = useRouter();
@@ -20,10 +44,19 @@ export function useNonMotorLedgerState() {
   const [sessions, setSessions] = useState<NonMotorSessionListItem[]>([]);
   const [counts, setCounts] = useState<LedgerCounts>(EMPTY_COUNTS);
   const [health, setHealth] = useState<NonMotorHealthResponse | null>(null);
+  const [pics, setPics] = useState<NonMotorPicOption[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [assigningPicId, setAssigningPicId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<UrgencyTab>("all");
+  const [selectedYear, setSelectedYear] = useState<string>("all");
+  const [selectedMonth, setSelectedMonth] = useState<string>("all");
+  const [insurerFilter, setInsurerFilter] = useState<string>("all");
+  const [classFilter, setClassFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<LedgerSortKey>("expiry_asc");
   const [quickUploading, setQuickUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
@@ -52,13 +85,21 @@ export function useNonMotorLedgerState() {
       const qs = new URLSearchParams();
       if (tab !== "all") qs.set("urgency", tab);
       if (q.trim()) qs.set("q", q.trim());
-      const [sessRes, healthRes] = await Promise.all([
+      const [sessRes, healthRes, picsRes] = await Promise.all([
         api<{ sessions: NonMotorSessionListItem[]; counts?: Partial<LedgerCounts> }>(`/non-motor/ledger${qs.toString() ? `?${qs.toString()}` : ""}`),
         api<NonMotorHealthResponse>("/non-motor/health").catch(() => null),
+        api<{ pics?: NonMotorPicOption[] }>("/non-motor/pics").catch(() => null),
       ]);
-      setSessions(sessRes.sessions || []);
+      const nextList = sessRes.sessions || [];
+      setSessions(nextList);
+      setSelectedIds((prev) => {
+        const valid = new Set(nextList.map((s) => s.id));
+        const filtered = new Set(Array.from(prev).filter((id) => valid.has(id)));
+        return filtered.size === prev.size ? prev : filtered;
+      });
       if (sessRes.counts) setCounts({ ...EMPTY_COUNTS, ...sessRes.counts });
       if (healthRes) setHealth(healthRes);
+      if (picsRes?.pics) setPics(picsRes.pics);
       setErrorBanner(null);
     } catch (err) {
       reportError(err, "Failed to load Non-Motor Renewal Ledger.");
@@ -71,6 +112,90 @@ export function useNonMotorLedgerState() {
     const t = setTimeout(() => { void loadSessions(activeTab, search); }, 150);
     return () => clearTimeout(t);
   }, [activeTab, search, loadSessions]);
+
+  const { availableYears, insurerOptions, classOptions, monthsOfYear, visibleSessions } = useMemo(() => {
+    const now = new Date();
+    const curYear = String(now.getFullYear());
+    const curMonth = String(now.getMonth() + 1).padStart(2, "0");
+    const yearSet = new Set<string>([curYear]);
+    const insurerSet = new Set<string>();
+    const classSet = new Set<string>();
+    const monthStats = MONTH_LABELS.map((label, idx) => {
+      const month = String(idx + 1).padStart(2, "0");
+      return { month, label, count: 0, urgentCount: 0, isCurrent: month === curMonth && (selectedYear === "all" || selectedYear === curYear) };
+    });
+
+    for (const s of sessions) {
+      if (s.insurer_name?.trim()) insurerSet.add(s.insurer_name.trim());
+      if (s.policy_class?.trim()) classSet.add(s.policy_class.trim());
+      const ym = extractYearMonth(s.existing_period_to);
+      if (ym) {
+        yearSet.add(ym.year);
+        if (selectedYear === "all" || ym.year === selectedYear) {
+          const b = monthStats[Number(ym.month) - 1];
+          if (b) {
+            b.count += 1;
+            if (s.urgency === "expired" || s.urgency === "urgent_30" || s.urgency === "issue_window_60") b.urgentCount += 1;
+          }
+        }
+      }
+    }
+
+    const filtered = sessions.filter((s) => {
+      if (insurerFilter !== "all" && (s.insurer_name || "").trim() !== insurerFilter) return false;
+      if (classFilter !== "all" && (s.policy_class || "").trim() !== classFilter) return false;
+      if (selectedYear !== "all" || selectedMonth !== "all") {
+        const ym = extractYearMonth(s.existing_period_to);
+        if (!ym) return false;
+        if (selectedYear !== "all" && ym.year !== selectedYear) return false;
+        if (selectedMonth !== "all" && ym.month !== selectedMonth) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered].sort((a, b) => {
+      if (sortBy === "issues_desc") {
+        return ((b.critical_alert_count || 0) * 10 + (b.mismatch_count || 0)) - ((a.critical_alert_count || 0) * 10 + (a.mismatch_count || 0));
+      }
+      if (sortBy === "sum_insured_desc") return parseMoney(b.existing_total_sum_insured) - parseMoney(a.existing_total_sum_insured);
+      if (sortBy === "total_due_desc") return parseMoney(b.renewal_total_due || b.existing_total_due) - parseMoney(a.renewal_total_due || a.existing_total_due);
+      if (sortBy === "updated_desc") return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+      const da = typeof a.days_until_expiry === "number" ? a.days_until_expiry : 99999;
+      const db = typeof b.days_until_expiry === "number" ? b.days_until_expiry : 99999;
+      return da !== db ? da - db : String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+    });
+
+    return {
+      availableYears: Array.from(yearSet).sort(),
+      insurerOptions: Array.from(insurerSet).sort((a, b) => a.localeCompare(b)),
+      classOptions: Array.from(classSet).sort((a, b) => a.localeCompare(b)),
+      monthsOfYear: monthStats,
+      visibleSessions: sorted,
+    };
+  }, [sessions, selectedYear, selectedMonth, insurerFilter, classFilter, sortBy]);
+
+  const activeFilterCount =
+    (activeTab !== "all" ? 1 : 0) +
+    (selectedYear !== "all" ? 1 : 0) +
+    (selectedMonth !== "all" ? 1 : 0) +
+    (insurerFilter !== "all" ? 1 : 0) +
+    (classFilter !== "all" ? 1 : 0) +
+    (search.trim() ? 1 : 0);
+
+  function resetFilters() {
+    setActiveTab("all");
+    setSelectedYear("all");
+    setSelectedMonth("all");
+    setInsurerFilter("all");
+    setClassFilter("all");
+    setSearch("");
+  }
+
+  function jumpToThisMonth() {
+    const now = new Date();
+    setSelectedYear(String(now.getFullYear()));
+    setSelectedMonth(String(now.getMonth() + 1).padStart(2, "0"));
+  }
 
   async function handleQuickDropFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -151,11 +276,86 @@ export function useNonMotorLedgerState() {
     }
   }
 
-  const hasAny = useMemo(() => counts.all > 0 || sessions.length > 0, [counts.all, sessions.length]);
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll(visibleIds: string[]) {
+    setSelectedIds((prev) => {
+      const allSelected = visibleIds.length > 0 && visibleIds.every((id) => prev.has(id));
+      return allSelected ? new Set() : new Set(visibleIds);
+    });
+  }
+
+  async function handleAssignPic(sessionId: string, picUserId: string | null, picName: string | null) {
+    setAssigningPicId(sessionId);
+    try {
+      await api(`/non-motor/sessions/${encodeURIComponent(sessionId)}/pic`, {
+        method: "PATCH",
+        body: JSON.stringify({ assigned_pic_user_id: picUserId, assigned_pic_name: picName }),
+      });
+      toast(picName ? `Assigned PIC: ${picName}` : "PIC unassigned.", "success");
+      await loadSessions(activeTab, search);
+    } catch (err) {
+      reportError(err, "Failed to assign PIC.");
+    } finally {
+      setAssigningPicId(null);
+    }
+  }
+
+  async function handleBulkAction(
+    action: "move_to_trash" | "assign_pic" | "mark_not_renewing" | "reactivate",
+    picUserId?: string | null,
+    picName?: string | null,
+  ) {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api<{ affected_count: number }>("/non-motor/sessions/bulk", {
+        method: "POST",
+        body: JSON.stringify({
+          session_ids: ids,
+          action,
+          assigned_pic_user_id: picUserId ?? null,
+          assigned_pic_name: picName ?? null,
+        }),
+      });
+      setSelectedIds(new Set());
+      const label =
+        action === "move_to_trash"
+          ? `Moved ${res.affected_count} deal(s) to Non-Motor Trash.`
+          : action === "assign_pic"
+            ? `Updated PIC for ${res.affected_count} deal(s).`
+            : action === "mark_not_renewing"
+              ? `Marked ${res.affected_count} deal(s) as Not Renewing.`
+              : `Reactivated ${res.affected_count} deal(s).`;
+      toast(label, "success");
+      await loadSessions(activeTab, search);
+    } catch (err) {
+      reportError(err, "Bulk action failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const hasAny = useMemo(() => counts.all > 0 || counts.not_renewing > 0 || sessions.length > 0, [counts.all, counts.not_renewing, sessions.length]);
 
   return {
-    quickDropInputRef, sessions, counts, health, loading, errorBanner, clearErrorBanner: () => setErrorBanner(null),
-    search, setSearch, activeTab, setActiveTab, quickUploading, dragActive, setDragActive, hasAny,
+    quickDropInputRef, sessions, visibleSessions, counts, health, pics, loading, errorBanner,
+    clearErrorBanner: () => setErrorBanner(null), search, setSearch, activeTab, setActiveTab,
+    selectedYear, setSelectedYear, selectedMonth, setSelectedMonth,
+    insurerFilter, setInsurerFilter, classFilter, setClassFilter, sortBy, setSortBy,
+    availableYears, monthsOfYear, insurerOptions, classOptions, activeFilterCount,
+    resetFilters, jumpToThisMonth, refresh: () => loadSessions(activeTab, search),
+    quickUploading, dragActive, setDragActive, hasAny,
+    selectedIds, toggleSelect, toggleSelectAll, clearSelection: () => setSelectedIds(new Set()),
+    assigningPicId, bulkBusy, handleAssignPic, handleBulkAction,
     createOpen, setCreateOpen, newTitle, setNewTitle, newClass, setNewClass, creating,
     renameTarget, setRenameTarget, renameTitle, setRenameTitle, renameClass, setRenameClass, renaming,
     deleteTarget, setDeleteTarget, deleting,

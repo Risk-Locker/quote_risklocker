@@ -3,11 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Layout, LayoutChangedMeta } from "react-resizable-panels";
 import { ALL_COLLAPSIBLE_SECTIONS } from "../columns/aligned-tracks";
-import { SLOT_ORDER, type NonMotorLayoutVariant, type NonMotorSlotKey } from "../types";
+import {
+  SLOT_ORDER, type NonMotorCheckPair, type NonMotorIssueSortMode, type NonMotorLayoutVariant, type NonMotorSlotKey,
+} from "../types";
 
 export type NonMotorDockPaneId = "review" | "pdf";
 
 const VIEW_STORAGE_KEY = "rl_nm_view_v3";
+const SORT_STORAGE_KEY = "rl_nm_issue_sort_v1";
 const PANES_STORAGE_KEY = "rl_nm_open_panes_v3";
 const PANEL_SIZES_KEY = "rl_nm_pane_layouts_v3";
 
@@ -16,6 +19,11 @@ function normalizeViewKey(raw: string | null): NonMotorLayoutVariant {
   if (raw === "v3_redline") return "changes";
   if (raw === "v4_stepper") return "brief";
   return "side_by_side";
+}
+
+function normalizeSortKey(raw: string | null): NonMotorIssueSortMode {
+  if (raw === "issues_first" || raw === "issues_only" || raw === "all_order") return raw;
+  return "issues_first";
 }
 
 function buildDefaultPanelLayout(dockPanes: Array<{ id: "workspace" | NonMotorDockPaneId; defaultWeight: number }>): Layout {
@@ -40,6 +48,8 @@ export function useNonMotorWorkspaceLayout(
 ) {
   const [isDesktopLg, setIsDesktopLg] = useState(true);
   const [viewMode, setViewMode] = useState<NonMotorLayoutVariant>("side_by_side");
+  const [checkPair, setCheckPair] = useState<NonMotorCheckPair>("all");
+  const [issueSortMode, setIssueSortMode] = useState<NonMotorIssueSortMode>("issues_first");
   const [openPanes, setOpenPanes] = useState<Record<NonMotorDockPaneId, boolean>>({ review: false, pdf: false });
   const [visibleSlots, setVisibleSlots] = useState<NonMotorSlotKey[]>([...SLOT_ORDER]);
   const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>({});
@@ -55,6 +65,7 @@ export function useNonMotorWorkspaceLayout(
     mq.addEventListener("change", sync);
     try {
       setViewMode(normalizeViewKey(window.localStorage.getItem(VIEW_STORAGE_KEY)));
+      setIssueSortMode(normalizeSortKey(window.localStorage.getItem(SORT_STORAGE_KEY)));
       const rawPanes = window.localStorage.getItem(PANES_STORAGE_KEY);
       if (rawPanes) {
         const parsed = JSON.parse(rawPanes);
@@ -108,27 +119,28 @@ export function useNonMotorWorkspaceLayout(
 
   function selectView(next: NonMotorLayoutVariant) {
     setViewMode(next);
-    try {
-      window.localStorage.setItem(VIEW_STORAGE_KEY, next);
-    } catch {}
+    try { window.localStorage.setItem(VIEW_STORAGE_KEY, next); } catch {}
+  }
+
+  function selectIssueSortMode(next: NonMotorIssueSortMode) {
+    setIssueSortMode(next);
+    try { window.localStorage.setItem(SORT_STORAGE_KEY, next); } catch {}
   }
 
   function togglePane(id: NonMotorDockPaneId) {
     setOpenPanes((prev) => {
       const next = { ...prev, [id]: !prev[id] };
-      try {
-        window.localStorage.setItem(PANES_STORAGE_KEY, JSON.stringify(next));
-      } catch {}
+      try { window.localStorage.setItem(PANES_STORAGE_KEY, JSON.stringify(next)); } catch {}
       return next;
     });
   }
 
   function handleResetLayout() {
     setSavedLayouts({});
-    try {
-      window.localStorage.removeItem(PANEL_SIZES_KEY);
-    } catch {}
+    try { window.localStorage.removeItem(PANEL_SIZES_KEY); } catch {}
     setOpenPanes({ review: false, pdf: false });
+    setCheckPair("all");
+    selectIssueSortMode("issues_first");
     setVisibleSlots([...SLOT_ORDER]);
     setSectionCollapsed({});
     setLayoutBump((n) => n + 1);
@@ -168,7 +180,8 @@ export function useNonMotorWorkspaceLayout(
   }
 
   return {
-    isDesktopLg, viewMode, openPanes, visibleSlots, sectionCollapsed, layoutBump, isDragging,
+    isDesktopLg, viewMode, checkPair, setCheckPair, issueSortMode, selectIssueSortMode,
+    openPanes, visibleSlots, sectionCollapsed, layoutBump, isDragging,
     setIsDragging, allCollapsed, dockPanes, paneSignature, activeLayout,
     selectView, togglePane, handleResetLayout, toggleSlot, toggleSection, toggleAllSections, handleLayoutChanged,
   };

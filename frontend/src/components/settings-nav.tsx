@@ -1,12 +1,21 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import type { Route } from "next";
-import { usePathname } from "next/navigation";
-import { useAuth } from "@/lib/auth";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useActivePortal } from "@/hooks/useActivePortal";
+import { hasPortalAdmin, useAuth } from "@/lib/auth";
 import { isAdminOrDev } from "@/lib/roles";
 
-const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
+type SettingsNavItem = {
+  href: Route;
+  label: string;
+  adminOnly?: boolean;
+  matchTab?: string;
+};
+
+const motorItems: SettingsNavItem[] = [
   { href: "/settings/security" as Route, label: "Security & Access", adminOnly: true },
   { href: "/settings/users" as Route, label: "Users" },
   { href: "/settings/ai-engine" as Route, label: "Gemini AI Fleet" },
@@ -17,21 +26,47 @@ const items: Array<{ href: Route; label: string; adminOnly?: boolean }> = [
   { href: "/settings/quote-assignments" as Route, label: "Quote Assignments" },
 ];
 
-export function SettingsNav() {
-  const pathname = usePathname();
+const nonMotorItems: SettingsNavItem[] = [
+  { href: "/non-motor/settings?tab=rules" as Route, label: "Perils & Clauses", matchTab: "rules" },
+  { href: "/non-motor/settings?tab=windows" as Route, label: "Renewal Windows", matchTab: "windows" },
+  { href: "/non-motor/settings?tab=brain" as Route, label: "AI & Brain", matchTab: "brain" },
+  { href: "/settings/security" as Route, label: "Security & Access", adminOnly: true },
+  { href: "/settings/users" as Route, label: "Users" },
+  { href: "/settings/ai-engine" as Route, label: "Gemini AI Fleet" },
+  { href: "/settings/backups" as Route, label: "Backups & Staging", adminOnly: true },
+  { href: "/settings/system-checks" as Route, label: "System Checks" },
+  { href: "/settings/storage" as Route, label: "Storage" },
+];
+
+function SettingsNavInner() {
+  const pathname = usePathname() || "";
+  const searchParams = useSearchParams();
   const { user } = useAuth();
-  const isAdmin = isAdminOrDev(user?.role);
-  const visibleItems = items.filter((item) => !item.adminOnly || isAdmin);
+  const { isNonMotorPortal } = useActivePortal();
+  const isPlatformAdmin = isAdminOrDev(user?.role);
+  const canAdminPortal = isNonMotorPortal ? (isPlatformAdmin || hasPortalAdmin(user, "non_motor")) : isPlatformAdmin;
+  const activeNmTab = searchParams.get("tab") || "rules";
+  const items = isNonMotorPortal ? nonMotorItems : motorItems;
+  const visibleItems = items.filter((item) => {
+    if (!item.adminOnly) return true;
+    if (isNonMotorPortal && !isPlatformAdmin && (item.href === "/settings/security" || item.href === "/settings/backups")) {
+      return false;
+    }
+    return canAdminPortal;
+  });
 
   return (
     <nav className="flex max-w-full gap-6 overflow-x-auto border-b border-[var(--rl-border)]" aria-label="Settings sections">
       {visibleItems.map((item) => {
-        const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+        const basePath = String(item.href).split("?")[0];
+        const active = item.matchTab
+          ? pathname === "/non-motor/settings" && activeNmTab === item.matchTab
+          : pathname === basePath || pathname.startsWith(`${basePath}/`);
         return (
           <Link
-            key={item.href}
+            key={String(item.href)}
             href={item.href}
-            className={`border-b-2 px-0 py-3 text-[13px] font-semibold whitespace-nowrap
+            className={`border-b-2 px-0 py-3 text-[13px] font-semibold whitespace-nowrap transition-colors
             ${active
                 ? "border-[var(--rl-red)] text-[var(--rl-text-strong)]"
                 : "border-transparent text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
@@ -42,5 +77,13 @@ export function SettingsNav() {
         );
       })}
     </nav>
+  );
+}
+
+export function SettingsNav() {
+  return (
+    <Suspense fallback={<div className="h-[45px] border-b border-[var(--rl-border)]" />}>
+      <SettingsNavInner />
+    </Suspense>
   );
 }

@@ -75,16 +75,17 @@ def close_auto_warning(db: Session, session_id: str, warning_type: str) -> None:
 
 
 def _apply_policy_ref_override(db: Session, session_obj: NonMotorSession, override_policy_no: str) -> None:
+    from app.non_motor.ledger.cycle_and_stage_helper import find_cycle_policy_conflict
+
     raw_override = override_policy_no.strip()[:120]
     norm_override = normalize_policy_no(raw_override)
     if not norm_override:
         raise AppError("Please enter a valid separate Policy Reference.", 400)
-    dup = db.scalar(
-        select(NonMotorSession).where(
-            NonMotorSession.id != session_obj.id,
-            NonMotorSession.deleted_at.is_(None),
-            NonMotorSession.existing_policy_no_norm == norm_override,
-        )
+    dup = find_cycle_policy_conflict(
+        db,
+        session_id=str(session_obj.id),
+        norm_policy_no=norm_override,
+        period_to=session_obj.existing_period_to,
     )
     if dup:
         raise AppError(f"Policy Reference '{raw_override}' is also used by '{dup.title}'.", 409)

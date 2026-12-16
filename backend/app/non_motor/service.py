@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from app.non_motor.sessions import (
     NON_MOTOR_MAX_PDF_BYTES,
+    assign_session_pic,
+    bulk_update_sessions,
     chain_next_renewal,
     create_session,
     delete_session,
     fetch_slot_pdf_bytes,
     get_active_session,
     get_session_detail,
+    list_nonmotor_pics,
     list_sessions,
     list_sessions_ledger,
     quick_upload_existing_policy,
@@ -31,6 +34,8 @@ from app.non_motor.settings import (
     upsert_clause_rule,
 )
 from app.non_motor.trash import (
+    bulk_delete_trash_forever,
+    bulk_restore_trash,
     delete_trash_forever,
     empty_nonmotor_trash,
     list_nonmotor_trash,
@@ -40,6 +45,10 @@ from app.non_motor.trash import (
 
 __all__ = [
     "NON_MOTOR_MAX_PDF_BYTES",
+    "assign_session_pic",
+    "bulk_delete_trash_forever",
+    "bulk_restore_trash",
+    "bulk_update_sessions",
     "chain_next_renewal",
     "create_session",
     "delete_clause_rule",
@@ -50,6 +59,7 @@ __all__ = [
     "get_active_session",
     "get_nonmotor_settings_payload",
     "get_session_detail",
+    "list_nonmotor_pics",
     "list_nonmotor_trash",
     "list_sessions",
     "list_sessions_ledger",

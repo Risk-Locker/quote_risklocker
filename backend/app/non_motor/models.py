@@ -57,6 +57,7 @@ VALID_WORKFLOW_STAGES: tuple[str, ...] = (
 VALID_EXTRACTION_STATUSES: tuple[str, ...] = ("uploaded", "extracting", "ready", "failed")
 VALID_COMPARISON_STATUSES: tuple[str, ...] = ("idle", "running", "ready", "failed")
 VALID_CHARGE_TYPES: tuple[str, ...] = ("chargeable", "free", "warranty", "exclusion")
+VALID_DELETE_REASONS: tuple[str, ...] = ("manual", "replaced_revision", "session_deleted", "restored_swap")
 
 
 class NonMotorBase(DeclarativeBase):
@@ -70,7 +71,7 @@ class NonMotorPortalMeta(NonMotorBase):
     __table_args__ = (CheckConstraint("id = 1", name="non_motor_portal_meta_id_check"),)
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
-    schema_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="ledger_v3")
+    schema_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="revisions_v4")
     initialized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -93,12 +94,19 @@ class NonMotorSession(NonMotorBase):
             "workflow_stage IN ('draft', 'baseline_ready', 'quote_uploaded', 'quote_verified', 'policy_uploaded', 'verified_complete', 'not_renewing')",
             name="nm_sessions_workflow_stage_check",
         ),
+        CheckConstraint("risk_locations_count >= 1", name="nm_sessions_risk_locations_count_check"),
         Index(
-            "uq_nm_sessions_existing_policy_no_norm",
+            "uq_nm_sessions_existing_policy_cycle",
             "existing_policy_no_norm",
+            text("COALESCE(existing_period_to, '1900-01-01')"),
             unique=True,
             postgresql_where=text("deleted_at IS NULL AND existing_policy_no_norm IS NOT NULL"),
             sqlite_where=text("deleted_at IS NULL AND existing_policy_no_norm IS NOT NULL"),
+        ),
+        Index(
+            "idx_nm_sessions_previous_session_id",
+            "previous_session_id",
+            postgresql_where=text("deleted_at IS NULL AND previous_session_id IS NOT NULL"),
         ),
         Index("idx_nm_sessions_active_updated", "updated_at", postgresql_where=text("deleted_at IS NULL")),
         Index("idx_nm_sessions_existing_period_to", "existing_period_to", postgresql_where=text("deleted_at IS NULL")),
@@ -126,6 +134,8 @@ class NonMotorSession(NonMotorBase):
     risk_location_short: Mapped[str | None] = mapped_column(String(300), nullable=True)
     occupied_as: Mapped[str | None] = mapped_column(String(200), nullable=True)
     piam_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    interested_parties: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    risk_locations_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     existing_period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     existing_period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     renewal_period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -186,6 +196,11 @@ class NonMotorSessionDocument(NonMotorBase):
         ),
         CheckConstraint("file_size_bytes >= 0", name="nm_session_documents_size_check"),
         CheckConstraint("page_count >= 0", name="nm_session_documents_pages_check"),
+        CheckConstraint("revision_number >= 1", name="nm_session_documents_revision_number_check"),
+        CheckConstraint(
+            "delete_reason IN ('manual', 'replaced_revision', 'session_deleted', 'restored_swap')",
+            name="nm_session_documents_delete_reason_check",
+        ),
         Index(
             "uq_nm_session_documents_active_slot",
             "session_id",
@@ -214,6 +229,8 @@ class NonMotorSessionDocument(NonMotorBase):
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    delete_reason: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     extraction_status: Mapped[str] = mapped_column(String(32), nullable=False, default="uploaded")
     extraction_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)

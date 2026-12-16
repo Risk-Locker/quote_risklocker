@@ -1,4 +1,4 @@
-import type { NonMotorExtractedPayload, NonMotorSlotKey } from "../types";
+import type { NonMotorExtractedPayload, NonMotorIssueSortMode, NonMotorSlotKey } from "../types";
 
 export const ALL_COLLAPSIBLE_SECTIONS = [
   "must_check",
@@ -11,18 +11,23 @@ export const ALL_COLLAPSIBLE_SECTIONS = [
   "audit",
 ] as const;
 
-const MUST_CHECK_TRACK_IDS = [
-  "must_check:period",
-  "must_check:location_no",
-  "must_check:risk_location",
-  "must_check:occupied_as",
-  "must_check:piam_code",
-  "must_check:total_sum_insured",
-  "must_check:gross_premium",
-  "must_check:total_payable",
-  "must_check:property_items",
-  "must_check:chargeable_perils",
+export const MUST_CHECK_ORDERED_KEYS = [
+  "policy_period",
+  "location_no",
+  "risk_location",
+  "occupied_as",
+  "piam_code",
+  "sum_insured_totals",
+  "gross_premium",
+  "total_due",
+  "property_items",
+  "chargeable_perils",
 ] as const;
+
+const BACKEND_TO_TRACK_KEY: Record<string, string> = {
+  situation_of_risk: "risk_location",
+  property_insured_items: "property_items",
+};
 
 const SUMMARY_TRACK_IDS = [
   "summary:insurer",
@@ -48,14 +53,39 @@ const PREMIUM_TRACK_IDS = [
   "premium:total_due",
 ] as const;
 
+export function toTrackMustCheckKey(key: string): string {
+  return BACKEND_TO_TRACK_KEY[key] || key;
+}
+
+export function getOrderedMustCheckKeys(
+  issueSortMode: NonMotorIssueSortMode = "all_order",
+  mismatchedKeys?: Set<string>,
+): string[] {
+  const keys = [...MUST_CHECK_ORDERED_KEYS];
+  if (issueSortMode === "all_order" || !mismatchedKeys || mismatchedKeys.size === 0) {
+    return issueSortMode === "issues_only" && mismatchedKeys?.size === 0 ? ["total_due"] : keys;
+  }
+  const normalizedSet = new Set(Array.from(mismatchedKeys, toTrackMustCheckKey));
+  const flagged = keys.filter((k) => normalizedSet.has(k));
+  if (issueSortMode === "issues_only") {
+    return flagged.length > 0 ? flagged : ["total_due"];
+  }
+  const ok = keys.filter((k) => !normalizedSet.has(k));
+  return [...flagged, ...ok];
+}
+
 /**
  * Deterministic ordered CSS Grid subgrid track specs across all visible columns.
- * Track count depends solely on `sectionCollapsed`, never on slot payload values.
+ * Track count depends solely on `sectionCollapsed` + shared `issueSortMode`/`mismatchedKeys`.
  */
-export function getAlignedTrackSpecs(sectionCollapsed: Record<string, boolean>): string[] {
+export function getAlignedTrackSpecs(
+  sectionCollapsed: Record<string, boolean>,
+  opts?: { issueSortMode?: NonMotorIssueSortMode; mismatchedKeys?: Set<string> },
+): string[] {
   const tracks: string[] = ["header", "must_check:header"];
   if (!sectionCollapsed.must_check) {
-    tracks.push(...MUST_CHECK_TRACK_IDS);
+    const orderedKeys = getOrderedMustCheckKeys(opts?.issueSortMode, opts?.mismatchedKeys);
+    tracks.push(...orderedKeys.map((k) => `must_check:${k === "policy_period" ? "period" : k === "sum_insured_totals" ? "total_sum_insured" : k === "total_due" ? "total_payable" : k}`));
   }
   tracks.push("summary:header");
   if (!sectionCollapsed.summary) {
@@ -69,8 +99,11 @@ export function getAlignedTrackSpecs(sectionCollapsed: Record<string, boolean>):
   return tracks;
 }
 
-export function countAlignedTracks(sectionCollapsed: Record<string, boolean>): number {
-  return getAlignedTrackSpecs(sectionCollapsed).length;
+export function countAlignedTracks(
+  sectionCollapsed: Record<string, boolean>,
+  opts?: { issueSortMode?: NonMotorIssueSortMode; mismatchedKeys?: Set<string> },
+): number {
+  return getAlignedTrackSpecs(sectionCollapsed, opts).length;
 }
 
 export function normalizeWhitespace(val: string | null | undefined): string {
@@ -85,8 +118,9 @@ export function isDifferentFromBaseline(
   slot: NonMotorSlotKey,
   currentVal: string | null | undefined,
   baselineVal: string | null | undefined,
+  baselineSlot: NonMotorSlotKey = "existing_policy",
 ): boolean {
-  if (slot === "existing_policy") return false;
+  if (slot === baselineSlot) return false;
   const a = normCompareText(baselineVal);
   const b = normCompareText(currentVal);
   if (!a && !b) return false;

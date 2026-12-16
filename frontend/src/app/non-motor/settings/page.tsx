@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Brain, Gear, Robot, ShieldCheck } from "@phosphor-icons/react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
+import { SettingsNav } from "@/components/settings-nav";
 import { useNonMotorCopilot } from "@/components/non-motor/copilot/NonMotorCopilotProvider";
 import { ClauseRulesCatalogTab } from "@/components/non-motor/settings/ClauseRulesCatalogTab";
 import { NonMotorBrainTab } from "@/components/non-motor/settings/NonMotorBrainTab";
-import { PlatformShortcutsTab } from "@/components/non-motor/settings/PlatformShortcutsTab";
 import { RenewalThresholdsTab } from "@/components/non-motor/settings/RenewalThresholdsTab";
 import type { NonMotorSettingsPayload } from "@/components/non-motor/types";
 import { Badge } from "@/components/ui/badge";
@@ -14,17 +14,18 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
 
-const TABS = [
-  { id: "rules", label: "Chargeable Perils & Clauses", icon: ShieldCheck },
-  { id: "thresholds", label: "Renewal Windows", icon: Gear },
-  { id: "brain", label: "Non-Motor AI & Brain", icon: Brain },
-  { id: "platform", label: "Shared Platform", icon: Robot },
-] as const;
+type NonMotorTabKey = "rules" | "windows" | "brain";
 
-function NonMotorSettingsContent() {
+function resolveTab(raw: string | null): NonMotorTabKey {
+  if (raw === "windows" || raw === "brain") return raw;
+  return "rules";
+}
+
+function NonMotorSettingsInner() {
   const { toast } = useToast();
   const { refreshBrain, status } = useNonMotorCopilot();
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("rules");
+  const searchParams = useSearchParams();
+  const activeTab = resolveTab(searchParams.get("tab"));
   const [data, setData] = useState<NonMotorSettingsPayload | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -45,12 +46,14 @@ function NonMotorSettingsContent() {
   }, [load, refreshBrain]);
 
   return (
-    <section className="mx-auto max-w-5xl space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[28px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">Non-Motor Settings</h1>
+          <h1 className="text-[28px] font-semibold tracking-tight text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
+            Non-Motor Settings
+          </h1>
           <p className="mt-1 text-[13.5px] text-[var(--rl-text-muted)]">
-            Dedicated Non-Motor configuration inside <code>rl_nonmotor</code> — separate from Motor Studio &amp; Road Tax rules.
+            Dedicated Non-Motor rules in <code>rl_nonmotor</code> alongside unified Shared Platform configuration.
           </p>
         </div>
         {status && (
@@ -62,31 +65,27 @@ function NonMotorSettingsContent() {
         )}
       </div>
 
-      <div className="flex flex-wrap gap-1.5 border-b border-[var(--rl-border)] pb-3">
-        {TABS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1.5 rounded-[var(--rl-radius-sm)] px-3 py-1.5 text-[12.5px] font-semibold cursor-pointer ${
-              tab === id ? "bg-[var(--rl-black)] text-white" : "border border-[var(--rl-border)] bg-[var(--rl-surface)] text-[var(--rl-text)]"
-            }`}
-          >
-            <Icon size={14} weight="bold" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <SettingsNav />
 
-      {loading ? <PageLoading /> : tab === "rules" ? <ClauseRulesCatalogTab rules={data?.clause_rules || []} onUpdated={setData} /> : tab === "thresholds" ? <RenewalThresholdsTab thresholds={data?.settings?.renewal_thresholds} onUpdated={setData} /> : tab === "brain" ? <NonMotorBrainTab /> : <PlatformShortcutsTab />}
-    </section>
+      {loading ? (
+        <PageLoading />
+      ) : activeTab === "windows" ? (
+        <RenewalThresholdsTab thresholds={data?.settings?.renewal_thresholds} onUpdated={setData} />
+      ) : activeTab === "brain" ? (
+        <NonMotorBrainTab />
+      ) : (
+        <ClauseRulesCatalogTab rules={data?.clause_rules || []} onUpdated={setData} />
+      )}
+    </div>
   );
 }
 
 export default function NonMotorSettingsPage() {
   return (
     <AppShell>
-      <NonMotorSettingsContent />
+      <Suspense fallback={<PageLoading />}>
+        <NonMotorSettingsInner />
+      </Suspense>
     </AppShell>
   );
 }

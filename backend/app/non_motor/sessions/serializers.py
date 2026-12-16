@@ -25,6 +25,8 @@ def _serialize_doc_summary(doc: NonMotorSessionDocument | None) -> dict[str, Any
         "original_filename": doc.original_filename,
         "page_count": int(doc.page_count or 0),
         "file_size_bytes": int(doc.file_size_bytes or 0),
+        "revision_number": int(getattr(doc, "revision_number", 1) or 1),
+        "delete_reason": getattr(doc, "delete_reason", "manual") or "manual",
         "extraction_status": doc.extraction_status,
         "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
     }
@@ -42,6 +44,8 @@ def _serialize_doc_detail(doc: NonMotorSessionDocument | None) -> dict[str, Any]
         "file_size_bytes": int(doc.file_size_bytes or 0),
         "sha256": doc.sha256,
         "page_count": int(doc.page_count or 0),
+        "revision_number": int(getattr(doc, "revision_number", 1) or 1),
+        "delete_reason": getattr(doc, "delete_reason", "manual") or "manual",
         "extraction_status": doc.extraction_status,
         "extraction_error": doc.extraction_error,
         "extracted_payload": doc.extracted_payload or {},
@@ -91,27 +95,22 @@ def _serialize_session_common(
     session_obj: NonMotorSession,
     slot_map: dict[str, NonMotorSessionDocument | None],
     thresholds: dict[str, int] | None,
+    *,
+    next_session_id: str | None = None,
 ) -> dict[str, Any]:
     expiry_info = compute_expiry_info(session_obj.existing_period_to, thresholds)
     dur_days = compute_duration_days(session_obj.existing_period_from, session_obj.existing_period_to)
     return {
-        "id": str(session_obj.id),
-        "title": session_obj.title,
-        "policy_class": session_obj.policy_class,
-        "status": session_obj.status,
-        "workflow_stage": session_obj.workflow_stage or "draft",
-        "comparison_status": session_obj.comparison_status,
-        "notes": session_obj.notes or "",
-        "existing_policy_no": session_obj.existing_policy_no,
-        "existing_policy_no_norm": session_obj.existing_policy_no_norm,
-        "renewal_quote_no": session_obj.renewal_quote_no,
-        "renewal_policy_no": session_obj.renewal_policy_no,
-        "insured_name": session_obj.insured_name,
-        "insurer_name": session_obj.insurer_name,
-        "location_no": session_obj.location_no,
-        "risk_location_short": session_obj.risk_location_short,
-        "occupied_as": session_obj.occupied_as,
-        "piam_code": session_obj.piam_code,
+        "id": str(session_obj.id), "title": session_obj.title, "policy_class": session_obj.policy_class,
+        "status": session_obj.status, "workflow_stage": session_obj.workflow_stage or "draft",
+        "comparison_status": session_obj.comparison_status, "notes": session_obj.notes or "",
+        "existing_policy_no": session_obj.existing_policy_no, "existing_policy_no_norm": session_obj.existing_policy_no_norm,
+        "renewal_quote_no": session_obj.renewal_quote_no, "renewal_policy_no": session_obj.renewal_policy_no,
+        "insured_name": session_obj.insured_name, "insurer_name": session_obj.insurer_name,
+        "location_no": session_obj.location_no, "risk_location_short": session_obj.risk_location_short,
+        "occupied_as": session_obj.occupied_as, "piam_code": session_obj.piam_code,
+        "interested_parties": session_obj.interested_parties,
+        "risk_locations_count": int(getattr(session_obj, "risk_locations_count", 1) or 1),
         "existing_period_from": session_obj.existing_period_from.isoformat() if session_obj.existing_period_from else None,
         "existing_period_to": session_obj.existing_period_to.isoformat() if session_obj.existing_period_to else None,
         "existing_duration_label": format_duration_label(dur_days) or None,
@@ -126,6 +125,8 @@ def _serialize_session_common(
         "mismatch_count": int(session_obj.mismatch_count or 0),
         "critical_alert_count": int(session_obj.critical_alert_count or 0),
         "previous_session_id": str(session_obj.previous_session_id) if session_obj.previous_session_id else None,
+        "next_session_id": next_session_id,
+        "assigned_pic_user_id": session_obj.assigned_pic_user_id, "assigned_pic_name": session_obj.assigned_pic_name,
         **expiry_info,
         "created_by_email": session_obj.created_by_email,
         "created_at": session_obj.created_at.isoformat() if session_obj.created_at else None,
@@ -139,13 +140,13 @@ def serialize_session_list_item(
     session_obj: NonMotorSession,
     *,
     thresholds: dict[str, int] | None = None,
+    next_session_id: str | None = None,
 ) -> dict[str, Any]:
     slot_map = _active_docs_by_slot(session_obj)
     open_warnings = [w for w in (session_obj.warnings or []) if w.status == "open"]
-    base = _serialize_session_common(session_obj, slot_map, thresholds)
+    base = _serialize_session_common(session_obj, slot_map, thresholds, next_session_id=next_session_id)
     base.update({
         "open_warnings_count": len(open_warnings),
-        "assigned_pic_name": session_obj.assigned_pic_name,
         "slots": {slot: _serialize_doc_summary(doc) for slot, doc in slot_map.items()},
     })
     return base
@@ -156,6 +157,7 @@ def serialize_session_detail(
     *,
     clause_rules: list[dict[str, Any]] | None = None,
     thresholds: dict[str, int] | None = None,
+    next_session_id: str | None = None,
 ) -> dict[str, Any]:
     slot_map = _active_docs_by_slot(session_obj)
     open_warnings = [
@@ -163,7 +165,7 @@ def serialize_session_detail(
         for w in sorted((session_obj.warnings or []), key=lambda x: x.created_at or utcnow(), reverse=True)
         if w.status == "open"
     ]
-    base = _serialize_session_common(session_obj, slot_map, thresholds)
+    base = _serialize_session_common(session_obj, slot_map, thresholds, next_session_id=next_session_id)
     base.update({
         "comparison_error": session_obj.comparison_error,
         "comparison_payload": session_obj.comparison_payload or {},

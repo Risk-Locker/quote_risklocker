@@ -4,6 +4,7 @@ import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
+import { formatStageVerifyToast } from "./pair-summary-utils";
 import { SLOT_META, SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey, type NonMotorWorkflowStage } from "../types";
 
 export function useNonMotorWorkspaceMutations({
@@ -31,6 +32,7 @@ export function useNonMotorWorkspaceMutations({
   const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
   const [runningCompare, setRunningCompare] = useState(false);
   const [verifyingStage, setVerifyingStage] = useState(false);
+  const [deletingSession, setDeletingSession] = useState(false);
 
   async function handleUploadFile(slot: NonMotorSlotKey, file: File) {
     if (!session || sampleMode) return;
@@ -53,16 +55,14 @@ export function useNonMotorWorkspaceMutations({
     }
   }
 
-  async function handleTriggerExtract(slot: NonMotorSlotKey) {
+  async function handleTriggerExtract(slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) {
     if (!session || sampleMode) return;
     setExtractingSlot(slot);
     try {
-      const updated = await api<NonMotorSessionDetail>(
-        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/extract`,
-        { method: "POST" },
-      );
+      const qs = options?.skipTriage ? "?skip_triage=true" : "";
+      const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/extract${qs}`, { method: "POST" });
       setSession(updated);
-      toast(`Reading ${SLOT_META[slot].label} PDF…`, "info");
+      toast(options?.skipTriage ? `Re-reading ALL pages of ${SLOT_META[slot].label} PDF (no skip)…` : `Reading ${SLOT_META[slot].label} PDF…`, "info");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not start extraction.", "error");
     } finally {
@@ -107,20 +107,34 @@ export function useNonMotorWorkspaceMutations({
     }
   }
 
-  async function handleVerifyStage(stage: NonMotorWorkflowStage) {
+  async function handleVerifyStage(stage: NonMotorWorkflowStage | "reactivate", options?: { autoChainNextRenewal?: boolean }) {
     if (!session || sampleMode) return;
     setVerifyingStage(true);
     try {
-      const updated = await api<NonMotorSessionDetail>(
-        `/non-motor/sessions/${encodeURIComponent(session.id)}/verify-stage`,
-        { method: "POST", body: JSON.stringify({ stage }) },
-      );
+      const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/verify-stage`, {
+        method: "POST",
+        body: JSON.stringify({ stage, auto_chain_next_renewal: options?.autoChainNextRenewal ?? true }),
+      });
       setSession(updated);
-      toast(stage === "verified_complete" ? "Renewal Policy verified & sealed." : "Quote verified against baseline.", "success");
+      toast(formatStageVerifyToast(stage, Boolean(updated.next_session_id)), "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to update verification stage.", "error");
     } finally {
       setVerifyingStage(false);
+    }
+  }
+
+  async function handleDeleteCurrentSession() {
+    if (!session || sampleMode) return;
+    setDeletingSession(true);
+    try {
+      await api(`/non-motor/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+      toast("Deal moved to Non-Motor Trash.", "success");
+      router.push("/non-motor" as Route);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to move deal to Trash.", "error");
+    } finally {
+      setDeletingSession(false);
     }
   }
 
@@ -171,8 +185,8 @@ export function useNonMotorWorkspaceMutations({
   }
 
   return {
-    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage,
+    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage, deletingSession,
     handleUploadFile, handleTriggerExtract, handleRemoveDocument, handleRunCompare,
-    handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleCopyQuoteInputSheet,
+    handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleDeleteCurrentSession, handleCopyQuoteInputSheet,
   };
 }

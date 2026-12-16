@@ -6,12 +6,13 @@ import re
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.non_motor.ledger.cycle_and_stage_helper import reset_stale_slot_signoffs
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSession, NonMotorSessionDocument, utcnow
 from app.non_motor.sessions.session_crud_service import get_active_session, get_session_detail, validate_slot
@@ -52,7 +53,24 @@ def _validate_and_scan_pdf(raw_bytes: bytes, filename: str, settings: Settings) 
         raise AppError(str(exc), 400) from exc
 
 
-def _soft_retire_active_slot_docs(db: Session, session_id: str, slot: str, now: Any) -> None:
+def _next_slot_revision(db: Session, session_id: str, slot: str) -> int:
+    max_rev = db.scalar(
+        select(func.max(NonMotorSessionDocument.revision_number)).where(
+            NonMotorSessionDocument.session_id == session_id,
+            NonMotorSessionDocument.slot == slot,
+        )
+    )
+    return int(max_rev or 0) + 1
+
+
+def _soft_retire_active_slot_docs(
+    db: Session,
+    session_id: str,
+    slot: str,
+    now: Any,
+    *,
+    delete_reason: str = "replaced_revision",
+) -> bool:
     existing_docs = db.scalars(
         select(NonMotorSessionDocument).where(
             NonMotorSessionDocument.session_id == session_id,
@@ -62,8 +80,10 @@ def _soft_retire_active_slot_docs(db: Session, session_id: str, slot: str, now: 
     ).all()
     for prev in existing_docs:
         prev.deleted_at = now
+        prev.delete_reason = delete_reason
     if existing_docs:
         db.flush()
+    return bool(existing_docs)
 
 
 def upload_slot_document(
@@ -82,18 +102,20 @@ def upload_slot_document(
         raise AppError(f"Failed to store Non-Motor PDF: {exc}", 502) from exc
 
     now = utcnow()
-    _soft_retire_active_slot_docs(db, session_obj.id, clean_slot, now)
+    next_rev = _next_slot_revision(db, session_obj.id, clean_slot)
+    _soft_retire_active_slot_docs(db, session_obj.id, clean_slot, now, delete_reason="replaced_revision")
     db.add(
         NonMotorSessionDocument(
             session_id=session_obj.id, slot=clean_slot, original_filename=safe_name,
             storage_bucket=stored.bucket, object_key=stored.object_key, file_size_bytes=stored.size_bytes,
-            sha256=stored.sha256, page_count=page_count, extraction_status="uploaded",
-            extraction_error=None, extracted_payload={}, extraction_meta={},
+            sha256=stored.sha256, page_count=page_count, revision_number=next_rev, delete_reason="manual",
+            extraction_status="uploaded", extraction_error=None, extracted_payload={}, extraction_meta={},
             uploaded_by_user_id=user_id, uploaded_by_email=user_email,
         )
     )
     if session_obj.status == "draft":
         session_obj.status = "in_progress"
+    reset_stale_slot_signoffs(session_obj, clean_slot)
     _reset_session_comparison(session_obj, now)
     db.flush()
     sync_session_ledger_fields(db, get_active_session(db, session_id))
@@ -115,6 +137,8 @@ def remove_slot_document(db: Session, *, session_id: str, slot: str) -> dict[str
     if active_doc is None:
         raise AppError("No document uploaded in this slot.", 404)
     active_doc.deleted_at = now
+    active_doc.delete_reason = "manual"
+    reset_stale_slot_signoffs(session_obj, clean_slot)
     _reset_session_comparison(session_obj, now)
     db.flush()
     sync_session_ledger_fields(db, get_active_session(db, session_id))

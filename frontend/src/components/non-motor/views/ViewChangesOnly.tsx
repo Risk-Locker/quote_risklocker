@@ -1,244 +1,214 @@
 "use client";
 
-import { ArrowRight, Sparkle, WarningCircle } from "@phosphor-icons/react";
+import { useEffect, useMemo, useState } from "react";
+import { CaretDown, CaretRight, CheckCircle, FileMagnifyingGlass, Sparkle, WarningCircle } from "@phosphor-icons/react";
+import { api } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SLOT_META, type WorkspaceLayoutProps } from "../types";
+import { CopyIssuesButton } from "../workspace/CopyIssuesButton";
+import { resolveActiveCheckPair, resolvePairSlice } from "../workspace/pair-summary-utils";
+import { SLOT_META, type NonMotorAmendmentReport, type NonMotorPdfOccurrence, type NonMotorSlotKey, type WorkspaceLayoutProps } from "../types";
+import { IssueDiffCard } from "./IssueDiffCard";
+
+type IssueFilterTab = "all" | "critical" | "must_check" | "fields" | "perils" | "property";
 
 export function ViewChangesOnly({
   session,
   sampleMode,
+  checkPair,
   runningCompare,
   onRunCompare,
   onInspectPage,
 }: WorkspaceLayoutProps) {
+  const [filterTab, setFilterTab] = useState<IssueFilterTab>("all");
+  const [matchedOpen, setMatchedOpen] = useState(false);
+  const [report, setReport] = useState<NonMotorAmendmentReport | null>(null);
+  const [scanningPdf, setScanningPdf] = useState(false);
+
+  const activePair = resolveActiveCheckPair(session, checkPair);
+  const pairSlice = useMemo(() => resolvePairSlice(session.comparison_summary, activePair), [session.comparison_summary, activePair]);
   const aiComp = session.comparison_summary?.ai_comparison || null;
-  const mustCheckRows = session.comparison_summary?.must_check_rows || [];
-  const perilDiffs = (session.comparison_summary?.peril_diffs || []).filter((p) => p.status !== "match" && p.status !== "baseline");
-  const propDiffs = (session.comparison_summary?.property_item_diffs || []).filter((p) => p.status === "changed");
-  const fieldDiffs = (session.comparison_summary?.field_diffs || []).filter((r) => r.changed);
+
+  useEffect(() => {
+    if (sampleMode || session.ready_count < 2) {
+      setReport(null);
+      return;
+    }
+    let alive = true;
+    setScanningPdf(true);
+    const param = activePair === "all" ? "auto" : activePair;
+    void api<NonMotorAmendmentReport>(`/non-motor/sessions/${encodeURIComponent(session.id)}/amendment-report?pair=${encodeURIComponent(param)}`)
+      .then((res) => { if (alive) setReport(res); })
+      .catch(() => { if (alive) setReport(null); })
+      .finally(() => { if (alive) setScanningPdf(false); });
+    return () => { alive = false; };
+  }, [session.id, session.ready_count, session.updated_at, activePair, sampleMode]);
 
   if (session.ready_count < 2) {
     return (
       <div className="rounded-[var(--rl-radius)] border border-dashed border-[var(--rl-border)] bg-[var(--rl-surface)] p-8 text-center space-y-2">
-        <div className="text-[14px] font-bold text-[var(--rl-text-strong)]">Changes Only needs 2+ extracted PDFs</div>
+        <div className="text-[14px] font-bold text-[var(--rl-text-strong)]">Issues Triage needs 2+ extracted PDFs</div>
         <p className="text-[12.5px] text-[var(--rl-text-muted)] max-w-md mx-auto">
-          Switch to <strong>Side-by-Side</strong> to upload and extract at least two documents, then switch back here to see every change in one clean list.
+          Switch to <strong>Side-by-Side</strong> to upload and extract at least two documents, then return here to review only flagged problems on top.
         </p>
       </div>
     );
   }
 
+  const baseSlot: NonMotorSlotKey = pairSlice.baseSlot;
+  const targetSlot: NonMotorSlotKey =
+    pairSlice.targetSlot || (session.documents.renewal_policy?.extraction_status === "ready" ? "renewal_policy" : "renewal_quotation");
+  const occMap = new Map<string, NonMotorPdfOccurrence[]>((report?.issues || []).map((i) => [i.id, i.occurrences || []]));
+
+  const badMc = pairSlice.mustCheckRows.filter((r) => r.status === "mismatch" || r.status === "changed" || r.status === "critical");
+  const okMc = pairSlice.mustCheckRows.filter((r) => r.status === "match" || r.status === "baseline");
+  const mcLabels = new Set(pairSlice.mustCheckRows.map((r) => r.label));
+  const badFields = pairSlice.fieldDiffs.filter((f) => f.changed && !mcLabels.has(f.label));
+  const okFields = pairSlice.fieldDiffs.filter((f) => !f.changed);
+  const badPerils = pairSlice.perilDiffs.filter((p) => p.status !== "match" && p.status !== "baseline");
+  const badProps = pairSlice.propertyItemDiffs.filter((p) => p.status === "changed");
+
+  const flaggedCards = [
+    ...badMc.map((r) => ({
+      id: `mc:${r.key}`,
+      group: "must_check" as const,
+      title: r.label,
+      category: "Must-Check",
+      severity: (r.key === "chargeable_perils" || r.key === "policy_period" || r.key === "situation_of_risk" || r.key === "sum_insured_totals" ? "critical" : "warning") as "critical" | "warning",
+      found: r.values[targetSlot],
+      expected: r.values[baseSlot],
+      deltaText: r.delta_text,
+      occurrences: occMap.get(`mc:${r.key}`) || [],
+    })),
+    ...badFields.map((f) => ({
+      id: `fd:${f.label}`,
+      group: "fields" as const,
+      title: f.label,
+      category: "Policy Field",
+      severity: "warning" as const,
+      found: f.values[targetSlot],
+      expected: f.values[baseSlot],
+      deltaText: null,
+      occurrences: occMap.get(`fd:${f.label}`) || [],
+    })),
+    ...badPerils.map((p) => ({
+      id: `pr:${p.key}`,
+      group: "perils" as const,
+      title: `${p.canonical_code ? `${p.canonical_code} · ` : ""}${p.title}`,
+      category: p.charge_type === "chargeable" ? "Chargeable Peril" : "Clause / Peril",
+      severity: (p.charge_type === "chargeable" ? "critical" : "warning") as "critical" | "warning",
+      found: p.values[targetSlot] || "Not Included",
+      expected: p.values[baseSlot] || "Not Included",
+      deltaText: p.status.toUpperCase(),
+      occurrences: occMap.get(`pr:${p.key}`) || [],
+    })),
+    ...badProps.map((p) => ({
+      id: `pi:${p.key}`,
+      group: "property" as const,
+      title: `${p.item_no} ${p.title}`.trim(),
+      category: "Property Item",
+      severity: "warning" as const,
+      found: p.values[targetSlot],
+      expected: p.values[baseSlot],
+      deltaText: "CHANGED",
+      occurrences: occMap.get(`pi:${p.key}`) || [],
+    })),
+  ];
+
+  const visibleCards = flaggedCards.filter((c) => {
+    if (filterTab === "all") return true;
+    if (filterTab === "critical") return c.severity === "critical";
+    return c.group === filterTab;
+  });
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-4 py-3 shadow-card">
-        <div>
-          <h2 className="text-[14.5px] font-bold text-[var(--rl-text-strong)]">What Changed Across Documents</h2>
-          <p className="text-[12px] text-[var(--rl-text-muted)]">
-            Showing only modified fields, added/removed clauses, and missing items.
-          </p>
+      <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-3.5 shadow-card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[15px] font-bold text-[var(--rl-text-strong)]">
+                Flagged Issues &amp; Differences ({flaggedCards.length})
+              </h2>
+              {report?.pdf_scanned && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
+                  <FileMagnifyingGlass size={12} weight="bold" />
+                  All {report.total_pages} PDF pages scanned
+                </span>
+              )}
+              {scanningPdf && (
+                <span className="text-[10.5px] font-mono text-[var(--rl-text-muted)]">Scanning all PDF pages…</span>
+              )}
+            </div>
+            <p className="text-[12px] text-[var(--rl-text-muted)]">
+              Comparing <strong>{SLOT_META[baseSlot].label}</strong> → <strong>{SLOT_META[targetSlot].label}</strong> · Correct items are tucked at the bottom.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <CopyIssuesButton session={session} sampleMode={sampleMode} checkPair={activePair} />
+            {!sampleMode && (
+              <Button size="sm" variant="primary" loading={runningCompare || session.comparison_status === "running"} icon={<Sparkle size={13} weight="bold" />} onClick={onRunCompare}>
+                {aiComp ? "Refresh AI Review" : "Run AI Review"}
+              </Button>
+            )}
+          </div>
         </div>
-        {!sampleMode && (
-          <Button
-            size="sm"
-            variant="primary"
-            loading={runningCompare || session.comparison_status === "running"}
-            icon={<Sparkle size={13} weight="bold" />}
-            onClick={onRunCompare}
-          >
-            {aiComp ? "Refresh Changes" : "Run AI Review"}
-          </Button>
-        )}
+
+        <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-[var(--rl-border)]/70">
+          {(
+            [
+              { key: "all", label: `All Issues (${flaggedCards.length})` },
+              { key: "critical", label: `Critical (${flaggedCards.filter((c) => c.severity === "critical").length})` },
+              { key: "must_check", label: `Must-Check (${badMc.length})` },
+              { key: "fields", label: `Fields (${badFields.length})` },
+              { key: "perils", label: `Perils & Clauses (${badPerils.length})` },
+              { key: "property", label: `Property (${badProps.length})` },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setFilterTab(t.key)}
+              className={`rounded-[4px] px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                filterTab === t.key ? "bg-[var(--rl-black)] text-white" : "border border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* 10 Must-Check Verification Matrix */}
-      {mustCheckRows.length > 0 && (
-        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
-          <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
-            10 Must-Check Verification Summary (Baseline: Existing Policy)
+      {/* TOP PRIORITY: FLAGGED ISSUES */}
+      {visibleCards.length === 0 ? (
+        <div className="rounded-[var(--rl-radius)] border border-emerald-200 bg-emerald-50/60 p-6 text-center space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-[14px] font-bold text-emerald-900">
+            <CheckCircle size={18} weight="fill" /> All Checked Fields Match Cleanly!
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[12px] border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--rl-border)] bg-[var(--rl-bg)]/60">
-                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">Key Point</th>
-                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">01 Existing</th>
-                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">02 Quote</th>
-                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">03 Renewal</th>
-                  <th className="py-2 px-2.5 font-bold text-[var(--rl-text-strong)]">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--rl-border)]/70">
-                {mustCheckRows.map((row) => {
-                  const isDangerRow =
-                    row.status === "critical" ||
-                    (row.status === "mismatch" && (row.key === "chargeable_perils" || row.key === "policy_period"));
-                  const isWarnRow = !isDangerRow && (row.status === "mismatch" || row.status === "changed");
-                  return (
-                    <tr key={row.key} className={isDangerRow ? "bg-[var(--rl-red-light)]/40" : isWarnRow ? "bg-amber-50/50" : ""}>
-                      <td className="py-2 px-2.5 font-semibold text-[var(--rl-text-strong)] whitespace-nowrap">{row.label}</td>
-                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.existing_policy || "—"}</td>
-                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.renewal_quotation || "—"}</td>
-                      <td className="py-2 px-2.5 text-[var(--rl-text)]">{row.values.renewal_policy || "—"}</td>
-                      <td className="py-2 px-2.5 whitespace-nowrap">
-                        <Badge variant={isDangerRow ? "danger" : isWarnRow ? "warning" : row.status === "match" ? "success" : "default"}>
-                          {row.delta_text || row.status}
-                        </Badge>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <p className="text-[12px] text-emerald-800">Zero discrepancies in this filter between {SLOT_META[baseSlot].label} and {SLOT_META[targetSlot].label}.</p>
         </div>
-      )}
-
-      {/* Chargeable Peril & Property Item Differences */}
-      {(perilDiffs.length > 0 || propDiffs.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {perilDiffs.length > 0 && (
-            <div className="rounded-[var(--rl-radius)] border border-[var(--rl-red)]/30 bg-[var(--rl-surface)] p-4 shadow-card space-y-2">
-              <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-red)]">
-                Peril Coverage Differences ({perilDiffs.length})
-              </div>
-              {perilDiffs.map((p) => (
-                <div key={p.key} className="rounded border border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-2.5 text-[12px] space-y-1">
-                  <div className="flex items-center justify-between gap-2 font-bold">
-                    <span>{p.canonical_code ? `${p.canonical_code} · ` : ""}{p.title}</span>
-                    <Badge variant={p.charge_type === "chargeable" ? "danger" : "warning"}>{p.charge_type}</Badge>
-                  </div>
-                  <div className="text-[11px] text-[var(--rl-text-muted)]">
-                    Existing: {p.values.existing_policy || "Not included"} · Quote: {p.values.renewal_quotation || "Not included"} · Policy: {p.values.renewal_policy || "Not included"}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          {propDiffs.length > 0 && (
-            <div className="rounded-[var(--rl-radius)] border border-amber-300 bg-[var(--rl-surface)] p-4 shadow-card space-y-2">
-              <div className="text-[12px] font-bold uppercase tracking-wider text-amber-900">
-                Property Item Sum Insured Differences ({propDiffs.length})
-              </div>
-              {propDiffs.map((p) => (
-                <div key={p.key} className="rounded border border-[var(--rl-border)] bg-amber-50/40 p-2.5 text-[12px] space-y-1">
-                  <div className="font-bold">{p.item_no} {p.title}</div>
-                  <div className="font-mono text-[11px] text-[var(--rl-text-muted)]">
-                    Existing: {p.values.existing_policy || "—"} · Quote: {p.values.renewal_quotation || "—"} · Policy: {p.values.renewal_policy || "—"}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Changed Fields */}
-      {fieldDiffs.length > 0 && (
-        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
-          <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
-            Changed Policy &amp; Risk Fields ({fieldDiffs.length})
-          </div>
-          <div className="space-y-2">
-            {fieldDiffs.map((row) => (
-              <div key={row.label} className="rounded-[var(--rl-radius-sm)] border border-amber-200 bg-amber-50/50 p-3 space-y-1.5">
-                <div className="text-[12.5px] font-bold text-[var(--rl-text-strong)]">{row.label}</div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[12px]">
-                  {(["existing_policy", "renewal_quotation", "renewal_policy"] as const).map((slot) => (
-                    <div key={slot} className="rounded bg-white border border-[var(--rl-border)] px-2.5 py-1.5">
-                      <div className="text-[10px] font-bold uppercase text-[var(--rl-text-muted)]">
-                        {SLOT_META[slot].label}
-                      </div>
-                      <div className="text-[var(--rl-text-strong)] mt-0.5 break-words">
-                        {row.values[slot] || "—"}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Clause & Peril Diffs */}
-      {aiComp && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
-            <div className="text-[12px] font-bold uppercase tracking-wider text-emerald-800">
-              Added Clauses &amp; Perils ({aiComp.clause_and_peril_diff.added.length})
-            </div>
-            {aiComp.clause_and_peril_diff.added.length === 0 ? (
-              <p className="text-[12px] text-[var(--rl-text-muted)]">None added.</p>
-            ) : (
-              aiComp.clause_and_peril_diff.added.map((c, idx) => (
-                <div key={idx} className="rounded-[var(--rl-radius-sm)] border border-emerald-200 bg-emerald-50/50 p-2.5 text-[12px] space-y-1">
-                  <div className="flex items-center justify-between gap-2 font-semibold text-emerald-950">
-                    <span>
-                      {c.code ? <span className="font-mono mr-1.5">{c.code}</span> : null}
-                      {c.title}
-                    </span>
-                    {c.slot && c.page_number && !sampleMode ? (
-                      <button
-                        type="button"
-                        onClick={() => onInspectPage(c.slot!, c.page_number!)}
-                        className="rounded border border-emerald-300 bg-white px-1.5 py-0.5 font-mono text-[10px] cursor-pointer"
-                      >
-                        p.{c.page_number}
-                      </button>
-                    ) : null}
-                  </div>
-                  {c.impact && <p className="text-[11.5px] text-emerald-900">{c.impact}</p>}
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
-            <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-red)]">
-              Removed / Omitted Clauses ({aiComp.clause_and_peril_diff.omitted.length})
-            </div>
-            {aiComp.clause_and_peril_diff.omitted.length === 0 ? (
-              <p className="text-[12px] text-[var(--rl-text-muted)]">No coverages or clauses were dropped.</p>
-            ) : (
-              aiComp.clause_and_peril_diff.omitted.map((c, idx) => (
-                <div key={idx} className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-red)]/30 bg-[var(--rl-red-light)]/50 p-2.5 text-[12px] space-y-1">
-                  <div className="font-semibold text-[var(--rl-text-strong)]">
-                    {c.code ? <span className="font-mono mr-1.5">{c.code}</span> : null}
-                    {c.title}
-                  </div>
-                  {c.impact && <p className="text-[11.5px] text-[var(--rl-text)]">{c.impact}</p>}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Modified Clauses */}
-      {aiComp && aiComp.clause_and_peril_diff.modified.length > 0 && (
-        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2.5">
-          <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
-            Modified Terms ({aiComp.clause_and_peril_diff.modified.length})
-          </div>
-          {aiComp.clause_and_peril_diff.modified.map((m, idx) => (
-            <div key={idx} className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-3 space-y-1.5 text-[12px]">
-              <div className="flex items-center justify-between gap-2 font-bold text-[var(--rl-text-strong)]">
-                <span>{m.title}</span>
-                {m.pair && <Badge variant="warning">{m.pair}</Badge>}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                <span className="rounded bg-white border border-[var(--rl-border)] px-2 py-1 text-[var(--rl-text-muted)] line-through">{m.before}</span>
-                <ArrowRight size={13} weight="bold" />
-                <span className="rounded bg-amber-50 border border-amber-300 px-2 py-1 font-medium text-[var(--rl-text-strong)]">{m.after}</span>
-              </div>
-              {m.impact && <p className="text-[11.5px] text-[var(--rl-text)]">{m.impact}</p>}
-            </div>
+      ) : (
+        <div className="space-y-2.5">
+          {visibleCards.map((c) => (
+            <IssueDiffCard
+              key={c.id}
+              title={c.title}
+              category={c.category}
+              severity={c.severity}
+              foundValue={c.found}
+              expectedValue={c.expected}
+              foundLabel={SLOT_META[targetSlot].shortLabel}
+              expectedLabel={SLOT_META[baseSlot].shortLabel}
+              deltaText={c.deltaText}
+              targetSlot={targetSlot}
+              occurrences={c.occurrences}
+              onInspectPage={onInspectPage}
+            />
           ))}
         </div>
       )}
 
-      {/* Missing / Not Printed */}
+      {/* AI Missing / Not Printed warnings if present */}
       {aiComp && aiComp.missing_or_not_found.length > 0 && (
         <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card space-y-2">
           <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
@@ -255,6 +225,48 @@ export function ViewChangesOnly({
           </div>
         </div>
       )}
+
+      {/* BOTTOM COLLAPSIBLE: VERIFIED / MATCHING ITEMS */}
+      <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] shadow-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setMatchedOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-[var(--rl-bg)]/50 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            {matchedOpen ? <CaretDown size={14} weight="bold" /> : <CaretRight size={14} weight="bold" />}
+            <CheckCircle size={15} weight="fill" className="text-[var(--rl-success)]" />
+            <span className="text-[12.5px] font-bold text-[var(--rl-text-strong)]">
+              Verified &amp; Matching Items ({okMc.length + okFields.length})
+            </span>
+          </div>
+          <span className="text-[11px] font-medium text-[var(--rl-text-muted)]">{matchedOpen ? "Hide matching rows" : "Click to inspect matching items"}</span>
+        </button>
+        {matchedOpen && (
+          <div className="border-t border-[var(--rl-border)] overflow-x-auto">
+            <table className="w-full text-left text-[12px] border-collapse">
+              <tbody className="divide-y divide-[var(--rl-border)]/60">
+                {okMc.map((row) => (
+                  <tr key={row.key}>
+                    <td className="py-2 px-3 font-semibold text-[var(--rl-text-strong)] whitespace-nowrap">{row.label}</td>
+                    <td className="py-2 px-3 text-[var(--rl-text)]">{row.values[baseSlot] || "—"}</td>
+                    <td className="py-2 px-3 text-[var(--rl-text)]">{row.values[targetSlot] || "—"}</td>
+                    <td className="py-2 px-3 whitespace-nowrap text-right"><Badge variant="success">{row.delta_text || "Match"}</Badge></td>
+                  </tr>
+                ))}
+                {okFields.filter((f) => !mcLabels.has(f.label)).map((row) => (
+                  <tr key={row.label}>
+                    <td className="py-2 px-3 font-semibold text-[var(--rl-text-muted)] whitespace-nowrap">{row.label}</td>
+                    <td className="py-2 px-3 text-[var(--rl-text)]">{row.values[baseSlot] || "—"}</td>
+                    <td className="py-2 px-3 text-[var(--rl-text)]">{row.values[targetSlot] || "—"}</td>
+                    <td className="py-2 px-3 whitespace-nowrap text-right"><Badge variant="success">Match</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

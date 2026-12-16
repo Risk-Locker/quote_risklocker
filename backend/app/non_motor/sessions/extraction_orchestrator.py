@@ -46,12 +46,21 @@ def _update_doc_progress(factory: sessionmaker, document_id: str, fields: dict[s
         logger.debug("Ignoring Non-Motor progress update error for doc %s", document_id, exc_info=True)
 
 
-def _build_extract_kwargs(factory: sessionmaker, filename: str, slot: str, actor_user_id: str | None, progress_cb: Any) -> dict[str, Any]:
+def _build_extract_kwargs(
+    factory: sessionmaker,
+    filename: str,
+    slot: str,
+    actor_user_id: str | None,
+    progress_cb: Any,
+    skip_triage: bool = False,
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"filename": filename, "slot": slot, "actor_user_id": actor_user_id}
     try:
         sig_params = inspect.signature(extract_non_motor_pdf_with_vision).parameters
         if "on_progress" in sig_params:
             kwargs["on_progress"] = progress_cb
+        if "skip_triage" in sig_params:
+            kwargs["skip_triage"] = bool(skip_triage)
         if "historical_benchmarks" in sig_params or "clause_rules" in sig_params:
             with factory() as prep_db:
                 if "historical_benchmarks" in sig_params:
@@ -148,6 +157,7 @@ def _run_background_extraction(
     filename: str,
     actor_user_id: str | None,
     auto_compare: bool = True,
+    skip_triage: bool = False,
 ) -> None:
     engine = get_nonmotor_engine(settings)
     if engine is None:
@@ -160,7 +170,7 @@ def _run_background_extraction(
     try:
         progress_cb({"stage": "downloading", "stage_label": "Downloading PDF from secure storage...", "progress_pct": 10})
         pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
-        kwargs = _build_extract_kwargs(factory, filename, slot, actor_user_id, progress_cb)
+        kwargs = _build_extract_kwargs(factory, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage)
         payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
         duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)
@@ -173,19 +183,19 @@ def _run_background_extraction(
         _run_background_ai_comparison(settings, session_id=session_id, actor_user_id=actor_user_id)
 
 
-def _estimate_extraction_seconds(db: Session, pages_total: int) -> int:
+def _estimate_extraction_seconds(db: Session, pages_total: int, *, skip_triage: bool = False) -> int:
     bench = get_historical_benchmarks(db)
-    needs_triage = pages_total > 8
-    est_triage_chunks = ((min(pages_total, 60) + TRIAGE_BATCH_SIZE - 1) // TRIAGE_BATCH_SIZE) if needs_triage else 0
+    needs_triage = (not skip_triage) and pages_total >= 4
+    est_triage_chunks = ((min(pages_total, 100) + TRIAGE_BATCH_SIZE - 1) // TRIAGE_BATCH_SIZE) if needs_triage else 0
     est_op_pages = max(1, pages_total if not needs_triage else int(pages_total * 0.65))
     est_op_batches = max(1, (est_op_pages + OPERATIVE_BATCH_SIZE - 1) // OPERATIVE_BATCH_SIZE)
     return max(4, round(est_triage_chunks * bench.get("sec_per_triage_chunk", 3.5) + est_op_batches * bench.get("sec_per_operative_batch", 5.5) + 1.5))
 
 
-def _mark_doc_extracting(db: Session, session_obj: NonMotorSession, doc: NonMotorSessionDocument) -> None:
+def _mark_doc_extracting(db: Session, session_obj: NonMotorSession, doc: NonMotorSessionDocument, *, skip_triage: bool = False) -> None:
     now = utcnow()
     pages_total = int(doc.page_count or 0)
-    est_seconds = _estimate_extraction_seconds(db, pages_total)
+    est_seconds = _estimate_extraction_seconds(db, pages_total, skip_triage=skip_triage)
     existing_meta = dict(doc.extraction_meta or {}) if isinstance(doc.extraction_meta, dict) else {}
     existing_meta["progress"] = {
         "stage": "queued", "stage_label": "Starting PDF extraction...", "progress_pct": 5,
@@ -200,18 +210,19 @@ def _mark_doc_extracting(db: Session, session_obj: NonMotorSession, doc: NonMoto
 
 def start_slot_extraction(
     db: Session, settings: Settings, *, session_id: str, slot: str, actor_user_id: str | None,
-    run_sync: bool = False, auto_compare: bool = True,
+    run_sync: bool = False, auto_compare: bool = True, skip_triage: bool = False,
 ) -> dict[str, Any]:
     clean_slot = validate_slot(slot)
     session_obj = get_active_session(db, session_id)
     doc = db.scalar(select(NonMotorSessionDocument).where(NonMotorSessionDocument.session_id == session_obj.id, NonMotorSessionDocument.slot == clean_slot, NonMotorSessionDocument.deleted_at.is_(None)))
     if doc is None:
         raise AppError("Upload a PDF in this column before extracting.", 404)
-    _mark_doc_extracting(db, session_obj, doc)
+    _mark_doc_extracting(db, session_obj, doc, skip_triage=skip_triage)
     kwargs = {
         "settings": settings, "session_id": str(session_obj.id), "document_id": str(doc.id),
         "slot": clean_slot, "storage_bucket": doc.storage_bucket, "object_key": doc.object_key,
-        "filename": doc.original_filename, "actor_user_id": actor_user_id, "auto_compare": auto_compare,
+        "filename": doc.original_filename, "actor_user_id": actor_user_id,
+        "auto_compare": auto_compare, "skip_triage": skip_triage,
     }
     if run_sync:
         _run_background_extraction(**kwargs)

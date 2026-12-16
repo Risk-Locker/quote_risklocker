@@ -11,6 +11,7 @@ import fitz
 from sqlalchemy.orm import Session
 
 from app.non_motor.extraction.batch_merger import merge_extraction_batches
+from app.non_motor.extraction.page_telemetry import extract_structured_text_for_pages
 from app.non_motor.extraction.page_triage import (
     compute_rolling_batch_eta,
     emit_extraction_progress,
@@ -94,7 +95,8 @@ def build_non_motor_batch_prompt(
         f"3. Extract all sites in `locations_and_risks` and every numbered property item into `coverage_items`.\n"
         f"4. Checkbox peril grids: extract ONLY ticked/checked rows into `perils_covered` and ONLY excesses on ticked rows.\n"
         f"5. Preserve exact printed clause/peril codes (`FP003`, `FP005A`, `FP006B`, `FP008V`, `FP008B`, `FP012B`, `FP013`, `FEA01`, `FC*`, `FW*`) and sub-limits.\n"
-        f"6. List omitted expected fields under `not_found_or_missing` and ambiguous items under `uncertain_or_low_clarity`. Zero hallucination.\n\n"
+        f"6. List omitted expected fields under `not_found_or_missing` and ambiguous items under `uncertain_or_low_clarity`. Zero hallucination.\n"
+        f"7. When an aligned text reference is provided alongside the image, use it to preserve exact multi-column table alignment and verbatim codes/amounts while verifying ticked checkboxes visually on the image.\n\n"
         f"Return a single strict JSON object:\n{_EXTRACTION_SCHEMA_JSON}"
     )
 
@@ -119,11 +121,15 @@ def _run_vision_batch(
     filename: str,
     actor_user_id: str | None,
     telemetry: list[dict[str, Any]],
+    aligned_texts: dict[int, str] | None = None,
 ) -> dict[str, Any] | None:
     prompt = build_non_motor_batch_prompt(slot=slot, batch_pages=[p for p, _ in chunk], total_pages=total_pages, filename=filename)
     parts: list[dict[str, Any]] = [{"text": prompt}]
     for page_num, b64_img in chunk:
         parts.append({"text": f"[Page {page_num} of {total_pages}]"})
+        aligned = (aligned_texts or {}).get(page_num)
+        if aligned:
+            parts.append({"text": f"[Page {page_num} aligned text reference]\n{aligned}"})
         parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_img}})
     return get_fleet_gateway().execute_gemini_request(
         payload={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}},
@@ -161,6 +167,29 @@ def _emit_batch_done(
     })
 
 
+def _build_vision_meta(
+    *,
+    started_mono: float,
+    final_eta: dict[str, Any],
+    total_pages: int,
+    pages_scanned: int,
+    skipped: list[dict[str, Any]],
+    triage: dict[str, Any],
+    batches_processed: int,
+    telemetry: list[dict[str, Any]],
+    math_verified: bool,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "nm_v3", "extracted_at": datetime.now(timezone.utc).isoformat(),
+        "duration_seconds": round(time.monotonic() - started_mono, 1), "sec_per_batch": final_eta["sec_per_batch"],
+        "total_pages": total_pages, "pages_scanned": pages_scanned,
+        "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped,
+        "triage_bypassed": bool(triage.get("triage_bypassed")), "batches_processed": batches_processed,
+        "models_used": sorted({str(t.get("model") or "") for t in telemetry if t.get("model")}),
+        "total_tokens": sum(int(t.get("total_tokens") or 0) for t in telemetry), "math_verified": math_verified,
+    }
+
+
 def extract_non_motor_pdf_with_vision(
     pdf_bytes: bytes,
     *,
@@ -173,25 +202,27 @@ def extract_non_motor_pdf_with_vision(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     historical_benchmarks: dict[str, Any] | None = None,
     clause_rules: list[dict[str, Any]] | None = None,
+    skip_triage: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """2-Pass Pure Gemini Image Vision extraction with rolling ETA & progressive batch hydration."""
     started_mono, telemetry = time.monotonic(), []
     prior_sec = float((historical_benchmarks or {}).get("sec_per_operative_batch") or 5.5)
     emit_extraction_progress(on_progress, {"stage": "scanning_pages", "stage_label": "Scanning PDF pages...", "progress_pct": 18})
-    triage = triage_operative_pages(pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id, telemetry=telemetry, on_progress=on_progress)
+    triage = triage_operative_pages(pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id, telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage)
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
+    aligned_texts = extract_structured_text_for_pages(pdf_bytes, operative_pages)
     page_images = _render_operative_page_images(pdf_bytes, operative_pages)
     chunks = [page_images[i : i + OPERATIVE_BATCH_SIZE] for i in range(0, len(page_images), OPERATIVE_BATCH_SIZE)]
     init_eta = compute_rolling_batch_eta(completed_batches=0, total_batches=len(chunks), elapsed_sec=time.monotonic() - started_mono, historical_sec_per_batch=prior_sec)
     emit_extraction_progress(on_progress, {
-        "stage": "rendering_pages", "stage_label": f"Selected {len(operative_pages)} operative pages (skipped {len(skipped)} boilerplate)",
+        "stage": "rendering_pages", "stage_label": f"Selected {len(operative_pages)} operative pages (skipped {len(skipped)} brochure/boilerplate)",
         "progress_pct": 42, "pages_total": total_pages, "pages_selected": len(operative_pages), "pages_skipped_boilerplate": len(skipped),
         "skipped_boilerplate_pages": skipped[:25], "batches_done": 0, "batches_total": len(chunks),
         "estimated_total_seconds": init_eta["estimated_total_seconds"], "estimated_remaining_seconds": init_eta["eta_seconds"],
     })
     batch_results, pages_read, extract_started = [], 0, time.monotonic()
     for idx, chunk in enumerate(chunks):
-        parsed = _run_vision_batch(chunk, slot=slot, total_pages=total_pages, filename=filename, actor_user_id=actor_user_id, telemetry=telemetry)
+        parsed = _run_vision_batch(chunk, slot=slot, total_pages=total_pages, filename=filename, actor_user_id=actor_user_id, telemetry=telemetry, aligned_texts=aligned_texts)
         pages_read += len(chunk)
         if isinstance(parsed, dict):
             batch_results.append(parsed)
@@ -204,10 +235,5 @@ def extract_non_motor_pdf_with_vision(
     merged, _ = merge_extraction_batches(batch_results, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules)
     math_verified = bool(merged.pop("_math_verified", False))
     final_eta = compute_rolling_batch_eta(completed_batches=len(chunks), total_batches=len(chunks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
-    return merged, {
-        "schema_version": "nm_v3", "extracted_at": datetime.now(timezone.utc).isoformat(), "duration_seconds": round(time.monotonic() - started_mono, 1),
-        "sec_per_batch": final_eta["sec_per_batch"], "total_pages": total_pages, "pages_scanned": len(page_images),
-        "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped, "batches_processed": len(batch_results),
-        "models_used": sorted({str(t.get("model") or "") for t in telemetry if t.get("model")}),
-        "total_tokens": sum(int(t.get("total_tokens") or 0) for t in telemetry), "math_verified": math_verified,
-    }
+    meta = _build_vision_meta(started_mono=started_mono, final_eta=final_eta, total_pages=total_pages, pages_scanned=len(page_images), skipped=skipped, triage=triage, batches_processed=len(batch_results), telemetry=telemetry, math_verified=math_verified)
+    return merged, meta

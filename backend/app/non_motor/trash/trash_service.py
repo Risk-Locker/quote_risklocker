@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.domain.policy_identifiers import normalize_policy_no
+from app.non_motor.ledger.cycle_and_stage_helper import find_cycle_policy_conflict, reset_stale_slot_signoffs
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.ledger.warnings_service import upsert_auto_warning
 from app.non_motor.models import (
@@ -45,13 +46,24 @@ def _serialize_trashed_session(sess: NonMotorSession) -> dict[str, Any]:
     }
 
 
-def _serialize_trashed_doc(doc: NonMotorSessionDocument) -> dict[str, Any]:
+def _serialize_trashed_doc(
+    doc: NonMotorSessionDocument,
+    active_doc: NonMotorSessionDocument | None = None,
+) -> dict[str, Any]:
+    sess = getattr(doc, "session", None)
     return {
         "id": str(doc.id),
         "session_id": str(doc.session_id),
+        "session_title": (sess.insured_name or sess.title) if sess else None,
+        "existing_policy_no": sess.existing_policy_no if sess else None,
         "slot": doc.slot,
         "original_filename": doc.original_filename,
         "page_count": int(doc.page_count or 0),
+        "revision_number": int(getattr(doc, "revision_number", 1) or 1),
+        "delete_reason": getattr(doc, "delete_reason", "manual") or "manual",
+        "has_active_slot_doc": active_doc is not None,
+        "active_slot_filename": active_doc.original_filename if active_doc else None,
+        "active_slot_revision": int(getattr(active_doc, "revision_number", 1) or 1) if active_doc else None,
         "deleted_at": doc.deleted_at.isoformat() if doc.deleted_at else None,
     }
 
@@ -68,14 +80,25 @@ def list_nonmotor_trash(db: Session) -> dict[str, Any]:
     deleted_docs = list(
         db.scalars(
             select(NonMotorSessionDocument)
+            .options(selectinload(NonMotorSessionDocument.session))
             .join(NonMotorSession, NonMotorSession.id == NonMotorSessionDocument.session_id)
             .where(NonMotorSessionDocument.deleted_at.is_not(None), NonMotorSession.deleted_at.is_(None))
             .order_by(desc(NonMotorSessionDocument.deleted_at))
         ).all()
     )
+    parent_ids = {d.session_id for d in deleted_docs}
+    active_map: dict[tuple[str, str], NonMotorSessionDocument] = {}
+    if parent_ids:
+        active_rows = db.scalars(
+            select(NonMotorSessionDocument).where(
+                NonMotorSessionDocument.session_id.in_(parent_ids),
+                NonMotorSessionDocument.deleted_at.is_(None),
+            )
+        ).all()
+        active_map = {(str(a.session_id), a.slot): a for a in active_rows}
     return {
         "sessions": [_serialize_trashed_session(s) for s in deleted_sessions],
-        "documents": [_serialize_trashed_doc(d) for d in deleted_docs],
+        "documents": [_serialize_trashed_doc(d, active_map.get((str(d.session_id), d.slot))) for d in deleted_docs],
     }
 
 
@@ -129,12 +152,11 @@ def restore_trashed_session(db: Session, session_id: str) -> dict[str, Any]:
         raise AppError("Deleted Non-Motor session not found.", 404)
     norm_ex = sess.existing_policy_no_norm or normalize_policy_no(sess.existing_policy_no)
     conflict = (
-        db.scalar(
-            select(NonMotorSession).where(
-                NonMotorSession.id != sess.id,
-                NonMotorSession.deleted_at.is_(None),
-                NonMotorSession.existing_policy_no_norm == norm_ex,
-            )
+        find_cycle_policy_conflict(
+            db,
+            session_id=str(sess.id),
+            norm_policy_no=norm_ex,
+            period_to=sess.existing_period_to,
         )
         if norm_ex
         else None
@@ -165,16 +187,21 @@ def restore_trashed_document(db: Session, document_id: str) -> dict[str, Any]:
         raise AppError("Deleted PDF document not found.", 404)
     parent = get_active_session(db, str(doc.session_id))
     now = utcnow()
+    swapped = False
     for existing in parent.documents or []:
         if existing.id != doc.id and existing.slot == doc.slot and existing.deleted_at is None:
             existing.deleted_at = now
+            existing.delete_reason = "restored_swap"
+            swapped = True
     db.flush()
     doc.deleted_at = None
+    doc.delete_reason = "manual"
     doc.updated_at = now
+    reset_stale_slot_signoffs(parent, doc.slot)
     db.flush()
     sync_session_ledger_fields(db, get_active_session(db, str(parent.id)))
     db.commit()
-    return {"ok": True, "id": str(doc.id), "session_id": str(parent.id)}
+    return {"ok": True, "id": str(doc.id), "session_id": str(parent.id), "swapped_active": swapped}
 
 
 def _delete_storage_objects_best_effort(settings: Settings, docs: list[NonMotorSessionDocument]) -> None:
@@ -221,30 +248,3 @@ def delete_trash_forever(
         _delete_storage_objects_best_effort(settings, [doc])
         return {"ok": True, "deleted": 1}
     raise AppError("Invalid trash entity type.", 400)
-
-
-def empty_nonmotor_trash(db: Session, settings: Settings) -> dict[str, Any]:
-    """Permanently delete all trashed Non-Motor sessions, documents, and stored PDFs."""
-    del_sessions = list(
-        db.scalars(
-            select(NonMotorSession)
-            .options(selectinload(NonMotorSession.documents))
-            .where(NonMotorSession.deleted_at.is_not(None))
-        ).all()
-    )
-    del_docs = list(
-        db.scalars(
-            select(NonMotorSessionDocument).where(NonMotorSessionDocument.deleted_at.is_not(None))
-        ).all()
-    )
-    docs_to_purge = list(del_docs)
-    session_ids = {s.id for s in del_sessions}
-    for s in del_sessions:
-        docs_to_purge.extend(s.documents or [])
-        db.delete(s)
-    for d in del_docs:
-        if d.session_id not in session_ids:
-            db.delete(d)
-    db.commit()
-    _delete_storage_objects_best_effort(settings, docs_to_purge)
-    return {"ok": True, "sessions_deleted": len(del_sessions), "documents_deleted": len(del_docs)}

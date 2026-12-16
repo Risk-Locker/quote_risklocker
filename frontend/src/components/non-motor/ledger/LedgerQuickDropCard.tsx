@@ -24,23 +24,18 @@ export function LedgerQuickDropCard({
   onDismissError,
 }: LedgerQuickDropCardProps) {
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2">
       {errorBanner && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-[var(--rl-radius-sm)] border border-[var(--rl-red)]/35 bg-[var(--rl-red-light)] px-3.5 py-2.5 text-[12.5px] text-[var(--rl-red)]"
+          className="flex items-center justify-between gap-3 rounded-[var(--rl-radius-sm)] border border-[var(--rl-red)]/35 bg-[var(--rl-red-light)] px-3.5 py-2 text-[12px] text-[var(--rl-red)]"
         >
           <div className="flex items-center gap-2 font-semibold">
-            <WarningCircle size={16} weight="fill" />
+            <WarningCircle size={15} weight="fill" />
             <span>{errorBanner}</span>
           </div>
-          <button
-            type="button"
-            onClick={onDismissError}
-            aria-label="Dismiss error"
-            className="rounded p-1 hover:bg-white/60 cursor-pointer"
-          >
-            <X size={14} weight="bold" />
+          <button type="button" onClick={onDismissError} aria-label="Dismiss error" className="rounded p-1 hover:bg-white/60 cursor-pointer">
+            <X size={13} weight="bold" />
           </button>
         </div>
       )}
@@ -57,26 +52,26 @@ export function LedgerQuickDropCard({
           onDropFiles(e.dataTransfer.files);
         }}
         onClick={() => !quickUploading && quickDropInputRef.current?.click()}
-        className={`rounded-[var(--rl-radius)] border-2 border-dashed px-4 py-3 flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors ${
+        className={`rounded-[var(--rl-radius-sm)] border border-dashed px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-all ${
           dragActive
-            ? "border-[var(--rl-red)] bg-[var(--rl-red-light)]/60"
-            : "border-[var(--rl-border)] bg-[var(--rl-surface)] hover:border-[var(--rl-black)]"
+            ? "border-[var(--rl-red)] bg-[var(--rl-red-light)]/70 scale-[1.003]"
+            : "border-[var(--rl-border)] bg-[var(--rl-surface)]/75 hover:border-[var(--rl-black)] hover:bg-[var(--rl-surface)]"
         }`}
       >
-        <div className="flex items-center gap-2.5 text-[12.5px]">
+        <div className="flex items-center gap-2 text-[12px]">
           {quickUploading ? (
-            <Spinner size={18} className="text-[var(--rl-red)]" />
+            <Spinner size={15} className="text-[var(--rl-red)]" />
           ) : (
-            <CloudArrowUp size={19} weight="bold" className="text-[var(--rl-text-strong)]" />
+            <CloudArrowUp size={16} weight="bold" className="text-[var(--rl-red)]" />
           )}
           <span className="font-semibold text-[var(--rl-text-strong)]">
             {quickUploading
-              ? "Creating ledger deal(s) & starting Vision extraction…"
-              : "Drop Existing Policy PDF(s) here to create a Policy-No-anchored Ledger deal automatically"}
+              ? "Creating renewal tracker(s) & starting Gemini Vision…"
+              : "Drop Existing Policy PDF(s) anywhere here to initiate a deal"}
           </span>
         </div>
         <span className="text-[11px] font-mono text-[var(--rl-text-muted)]">
-          Detects Policy / Cert No. · Checks Duplicates · Tracks Flexible Expiry
+          Auto Policy No. · Duplicate Guard · Flexible Expiry
         </span>
       </div>
     </div>
