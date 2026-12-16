@@ -21,8 +21,8 @@ const NM_DIR = path.join(REPO_ROOT, "frontend/src/components/non-motor");
 
 test("countAlignedTracks matches getAlignedTrackSpecs across all collapse combinations", () => {
   const expanded = getAlignedTrackSpecs({});
-  assert.equal(expanded.length, 37);
-  assert.equal(countAlignedTracks({}), 37);
+  assert.equal(expanded.length, 34);
+  assert.equal(countAlignedTracks({}), 34);
   assert.equal(expanded[0], "header");
   assert.equal(expanded[1], "must_check:header");
 
@@ -31,10 +31,10 @@ test("countAlignedTracks matches getAlignedTrackSpecs across all collapse combin
   assert.equal(getAlignedTrackSpecs(allCollapsed).length, 9);
 
   // Collapsing row-based sections reduces exact track count; card sections stay 1 track each
-  assert.equal(countAlignedTracks({ must_check: true }), 27);
-  assert.equal(countAlignedTracks({ summary: true }), 27);
-  assert.equal(countAlignedTracks({ premium: true }), 29);
-  assert.equal(countAlignedTracks({ coverage: true, chargeable_perils: true, clauses: true, excesses: true, audit: true }), 37);
+  assert.equal(countAlignedTracks({ must_check: true }), 23);
+  assert.equal(countAlignedTracks({ summary: true }), 28);
+  assert.equal(countAlignedTracks({ premium: true }), 26);
+  assert.equal(countAlignedTracks({ coverage: true, chargeable_perils: true, clauses: true, excesses: true, audit: true }), 34);
 });
 
 test("track count is invariant across empty, partial, and multi-line Situation of Risk payloads", () => {
@@ -81,6 +81,7 @@ test("whitespace normalization matches backend normalize_whitespace parity witho
   assert.equal(normalizeWhitespace(baselineAddress), "Lot 452 & Lot 453, Jalan Perusahaan 2, 42700 Banting");
   assert.equal(normCompareText(baselineAddress), normCompareText(sameWithExtraSpaces));
   assert.equal(isDifferentFromBaseline("renewal_quotation", sameWithExtraSpaces, baselineAddress), false);
+  assert.equal(isDifferentFromBaseline("renewal_quotation", "RM 1,000.00", "1000"), false);
   assert.equal(isDifferentFromBaseline("renewal_quotation", omittedLot453, baselineAddress), true);
   assert.equal(isDifferentFromBaseline("existing_policy", omittedLot453, baselineAddress), false);
 });
@@ -119,10 +120,10 @@ test("Issues-First & Issues-Only subgrid sorting maintains identical track count
   const orderedFirst = getOrderedMustCheckKeys("issues_first", mismatched);
   assert.equal(orderedFirst[0], "risk_location");
   assert.equal(orderedFirst[1], "chargeable_perils");
-  assert.equal(orderedFirst.length, 10);
+  assert.equal(orderedFirst.length, 11);
 
   const orderedOnly = getOrderedMustCheckKeys("issues_only", mismatched);
   assert.deepEqual(orderedOnly, ["risk_location", "chargeable_perils"]);
-  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_first", mismatchedKeys: mismatched }), 37);
-  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_only", mismatchedKeys: mismatched }), 29);
+  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_first", mismatchedKeys: mismatched }), 34);
+  assert.equal(countAlignedTracks({}, { issueSortMode: "issues_only", mismatchedKeys: mismatched }), 25);
 });

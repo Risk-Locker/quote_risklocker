@@ -661,7 +661,13 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
           ) : null}
         </Panel>
 
-        <Separator className="w-2 rounded-full bg-[var(--rl-border)] hover:bg-[var(--rl-red)] transition-colors opacity-50 hover:opacity-100 cursor-col-resize self-stretch hidden lg:block" />
+        <Separator
+          title="Drag to resize preview canvas"
+          className="group relative w-2.5 mx-0.5 hidden lg:flex items-center justify-center cursor-col-resize self-stretch shrink-0 select-none"
+        >
+          <div className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-[#52525b] group-hover:bg-black transition-colors" />
+          <div className="relative z-10 w-1.5 h-20 rounded-full bg-[#3f3f46] group-hover:bg-black transition-colors" />
+        </Separator>
 
         {/* Right Column: Complete High-Fidelity SVG Quotation Canvas */}
         <Panel defaultSize="66%" minSize="40%" className="grid place-items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#ececee] p-6 shadow-inner relative overflow-hidden w-full h-full">

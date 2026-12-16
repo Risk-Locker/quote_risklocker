@@ -308,14 +308,22 @@ def test_plate_validation_and_customer_matching():
     assert is_valid_malaysian_plate("VQL 5852") is True
     assert is_valid_malaysian_plate("SB 24 K") is True
     assert is_valid_malaysian_plate("WD 8302 E") is True
+    assert is_valid_malaysian_plate("JRM7337") is True
+    assert is_valid_malaysian_plate("JRM 7337") is True
+    assert is_valid_malaysian_plate("PRM 1234") is True
+    assert is_valid_malaysian_plate("WRM 88 A") is True
+    assert is_valid_malaysian_plate("VRM 99") is True
+    assert is_valid_malaysian_plate("KRM 55") is True
 
     # Bad plates / OCR leaks must be False
     assert is_valid_malaysian_plate("RM 2") is False
+    assert is_valid_malaysian_plate("RM 191") is False
+    assert is_valid_malaysian_plate("RM 1,413.50") is False
+    assert is_valid_malaysian_plate("RM1200") is False
     assert is_valid_malaysian_plate("VehicleMake") is False
     assert is_valid_malaysian_plate("Trailer No") is False
     assert is_valid_malaysian_plate("-UNREGISTERED-") is False
     assert is_valid_malaysian_plate("UNKNOWN") is False
-    assert is_valid_malaysian_plate("RM 191") is False
     assert is_valid_malaysian_plate("") is False
     assert is_valid_malaysian_plate(None) is False
 

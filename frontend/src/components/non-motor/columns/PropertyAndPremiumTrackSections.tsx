@@ -27,17 +27,10 @@ function buildSummaryRowSpecs(payload: NonMotorExtractedPayload | null, baseline
   return [
     { key: "insurer", label: "Insurer", value: s.insurer, baselineValue: b.insurer },
     { key: "policy_or_quote_no", label: "Policy / Quote No.", value: s.policy_or_quote_no, mono: true },
-    { key: "date_of_issue", label: "Date of Issue", value: s.date_of_issue, mono: true },
     { key: "insured_name", label: "Insured Name", value: s.insured_name, baselineValue: b.insured_name },
     { key: "interested_parties", label: "Interested Parties", value: s.interested_parties, baselineValue: b.interested_parties, critical: true },
     { key: "policy_class", label: "Policy Class", value: s.policy_class, baselineValue: b.policy_class },
-    { key: "scope_of_cover", label: "Scope of Cover", value: s.scope_of_cover, baselineValue: b.scope_of_cover, wordDiff: true },
-    { key: "construction_class", label: "Construction Class", value: s.construction_class, baselineValue: b.construction_class, mono: true },
-    { key: "basic_rate", label: "Basic Rate", value: s.basic_rate, baselineValue: b.basic_rate, mono: true },
-    {
-      key: "account_product_inv", label: "Account / Product / Inv.", mono: true, isLast: true,
-      value: [s.account_code, s.product_code, s.invoice_no].filter(Boolean).join(" · ") || null,
-    },
+    { key: "scope_of_cover", label: "Scope of Cover", value: s.scope_of_cover, baselineValue: b.scope_of_cover, wordDiff: true, isLast: true },
   ];
 }
 
@@ -46,12 +39,12 @@ function buildPremiumRowSpecs(payload: NonMotorExtractedPayload | null, baseline
   const b = baselinePayload?.premium_breakdown || {};
   return [
     { key: "basic_premium", label: "Basic Premium", value: p.basic_premium, baselineValue: b.basic_premium, mono: true },
-    { key: "extensions_total", label: "Extensions Total", value: p.extensions_total, baselineValue: b.extensions_total, mono: true },
+    { key: "extensions_total", label: "Extensions / Perils", value: p.extensions_total, baselineValue: b.extensions_total, mono: true },
     { key: "discount_or_loading", label: "Discount / Loading", value: p.discount_or_loading, baselineValue: b.discount_or_loading, mono: true },
     { key: "gross_premium", label: "Gross Premium", value: p.gross_premium, baselineValue: b.gross_premium, mono: true },
     { key: "service_tax", label: p.service_tax_pct ? `Service Tax (${p.service_tax_pct})` : "Service Tax", value: p.service_tax_amount, baselineValue: b.service_tax_amount, mono: true },
     { key: "stamp_duty", label: "Stamp Duty", value: p.stamp_duty, baselineValue: b.stamp_duty, mono: true },
-    { key: "adjustment_amount", label: "Adjustment Amount", value: p.adjustment_amount, baselineValue: b.adjustment_amount, mono: true },
+    { key: "adjustment_amount", label: "Rounding / Adj.", value: p.adjustment_amount, baselineValue: b.adjustment_amount, mono: true },
   ];
 }
 
@@ -66,16 +59,18 @@ function TotalDueTrackRow({
   const premium = payload?.premium_breakdown || {};
   const summary = payload?.policy_summary || {};
   return (
-    <div className="px-3 bg-[var(--rl-bg)]/35">
-      <div className="border-x border-b border-[var(--rl-border)] rounded-b-[var(--rl-radius-sm)] mb-2 bg-[var(--rl-surface)] px-3 py-2 space-y-1.5">
-        <div className="flex items-baseline justify-between gap-2 text-[12px]">
-          <span className="font-bold text-[var(--rl-text-strong)]">Total Due</span>
-          <span className="font-mono font-bold text-[var(--rl-text-strong)]">{premium.total_payable || summary.total_payable || "—"}</span>
+    <div className="px-3 bg-[#f4f5f7]/60">
+      <div className="border-x border-b border-[#d8dae0] rounded-b-[var(--rl-radius-sm)] mb-2 bg-white px-3 py-2 space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2 text-[12px] tabular-nums">
+          <span className="font-bold text-[#111318]">Total Due</span>
+          <span className="font-mono font-bold text-[#111318]">{premium.total_payable || summary.total_payable || "—"}</span>
         </div>
         {premium.math_check_note && (
           <div
-            className={`flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-medium ${
-              document?.extraction_meta?.math_verified ? "bg-[var(--rl-success-light)] text-[var(--rl-success)]" : "bg-[var(--rl-warning-light)] text-[var(--rl-warning)]"
+            className={`flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-medium ${
+              document?.extraction_meta?.math_verified
+                ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                : "border-[#d8dae0] bg-[#f4f5f7] text-[#475569]"
             }`}
           >
             <span className="truncate">{premium.math_check_note}</span>
@@ -116,23 +111,23 @@ export function PropertyAndPremiumTrackSections({
 
   return (
     <>
-      <div className="px-3 bg-[var(--rl-bg)]/35">
-        <AlignedSectionHeader sectionKey="summary" title="Policy Summary & Schedule" open={summaryOpen} onToggle={onToggleSection} />
+      <div className="px-3 bg-[#f4f5f7]/60">
+        <AlignedSectionHeader sectionKey="summary" title="Parties & Policy Scope" open={summaryOpen} onToggle={onToggleSection} />
       </div>
       {summaryOpen &&
         summaryRows.map((row) => (
-          <div key={row.key} className="px-3 bg-[var(--rl-bg)]/35">
+          <div key={row.key} className="px-3 bg-[#f4f5f7]/60">
             <AlignedTrackRow slot={slot} baselineSlot={baselineSlot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} wordDiff={row.wordDiff} critical={row.critical} isLast={row.isLast} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
           </div>
         ))}
       <PropertyItemsTrackCard slot={slot} open={coverageOpen} coverageItems={coverageItems} propertyItemDiffs={propertyItemDiffs} onToggleSection={onToggleSection} onInspectPage={onInspectPage} />
-      <div className="px-3 bg-[var(--rl-bg)]/35">
-        <AlignedSectionHeader sectionKey="premium" title="Premium & Tax" open={premiumOpen} onToggle={onToggleSection} />
+      <div className="px-3 bg-[#f4f5f7]/60">
+        <AlignedSectionHeader sectionKey="premium" title="Premium & Tax Breakdown" open={premiumOpen} onToggle={onToggleSection} />
       </div>
       {premiumOpen && (
         <>
           {premiumRows.map((row) => (
-            <div key={row.key} className="px-3 bg-[var(--rl-bg)]/35">
+            <div key={row.key} className="px-3 bg-[#f4f5f7]/60">
               <AlignedTrackRow slot={slot} baselineSlot={baselineSlot} label={row.label} value={row.value} baselineValue={row.baselineValue} mono={row.mono} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel} pending={isPartial} />
             </div>
           ))}

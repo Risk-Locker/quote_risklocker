@@ -185,10 +185,12 @@ def is_valid_malaysian_plate(plate: str | None) -> bool:
     if not norm or norm in PROVISIONAL_PLATE_TOKENS or norm.startswith("UNPLATED"):
         return False
     bad_keywords = (
-        "RM", "TRAILER", "VEHICLE", "MAKE", "UNREGISTERED",
+        "TRAILER", "VEHICLE", "MAKE", "UNREGISTERED",
         "UNKNOWN", "CHASSIS", "ENGINE", "POLICY", "PREMIUM",
         "TOTAL", "INSURER", "YEAR", "MODEL", "COVER", "AMOUNT",
     )
+    if re.match(r"^RM\d", norm):
+        return False
     for kw in bad_keywords:
         if kw in norm:
             return False

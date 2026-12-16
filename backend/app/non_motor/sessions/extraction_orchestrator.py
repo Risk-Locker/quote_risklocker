@@ -185,9 +185,9 @@ def _run_background_extraction(
 
 def _estimate_extraction_seconds(db: Session, pages_total: int, *, skip_triage: bool = False) -> int:
     bench = get_historical_benchmarks(db)
-    needs_triage = (not skip_triage) and pages_total >= 4
+    needs_triage = (not skip_triage) and pages_total >= 13
     est_triage_chunks = ((min(pages_total, 100) + TRIAGE_BATCH_SIZE - 1) // TRIAGE_BATCH_SIZE) if needs_triage else 0
-    est_op_pages = max(1, pages_total if not needs_triage else int(pages_total * 0.65))
+    est_op_pages = max(1, min(pages_total, 20) if not skip_triage else pages_total)
     est_op_batches = max(1, (est_op_pages + OPERATIVE_BATCH_SIZE - 1) // OPERATIVE_BATCH_SIZE)
     return max(4, round(est_triage_chunks * bench.get("sec_per_triage_chunk", 3.5) + est_op_batches * bench.get("sec_per_operative_batch", 5.5) + 1.5))
 

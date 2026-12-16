@@ -1,8 +1,9 @@
-"""Pure date, period continuity, field-spec, and quote-sheet formatters for Non-Motor comparison."""
+"""Pure date, period continuity, field-spec, semantic normalization, and quote-sheet formatters."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
@@ -14,11 +15,10 @@ _DATE_FORMATS: tuple[str, ...] = (
 
 
 def parse_policy_date(raw: str | None) -> date | None:
-    """Parse Malaysian and ISO policy dates flexibly without importing ledger services."""
-    txt = str(raw or "").strip()
+    """Parse Malaysian and ISO policy dates flexibly without regex or ledger imports."""
+    txt = str(raw or "").strip().split("T")[0].strip()
     if not txt:
         return None
-    txt = txt.split("T")[0].strip()
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(txt, fmt).date()
@@ -76,6 +76,27 @@ def evaluate_period_continuity(slot_payloads: dict[str, dict[str, Any]]) -> tupl
     return None, False
 
 
+def _clean_tokens_for_compare(val: Any) -> str:
+    spaced = "".join(ch.lower() if ch.isalnum() else " " for ch in str(val or ""))
+    return " ".join(spaced.split())
+
+
+def values_semantically_equal(left: Any, right: Any) -> bool:
+    """Zero-regex comparison tolerant of spacing, punctuation, and RM currency formatting."""
+    if left is None and right is None:
+        return True
+    s_left, s_right = str(left or "").strip(), str(right or "").strip()
+    if not s_left or not s_right:
+        return not s_left and not s_right
+    dec_l, dec_r = parse_decimal_amount(s_left), parse_decimal_amount(s_right)
+    if dec_l is not None and dec_r is not None:
+        alpha_l = any(ch.isalpha() for ch in s_left.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", ""))
+        alpha_r = any(ch.isalpha() for ch in s_right.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", ""))
+        if not alpha_l and not alpha_r:
+            return abs(dec_l - dec_r) <= Decimal("0.01")
+    return _clean_tokens_for_compare(s_left) == _clean_tokens_for_compare(s_right)
+
+
 def slot_location_no(payload: dict[str, Any]) -> str | None:
     """Extract Location No. from policy_summary or fallback locations list."""
     ps = payload.get("policy_summary") or {}
@@ -105,15 +126,13 @@ FIELD_DIFF_SPECS: tuple[tuple[str, str, Any], ...] = (
     ("overview", "Scope of Cover", lambda p: (p.get("policy_summary") or {}).get("scope_of_cover")),
     ("risk", "Location No.", slot_location_no),
     ("risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location")),
-    ("risk", "Construction Class", lambda p: (p.get("policy_summary") or {}).get("construction_class")),
+    ("risk", "Construction", lambda p: (p.get("policy_summary") or {}).get("construction_class")),
     ("risk", "Occupied As", lambda p: (p.get("policy_summary") or {}).get("occupied_as")),
     ("risk", "PIAM / Trade Code", lambda p: _piam_display(p.get("policy_summary") or {})),
-    ("risk", "Basic Rate", lambda p: (p.get("policy_summary") or {}).get("basic_rate")),
     ("risk", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured")),
     ("pricing", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium")),
     ("pricing", "Service Tax", lambda p: (p.get("premium_breakdown") or {}).get("service_tax_amount")),
     ("pricing", "Stamp Duty", lambda p: (p.get("premium_breakdown") or {}).get("stamp_duty")),
-    ("pricing", "Adjustment Amount", lambda p: (p.get("premium_breakdown") or {}).get("adjustment_amount")),
     ("pricing", "Total Payable", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable")),
 )
 
@@ -137,6 +156,7 @@ def build_quote_input_sheet(
         f"Expiring Period     : {ps.get('period_from') or '?'} to {ps.get('period_to') or '?'}",
         f"Location No.        : {slot_location_no(ex) or '-'}",
         f"Situation of Risk   : {ps.get('risk_location') or '-'}",
+        f"Construction        : {ps.get('construction_class') or '-'}",
         f"Occupied As         : {ps.get('occupied_as') or '-'}",
         f"PIAM / Trade Code   : {_piam_display(ps) or '-'}",
         f"Total Sum Insured   : {ps.get('total_sum_insured') or '-'}",
@@ -159,5 +179,7 @@ __all__ = [
     "evaluate_period_continuity",
     "format_policy_period",
     "parse_decimal_amount",
+    "parse_policy_date",
     "slot_location_no",
+    "values_semantically_equal",
 ]

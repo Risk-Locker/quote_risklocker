@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   ArrowSquareOut,
+  ArrowsLeftRight,
   ChatCircleDots,
   CircleDashed,
   MagnifyingGlass,
@@ -151,11 +152,27 @@ function renderPhaseIcon(phase: PendingPhaseKey) {
   }
 }
 
+function isTaskHandedOver(task: QuoteTaskItem): boolean {
+  if (typeof task.reassigned_after_upload === "boolean") {
+    return task.reassigned_after_upload;
+  }
+  if (!task.uploaded_by_id || !["uploaded", "checked", "policy_issued"].includes(task.status)) {
+    return false;
+  }
+  if (task.assigned_user_id) {
+    return task.assigned_user_id !== task.uploaded_by_id;
+  }
+  return Boolean(task.assignment_overridden);
+}
+
 function getTaskSubtitle(task: QuoteTaskItem, tenureStage?: string | null): string {
   const phase = resolveTaskPhase(task, tenureStage);
   const spec = PHASE_SPECS[phase];
+  const handedOver = isTaskHandedOver(task);
   const parts: string[] = [task.pending_phase_label || spec.label];
-  if (task.uploaded_by_name) {
+  if (handedOver && task.uploaded_by_name) {
+    parts.push(`Up: ${task.uploaded_by_name} → Reassigned: ${task.assigned_user_name || "Unassigned"}`);
+  } else if (task.uploaded_by_name) {
     parts.push(`Up: ${task.uploaded_by_name}`);
   }
   if (task.checked_by_name && !task.auto_checked_by_policy) {
@@ -164,7 +181,9 @@ function getTaskSubtitle(task: QuoteTaskItem, tenureStage?: string | null): stri
   if (phase === "done" && task.policy_issued_by_name) {
     parts.push(`Issuer: ${task.policy_issued_by_name}`);
   }
-  parts.push(task.assigned_user_name ? `PIC: ${task.assigned_user_name}` : "PIC: Unassigned");
+  if (!(handedOver && task.uploaded_by_name)) {
+    parts.push(task.assigned_user_name ? `PIC: ${task.assigned_user_name}` : "PIC: Unassigned");
+  }
   return parts.join(" · ");
 }
 
@@ -323,6 +342,7 @@ export function ToQuoteCell({
             const phase = resolveTaskPhase(task, tenure.stage);
             const spec = PHASE_SPECS[phase];
             const isPolicy = phase === "done";
+            const handedOver = isTaskHandedOver(task);
             const ownerActor =
               phase === "done"
                 ? task.assigned_user_name || task.policy_issued_by_name || task.display_actor || task.uploaded_by_name
@@ -354,11 +374,18 @@ export function ToQuoteCell({
                   </span>
                 </span>
                 <span
-                  className={`text-[9px] font-semibold truncate max-w-[104px] shrink-0 ${
+                  className={`inline-flex items-center gap-0.5 text-[9px] font-semibold truncate max-w-[112px] shrink-0 ${
                     isPolicy ? "text-neutral-200" : "opacity-85"
                   }`}
                 >
-                  {rightTag}
+                  {handedOver && (
+                    <ArrowsLeftRight
+                      size={9}
+                      weight="bold"
+                      className={`shrink-0 ${isPolicy ? "text-violet-300" : "text-violet-600"}`}
+                    />
+                  )}
+                  <span className="truncate">{rightTag}</span>
                 </span>
               </button>
             );
@@ -437,6 +464,7 @@ export function ToQuoteCell({
                   const canRemove = !["uploaded", "checked", "policy_issued"].includes(task.status);
                   const phase = resolveTaskPhase(task, tenure.stage);
                   const spec = PHASE_SPECS[phase];
+                  const handedOver = isTaskHandedOver(task);
                   return (
                     <div
                       key={task.company_id}
@@ -449,6 +477,15 @@ export function ToQuoteCell({
                           <span className={`rounded px-1 py-0.2 text-[9px] font-semibold shrink-0 ${spec.badgeClass}`}>
                             {task.pending_phase_label || spec.label}
                           </span>
+                          {handedOver && (
+                            <span
+                              className="inline-flex items-center gap-0.5 rounded bg-violet-50 text-violet-800 border border-violet-200 px-1 py-0.2 text-[8.5px] font-semibold shrink-0"
+                              title={`Uploaded by ${task.uploaded_by_name || "staff"}, reassigned to ${task.assigned_user_name || "Unassigned"}`}
+                            >
+                              <ArrowsLeftRight size={8} weight="bold" />
+                              <span>Handed over</span>
+                            </span>
+                          )}
                           {saved && (
                             <span className="text-[9.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1 py-0.2 shrink-0">
                               Saved

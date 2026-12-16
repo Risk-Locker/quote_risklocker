@@ -336,9 +336,15 @@ def apply_gemini_result(
             if "vehicle_model" in fields and isinstance(fields["vehicle_model"], dict):
                 fields["vehicle_model"]["value"] = _final_model_r
     if accounting_verdict.quarantine_reason:
+        clean_quarantine = re.sub(
+            r"^(?:Accounting Proof Gate:\s*)+",
+            "",
+            str(accounting_verdict.quarantine_reason).strip(),
+            flags=re.IGNORECASE,
+        ).strip()
         referee_notices = [
             *referee_notices,
-            f"Accounting Proof Gate: {accounting_verdict.quarantine_reason}",
+            f"Accounting Proof Gate: {clean_quarantine}",
         ]
     if referee_notices:
         existing_w = list(draft.warnings or [])

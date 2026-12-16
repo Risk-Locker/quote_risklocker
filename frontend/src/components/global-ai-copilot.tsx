@@ -130,7 +130,7 @@ export function GlobalAiCopilot() {
               document.body.style.cursor = "col-resize";
               document.body.style.userSelect = "none";
             }}
-            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-emerald-500/50 transition-colors z-50"
+            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize bg-[#52525b]/70 hover:bg-black transition-colors z-50"
           />
           <CopilotWorkspace variant="sidecar" onCloseDrawer={() => setIsOpen(false)} />
         </aside>

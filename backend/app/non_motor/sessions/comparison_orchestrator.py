@@ -1,22 +1,25 @@
-"""Background AI semantic comparison orchestrator (`rl_nonmotor`)."""
+"""Background Direct Multi-PDF AI semantic comparison orchestrator (`rl_nonmotor`)."""
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
 from typing import Any
 
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.comparison.ai_semantic_review import run_ai_semantic_comparison
 from app.non_motor.db import get_nonmotor_engine
+from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSession, utcnow
 from app.non_motor.sessions.serializers import _active_docs_by_slot, serialize_session_detail
 from app.non_motor.sessions.session_crud_service import get_active_session
+from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +40,8 @@ def _persist_comparison_success(
         merged_meta = dict(comp_meta or {})
         merged_meta["duration_seconds"] = duration_seconds
         merged_meta["progress"] = {
-            "stage": "ready",
-            "stage_label": "AI review ready",
-            "progress_pct": 100,
-            "started_at": started_at,
-            "completed_at": utcnow().isoformat(),
-            "duration_seconds": duration_seconds,
+            "stage": "ready", "stage_label": "AI review ready", "progress_pct": 100,
+            "started_at": started_at, "completed_at": utcnow().isoformat(), "duration_seconds": duration_seconds,
         }
         sess.comparison_payload = comp_payload
         sess.comparison_meta = merged_meta
@@ -51,6 +50,8 @@ def _persist_comparison_success(
         sess.updated_at = utcnow()
         flag_modified(sess, "comparison_payload")
         flag_modified(sess, "comparison_meta")
+        bg_db.flush()
+        sync_session_ledger_fields(bg_db, sess)
         bg_db.commit()
 
 
@@ -65,6 +66,19 @@ def _persist_comparison_failure(factory: sessionmaker, session_id: str, exc: Exc
                 bg_db.commit()
     except Exception:
         logger.exception("Could not persist failed AI comparison state for session %s", session_id)
+
+
+def _fetch_ready_pdfs(settings: Settings, ready_docs: dict[str, Any]) -> dict[str, bytes]:
+    pdfs: dict[str, bytes] = {}
+    for slot, doc in ready_docs.items():
+        if not getattr(doc, "object_key", None):
+            continue
+        try:
+            storage = SupabaseStorage(settings, bucket=doc.storage_bucket)
+            pdfs[slot] = storage.download_bytes(doc.object_key)
+        except Exception:
+            logger.debug("Skipping PDF attachment for compare slot=%s", slot, exc_info=True)
+    return pdfs
 
 
 def _run_background_ai_comparison(
@@ -83,22 +97,30 @@ def _run_background_ai_comparison(
     try:
         with factory() as bg_db:
             sess = get_active_session(bg_db, session_id)
-            slot_payloads = {
-                s: doc.extracted_payload
-                for s, doc in _active_docs_by_slot(sess).items()
+            ready_docs = {
+                s: doc for s, doc in _active_docs_by_slot(sess).items()
                 if doc is not None and doc.extraction_status == "ready" and isinstance(doc.extracted_payload, dict)
             }
-            if len(slot_payloads) < 2:
+            if len(ready_docs) < 2:
                 sess.comparison_status = "idle"
                 sess.comparison_error = None
                 bg_db.commit()
                 return
+            slot_payloads = {s: doc.extracted_payload for s, doc in ready_docs.items()}
+            slot_metas = {s: (doc.extraction_meta or {}) for s, doc in ready_docs.items()}
             session_title = sess.title
 
+        sig_params = inspect.signature(run_ai_semantic_comparison).parameters
+        extra_kwargs: dict[str, Any] = {}
+        if "slot_pdf_bytes" in sig_params:
+            extra_kwargs["slot_pdf_bytes"] = _fetch_ready_pdfs(settings, ready_docs) or None
+        if "slot_metas" in sig_params:
+            extra_kwargs["slot_metas"] = slot_metas or None
         comp_payload, comp_meta = run_ai_semantic_comparison(
             slot_payloads,
             session_title=session_title,
             actor_user_id=actor_user_id,
+            **extra_kwargs,
         )
         duration_seconds = round(float(comp_meta.get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         _persist_comparison_success(factory, session_id, comp_payload, comp_meta, duration_seconds)
@@ -123,11 +145,8 @@ def start_session_ai_comparison(
     now = utcnow()
     comp_meta = dict(session_obj.comparison_meta or {}) if isinstance(session_obj.comparison_meta, dict) else {}
     comp_meta["progress"] = {
-        "stage": "comparing",
-        "stage_label": "Analyzing differences, risks & client summary...",
-        "progress_pct": 25,
-        "started_at": now.isoformat(),
-        "estimated_total_seconds": 22,
+        "stage": "comparing", "stage_label": "Comparing native PDFs & auditing differences...",
+        "progress_pct": 25, "started_at": now.isoformat(), "estimated_total_seconds": 24,
     }
     session_obj.comparison_status = "running"
     session_obj.comparison_error = None

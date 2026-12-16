@@ -58,8 +58,8 @@ export function SlotColumnHeader({
   const badge = document ? getStatusBadge(document) : null;
 
   return (
-    <div className="flex flex-col border-b border-[var(--rl-border)] bg-[var(--rl-surface)]">
-      <div className={`h-1.5 w-full ${meta.accentBar}`} />
+    <div className="flex flex-col border-b border-[#d8dae0] bg-white">
+      <div className={`h-1 w-full ${meta.accentBar}`} />
       <div className="px-3.5 py-2.5 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -82,7 +82,7 @@ export function SlotColumnHeader({
               <span className={`inline-flex items-center rounded-[var(--rl-radius-sm)] border px-2 py-0.5 text-[11px] font-semibold ${meta.pillClass}`}>Empty</span>
             )}
             {onHideSlot && (
-              <button type="button" onClick={onHideSlot} title={`Hide ${meta.label} column`} className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-[var(--rl-bg)] hover:text-[var(--rl-text-strong)] cursor-pointer">
+              <button type="button" onClick={onHideSlot} aria-label={`Hide ${meta.label} column`} title={`Hide ${meta.label} column`} className="rounded p-1 text-[#64748b] hover:bg-[#f4f5f7] hover:text-[#111318] cursor-pointer">
                 <EyeSlash size={14} weight="bold" />
               </button>
             )}
@@ -99,7 +99,7 @@ export function SlotColumnHeader({
           }}
         />
         {document && (
-          <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-2 space-y-1.5">
+          <div className="rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f8f9fb] p-2 space-y-1.5">
             <div className="flex items-start gap-2 min-w-0">
               <FilePdf size={16} weight="fill" className="text-[var(--rl-red)] shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1">

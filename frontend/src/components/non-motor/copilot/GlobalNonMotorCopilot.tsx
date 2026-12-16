@@ -89,7 +89,7 @@ export function GlobalNonMotorCopilot() {
               draggingRef.current = true;
               document.body.style.cursor = "col-resize";
             }}
-            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[var(--rl-red)]/40 z-20"
+            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize bg-[#52525b]/70 hover:bg-black transition-colors z-20"
             title="Drag to resize"
           />
           <div className="absolute right-11 top-2.5 z-10">

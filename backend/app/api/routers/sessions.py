@@ -1913,6 +1913,13 @@ def assign_session_ledger(
 
     db.flush()
     materialize_comparison_entries(db, str(target_tenure.id))
+    if not is_cn_session:
+        try:
+            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
+
+            mark_tenure_quote_task_uploaded(db, target_tenure, session)
+        except Exception as _qt_exc:
+            logger.warning("Assign-ledger quote task sync note for tenure %s: %s", target_tenure.id, _qt_exc)
     db.commit()
     publish_realtime_update(
         scope="comparison",

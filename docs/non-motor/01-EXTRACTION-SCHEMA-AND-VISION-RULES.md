@@ -1,6 +1,6 @@
-# Non-Motor Pure Gemini Vision Extraction & Diff Rules
+# Non-Motor Zero-Regex Native-PDF Gemini Extraction & Diff Rules
 
-> **Core Invariant:** Read commercial Non-Motor PDFs (1–30+ pages) strictly via **Pure Gemini Image Vision** (`backend/app/non_motor/extraction/vision_runner.py`) using the `non_motor_only` AI Fleet lane (`purpose="non_motor_extraction"`). Never use regex fallbacks and never import Motor `app.extraction`.
+> **Core Invariant:** Read and compare commercial Non-Motor PDFs strictly via **Zero-Regex Native-PDF Gemini Vision** (`backend/app/non_motor/extraction/vision_runner.py` and `backend/app/non_motor/comparison/ai_semantic_review.py`) using the `non_motor_only` AI Fleet lane. Zero `import re` and zero PyMuPDF `.get_text()` copy-paste exist anywhere in Non-Motor extraction or comparison (enforced by automated AST tests).
 
 ---
 
@@ -32,10 +32,10 @@ Support coded schedules, uncoded clauses, and OCR quirks uniformly via `nm_claus
   - Verify strictly in Python `Decimal`:
     `(gross_premium + service_tax_amount + stamp_duty + adjustment_amount).quantize(Decimal("0.01"))` within `<= 0.05` of `total_payable`.
 
-### Rule 5 — 2-Pass Brochure/Boilerplate Triage, Alignment Telemetry & Single-Source Diff Engine (`page_triage.py`, `page_telemetry.py`, `baseline_diff_engine.py`)
-- **2-Pass Triage & PyMuPDF Alignment Telemetry:** Documents `>= 4 pages` up to `100 pages` run Pass 1 thumbnail triage (`page_triage.py`) enriched with advisory PyMuPDF layout/tabular/currency telemetry (`page_telemetry.py`) to skip `promotional_marketing_brochure`, `product_disclosure_sheet`, `blank_or_decorative_cover`, and `generic_boilerplate_wording` (`has_deal_specific_data=False`) while always protecting Page 1, tail pages (e-Invoices / Debit Notes / Endorsements), and tabular RM schedules. Pass 2 injects column-aligned text (`|`-separated) alongside 2.0x page images and supports 1-click `Re-Read All Pages (No Skip)` (`?skip_triage=true`).
-- **Single-Source 10 Must-Checks (`baseline_diff_engine.py`, `amendment_report_builder.py`):** Produces unified pair-aware `must_check_rows`, property item diffs, peril/clause diffs, exact `Decimal` deltas, and all-page PyMuPDF occurrence locations for `Copy Issues (Notepad/Email/TSV)`.
-- **Cycle-Safe Policy-No Uniqueness (`ledger_sync_service.py`, `cycle_and_stage_helper.py`):** Uniqueness is scoped per `(existing_policy_no_norm, COALESCE(existing_period_to, DATE '1900-01-01'))` so auto-rolled next-year renewals sharing the same master policy number never collide; same-cycle duplicates log a non-blocking `duplicate_policy_no` warning with `Open Original Deal` + `Delete Duplicate` actions.
+### Rule 5 — Visual AI Page Map, Lossless Sub-PDF Slicing & Underwriter Reconciliation (`page_triage.py`, `page_telemetry.py`, `baseline_diff_engine.py`)
+- **Direct Native PDF (`<= 12 pages`) & Visual AI Scout (`>= 13 pages`):** PDFs up to 12 pages go directly as one native `application/pdf` payload in a single Gemini call. Larger packets (13–100p) run visual thumbnail mapping (`page_triage.py`) to skip repetitive boilerplate wording/brochures while protecting Page 1, the first 10 operative pages, and the last 2 tail pages (Invoices / Signatures), then slice selected pages via lossless `fitz.insert_pdf` (`build_sub_pdf`) with original page numbers mapped explicitly.
+- **Chronological Endorsement & Financial Reconciliation (`batch_merger.py`):** Zero-due endorsements (`TOTAL DUE: RM 0.00`) stacked on top of a base policy schedule never overwrite non-zero Base Schedule / Invoice premiums or totals; every endorsement and per-page extraction log (`page_logs` + `fleet_calls`) is persisted transparently in `extraction_meta`.
+- **Direct Multi-PDF AI Underwriter Comparison (`ai_semantic_review.py`, `amendment_report_builder.py`):** Attaches operative native sub-PDFs of all slots together in one Gemini comparison call so cosmetic formatting/spacing variations are ignored while real differences carry exact page citations.
 
 ### Rule 6 — Zero-Regex AI Semantic Review & Isolated Non-Motor Copilot (`ai_semantic_review.py`, `copilot/`)
 - **AI Semantic Comparison (`purpose="non_motor_compare"`):** Runs across ready slot JSONs (`existing_policy` ↔ `renewal_quotation` ↔ `renewal_policy`) to surface executive verdict, `whats_better`, `whats_worse_or_risky`, `broker_action_items`, and client update drafts.

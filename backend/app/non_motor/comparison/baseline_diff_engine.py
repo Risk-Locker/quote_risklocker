@@ -1,4 +1,4 @@
-"""Single source of truth baseline diff engine anchored to `existing_policy`."""
+"""AI-first baseline diff engine anchored to `existing_policy` (zero regex)."""
 
 from __future__ import annotations
 
@@ -11,14 +11,11 @@ from app.non_motor.comparison.formatters import (
     evaluate_period_continuity,
     format_policy_period,
     slot_location_no,
+    values_semantically_equal,
 )
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
-from app.non_motor.extraction.clause_classifier import (
-    DEFAULT_CHARGEABLE_RULES,
-    classify_clause_charge_type,
-)
+from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
 from app.non_motor.models import VALID_SLOTS
-from app.shared.text_utils import normalize_whitespace
 
 
 def _extract_ready_slot_payloads(slot_docs: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -62,8 +59,7 @@ def diff_financial_totals(slot_payloads: dict[str, dict[str, Any]]) -> dict[str,
         "total_due": lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"),
     }
     pair_defs = [("Existing → Quote", "existing_policy", "renewal_quotation"), ("Quote → Policy", "renewal_quotation", "renewal_policy"), ("Existing → Policy", "existing_policy", "renewal_policy")]
-    metrics: list[dict[str, Any]] = []
-    deltas: dict[str, dict[str, Any]] = {}
+    metrics, deltas = [], {}
     for key, getter in getters.items():
         field_pairs: list[dict[str, Any]] = []
         for pair_label, left_slot, right_slot in pair_defs:
@@ -81,7 +77,7 @@ def diff_financial_totals(slot_payloads: dict[str, dict[str, Any]]) -> dict[str,
 
 
 def diff_property_insured_items(slot_payloads: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Align numbered/titled property insured lines against Existing Policy baseline."""
+    """Align numbered/titled property insured lines (`1.01`, `10.02`, ...) against Existing Policy."""
     prop_map: dict[str, dict[str, Any]] = {}
     for slot in VALID_SLOTS:
         payload = slot_payloads.get(slot) or {}
@@ -89,7 +85,7 @@ def diff_property_insured_items(slot_payloads: dict[str, dict[str, Any]]) -> lis
             if not isinstance(item, dict) or not item.get("title"):
                 continue
             item_no, title = str(item.get("item_no") or "").strip(), str(item["title"]).strip()
-            key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{normalize_whitespace(title).lower()[:60]}"
+            key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{' '.join(title.lower().split())[:60]}"
             row = prop_map.setdefault(key, {"key": key, "item_no": item_no or f"#{idx + 1}", "title": title, "values": {s: None for s in VALID_SLOTS}, "descriptions": {s: None for s in VALID_SLOTS}})
             row["values"][slot] = str(item.get("sum_insured") or "").strip() or "Covered"
             row["descriptions"][slot] = f"{item_no + ' ' if item_no else ''}{title}".strip()
@@ -97,7 +93,7 @@ def diff_property_insured_items(slot_payloads: dict[str, dict[str, Any]]) -> lis
     for row in prop_map.values():
         base_si = row["values"].get("existing_policy")
         others = [row["values"][s] for s in ("renewal_quotation", "renewal_policy") if s in slot_payloads]
-        status = "baseline" if not others else ("match" if base_si and all(normalize_whitespace(v).lower() == normalize_whitespace(base_si).lower() for v in others) else "changed")
+        status = "baseline" if not others else ("match" if base_si and all(values_semantically_equal(v, base_si) for v in others) else "changed")
         out.append({**row, "status": status})
     return out
 
@@ -106,7 +102,7 @@ def diff_perils_and_clauses(
     slot_payloads: dict[str, dict[str, Any]],
     clause_rules: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Align perils & clauses against Existing Policy and assign critical/attention/info severities."""
+    """Align perils & clauses against Existing Policy respecting AI chargeability & DB rules."""
     rules = clause_rules if clause_rules is not None else DEFAULT_CHARGEABLE_RULES
     peril_map: dict[str, dict[str, Any]] = {}
     for slot in VALID_SLOTS:
@@ -116,9 +112,9 @@ def diff_perils_and_clauses(
             if not isinstance(entry, dict) or not entry.get("title"):
                 continue
             title = str(entry["title"]).strip()
-            info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules)
+            info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules, ai_charge_type=entry.get("charge_type"))
             canon = info["canonical_code"] or info["normalized_code"]
-            key = canon or f"TITLE:{normalize_whitespace(title).lower()}"
+            key = canon or f"TITLE:{' '.join(title.lower().split())}"
             row = peril_map.setdefault(key, {"key": key, "canonical_code": canon or None, "title": title, "charge_type": info["charge_type"], "values": {s: None for s in VALID_SLOTS}})
             note = entry.get("excess_note") or entry.get("sub_limit_or_note")
             row["values"][slot] = f"{(canon + ' · ') if canon else ''}Included{f' ({note})' if note else ''}"
@@ -141,8 +137,9 @@ def _build_field_diffs(slot_payloads: dict[str, dict[str, Any]]) -> list[dict[st
         values = {slot: (str(getter(slot_payloads[slot])).strip() or None) if slot in slot_payloads and getter(slot_payloads[slot]) is not None else None for slot in VALID_SLOTS}
         if not any(values.values()):
             continue
-        ready_norms = [normalize_whitespace(values[s]).lower() for s in VALID_SLOTS if s in slot_payloads]
-        changed = len(set(ready_norms)) > 1 and any(ready_norms)
+        ready_vals = [values[s] for s in VALID_SLOTS if s in slot_payloads]
+        base_val = ready_vals[0] if ready_vals else None
+        changed = len(ready_vals) >= 2 and any(not values_semantically_equal(v, base_val) for v in ready_vals[1:])
         diffs.append({"section": section, "label": label, "values": values, "changed": changed})
     return diffs
 
@@ -151,7 +148,7 @@ def build_ten_must_check_rows(
     slot_payloads: dict[str, dict[str, Any]],
     clause_rules: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Emit all 10 mandatory Must-Check Key Points anchored to Existing Policy."""
+    """Emit all 10 mandatory Must-Check Key Points with semantic/Decimal equality."""
     fin = diff_financial_totals(slot_payloads)
     prop_diffs = diff_property_insured_items(slot_payloads)
     peril_diffs = diff_perils_and_clauses(slot_payloads, clause_rules)
@@ -164,7 +161,7 @@ def build_ten_must_check_rows(
             status = "pending"
         elif not others:
             status = "baseline"
-        elif force_mismatch or not base or not all(normalize_whitespace(v).lower() == normalize_whitespace(base).lower() for v in others):
+        elif force_mismatch or (base is not None and not all(values_semantically_equal(v, base) for v in others)) or (base is None and any(v is not None for v in others)):
             status = "mismatch"
         else:
             status = "match"
@@ -186,6 +183,21 @@ def build_ten_must_check_rows(
     ]
 
 
+def _apply_ai_verdicts(must_check_rows: list[dict[str, Any]], ai_comp: dict[str, Any] | None) -> None:
+    if not isinstance(ai_comp, dict):
+        return
+    by_label = {str(r.get("label") or "").strip().lower(): r for r in (ai_comp.get("aligned_rows") or []) if isinstance(r, dict)}
+    for row in must_check_rows:
+        ai_row = by_label.get(str(row.get("label") or "").strip().lower())
+        if not ai_row:
+            continue
+        ai_st = str(ai_row.get("status") or "").lower()
+        if ai_st in ("match", "unchanged", "improved", "info"):
+            row["status"] = "match"
+        elif ai_st in ("critical", "changed"):
+            row["status"] = "critical" if ai_st == "critical" else "mismatch"
+
+
 def _compute_pair_views(slot_payloads: dict[str, dict[str, Any]], clause_rules: list[dict[str, Any]] | None) -> dict[str, Any]:
     from app.non_motor.comparison.formatters import parse_policy_date
     from app.non_motor.comparison.pair_diff_helper import build_focused_pair_view
@@ -195,12 +207,10 @@ def _compute_pair_views(slot_payloads: dict[str, dict[str, Any]], clause_rules: 
     if "existing_policy" in slot_payloads and "renewal_quotation" in slot_payloads:
         views["existing_vs_quote"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_quotation", period_delta=p_delta, period_mismatch=p_bad)
     if "renewal_quotation" in slot_payloads and "renewal_policy" in slot_payloads:
-        qp = (slot_payloads["renewal_quotation"].get("policy_summary") or {})
-        pp = (slot_payloads["renewal_policy"].get("policy_summary") or {})
-        qf, qt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to"))
-        pf, pt = parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
+        qp, pp = (slot_payloads["renewal_quotation"].get("policy_summary") or {}), (slot_payloads["renewal_policy"].get("policy_summary") or {})
+        qf, qt, pf, pt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to")), parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
         qp_bad = bool(qf and qt and pf and pt and (qf != pf or qt != pt))
-        qp_delta = ("Dates Differ vs Quote!" if qp_bad else ("Aligned" if qf and qt and pf and pt else None))
+        qp_delta = "Dates Differ vs Quote!" if qp_bad else ("Aligned" if qf and qt and pf and pt else None)
         views["quote_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="renewal_quotation", target_slot="renewal_policy", period_delta=qp_delta, period_mismatch=qp_bad)
     return views
 
@@ -211,7 +221,7 @@ def build_baseline_comparison_bundle(
     *,
     saved_ai_comparison: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Single source of truth comparison bundle consumed by both session serializers and ledger sync."""
+    """Single source of truth comparison bundle reconciled with AI Semantic Review when present."""
     slot_payloads = _extract_ready_slot_payloads(slot_docs)
     fin = diff_financial_totals(slot_payloads)
     must_check_rows = build_ten_must_check_rows(slot_payloads, clause_rules)
@@ -221,13 +231,13 @@ def build_baseline_comparison_bundle(
     available = len(slot_payloads) >= 2
     field_diffs = _build_field_diffs(slot_payloads) if available else []
     ai_comp = saved_ai_comparison if (available and isinstance(saved_ai_comparison, dict) and saved_ai_comparison) else None
-    pair_views = _compute_pair_views(slot_payloads, clause_rules)
+    _apply_ai_verdicts(must_check_rows, ai_comp)
     comparison_summary = {
         "available": available, "ready_slots": list(slot_payloads.keys()),
         "metrics": fin["metrics"] if available else [], "field_diffs": field_diffs,
         "must_check_rows": must_check_rows, "property_item_diffs": property_item_diffs,
         "peril_diffs": peril_diffs, "quote_input_sheet": quote_input_sheet, "ai_comparison": ai_comp,
-        "pair_views": pair_views,
+        "pair_views": _compute_pair_views(slot_payloads, clause_rules),
     }
     return {
         "comparison_summary": comparison_summary, "must_check_rows": must_check_rows,

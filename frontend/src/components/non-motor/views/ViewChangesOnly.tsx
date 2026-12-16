@@ -68,7 +68,8 @@ export function ViewChangesOnly({
   const badPerils = pairSlice.perilDiffs.filter((p) => p.status !== "match" && p.status !== "baseline");
   const badProps = pairSlice.propertyItemDiffs.filter((p) => p.status === "changed");
 
-  const flaggedCards = [
+  const aiFindings = Array.isArray(aiComp?.crucial_findings) ? aiComp.crucial_findings.filter((f) => f.severity === "critical" || f.severity === "warning") : [];
+  const rawFallbackCards = [
     ...badMc.map((r) => ({
       id: `mc:${r.key}`,
       group: "must_check" as const,
@@ -115,6 +116,22 @@ export function ViewChangesOnly({
     })),
   ];
 
+  const flaggedCards = aiFindings.length > 0
+    ? aiFindings.map((f, idx) => ({
+        id: f.id || `ai-${idx}`,
+        group: "must_check" as const,
+        title: f.title,
+        category: f.category || "AI Underwriter Audit",
+        severity: (f.severity === "critical" ? "critical" : "warning") as "critical" | "warning",
+        found: f.found_in_target || f.detail || null,
+        expected: f.expected_from_baseline || f.impact || null,
+        deltaText: f.target_label || null,
+        occurrences: (f.citations || [])
+          .filter((c) => c.page_number > 0)
+          .map((c) => ({ page: c.page_number, snippet: c.label || f.title, exact: true })),
+      }))
+    : rawFallbackCards;
+
   const visibleCards = flaggedCards.filter((c) => {
     if (filterTab === "all") return true;
     if (filterTab === "critical") return c.severity === "critical";
@@ -123,21 +140,21 @@ export function ViewChangesOnly({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-3.5 shadow-card space-y-3">
+      <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[15px] font-bold text-[var(--rl-text-strong)]">
-                Flagged Issues &amp; Differences ({flaggedCards.length})
+              <h2 className="text-[15px] font-bold text-[#111318]">
+                {aiFindings.length > 0 ? "AI Underwriter Audit Findings" : "Flagged Issues & Differences"} ({flaggedCards.length})
               </h2>
               {report?.pdf_scanned && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#f4f5f7] border border-[#d8dae0] px-2 py-0.5 text-[10.5px] font-semibold text-[#111318]">
                   <FileMagnifyingGlass size={12} weight="bold" />
                   All {report.total_pages} PDF pages scanned
                 </span>
               )}
               {scanningPdf && (
-                <span className="text-[10.5px] font-mono text-[var(--rl-text-muted)]">Scanning all PDF pages…</span>
+                <span className="text-[10.5px] font-mono text-[#64748b]">Loading citations…</span>
               )}
             </div>
             <p className="text-[12px] text-[var(--rl-text-muted)]">

@@ -74,14 +74,14 @@ export function ViewSideBySide({
       />
 
       {hiddenSlots.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] bg-[var(--rl-surface)] px-3 py-1.5 text-[11.5px] text-[var(--rl-text-muted)]">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--rl-radius-sm)] border border-dashed border-[#d8dae0] bg-white px-3 py-1.5 text-[11.5px] text-[#64748b]">
           <span>Hidden columns:</span>
           {hiddenSlots.map((slot) => (
             <button
               key={slot}
               type="button"
               onClick={() => onToggleSlot(slot)}
-              className="inline-flex items-center gap-1 rounded border border-[var(--rl-border)] bg-[var(--rl-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+              className="inline-flex items-center gap-1 rounded border border-[#d8dae0] bg-[#f4f5f7] px-2 py-0.5 text-[11px] font-semibold text-[#111318] hover:border-[#111318] cursor-pointer"
             >
               <Eye size={11} weight="bold" />
               Show {SLOT_META[slot].shortLabel}

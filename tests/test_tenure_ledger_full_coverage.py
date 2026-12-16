@@ -515,6 +515,7 @@ def test_checked_stage_mark_edit_and_export_auto_advance():
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user, get_db
     from app.api.routers import insights as insights_router
@@ -683,6 +684,7 @@ def test_patch_ledger_fields_full_parity_and_comparison_sync():
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user
     from app.api.routers import tenures as tenures_router
@@ -801,6 +803,7 @@ def test_noise_free_change_log_quote_tasks_auto_hit_and_corporate_channel():
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user, get_db
     from app.api.routers import comparison as comparison_router, system as system_router, tenures as tenures_router
@@ -991,6 +994,7 @@ def test_date_window_special_rules_and_historical_seeding():
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user, get_db
     from app.api.routers import system as system_router, tenures as tenures_router
@@ -1572,6 +1576,7 @@ def test_quote_assignment_rbac_split_staff_vs_admin():
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
 
     from app.api.deps import current_user, get_db
@@ -1656,6 +1661,7 @@ def test_per_quotation_checked_task_override_timeline_sort_and_suggested_compari
     from datetime import date
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
 
     from app.api.deps import current_user, get_db
@@ -1875,6 +1881,7 @@ def test_follow_up_client_approved_stages_and_insurer_scoped_to_quote_sort():
     """Verify Follow Up + Client Approved stages, Cover Note lock, and insurer-scoped Pending Top/Bottom sort."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user, get_db
     from app.api.routers import tenures as tenures_router
@@ -2106,6 +2113,7 @@ def test_quote_tasks_five_phase_pending_and_post_upload_reassignment():
     """Verify 5-phase pending semantics (is_done only on HIT) and persistent post-upload staff reassignment."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.pool import StaticPool
     from app.api.deps import current_user, get_db
     from app.api.routers import tenures as tenures_router
@@ -2236,6 +2244,333 @@ def test_quote_tasks_five_phase_pending_and_post_upload_reassignment():
         assert qbe_5["is_done"] is True
     finally:
         db.close()
+
+
+def test_quote_task_auto_assign_uploader_handover_and_settings_sync():
+    """Verify auto-assign on upload/unlisted/manual/assign-ledger, handover indicator, and live Settings sync."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import (
+        comparison as comparison_router,
+        sessions as sessions_router,
+        system as system_router,
+        tenures as tenures_router,
+    )
+    from app.core.errors import register_error_handlers
+    from app.models.tables import InsurerStaffAssignment, TenureQuoteTask
+    from app.services.quote_task_service import (
+        mark_tenure_quote_task_checked,
+        mark_tenure_quote_task_uploaded,
+        resolve_quote_tasks_for_tenures_batch,
+    )
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    try:
+        admin_user = User(id=new_id(), email="admin@risklocker.local", name="Admin", password_hash="x", role="admin", status="active")
+        sabrina = User(id=new_id(), email="sabrina@risklocker.local", name="Sabrina", password_hash="x", role="staff", status="active")
+        staff_b = User(id=new_id(), email="staffb@risklocker.local", name="Staff B", password_hash="x", role="staff", status="active")
+        nina = User(id=new_id(), email="nina@risklocker.local", name="Nina", password_hash="x", role="staff", status="active")
+        staff_a = User(id=new_id(), email="staffa@risklocker.local", name="Staff A", password_hash="x", role="staff", status="active")
+
+        c_stmb = InsuranceCompany(id=new_id(), name="Syarikat Takaful Malaysia Am Berhad", slug="takaful-malaysia", status="active")
+        c_lib = InsuranceCompany(id=new_id(), name="Liberty General Insurance Berhad", slug="liberty", status="active")
+        c_etiqa = InsuranceCompany(id=new_id(), name="Etiqa General Insurance Berhad", slug="etiqa", status="active")
+        c_tune = InsuranceCompany(id=new_id(), name="Tune Insurance Malaysia Berhad", slug="tune", status="active")
+        c_allianz = InsuranceCompany(id=new_id(), name="Allianz General Insurance Company (Malaysia) Berhad", slug="allianz", status="active")
+        db.add_all([admin_user, sabrina, staff_b, nina, staff_a, c_stmb, c_lib, c_etiqa, c_tune, c_allianz])
+        db.flush()
+
+        def _make_open_car(plate: str, start_dt: datetime, *, closed: bool = False) -> InsuranceTenure:
+            prev = resolve_or_create_tenure(
+                db,
+                vehicle_no=plate,
+                customer_name=f"Owner {plate}",
+                start_date=datetime(start_dt.year - 1, start_dt.month, start_dt.day, tzinfo=timezone.utc),
+                end_date=start_dt - timedelta(days=1),
+            )
+            cur = resolve_or_create_tenure(
+                db,
+                vehicle_no=plate,
+                customer_name=f"Owner {plate}",
+                start_date=start_dt,
+                end_date=datetime(start_dt.year + 1, start_dt.month, start_dt.day, tzinfo=timezone.utc) - timedelta(days=1),
+            )
+            cur.previous_tenure_id = prev.id
+            cur.stage = "Close - Win" if closed else "Quotations"
+            cur.status = "hit" if closed else "draft"
+            return cur
+
+        t_other_upload = _make_open_car("WAA101", datetime(2027, 1, 15, tzinfo=timezone.utc))
+        t_sabrina_checked = _make_open_car("WBB202", datetime(2027, 1, 20, tzinfo=timezone.utc))
+        t_untouched = _make_open_car("WCC303", datetime(2027, 2, 10, tzinfo=timezone.utc))
+        t_closed = _make_open_car("WDD404", datetime(2027, 2, 12, tzinfo=timezone.utc), closed=True)
+        t_april_open = _make_open_car("WEE505", datetime(2027, 4, 15, tzinfo=timezone.utc))
+        t_april_early_tune = _make_open_car("WFF606", datetime(2027, 4, 20, tzinfo=timezone.utc))
+        t_april_closed = _make_open_car("WGG707", datetime(2027, 4, 25, tzinfo=timezone.utc), closed=True)
+        t_assign_ledger = _make_open_car("WHH808", datetime(2027, 2, 18, tzinfo=timezone.utc))
+        db.commit()
+
+        active_actor = admin_user
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(system_router.router, prefix="/api")
+        app.include_router(tenures_router.router, prefix="/api")
+        app.include_router(comparison_router.router, prefix="/api")
+        app.include_router(sessions_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: active_actor
+
+        def _base_window_slots() -> list[dict]:
+            return [
+                {"scenario": "renewal", "vehicle_bucket": "private_car", "company_ids": [c_stmb.id, c_lib.id, c_etiqa.id]},
+                {"scenario": "renewal", "vehicle_bucket": "private_motor", "company_ids": [c_stmb.id, c_lib.id]},
+                {"scenario": "renewal", "vehicle_bucket": "commercial", "company_ids": [c_stmb.id, c_lib.id]},
+                {"scenario": "new", "vehicle_bucket": "private_car", "company_ids": [c_stmb.id, c_lib.id]},
+                {"scenario": "new", "vehicle_bucket": "private_motor", "company_ids": [c_stmb.id, c_lib.id]},
+                {"scenario": "new", "vehicle_bucket": "commercial", "company_ids": [c_stmb.id, c_lib.id]},
+            ]
+
+        with TestClient(app) as client:
+            r_init = client.put(
+                "/api/settings/quote-assignments",
+                json={
+                    "insurer_assignments": [
+                        {"insurance_company_id": c_stmb.id, "assigned_user_id": sabrina.id},
+                        {"insurance_company_id": c_lib.id, "assigned_user_id": staff_a.id},
+                        {"insurance_company_id": c_etiqa.id, "assigned_user_id": staff_a.id},
+                    ],
+                    "windows": [
+                        {
+                            "id": "win-1",
+                            "name": "Dec 2026 - Mar 2027",
+                            "policy_start_from": "2026-12-14",
+                            "policy_start_to": "2027-03-14",
+                            "is_active": True,
+                            "templates": _base_window_slots(),
+                        }
+                    ],
+                    "special_rules": [],
+                },
+            )
+            assert r_init.status_code == 200, r_init.text
+            win_id = r_init.json()["windows"][0]["id"]
+
+            # 1. Staff B uploads STMB for t_other_upload -> auto-assigned to Staff B, global default stays Sabrina
+            sess_b_stmb = _make_quote_session(db, owner_id=staff_b.id, tenure_id=t_other_upload.id, company=c_stmb.name)
+            sess_b_stmb.company_id = c_stmb.id
+            db.flush()
+            mark_tenure_quote_task_uploaded(db, t_other_upload, sess_b_stmb)
+            db.commit()
+
+            with SessionLocal() as fresh:
+                stmb_assign = fresh.scalar(
+                    select(InsurerStaffAssignment).where(InsurerStaffAssignment.insurance_company_id == c_stmb.id)
+                )
+                assert stmb_assign is not None and stmb_assign.assigned_user_id == sabrina.id
+                res_other = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_other_upload.id)])[t_other_upload.id]["tasks"]
+                by_c_other = {x["company_id"]: x for x in res_other}
+                assert by_c_other[c_stmb.id]["assigned_user_id"] == staff_b.id
+                assert by_c_other[c_stmb.id]["assigned_user_name"] == "Staff B"
+                assert by_c_other[c_stmb.id]["reassigned_after_upload"] is False
+                # Sibling untouched open ledger still defaults to Sabrina
+                res_unt = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_untouched.id)])[t_untouched.id]["tasks"]
+                assert next(x for x in res_unt if x["company_id"] == c_stmb.id)["assigned_user_name"] == "Sabrina"
+
+            # 2. Staff B uploads unlisted Tune on t_other_upload -> Tune auto-added as custom & assigned to Staff B
+            sess_b_tune = _make_quote_session(db, owner_id=staff_b.id, tenure_id=t_other_upload.id, company=c_tune.name)
+            sess_b_tune.company_id = c_tune.id
+            db.flush()
+            mark_tenure_quote_task_uploaded(db, t_other_upload, sess_b_tune)
+            db.commit()
+
+            with SessionLocal() as fresh:
+                res_tune = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_other_upload.id)])[t_other_upload.id]["tasks"]
+                tune_item = next(x for x in res_tune if x["company_id"] == c_tune.id)
+                assert tune_item["source"] == "custom"
+                assert tune_item["status"] == "uploaded"
+                assert tune_item["assigned_user_id"] == staff_b.id
+                assert tune_item["assigned_user_name"] == "Staff B"
+
+            # 3. Manual handover midway on Tune: Staff B -> Staff A; Re-detect keeps Staff A & shows handover indicator
+            r_handover = client.patch(
+                f"/api/tenures/{t_other_upload.id}/quote-tasks/{c_tune.id}",
+                json={"assigned_user_id": staff_a.id, "update_assigned_user": True},
+            )
+            assert r_handover.status_code == 200, r_handover.text
+            tune_ho = next(x for x in r_handover.json()["quote_tasks"]["tasks"] if x["company_id"] == c_tune.id)
+            assert tune_ho["assigned_user_id"] == staff_a.id
+            assert tune_ho["uploaded_by_id"] == staff_b.id
+            assert tune_ho["reassigned_after_upload"] is True
+
+            # Re-detect same session MUST preserve manual handover to Staff A
+            mark_tenure_quote_task_uploaded(db, t_other_upload, sess_b_tune)
+            db.commit()
+            res_after_redetect = resolve_quote_tasks_for_tenures_batch(db, [t_other_upload])[t_other_upload.id]["tasks"]
+            assert next(x for x in res_after_redetect if x["company_id"] == c_tune.id)["assigned_user_id"] == staff_a.id
+
+            # Prepare t_sabrina_checked (Sabrina uploaded & checked STMB -> not overridden),
+            # t_untouched Liberty uploaded (so removing Liberty later preserves uploaded Liberty),
+            # t_closed STMB uploaded by Sabrina + policy issued (must NEVER change on Settings update),
+            # t_april_early_tune Tune uploaded by Staff B before window extension.
+            sess_sab = _make_quote_session(db, owner_id=sabrina.id, tenure_id=t_sabrina_checked.id, company=c_stmb.name)
+            sess_sab.company_id = c_stmb.id
+            mark_tenure_quote_task_uploaded(db, t_sabrina_checked, sess_sab)
+            mark_tenure_quote_task_checked(db, t_sabrina_checked, sess_sab, user=sabrina)
+
+            sess_lib_up = _make_quote_session(db, owner_id=staff_a.id, tenure_id=t_other_upload.id, company=c_lib.name)
+            sess_lib_up.company_id = c_lib.id
+            mark_tenure_quote_task_uploaded(db, t_other_upload, sess_lib_up)
+
+            # Skip Allianz on t_untouched before Allianz is added in Settings to verify skipped stays skipped
+            r_skip_allianz = client.post(
+                f"/api/tenures/{t_untouched.id}/quote-tasks",
+                json={"company_id": c_allianz.id, "status": "skipped"},
+            )
+            assert r_skip_allianz.status_code == 200
+
+            db.add(
+                TenureQuoteTask(
+                    id=new_id(),
+                    tenure_id=t_closed.id,
+                    company_id=c_stmb.id,
+                    assigned_user_id=sabrina.id,
+                    assignment_overridden=False,
+                    status="policy_issued",
+                    source="template",
+                )
+            )
+            sess_apr_tune = _make_quote_session(db, owner_id=staff_b.id, tenure_id=t_april_early_tune.id, company=c_tune.name)
+            sess_apr_tune.company_id = c_tune.id
+            mark_tenure_quote_task_uploaded(db, t_april_early_tune, sess_apr_tune)
+            db.commit()
+
+            # 4+5+6+7. Settings update:
+            # - STMB staff: Sabrina -> Nina
+            # - Window extended: Dec 2026 - Mar 2027 -> Dec 2026 - May 2027
+            # - Window private_car: remove Liberty, add Allianz -> [STMB, Etiqa, Allianz]
+            updated_slots = _base_window_slots()
+            updated_slots[0] = {
+                "scenario": "renewal",
+                "vehicle_bucket": "private_car",
+                "company_ids": [c_stmb.id, c_etiqa.id, c_allianz.id],
+            }
+            r_upd = client.put(
+                "/api/settings/quote-assignments",
+                json={
+                    "insurer_assignments": [
+                        {"insurance_company_id": c_stmb.id, "assigned_user_id": nina.id},
+                        {"insurance_company_id": c_lib.id, "assigned_user_id": staff_a.id},
+                        {"insurance_company_id": c_etiqa.id, "assigned_user_id": staff_a.id},
+                        {"insurance_company_id": c_allianz.id, "assigned_user_id": nina.id},
+                    ],
+                    "windows": [
+                        {
+                            "id": win_id,
+                            "name": "Dec 2026 - May 2027",
+                            "policy_start_from": "2026-12-14",
+                            "policy_start_to": "2027-05-31",
+                            "is_active": True,
+                            "templates": updated_slots,
+                        }
+                    ],
+                    "special_rules": [],
+                },
+            )
+            assert r_upd.status_code == 200, r_upd.text
+            sync_sum = r_upd.json()["sync_summary"]
+            assert sync_sum["reassigned_tasks"] >= 2  # t_sabrina_checked STMB + t_untouched STMB
+            assert sync_sum["removed_empty_tasks"] >= 2  # t_sabrina_checked Liberty + t_untouched Liberty
+
+            with SessionLocal() as fresh:
+                # 4a: t_sabrina_checked STMB moved Sabrina -> Nina with handover indicator
+                res_sc = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_sabrina_checked.id)])[t_sabrina_checked.id]["tasks"]
+                sc_by_c = {x["company_id"]: x for x in res_sc}
+                assert sc_by_c[c_stmb.id]["assigned_user_id"] == nina.id
+                assert sc_by_c[c_stmb.id]["uploaded_by_id"] == sabrina.id
+                assert sc_by_c[c_stmb.id]["reassigned_after_upload"] is True
+                assert c_lib.id not in sc_by_c  # untouched empty Liberty removed
+                assert c_allianz.id in sc_by_c and sc_by_c[c_allianz.id]["assigned_user_id"] == nina.id
+
+                # 4b: t_other_upload STMB stays Staff B, Tune stays Staff A, uploaded Liberty stays intact, Allianz added
+                res_ou = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_other_upload.id)])[t_other_upload.id]["tasks"]
+                ou_by_c = {x["company_id"]: x for x in res_ou}
+                assert ou_by_c[c_stmb.id]["assigned_user_id"] == staff_b.id
+                assert ou_by_c[c_tune.id]["assigned_user_id"] == staff_a.id
+                assert c_lib.id in ou_by_c and ou_by_c[c_lib.id]["status"] == "uploaded"
+                assert c_allianz.id in ou_by_c
+
+                # 5: t_untouched respects skipped Allianz, updates STMB to Nina, removes empty Liberty
+                res_un = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_untouched.id)])[t_untouched.id]["tasks"]
+                un_by_c = {x["company_id"]: x for x in res_un}
+                assert un_by_c[c_stmb.id]["assigned_user_id"] == nina.id
+                assert un_by_c[c_allianz.id]["status"] == "skipped"
+                assert c_lib.id not in un_by_c
+
+                # 4c: Policy Issued closed ledger stays frozen on Sabrina
+                closed_row = fresh.scalar(
+                    select(TenureQuoteTask).where(
+                        TenureQuoteTask.tenure_id == t_closed.id,
+                        TenureQuoteTask.company_id == c_stmb.id,
+                    )
+                )
+                assert closed_row is not None and closed_row.assigned_user_id == sabrina.id
+
+                # 7: Extended window Dec -> May fills April open ledgers (preserving early Tune) & leaves April closed empty
+                res_apr_open = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_april_open.id)])[t_april_open.id]["tasks"]
+                assert {x["company_id"] for x in res_apr_open} == {c_stmb.id, c_etiqa.id, c_allianz.id}
+
+                res_apr_tune = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_april_early_tune.id)])[t_april_early_tune.id]["tasks"]
+                apr_tune_by_c = {x["company_id"]: x for x in res_apr_tune}
+                assert set(apr_tune_by_c.keys()) == {c_tune.id, c_stmb.id, c_etiqa.id, c_allianz.id}
+                assert apr_tune_by_c[c_tune.id]["assigned_user_id"] == staff_b.id
+
+                res_apr_closed = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_april_closed.id)])[t_april_closed.id]["tasks"]
+                assert res_apr_closed == []
+
+            # 8. Assign Ledger & Manual Comparison Entry both auto-assign to actor
+            unlinked_sess = _make_quote_session(db, owner_id=staff_b.id, tenure_id=None, company=c_etiqa.name)
+            unlinked_sess.company_id = c_etiqa.id
+            db.commit()
+
+            r_al = client.post(
+                f"/api/sessions/{unlinked_sess.id}/assign-ledger",
+                json={"mode": "existing", "tenure_id": t_assign_ledger.id},
+            )
+            assert r_al.status_code == 200, r_al.text
+
+            active_actor = staff_b
+            r_manual = client.post(
+                f"/api/comparison/{t_assign_ledger.id}/entry",
+                json={
+                    "company_name": c_tune.name,
+                    "sum_insured": 50000.0,
+                    "motor_premium": 1200.0,
+                    "is_manual": True,
+                },
+            )
+            assert r_manual.status_code == 200, r_manual.text
+
+            with SessionLocal() as fresh:
+                res_al = resolve_quote_tasks_for_tenures_batch(fresh, [fresh.get(InsuranceTenure, t_assign_ledger.id)])[t_assign_ledger.id]["tasks"]
+                al_by_c = {x["company_id"]: x for x in res_al}
+                assert al_by_c[c_etiqa.id]["status"] == "uploaded"
+                assert al_by_c[c_etiqa.id]["assigned_user_id"] == staff_b.id
+                assert al_by_c[c_tune.id]["status"] == "uploaded"
+                assert al_by_c[c_tune.id]["assigned_user_id"] == staff_b.id
+    finally:
+        db.close()
+
 
 
 

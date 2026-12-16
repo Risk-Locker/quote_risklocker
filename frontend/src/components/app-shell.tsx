@@ -30,6 +30,7 @@ import {
   SlidersHorizontal,
   FilePlus,
   HardDrives,
+  Cpu,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useActivePortal } from "@/hooks/useActivePortal";
@@ -121,6 +122,7 @@ const nonMotorNavSections: NavSection[] = [
     staffRestricted: true,
     items: [
       { href: "/non-motor/settings" as Route, label: "Non-Motor Settings", icon: SlidersHorizontal, staffRestricted: true },
+      { href: "/settings/ai-engine" as Route, label: "AI Fleet", icon: Cpu, staffRestricted: true },
     ],
   },
   {
@@ -266,7 +268,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // 2) Portal-specific users cannot open a hidden portal (Motor vs Non-Motor)
   const isRestrictedPlatformRoute =
     Boolean(isStaff) &&
-    !(canNonMotorAdmin && pathname.startsWith("/non-motor/settings")) &&
+    !(canNonMotorAdmin && (pathname.startsWith("/non-motor/settings") || pathname.startsWith("/settings/ai-engine"))) &&
     (pathname.startsWith("/builder") ||
       pathname.startsWith("/extraction") ||
       pathname.startsWith("/settings") ||

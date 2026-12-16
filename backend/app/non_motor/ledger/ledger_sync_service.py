@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+from app.non_motor.comparison.formatters import values_semantically_equal
 from app.non_motor.domain.flexible_dates import parse_flexible_policy_date
 from app.non_motor.domain.policy_identifiers import extract_primary_policy_identifier, normalize_policy_no
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
@@ -163,9 +164,9 @@ def _evaluate_identity_and_quote_warnings(
     ex_ps = (ex_doc.extracted_payload.get("policy_summary") or {}) if ex_doc else {}
     qt_ps, qt_pb = ((qt_doc.extracted_payload.get("policy_summary") or {}), (qt_doc.extracted_payload.get("premium_breakdown") or {})) if qt_doc else ({}, {})
     rn_ps, rn_pb = ((rn_doc.extracted_payload.get("policy_summary") or {}), (rn_doc.extracted_payload.get("premium_breakdown") or {})) if rn_doc else ({}, {})
-    ex_name = normalize_whitespace(ex_ps.get("insured_name")).lower()
-    other_names = [normalize_whitespace((d.extracted_payload.get("policy_summary") or {}).get("insured_name")).lower() for d in (qt_doc, rn_doc) if d]
-    if ex_doc and (qt_doc or rn_doc) and ex_name and any(n and n != ex_name for n in other_names):
+    ex_name = ex_ps.get("insured_name")
+    other_names = [(d.extracted_payload.get("policy_summary") or {}).get("insured_name") for d in (qt_doc, rn_doc) if d]
+    if ex_doc and (qt_doc or rn_doc) and ex_name and any(n and not values_semantically_equal(n, ex_name) for n in other_names):
         upsert_auto_warning(
             db, session_id=sid, document_id=str((rn_doc or qt_doc).id), warning_type="insured_mismatch", severity="warning",
             title="Insured Name Differs From Existing Policy", detail=f"Existing: '{ex_ps.get('insured_name')}' vs Renewal: '{(rn_ps if rn_doc else qt_ps).get('insured_name')}'",
@@ -183,7 +184,7 @@ def _evaluate_identity_and_quote_warnings(
             ("Situation of Risk", qt_ps.get("risk_location"), rn_ps.get("risk_location")),
             ("PIAM Code", qt_ps.get("piam_code"), rn_ps.get("piam_code")),
         ):
-            if a_val and b_val and normalize_whitespace(a_val).lower() != normalize_whitespace(b_val).lower():
+            if a_val and b_val and not values_semantically_equal(a_val, b_val):
                 diffs_qp.append(f"{lbl}: Quote '{a_val}' vs Policy '{b_val}'")
     if diffs_qp:
         upsert_auto_warning(
@@ -205,11 +206,18 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
     raw_ex_no = _sync_policy_identity_and_dup_check(db, session_obj, ex_doc, qt_doc, rn_doc)
     _sync_typed_metadata_and_amounts(session_obj, ex_doc or qt_doc or rn_doc, ex_doc, qt_doc, rn_doc, raw_ex_no)
 
-    comp = build_baseline_comparison_bundle(slot_map, load_clause_rules(db))
+    comp = build_baseline_comparison_bundle(
+        slot_map,
+        load_clause_rules(db),
+        saved_ai_comparison=session_obj.comparison_payload if isinstance(session_obj.comparison_payload, dict) else None,
+    )
     _evaluate_slot_warnings(db, session_obj, ready_docs, comp)
     db.flush()
 
     open_warnings = db.scalars(select(NonMotorVerificationWarning).where(NonMotorVerificationWarning.session_id == session_obj.id, NonMotorVerificationWarning.status == "open")).all()
-    session_obj.critical_alert_count = sum(1 for w in open_warnings if w.severity == "critical")
-    session_obj.mismatch_count = sum(1 for r in comp["must_check_rows"] if r["status"] in ("mismatch", "changed", "critical"))
+    ai_findings = ((session_obj.comparison_payload or {}).get("crucial_findings") or []) if isinstance(session_obj.comparison_payload, dict) else []
+    ai_crit = sum(1 for f in ai_findings if isinstance(f, dict) and str(f.get("severity") or "").lower() == "critical")
+    ai_warn = sum(1 for f in ai_findings if isinstance(f, dict) and str(f.get("severity") or "").lower() in ("critical", "warning"))
+    session_obj.critical_alert_count = max(sum(1 for w in open_warnings if w.severity == "critical"), ai_crit)
+    session_obj.mismatch_count = ai_warn if ai_findings else sum(1 for r in comp["must_check_rows"] if r["status"] in ("mismatch", "changed", "critical"))
     reconcile_workflow_stage(session_obj, slot_map, ready_docs)

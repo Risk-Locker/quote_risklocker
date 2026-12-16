@@ -159,13 +159,10 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
                   <Separator
                     onPointerDown={() => ctrl.setIsDragging(true)}
                     title="Drag to resize panes"
-                    className="w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                    className="relative w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
                   >
-                    <div
-                      className={`w-1 h-16 rounded-full transition-colors ${
-                        ctrl.isDragging ? "bg-[var(--rl-red)]" : "bg-[#d1d1d6] group-hover:bg-[var(--rl-black)]"
-                      }`}
-                    />
+                    <div className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] transition-colors ${ctrl.isDragging ? "bg-black" : "bg-[#52525b] group-hover:bg-black"}`} />
+                    <div className={`relative z-10 w-1.5 h-16 rounded-full transition-colors ${ctrl.isDragging ? "bg-black" : "bg-[#3f3f46] group-hover:bg-black"}`} />
                   </Separator>
                 )}
                 <Panel id={pane.id} defaultSize={`${ctrl.activeLayout[pane.id]}%`} minSize="15%" className="min-w-0 h-full">

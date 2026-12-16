@@ -43,8 +43,8 @@ export function FreeClausesCard({
   const activeFreePerils = freePerils.filter((p) => p.values[slot]);
 
   return (
-    <div className="px-3 pb-2 bg-[var(--rl-bg)]/35 flex flex-col">
-      <div className="flex-1 flex flex-col rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] overflow-hidden">
+    <div className="px-3 pb-2 bg-[#f4f5f7]/60 flex flex-col">
+      <div className="flex-1 flex flex-col rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-white overflow-hidden">
         <AlignedSectionHeader
           sectionKey="clauses"
           title="Free Clauses, Warranties & Other Perils"

@@ -460,6 +460,7 @@ jobs:
                 sed -i "s|connect-src 'self'[^;]*;|connect-src 'self' https://tiles.openfreemap.org https://server.arcgisonline.com;|g" "$f" 2>/dev/null || true
                 sed -i "s|img-src 'self'[^;]*;|img-src 'self' data: blob: https://tiles.openfreemap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com;|g" "$f" 2>/dev/null || true
                 sed -i "s|worker-src 'self' blob:[^;]*;|worker-src 'self' blob:; child-src 'self' blob:;|g" "$f" 2>/dev/null || true
+                sed -i -E "s|(; child-src 'self' blob:){2,}|; child-src 'self' blob:|g" "$f" 2>/dev/null || true
               fi
             done
             if nginx -t 2>/dev/null; then

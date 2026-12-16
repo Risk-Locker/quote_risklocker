@@ -21,8 +21,8 @@ export function PropertyItemsTrackCard({
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
 }) {
   return (
-    <div className="px-3 pb-2 bg-[var(--rl-bg)]/35 flex flex-col">
-      <div className="flex-1 flex flex-col rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-surface)] overflow-hidden">
+    <div className="px-3 pb-2 bg-[#f4f5f7]/60 flex flex-col">
+      <div className="flex-1 flex flex-col rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-white overflow-hidden">
         <AlignedSectionHeader
           sectionKey="coverage"
           title="Property Insured & Sums Insured"
@@ -32,8 +32,26 @@ export function PropertyItemsTrackCard({
         />
         {open && (
           <div className="p-2.5 space-y-1.5 flex-1">
-            {propertyItemDiffs.length === 0 && coverageItems.length === 0 ? (
-              <p className="text-[11.5px] text-[var(--rl-text-muted)]">No itemized property lines extracted.</p>
+            {coverageItems.length > 0 ? (
+              coverageItems.map((item, idx) => (
+                <div key={idx} className="rounded-[var(--rl-radius-sm)] border border-[#e2e4ea] bg-[#f8f9fb] p-2 space-y-0.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-[11.5px] font-semibold text-[#111318] leading-snug">
+                      {item.item_no ? <span className="font-mono text-[10px] font-bold text-[#475569] mr-1.5">{item.item_no}</span> : null}
+                      {item.title}
+                    </div>
+                    <PagePill page={item.page_number} onClick={(pg) => onInspectPage(slot, pg)} />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] font-semibold text-[#111318] tabular-nums">
+                    <span>SI: {item.sum_insured || "—"}</span>
+                    {(item.rate || item.premium) && (
+                      <span className="text-[#475569]">
+                        {[item.rate ? `Rate ${item.rate}` : null, item.premium ? `Prem ${item.premium}` : null].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))
             ) : propertyItemDiffs.length > 0 ? (
               propertyItemDiffs.map((row, idx) => {
                 const val = row.values[slot];
@@ -41,30 +59,19 @@ export function PropertyItemsTrackCard({
                 return (
                   <div
                     key={`${row.key}-${idx}`}
-                    className={`rounded-[var(--rl-radius-sm)] border p-2 text-[11.5px] space-y-0.5 ${
-                      changed ? "border-amber-300 bg-amber-50/70" : "border-[var(--rl-border)] bg-[var(--rl-bg)]/45"
+                    className={`rounded-[var(--rl-radius-sm)] border p-2 text-[11.5px] ${
+                      changed ? "border-amber-300 bg-amber-50/70" : "border-[#e2e4ea] bg-[#f8f9fb]"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2 font-semibold text-[var(--rl-text-strong)]">
+                    <div className="flex items-start justify-between gap-2 font-semibold text-[#111318]">
                       <span className="truncate">{row.descriptions[slot] || `${row.item_no} ${row.title}`}</span>
-                      <span className="font-mono shrink-0">{val || "Not listed"}</span>
+                      <span className="font-mono shrink-0 tabular-nums">{val || "Not listed"}</span>
                     </div>
                   </div>
                 );
               })
             ) : (
-              coverageItems.map((item, idx) => (
-                <div key={idx} className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)]/45 p-2 space-y-0.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="text-[11.5px] font-semibold text-[var(--rl-text-strong)] leading-snug">
-                      {item.item_no ? <span className="font-mono text-[10px] text-[var(--rl-text-muted)] mr-1">{item.item_no}</span> : null}
-                      {item.title}
-                    </div>
-                    <PagePill page={item.page_number} onClick={(pg) => onInspectPage(slot, pg)} />
-                  </div>
-                  <div className="font-mono text-[10.5px] font-semibold text-[var(--rl-text-strong)]">SI: {item.sum_insured || "—"}</div>
-                </div>
-              ))
+              <p className="text-[11.5px] text-[#64748b]">No itemized property lines extracted.</p>
             )}
           </div>
         )}

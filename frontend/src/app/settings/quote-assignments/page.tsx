@@ -90,6 +90,10 @@ interface QuoteAssignmentsResponse {
   corporate_accounts: CorporateAccountOption[];
   templates: TemplateMatrixSlot[];
   can_edit: boolean;
+  sync_summary?: {
+    reassigned_tasks: number;
+    removed_empty_tasks: number;
+  };
 }
 
 function makeDefaultSlots(): TemplateMatrixSlot[] {
@@ -434,7 +438,19 @@ export default function SettingsQuoteAssignmentsPage() {
       });
       setData(updated);
       hydrateDraftState(updated);
-      toast("Quote windows, special client rules, and staff assignments saved.", "success");
+      const reassignedCnt = updated.sync_summary?.reassigned_tasks ?? 0;
+      const removedCnt = updated.sync_summary?.removed_empty_tasks ?? 0;
+      if (reassignedCnt > 0 || removedCnt > 0) {
+        const summaryParts: string[] = [];
+        if (reassignedCnt > 0) summaryParts.push(`reassigned ${reassignedCnt} open task(s)`);
+        if (removedCnt > 0) summaryParts.push(`removed ${removedCnt} empty unticked slot(s)`);
+        toast(
+          `Saved (${summaryParts.join(", ")}; Policy Issued & manual overrides untouched).`,
+          "success",
+        );
+      } else {
+        toast("Quote windows, special client rules, and staff assignments saved.", "success");
+      }
     } catch (err) {
       const msg = apiErrorMessage(err);
       setError(msg);
@@ -521,7 +537,7 @@ export default function SettingsQuoteAssignmentsPage() {
                       Default Insurer Ownership
                     </h2>
                     <p className="text-[11px] text-[var(--rl-text-muted)]">
-                      Auto-assigns pending slots from now forward
+                      Uploading a quote auto-assigns that insurer on that ledger to the uploader; staff changes here update open non-overridden tasks
                     </p>
                   </div>
                 </div>

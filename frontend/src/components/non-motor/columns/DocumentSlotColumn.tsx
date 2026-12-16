@@ -98,7 +98,8 @@ export function DocumentSlotColumn({
         <>
           <MustCheckTrackSection
             slot={slot} baselineSlot={baselineSlot} payload={payload} baselinePayload={baselinePayload} mcMap={mcMap}
-            chargeablePerils={chargeablePerils} open={!sectionCollapsed.must_check} isPartial={isPartial}
+            chargeablePerils={chargeablePerils} aiComparison={session.comparison_summary?.ai_comparison}
+            open={!sectionCollapsed.must_check} isPartial={isPartial}
             issueSortMode={issueSortMode} highlightedLabel={highlightedLabel} onHoverLabel={onHoverLabel}
             onToggleSection={onToggleSection}
           />

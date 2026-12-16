@@ -66,14 +66,14 @@ export function NonMotorAnalysisPanel({
   return (
     <div className="flex flex-col h-full bg-[var(--rl-surface)]">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--rl-border)] px-3.5 py-2.5 bg-[var(--rl-bg)]/60 shrink-0">
+      <div className="flex items-center justify-between gap-2 border-b border-[#d8dae0] px-3.5 py-2.5 bg-[#f4f5f7] shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Sparkle size={15} weight="fill" className="text-[var(--rl-red)] shrink-0" />
-          <span className="text-[12.5px] font-bold text-[var(--rl-text-strong)] truncate">
-            AI Review
+          <Sparkle size={15} weight="fill" className="text-[#111318] shrink-0" />
+          <span className="text-[12.5px] font-bold text-[#111318] truncate">
+            AI Underwriter Audit
           </span>
           {session.comparison_meta?.duration_seconds ? (
-            <span className="font-mono text-[10.5px] text-[var(--rl-text-muted)]">
+            <span className="font-mono text-[10.5px] text-[#64748b] tabular-nums">
               ({Math.round(session.comparison_meta.duration_seconds)}s)
             </span>
           ) : null}

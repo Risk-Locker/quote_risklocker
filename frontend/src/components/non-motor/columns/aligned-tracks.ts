@@ -15,6 +15,7 @@ export const MUST_CHECK_ORDERED_KEYS = [
   "policy_period",
   "location_no",
   "risk_location",
+  "construction_class",
   "occupied_as",
   "piam_code",
   "sum_insured_totals",
@@ -32,14 +33,10 @@ const BACKEND_TO_TRACK_KEY: Record<string, string> = {
 const SUMMARY_TRACK_IDS = [
   "summary:insurer",
   "summary:policy_or_quote_no",
-  "summary:date_of_issue",
   "summary:insured_name",
   "summary:interested_parties",
   "summary:policy_class",
   "summary:scope_of_cover",
-  "summary:construction_class",
-  "summary:basic_rate",
-  "summary:account_product_inv",
 ] as const;
 
 const PREMIUM_TRACK_IDS = [
@@ -111,7 +108,12 @@ export function normalizeWhitespace(val: string | null | undefined): string {
 }
 
 export function normCompareText(val: string | null | undefined): string {
-  return normalizeWhitespace(val).toLowerCase();
+  const clean = normalizeWhitespace(val).toLowerCase();
+  const numericOnly = clean.replace(/^(rm|myr)\s*/i, "").replace(/,/g, "");
+  if (numericOnly && /^\d+(\.\d+)?$/.test(numericOnly)) {
+    return Number(numericOnly).toFixed(2);
+  }
+  return clean.replace(/[^a-z0-9]+/g, " ").trim();
 }
 
 export function isDifferentFromBaseline(

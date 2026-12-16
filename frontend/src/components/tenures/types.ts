@@ -62,6 +62,7 @@ export interface QuoteTaskItem {
   assigned_user_id: string | null;
   assigned_user_name: string | null;
   assignment_overridden?: boolean;
+  reassigned_after_upload?: boolean;
   status: "pending" | "uploaded" | "checked" | "policy_issued" | "skipped" | "closed" | string;
   is_done?: boolean;
   stage_label?: string | null;

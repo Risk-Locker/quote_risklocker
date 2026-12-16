@@ -4008,14 +4008,14 @@ export function ComparisonMatrix({
                       >
                         <div
                           className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] transition-colors ${
-                            isPanelDragging ? "bg-[#1b1717]" : "bg-[#dcdce2] group-hover:bg-[#1b1717]"
+                            isPanelDragging ? "bg-black" : "bg-[#52525b] group-hover:bg-black"
                           }`}
                         />
                         <div
                           className={`relative z-10 sticky top-[44vh] h-11 w-4 rounded-full border shadow-xs flex items-center justify-center transition-colors ${
                             isPanelDragging
-                              ? "border-[#1b1717] bg-[#1b1717] text-white"
-                              : "border-[#d1d1d6] bg-white text-[#6e6e73] group-hover:border-[#1b1717] group-hover:bg-[#1b1717] group-hover:text-white"
+                              ? "border-black bg-black text-white"
+                              : "border-[#52525b] bg-[#3f3f46] text-white group-hover:border-black group-hover:bg-black group-hover:text-white"
                           }`}
                         >
                           <DotsSixVertical size={12} weight="bold" />

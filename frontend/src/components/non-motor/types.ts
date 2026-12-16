@@ -6,8 +6,10 @@ import type {
   NonMotorComparisonStatus,
   NonMotorExtractedPayload,
   NonMotorExtractionStatus,
+  NonMotorFleetCallLog,
   NonMotorIssueSortMode,
   NonMotorLayoutVariant,
+  NonMotorPageLogEntry,
   NonMotorSlotKey,
   NonMotorWorkflowStage,
 } from "./types-extraction";
@@ -173,6 +175,7 @@ export interface NonMotorExtractionMeta {
   sec_per_batch?: number;
   total_pages?: number;
   pages_scanned?: number;
+  operative_pages?: number[];
   pages_skipped_boilerplate?: number;
   skipped_boilerplate_pages?: Array<{
     page_number: number;
@@ -181,6 +184,8 @@ export interface NonMotorExtractionMeta {
     brief_label: string;
     has_deal_specific_data?: boolean;
   }>;
+  page_logs?: NonMotorPageLogEntry[];
+  fleet_calls?: NonMotorFleetCallLog[];
   triage_bypassed?: boolean;
   batches_processed?: number;
   models_used?: string[];
@@ -277,7 +282,10 @@ export interface NonMotorCitation {
 export interface NonMotorCrucialFinding {
   id: string;
   severity: "critical" | "warning" | "info";
+  category?: string;
   title: string;
+  found_in_target?: string | null;
+  expected_from_baseline?: string | null;
   detail: string;
   impact?: string;
   target_label?: string | null;
@@ -285,10 +293,12 @@ export interface NonMotorCrucialFinding {
 }
 
 export interface NonMotorAlignedRow {
+  key?: string;
   section: "overview" | "risk" | "coverage" | "pricing" | "terms";
   label: string;
   values: Record<NonMotorSlotKey, string | null>;
-  status: "unchanged" | "changed" | "risk" | "improved" | "not_found";
+  status: "match" | "unchanged" | "changed" | "critical" | "risk" | "improved" | "not_found" | "info";
+  delta_text?: string | null;
   note?: string | null;
   citations?: NonMotorCitation[];
 }
@@ -305,6 +315,7 @@ export interface NonMotorAiClauseDiffEntry {
 
 export interface NonMotorAiComparison {
   executive_verdict: string;
+  policy_class_detected?: string | null;
   whats_better?: string[];
   whats_worse_or_risky?: string[];
   broker_action_items?: string[];
@@ -351,8 +362,10 @@ export interface NonMotorSessionDetail {
     compared_at?: string;
     duration_seconds?: number;
     slots_compared?: NonMotorSlotKey[];
+    native_pdf_attached?: boolean;
     models_used?: string[];
     total_tokens?: number;
+    fleet_calls?: NonMotorFleetCallLog[];
     progress?: NonMotorProgressMeta;
   };
   notes: string;
