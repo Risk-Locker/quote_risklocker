@@ -42,6 +42,8 @@ export interface TenureSpec {
   coverage_period_formatted: string;
   expiry_month: string;
   status: string;
+  stage?: string | null;
+  is_policy_confirmed?: boolean;
   road_tax: number;
   runner_fee: number;
   include_road_tax?: boolean;

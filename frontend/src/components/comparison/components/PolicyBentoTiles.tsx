@@ -8,7 +8,7 @@ import {
   Check,
   DownloadSimple,
   FilePdf,
-  LinkBreak,
+  Trash,
   UploadSimple,
 } from "@phosphor-icons/react";
 import { fileUrl } from "@/lib/api";
@@ -641,9 +641,10 @@ export function PolicyBentoTiles({
               disabled={isUnlinkingCovernote}
               onClick={onUnlinkCovernote}
               className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 font-semibold text-rose-700 cursor-pointer disabled:opacity-50"
+              title="Delete Cover Note (moves to Trash)"
             >
-              <LinkBreak size={10} weight="bold" />
-              <span>{isUnlinkingCovernote ? "..." : "Unlink"}</span>
+              <Trash size={10} weight="bold" />
+              <span>{isUnlinkingCovernote ? "..." : "Delete"}</span>
             </button>
           )}
           {!isCurrent && sourceKind === "covernote" && onUnlinkTimelineCovernote && !isReadOnly && card && (
@@ -652,9 +653,10 @@ export function PolicyBentoTiles({
                 type="button"
                 onClick={() => onSetConfirmUnlink(true)}
                 className="inline-flex items-center gap-0.5 rounded-[var(--rl-radius-sm)] border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 font-semibold text-rose-700 cursor-pointer"
+                title="Delete Cover Note (moves to Trash)"
               >
-                <LinkBreak size={10} weight="bold" />
-                <span>Unlink</span>
+                <Trash size={10} weight="bold" />
+                <span>Delete</span>
               </button>
             ) : (
               <div className="w-full flex items-center justify-between gap-1 rounded-[var(--rl-radius-sm)] border border-rose-300 bg-rose-50 px-1.5 py-0.5">

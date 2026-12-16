@@ -733,6 +733,7 @@ export function ComparisonMatrix({
     }
   };
   const [isUnlinkingCovernote, setIsUnlinkingCovernote] = useState(false);
+  const [isTogglingPolicyIssue, setIsTogglingPolicyIssue] = useState(false);
   const [promotingEntryId, setPromotingEntryId] = useState<string | null>(null);
   const [showUnlinkModal, setShowUnlinkModal] = useState(false);
   const [showEditCovernoteModal, setShowEditCovernoteModal] = useState(false);
@@ -801,10 +802,10 @@ export function ComparisonMatrix({
       await api(`/comparison/${targetTenureId}/covernote`, {
         method: "DELETE",
       });
-      toast(`Unlinked Cover Note from ${periodLabel} Policy Ledger`, "warning");
+      toast(`Deleted Cover Note from ${periodLabel} Policy Ledger (moved to Trash)`, "warning");
       await fetchComparison(true);
     } catch (err: any) {
-      triggerStatus("error", "Unlink Cover Note Failed", err.message || String(err));
+      triggerStatus("error", "Delete Cover Note Failed", err.message || String(err));
     } finally {
       setIsUnlinkingCovernote(false);
     }
@@ -816,13 +817,37 @@ export function ComparisonMatrix({
       await api(`/comparison/${tenureId}/covernote`, {
         method: "DELETE",
       });
-      triggerStatus("success", "Cover Note Removed", "The cover note was removed and policy stage reverted to Quotations.");
+      triggerStatus("success", "Cover Note Deleted", "Cover Note moved to Trash and policy stage reset to Quotations.");
       setShowUnlinkModal(false);
       await fetchComparison(true);
     } catch (err: any) {
-      triggerStatus("error", "Remove Cover Note Failed", err.message || String(err));
+      triggerStatus("error", "Delete Cover Note Failed", err.message || String(err));
     } finally {
       setIsUnlinkingCovernote(false);
+    }
+  };
+
+  const handleTogglePolicyIssued = async (confirmIssued: boolean) => {
+    try {
+      setIsTogglingPolicyIssue(true);
+      await api(`/tenures/${tenureId}/ledger-fields`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          stage: "Issue Policy",
+          status: confirmIssued ? "hit" : "draft",
+        }),
+      });
+      toast(
+        confirmIssued
+          ? "Policy confirmed as Issued (HIT) and synced with Renewal Ledger."
+          : "Reverted to Pending Policy Confirmation — Cover Note PDF kept attached for rechecking.",
+        "success",
+      );
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Policy Confirmation Failed", err?.message || String(err));
+    } finally {
+      setIsTogglingPolicyIssue(false);
     }
   };
 
@@ -3817,6 +3842,8 @@ export function ComparisonMatrix({
               isUploadingPrevPolicy={isUploadingPrevPolicy}
               onUnlinkCovernote={handleUnlinkCovernote}
               onUnlinkTimelineCovernote={handleUnlinkTimelineCovernote}
+              isTogglingPolicyIssue={isTogglingPolicyIssue}
+              onTogglePolicyIssued={isReadOnly ? undefined : handleTogglePolicyIssued}
               onOpenEditCovernote={() => setShowEditCovernoteModal(true)}
               onOpenEditTimelineCard={(card) => setEditingTimelineCard(card)}
               onPatchCovernoteField={isReadOnly ? undefined : handlePatchCovernote}

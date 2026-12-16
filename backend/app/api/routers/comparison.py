@@ -21,12 +21,12 @@ from pathlib import Path
 from app.api.deps import current_user, require_motor_portal_user, settings_dep
 from app.auth.rbac import require_role
 from app.core.audit import record_audit_event
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError, _integrity_message
 from app.db.session import get_db
 from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update, realtime_hub
-from app.models.enums import Role
-from app.models.tables import DraftBenefitSelection, InsuranceCompany, InsuranceTenure, Session as SessionModel, TenureComparisonEntry, UploadedFile, User, new_id
+from app.models.enums import RecordStatus, Role
+from app.models.tables import DraftBenefitSelection, InsuranceCompany, InsuranceTenure, Session as SessionModel, TenureComparisonEntry, TrashRecord, UploadedFile, User, new_id
 from app.services.marketing_comparison.whatsapp_teaser_service import (
     clear_confirmed_tenure_whatsapp_teaser,
     compile_style_to_template,
@@ -3316,7 +3316,7 @@ def unlink_tenure_covernote(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Unlink the active Cover Note from the tenure without deleting the session/file."""
+    """Delete/unseal the active Cover Note from the tenure and move its session/file cleanly to Trash."""
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     tenure = db.get(InsuranceTenure, tenure_id)
@@ -3325,23 +3325,65 @@ def unlink_tenure_covernote(
 
     from app.services.insurance_tenure_service import unseal_tenure_covernote
 
+    target_cn_sessions: list[SessionModel] = []
+    seen_cn_sids: set[str] = set()
+    if tenure.covernote_session_id:
+        cn_main = db.get(SessionModel, tenure.covernote_session_id)
+        if cn_main is not None:
+            target_cn_sessions.append(cn_main)
+            seen_cn_sids.add(cn_main.id)
+    for extra_cn in db.scalars(
+        select(SessionModel).where(
+            SessionModel.tenure_id == tenure.id,
+            SessionModel.document_type == "covernote",
+            SessionModel.status != "trash",
+        )
+    ).all():
+        if extra_cn.id not in seen_cn_sids:
+            target_cn_sessions.append(extra_cn)
+            seen_cn_sids.add(extra_cn.id)
+
     unseal_tenure_covernote(
         db=db,
         tenure=tenure,
         unlink_all=True,
     )
 
+    retention_days = getattr(get_settings(), "trash_retention_days", 30)
+    for cn_sess in target_cn_sessions:
+        cn_sess.status = "trash"
+        cn_sess.is_tenure_active = False
+        cn_sess.tenure_id = None
+        if cn_sess.uploaded_file_id:
+            uploaded = db.get(UploadedFile, cn_sess.uploaded_file_id)
+            if uploaded is not None and not uploaded.deleted_at:
+                orig_st = uploaded.status
+                uploaded.status = RecordStatus.DELETED.value
+                uploaded.mark_deleted(retention_days)
+                if uploaded.draft and not uploaded.draft.deleted_at:
+                    uploaded.draft.status = RecordStatus.DELETED.value
+                    uploaded.draft.mark_deleted(retention_days)
+                db.add(
+                    TrashRecord(
+                        entity_type="uploaded_file",
+                        entity_id=uploaded.id,
+                        original_status=orig_st,
+                        deleted_by=user.id,
+                        purge_after=None,
+                    )
+                )
+
     db.commit()
     publish_realtime_update(
         scope="comparison",
         resource_id=tenure_id,
         actor=user,
-        summary="Cover note unlinked",
-        extra_scopes=("ledger",),
+        summary="Cover note deleted",
+        extra_scopes=("ledger", "sessions"),
         targets=build_tenure_sync_targets(db, tenure_id),
         origin_tab_id=x_client_tab_id,
     )
-    return {"status": "success", "tenure_id": tenure_id, "message": "Cover note unlinked successfully"}
+    return {"status": "success", "tenure_id": tenure_id, "message": "Cover note deleted successfully"}
 
 
 class LinkCovernoteRequest(BaseModel):

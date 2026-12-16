@@ -49,7 +49,7 @@ export function TenureStageSelector({
   const { toast } = useToast();
   const isHit = t.stage === "Close - Win" || t.status === "hit";
   const isMiss = t.stage === "Close - Lose" || t.status === "miss";
-  const hasCn = Boolean(t.covernote_policy || t.is_covernote_issued);
+  const hasCn = Boolean(t.covernote_session_id || t.covernote_policy || t.is_covernote_issued);
   const quoteCount = t.sourced_quotes?.length ?? 0;
 
   const daysBadge = (
@@ -84,9 +84,9 @@ export function TenureStageSelector({
     }
     if (stId === "Issue Policy") {
       const hitTs = t.stage_history?.["Close - Win"] || ts;
-      if (hitTs) return `${fullLabel}\nIssued / HIT: ${formatDateTimeSafe(hitTs)}`;
+      if (isHit && hitTs) return `${fullLabel}\nIssued / HIT: ${formatDateTimeSafe(hitTs)}`;
       return hasCn
-        ? `${fullLabel}\nClick to mark Issued & HIT`
+        ? `${fullLabel}\nCover Note attached — click to confirm Policy Issued · HIT`
         : `${fullLabel}\nUpload Cover Note PDF to issue policy (auto-HIT)`;
     }
     if (stId === "Quotations") {
@@ -123,7 +123,7 @@ export function TenureStageSelector({
     (t.checked_at && t.checked_session_id) ||
       (t.quote_tasks?.checked_count ?? 0) > 0,
   );
-  const checkDone = isHit || hasCn || hasWorkspaceCheckedQuote;
+  const checkDone = isHit || hasWorkspaceCheckedQuote || stageRank >= 1;
   const materialDone = isHit || stageRank > 2;
   const followUpDone = isHit || isClientApproved || t.stage === "Issue Policy";
   const policyDone = isHit;
@@ -138,9 +138,11 @@ export function TenureStageSelector({
           ? 3
           : stageRank === 2
             ? 2
-            : quoteCount > 0 && !checkDone
+            : stageRank === 1
               ? 1
-              : stageRank;
+              : quoteCount > 0 && !checkDone
+                ? 1
+                : stageRank;
 
   const openQuoteForChecking = () => {
     const uncheckedTasks = (t.quote_tasks?.tasks || []).filter(
@@ -184,7 +186,7 @@ export function TenureStageSelector({
   };
 
   const handleNodeClick = (nodeId: (typeof NODES)[number]["id"]) => {
-    if (isHit && nodeId !== "Issue Policy") {
+    if (isHit) {
       onOpenRevertHitModal(t);
       return;
     }
@@ -193,27 +195,19 @@ export function TenureStageSelector({
         onOpenCovernoteUpload(t);
         return;
       }
-      void onPatchField(t.id, { stage: "Issue Policy" });
+      // Confirm attached Cover Note PDF as Policy Issued · HIT
+      void onPatchField(t.id, { stage: "Issue Policy", status: "hit" });
       return;
     }
-    if (
-      hasCn &&
-      (nodeId === "Quotations" ||
-        nodeId === "Checked" ||
-        nodeId === "Material to Client" ||
-        nodeId === "Follow Up")
-    ) {
-      toast(
-        `Policy pipeline is locked for ${t.vehicle_no || "this vehicle"} because an official Cover Note was issued. Unlink it in Comparison first.`,
-        "warning",
-      );
-      return;
-    }
-    if (nodeId === "Checked" && !checkDone) {
+    if (nodeId === "Checked" && !hasWorkspaceCheckedQuote && stageRank === 0) {
       openQuoteForChecking();
       return;
     }
-    void onPatchField(t.id, { stage: nodeId, ...(isMiss ? { status: "draft" } : {}) });
+    if (nodeId === "Quotations" && stageRank >= 1) {
+      void onPatchField(t.id, { stage: "Quotations", status: "draft", clear_checked: true });
+      return;
+    }
+    void onPatchField(t.id, { stage: nodeId, status: "draft" });
   };
 
   // Concept 1 Connected 4-Node String (preserved across all states so timestamps stay inspectable)
@@ -287,28 +281,30 @@ export function TenureStageSelector({
     centerSub = t.miss_reason || "Marked lost";
     boxClass = "border-rose-200 bg-rose-50/75 text-rose-950";
   } else if (t.stage === "Issue Policy") {
-    centerTitle = "Policy Issue Pending";
-    centerSub = hasCn ? "Confirm Cover Note → HIT" : "Upload Cover Note PDF";
-    boxClass = "border-amber-200 bg-amber-50/75 text-amber-950";
+    centerTitle = hasCn ? "Pending Policy Confirm" : "Policy Issue Pending";
+    centerSub = hasCn ? "Cover Note attached · Click Issue Policy to confirm" : "Upload Cover Note PDF";
+    boxClass = "border-amber-300 bg-amber-50/85 text-amber-950";
   } else if (isClientApproved) {
     centerTitle = "Client Approved · Proceed Policy";
-    centerSub = hasCn ? "Confirm Cover Note → HIT" : "Approved — upload Cover Note to issue policy";
+    centerSub = hasCn ? "Cover Note attached · Confirm Policy Issued → HIT" : "Approved — upload Cover Note to issue policy";
     boxClass = "border-emerald-200 bg-emerald-50/75 text-emerald-950";
   } else if (isFollowUp) {
     centerTitle = "Follow Up with Client";
-    centerSub = "No reply yet — follow up for client approval";
+    centerSub = hasCn ? "CN attached (recheck) · Follow up for approval" : "No reply yet — follow up for client approval";
     boxClass = "border-amber-200 bg-amber-50/75 text-amber-950";
   } else if (t.stage === "Material to Client") {
     centerTitle = "Material Sent to Client";
-    centerSub = "Follow up for reply or mark Client Approved";
+    centerSub = hasCn ? "CN attached (recheck) · Follow up or Client Approved" : "Follow up for reply or mark Client Approved";
     boxClass = "border-indigo-200 bg-indigo-50/75 text-indigo-950";
   } else if (t.stage === "Checked") {
     centerTitle = "Quotation Checked";
-    centerSub = "Ready to send Material to Client";
+    centerSub = hasCn ? "CN attached (recheck) · Ready for Material to Client" : "Ready to send Material to Client";
     boxClass = "border-teal-200 bg-teal-50/75 text-teal-950";
-  } else if (quoteCount > 0) {
-    centerTitle = "Awaiting Quotation Check";
-    centerSub = `${quoteCount} quote${quoteCount === 1 ? "" : "s"} uploaded`;
+  } else if (quoteCount > 0 || hasCn) {
+    centerTitle = hasCn ? "Recheck Quote / Cover Note" : "Awaiting Quotation Check";
+    centerSub = hasCn
+      ? "Cover Note still attached · Re-check before confirming Policy"
+      : `${quoteCount} quote${quoteCount === 1 ? "" : "s"} uploaded`;
     boxClass = "border-amber-200 bg-amber-50/65 text-amber-950";
   }
 
@@ -347,8 +343,15 @@ export function TenureStageSelector({
         "border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900";
       onSecondaryAction = () => handleNodeClick("Follow Up");
     } else if (t.stage === "Issue Policy") {
-      nextActionLabel = "Issue Policy";
+      nextActionLabel = hasCn ? "Confirm Policy Issued" : "Issue Policy";
+      nextActionClass = hasCn
+        ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+        : "bg-[#1b1717] hover:bg-black text-white";
       onNextAction = () => handleNodeClick("Issue Policy");
+      secondaryActionLabel = "Follow Up";
+      secondaryActionClass =
+        "border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-700";
+      onSecondaryAction = () => handleNodeClick("Follow Up");
     }
   }
 

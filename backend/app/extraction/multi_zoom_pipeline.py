@@ -429,11 +429,11 @@ def run_multi_zoom_vision_pipeline(
     op_pdf = pass1.get("operative_pdf_bytes") or pdf_bytes
     page_number_map = pass1.get("operative_page_numbers") or None
     clean_prior_warnings = [str(w).strip() for w in (prior_warnings or ()) if str(w).strip()]
-    header_crops = render_header_footer_crops(op_pdf, dpi=300)
+    header_crops = render_header_footer_crops(op_pdf, dpi=200)
     schedule_crops = render_schedule_and_pricing_crops(
         op_pdf,
-        dpi=350,
-        zoom_pricing_dpi=400,
+        dpi=220,
+        zoom_pricing_dpi=300,
         include_pricing_zoom=bool(clean_prior_warnings),
         page_number_map=page_number_map,
     )
@@ -510,7 +510,7 @@ def run_multi_zoom_vision_pipeline(
             requested_model=model_pref,
             extra_prompt_guidance=guidance or None,
             batch_item_index=batch_item_index + item_offset,
-            timeout_seconds=35.0,
+            timeout_seconds=60.0,
             telemetry_log=telemetry_log,
             job_id=job_id,
             upload_run_id=upload_run_id,
@@ -619,8 +619,8 @@ def run_multi_zoom_vision_pipeline(
         )
         zoom_crops = render_schedule_and_pricing_crops(
             op_pdf,
-            dpi=350,
-            zoom_pricing_dpi=400,
+            dpi=220,
+            zoom_pricing_dpi=300,
             include_pricing_zoom=True,
             page_number_map=page_number_map,
         )

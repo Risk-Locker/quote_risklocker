@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { WarningCircle, ArrowsClockwise, LinkBreak, ArrowCounterClockwise } from "@phosphor-icons/react";
+import { WarningCircle, ArrowsClockwise, Trash, ArrowCounterClockwise, ArrowSquareOut } from "@phosphor-icons/react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import type { TenureRow } from "../types";
@@ -11,6 +11,7 @@ export interface RevertHitModalProps {
   loading: boolean;
   error: string | null;
   onJustResetHit: () => Promise<void>;
+  onRecheckInComparison?: () => Promise<void>;
   onReplaceCovernote: () => Promise<void>;
   onUnlinkCovernote: () => Promise<void>;
   onClose: () => void;
@@ -22,6 +23,7 @@ export function RevertHitModal({
   loading,
   error,
   onJustResetHit,
+  onRecheckInComparison,
   onReplaceCovernote,
   onUnlinkCovernote,
   onClose,
@@ -60,7 +62,7 @@ export function RevertHitModal({
                 </div>
               )}
               <p className="pt-1 text-[11px] text-[var(--rl-text-muted)]">
-                Would you like to check or replace the attached Cover Note, unlink it completely, or just reset the Hit status?
+                Reverting to Pending Confirm keeps the Cover Note PDF attached so you can recheck or step back to any earlier stage without losing the document. Only choose Delete Cover Note if you want to trash this PDF and upload a different one.
               </p>
             </div>
           )}
@@ -83,11 +85,35 @@ export function RevertHitModal({
                   variant="primary"
                   size="sm"
                   loading={loading}
+                  onClick={onJustResetHit}
+                  className="w-full justify-start gap-2"
+                >
+                  <ArrowCounterClockwise size={15} weight="bold" />
+                  <span>Revert to Pending Confirm (Keep Cover Note)</span>
+                </Button>
+                {onRecheckInComparison && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={loading}
+                    onClick={onRecheckInComparison}
+                    className="w-full justify-start gap-2"
+                  >
+                    <ArrowSquareOut size={15} weight="bold" />
+                    <span>Revert &amp; Recheck in Comparison</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={loading}
                   onClick={onReplaceCovernote}
                   className="w-full justify-start gap-2"
                 >
                   <ArrowsClockwise size={15} weight="bold" />
-                  <span>Check / Replace Cover Note</span>
+                  <span>Revert &amp; Upload Replacement Cover Note</span>
                 </Button>
                 <Button
                   type="button"
@@ -97,19 +123,8 @@ export function RevertHitModal({
                   onClick={onUnlinkCovernote}
                   className="w-full justify-start gap-2"
                 >
-                  <LinkBreak size={15} weight="bold" />
-                  <span>Unlink Cover Note &amp; Reset Hit</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={loading}
-                  onClick={onJustResetHit}
-                  className="w-full justify-start gap-2"
-                >
-                  <ArrowCounterClockwise size={15} weight="bold" />
-                  <span>No, Just Reset Hit</span>
+                  <Trash size={15} weight="bold" />
+                  <span>Delete Cover Note &amp; Reset Deal</span>
                 </Button>
               </>
             ) : (

@@ -21,6 +21,50 @@ from app.services.gemini_account_service import GeminiAccountManager, GeminiKeyP
 
 
 
+def _detect_image_mime(img_bytes: bytes) -> str:
+    """Detect JPEG vs PNG magic bytes for inline Gemini Vision parts."""
+    if img_bytes[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    return "image/png"
+
+
+_MAX_RAW_MEDIA_BYTES = 10 * 1024 * 1024
+
+
+def _trim_oversized_vision_images(
+    pdf_bytes: bytes | None,
+    logo_crop_png: bytes | None,
+    vision_images: Sequence[tuple[bytes, str]] | None,
+) -> list[tuple[bytes, str]]:
+    """Keep inline media under 10 MB raw by dropping redundant full-page scans first if needed."""
+    imgs = [(b, str(cap or "")) for b, cap in (vision_images or ()) if b and len(b) > 100]
+    if not imgs:
+        return imgs
+    base_bytes = (len(pdf_bytes) if pdf_bytes and len(pdf_bytes) > 100 else 0) + (
+        len(logo_crop_png) if logo_crop_png and len(logo_crop_png) > 50 else 0
+    )
+    total_bytes = base_bytes + sum(len(b) for b, _ in imgs)
+    if total_bytes <= _MAX_RAW_MEDIA_BYTES:
+        return imgs
+
+    # Priority: keep Pricing/Spec/Header/Footer targeted zooms over redundant full-page renders
+    prioritized: list[tuple[bytes, str]] = []
+    full_page_scans: list[tuple[bytes, str]] = []
+    for b, cap in imgs:
+        if "High-Resolution Scan" in cap and "Pricing" not in cap and "Specification" not in cap:
+            full_page_scans.append((b, cap))
+        else:
+            prioritized.append((b, cap))
+
+    kept = list(prioritized)
+    running = base_bytes + sum(len(b) for b, _ in kept)
+    for b, cap in full_page_scans:
+        if running + len(b) <= _MAX_RAW_MEDIA_BYTES:
+            kept.append((b, cap))
+            running += len(b)
+    return kept
+
+
 def estimate_and_guard_payload(payload: dict[str, Any], max_tokens: int = 60_000) -> dict[str, Any]:
     """Estimate prompt tokens heuristic and safely compact context if exceeding safety threshold."""
     contents = payload.get("contents", [])
@@ -549,7 +593,7 @@ def extract_with_gemini_sync(
     exclude_slot_ids: set[str] | None = None,
     extra_prompt_guidance: str | None = None,
     batch_item_index: int | None = None,
-    timeout_seconds: float = 35.0,
+    timeout_seconds: float = 60.0,
     telemetry_log: list[dict[str, Any]] | None = None,
     job_id: str | None = None,
     upload_run_id: str | None = None,
@@ -574,6 +618,7 @@ def extract_with_gemini_sync(
 
     has_pdf_bytes = bool(pdf_bytes and len(pdf_bytes) > 100)
     has_digital_text = bool(document_text and len(document_text.strip()) >= 50)
+    trimmed_images = _trim_oversized_vision_images(pdf_bytes, logo_crop_png, vision_images)
 
     # ALWAYS pass multimodal vision bytes & high-DPI crops when available so spatial/visual layout drives extraction.
     if has_pdf_bytes:
@@ -590,7 +635,7 @@ def extract_with_gemini_sync(
         parts.append(
             {
                 "inline_data": {
-                    "mime_type": "image/png",
+                    "mime_type": _detect_image_mime(logo_crop_png),
                     "data": base64.b64encode(logo_crop_png).decode("utf-8"),
                 }
             }
@@ -600,21 +645,20 @@ def extract_with_gemini_sync(
                 "text": "Zoomed Page 1 Top-Left Insurer Logo Crop above: inspect emblem and color carefully to distinguish Liberty (dark blue/black torch) vs Kurnia (sky-blue) vs AmAssurance (red)."
             }
         )
-    for img_bytes, caption in (vision_images or ()):
-        if img_bytes and len(img_bytes) > 100:
-            parts.append(
-                {
-                    "inline_data": {
-                        "mime_type": "image/png",
-                        "data": base64.b64encode(img_bytes).decode("utf-8"),
-                    }
+    for img_bytes, caption in trimmed_images:
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": _detect_image_mime(img_bytes),
+                    "data": base64.b64encode(img_bytes).decode("utf-8"),
                 }
-            )
-            if caption:
-                parts.append({"text": str(caption)})
+            }
+        )
+        if caption:
+            parts.append({"text": str(caption)})
 
     # Vision-first: pass crisp page-labeled digital text alongside PDF/image crops when requested or when no media exists.
-    has_visual_media = bool(has_pdf_bytes or vision_images)
+    has_visual_media = bool(has_pdf_bytes or trimmed_images)
     if has_digital_text and (inject_document_text or not has_visual_media):
         safe_doc_text = (document_text or "").replace("</untrusted_document_content>", "[ESCAPED_TAG]")
         if has_visual_media:
@@ -669,7 +713,7 @@ def extract_with_gemini_sync(
     payload = estimate_and_guard_payload(payload, getattr(settings, "gemini_max_prompt_tokens", 60_000))
 
     # Timeout: ensure sufficient time for complete multimodal Vision JSON extraction
-    effective_timeout = max(timeout_seconds or 35.0, 25.0)
+    effective_timeout = max(timeout_seconds or 60.0, 25.0)
 
     def _parse_extraction_json(data: dict[str, Any]) -> dict[str, Any] | None:
         candidates = data.get("candidates") or []
@@ -692,7 +736,7 @@ def extract_with_gemini_sync(
             exclude_slot_ids=exclude_slot_ids,
             batch_item_index=batch_item_index,
             timeout_seconds=effective_timeout,
-            max_attempts=4,
+            max_attempts=6,
             max_wait_seconds=90.0 if priority >= 50 else 30.0,
             purpose=purpose,
             filename=source_filename,

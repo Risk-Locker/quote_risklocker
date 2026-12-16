@@ -31,8 +31,8 @@ export function UnlinkCovernoteModal({
               !
             </div>
             <div>
-              <h3 className="text-sm font-bold text-neutral-900">Remove / Unlink Cover Note</h3>
-              <p className="text-xs text-neutral-500">Reverts policy stage back to Quotations</p>
+              <h3 className="text-sm font-bold text-neutral-900">Delete Cover Note</h3>
+              <p className="text-xs text-neutral-500">Moves Cover Note to Trash &amp; resets deal to Quotations</p>
             </div>
           </div>
           <button
@@ -46,13 +46,13 @@ export function UnlinkCovernoteModal({
 
         <div className="p-5 space-y-3">
           <p className="text-xs text-neutral-700 leading-relaxed">
-            You are unlinking the official issued Cover Note for{" "}
-            <strong>{vehicleNo || "this vehicle"}</strong>. Once removed, the policy will return to
-            Quotations mode so you can re-upload or test freely.
+            You are deleting the Cover Note for{" "}
+            <strong>{vehicleNo || "this vehicle"}</strong>. It will be moved to Trash (recoverable for 30 days) and the policy will return to
+            Quotations mode so you can upload a new one freely.
           </p>
           <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
-            💡 <strong>Testing Tip:</strong> Would you like to download a local copy of this Cover
-            Note PDF to your device before unlinking?
+            💡 <strong>Tip:</strong> Would you like to download a copy of this Cover
+            Note PDF to your device before deleting it?
           </div>
         </div>
 
@@ -71,7 +71,7 @@ export function UnlinkCovernoteModal({
             disabled={isUnlinking}
             className="w-full sm:w-auto px-3 py-2 text-xs font-semibold text-rose-700 hover:text-rose-900 hover:bg-rose-100/70 rounded-lg border border-rose-200 transition-colors cursor-pointer disabled:opacity-50"
           >
-            {isUnlinking ? "Removing..." : "Unlink Without Download"}
+            {isUnlinking ? "Deleting..." : "Delete Without Download"}
           </button>
           <button
             type="button"
@@ -80,7 +80,7 @@ export function UnlinkCovernoteModal({
             className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-sm transition-colors cursor-pointer disabled:opacity-50"
           >
             <DownloadSimple size={14} weight="bold" />
-            <span>Download &amp; Unlink</span>
+            <span>Download &amp; Delete</span>
           </button>
         </div>
       </div>

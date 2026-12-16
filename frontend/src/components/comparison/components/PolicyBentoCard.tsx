@@ -12,6 +12,7 @@ import {
   CaretUp,
   CheckCircle,
   PencilSimple,
+  ShieldCheck,
   UploadSimple,
   Warning,
 } from "@phosphor-icons/react";
@@ -49,7 +50,9 @@ export interface PolicyBentoCardProps {
   isReadOnly?: boolean;
   isUploading?: boolean;
   isUnlinkingCovernote?: boolean;
+  isTogglingPolicyIssue?: boolean;
   remoteFocus?: string | null;
+  onTogglePolicyIssued?: (confirmIssued: boolean) => Promise<void>;
   onPatchCovernoteField?: (patch: Record<string, any>) => Promise<void>;
   onPatchTimelinePolicy?: (
     targetTenureId: string,
@@ -109,7 +112,9 @@ export function PolicyBentoCard({
   isReadOnly = false,
   isUploading = false,
   isUnlinkingCovernote = false,
+  isTogglingPolicyIssue = false,
   remoteFocus,
+  onTogglePolicyIssued,
   onPatchCovernoteField,
   onPatchTimelinePolicy,
   onOpenEditCovernote,
@@ -246,8 +251,14 @@ export function PolicyBentoCard({
   const sessionId = src.session_id as string | null | undefined;
   const isRedetectingThis = Boolean(sessionId && redetectingSessionId === sessionId);
 
+  const isPolicyConfirmed = isCurrent
+    ? Boolean(tenure?.is_policy_confirmed ?? (tenure?.stage === "Close - Win" || tenure?.status === "hit"))
+    : true;
+
   const shellClass = isCurrent
-    ? "border-2 border-emerald-600 bg-gradient-to-b from-emerald-50/25 to-white shadow-sm"
+    ? isPolicyConfirmed
+      ? "border-2 border-emerald-600 bg-gradient-to-b from-emerald-50/25 to-white shadow-sm"
+      : "border-2 border-amber-500 bg-gradient-to-b from-amber-50/35 to-white shadow-sm"
     : sourceKind === "covernote"
       ? "border border-emerald-300 bg-white shadow-2xs"
       : "border border-[#e5e5ea] bg-white shadow-2xs";
@@ -341,10 +352,40 @@ export function PolicyBentoCard({
             {titleLabel}
           </span>
           {sourceKind === "covernote" ? (
-            <span className="rounded-[var(--rl-radius-sm)] bg-emerald-700 text-white font-bold px-1.5 py-0.5 text-[9px] uppercase inline-flex items-center gap-0.5 shrink-0">
-              <CheckCircle size={9} weight="fill" />
-              {statusLabel}
-            </span>
+            isCurrent && !isReadOnly && onTogglePolicyIssued ? (
+              <button
+                type="button"
+                disabled={isTogglingPolicyIssue}
+                onClick={() => void onTogglePolicyIssued(!isPolicyConfirmed)}
+                title={
+                  isPolicyConfirmed
+                    ? "Policy Confirmed (HIT) — click to revert to Pending Policy Confirmation for rechecking (keeps PDF)"
+                    : "Pending Policy Confirmation — click to confirm this Cover Note PDF as the official Issued Policy (HIT)"
+                }
+                className={`rounded-[var(--rl-radius-sm)] font-bold px-2 py-0.5 text-[9.5px] uppercase inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                  isPolicyConfirmed
+                    ? "bg-emerald-700 hover:bg-emerald-800 text-white shadow-2xs ring-1 ring-emerald-500/40"
+                    : "bg-amber-400 hover:bg-amber-500 text-[#1b1717] font-extrabold shadow-xs ring-2 ring-amber-300/80"
+                }`}
+              >
+                {isPolicyConfirmed ? (
+                  <>
+                    <CheckCircle size={10} weight="fill" />
+                    <span>{isTogglingPolicyIssue ? "Updating..." : "Policy Issued"}</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={10} weight="fill" />
+                    <span>{isTogglingPolicyIssue ? "Issuing..." : "Issue Policy?"}</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <span className="rounded-[var(--rl-radius-sm)] bg-emerald-700 text-white font-bold px-1.5 py-0.5 text-[9px] uppercase inline-flex items-center gap-0.5 shrink-0">
+                <CheckCircle size={9} weight="fill" />
+                {statusLabel}
+              </span>
+            )
           ) : (
             <span className="rounded-[var(--rl-radius-sm)] bg-[#f5f5f7] text-[#454545] border border-[#e5e5ea] font-semibold px-1.5 py-0.5 text-[9px] uppercase shrink-0">
               {statusLabel}

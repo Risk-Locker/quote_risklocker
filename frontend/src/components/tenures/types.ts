@@ -65,6 +65,17 @@ export interface QuoteTaskItem {
   status: "pending" | "uploaded" | "checked" | "policy_issued" | "skipped" | "closed" | string;
   is_done?: boolean;
   stage_label?: string | null;
+  pending_phase?:
+    | "pending_upload"
+    | "pending_check"
+    | "pending_mtc"
+    | "pending_followup"
+    | "pending_policy"
+    | "done"
+    | "closed"
+    | "skipped"
+    | string;
+  pending_phase_label?: string | null;
   source: "template" | "custom" | "seeded" | "uploaded" | "suggested" | string;
   uploaded_session_id: string | null;
   uploaded_by_id: string | null;
@@ -301,6 +312,7 @@ export interface TenureRow {
   checked_company_name?: string | null;
   last_activity_at?: string | null;
   is_discarded?: boolean;
+  clear_checked?: boolean;
   external_policy_start_date?: string | null;
   external_policy_end_date?: string | null;
   created_by_id?: string | null;
