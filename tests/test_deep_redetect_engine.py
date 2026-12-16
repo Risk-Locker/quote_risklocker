@@ -497,3 +497,99 @@ def test_redetect_job_strips_nul_bytes_before_extraction_record_persistence(db_s
     db.refresh(draft)
     assert "\x00" not in str(draft.fields)
 
+
+def test_redetect_reconciles_failed_staging_batch_job_and_upload_run(db_setup, tmp_path):
+    """When a failed Staging Batch PDF succeeds via Deep Re-detect, Job & UploadRun must reconcile to completed."""
+    from types import SimpleNamespace
+    from app.models.tables import Job, UploadRun
+    from app.services.upload_run_service import get_upload_run_detail
+
+    db, SessionFactory = db_setup
+    user, session, draft, uploaded, rec, tenure, pdf_path = _seed_session(db, tmp_path)
+
+    run = UploadRun(
+        id=new_id(),
+        owner_id=user.id,
+        title="20260318_JRM7337_CoverNote_STMB.pdf",
+        mode="comparison",
+        status="failed",
+        tenure_id=tenure.id,
+        is_test=False,
+        total_files=1,
+    )
+    session.upload_run_id = run.id
+    job = Job(
+        id=new_id(),
+        owner_id=user.id,
+        session_id=session.id,
+        uploaded_file_id=uploaded.id,
+        upload_run_id=run.id,
+        job_type="pdf_extraction",
+        idempotency_key=f"test-redetect-reconcile-{new_id()}",
+        state="failed",
+        progress=15,
+        phase="failed",
+        attempt=3,
+        max_attempts=3,
+        paused_reason="Transient 503",
+        safe_error={
+            "code": "ai_quota_exhausted",
+            "message": "AI Extraction Unavailable: object of type 'NoneType' has no len().",
+        },
+    )
+    db.add_all([run, job])
+    db.commit()
+
+    settings = get_settings()
+    fake_pipeline_result = SimpleNamespace(
+        native_raw_text="SYARIKAT TAKAFUL MALAYSIA\nJRM7337\n",
+        brand_verdict={"canonical_company": "Liberty", "confidence": 0.99},
+        gemini_res={
+            "insurance_company": "Liberty",
+            "customer_name": "TEST CLIENT",
+            "vehicle_no": "JRM7337",
+            "coverage_type": "Comprehensive",
+            "coverage_amount": "66000.00",
+            "premium": "1413.50",
+            "total_amount": "1413.50",
+            "detected_benefits": [],
+        },
+        audit_conflicts=[],
+        math_issues=[],
+        passes_used=3,
+        pass_timings={},
+        total_duration_ms=10,
+    )
+
+    with patch("app.services.pdf_content.SupabaseStorage.download_bytes", return_value=pdf_path.read_bytes()), \
+         patch("app.services.redetect_job_service.run_deep_redetect_pipeline", return_value=fake_pipeline_result):
+        started = start_session_redetect_job(
+            db,
+            session.id,
+            user,
+            settings,
+            session_factory=SessionFactory,
+            run_sync=True,
+        )
+        assert started["job"]["status"] == "completed"
+        assert run.id in (started["job"]["result_summary"].get("reconciled_upload_run_ids") or [])
+
+    db.refresh(job)
+    db.refresh(run)
+    db.refresh(uploaded)
+    assert job.state == "completed"
+    assert job.progress == 100
+    assert job.phase == "completed"
+    assert job.safe_error == {}
+    assert job.paused_reason is None
+    assert job.completed_at is not None
+    assert (job.result or {}).get("recovered_via") == "deep_redetect"
+    assert run.status == "completed"
+    assert uploaded.status == "Ready"
+
+    detail = get_upload_run_detail(db, run_id=run.id, user=user)
+    assert detail["run"]["counts"]["completed"] == 1
+    assert detail["run"]["counts"]["failed"] == 0
+    assert detail["items"][0]["state"] == "completed"
+    assert detail["items"][0]["error"] is None
+

@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable, Literal
 
 from sqlalchemy import or_, select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.auth.rbac import can_view_owner_record
 from app.core.config import Settings
@@ -21,6 +22,7 @@ from app.models.tables import (
     AppSetting,
     ExtractionRecord,
     InsuranceTenure,
+    Job,
     QuotationDraft,
     Session as QuotationSession,
     UploadedFile,
@@ -134,6 +136,63 @@ def _mark_job_terminal(
             job["result_summary"] = result_summary
         if error is not None:
             job["error"] = error
+
+
+def reconcile_recovered_session_jobs(
+    db,
+    *,
+    session: QuotationSession,
+    draft: QuotationDraft,
+    uploaded: UploadedFile | None,
+    now: datetime,
+) -> list[str]:
+    """Mark failed/paused/stale staging batch Jobs completed after a successful Re-detect and sync UploadRun."""
+    if uploaded is not None:
+        uploaded.status = draft.status
+
+    run_ids: set[str] = set()
+    session_run_id = getattr(session, "upload_run_id", None)
+    if session_run_id:
+        run_ids.add(str(session_run_id))
+
+    stale_jobs = list(
+        db.scalars(
+            select(Job).where(
+                Job.session_id == session.id,
+                Job.state != "completed",
+            )
+        ).all()
+    )
+    for j in stale_jobs:
+        j.state = "completed"
+        j.progress = 100
+        j.phase = "completed"
+        j.safe_error = {}
+        j.paused_reason = None
+        j.cancelled_at = None
+        j.lease_owner = None
+        j.lease_expires_at = None
+        j.completed_at = now
+        j.updated_at = now
+        j.result = {
+            **(j.result if isinstance(j.result, dict) else {}),
+            "session_id": session.id,
+            "draft_id": draft.id,
+            "tenure_id": getattr(session, "tenure_id", None),
+            "recovered_via": "deep_redetect",
+        }
+        flag_modified(j, "safe_error")
+        flag_modified(j, "result")
+        if j.upload_run_id:
+            run_ids.add(str(j.upload_run_id))
+
+    if run_ids:
+        from app.services.upload_run_service import sync_upload_run_status
+
+        for rid in sorted(run_ids):
+            sync_upload_run_status(db, rid)
+
+    return sorted(run_ids)
 
 
 def _load_prompt_override(db) -> str | None:
@@ -293,6 +352,24 @@ def _execute_single_session_redetect(
         rescan_comparison_tenure(db, session.tenure_id, deep=False)
         materialize_comparison_entries(db, str(session.tenure_id))
 
+    if getattr(session, "tenure_id", None):
+        try:
+            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
+
+            linked_tenure = db.get(InsuranceTenure, str(session.tenure_id))
+            if linked_tenure is not None:
+                mark_tenure_quote_task_uploaded(db, linked_tenure, session)
+        except Exception as qt_exc:
+            logger.warning("Post-redetect quote task update note for tenure %s: %s", session.tenure_id, qt_exc)
+
+    reconciled_run_ids = reconcile_recovered_session_jobs(
+        db,
+        session=session,
+        draft=draft,
+        uploaded=uploaded,
+        now=now,
+    )
+
     new_scalars = _extract_scalar_values_map(draft.fields)
     changed = sorted(
         k for k in (set(old_scalars) | set(new_scalars))
@@ -304,6 +381,7 @@ def _execute_single_session_redetect(
         "changed_fields": changed,
         "passes_used": result.passes_used,
         "tenure_id": getattr(session, "tenure_id", None),
+        "reconciled_upload_run_ids": reconciled_run_ids,
     }
 
 
@@ -376,12 +454,17 @@ def _run_session_worker(
             from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update
 
             sess_rt = db.get(SessionModel, session_id)
+            targets = list(build_session_sync_targets(sess_rt))
+            reconciled_runs = list(summary.get("reconciled_upload_run_ids") or [])
+            if reconciled_runs:
+                targets.extend(("upload_runs", str(rid)) for rid in reconciled_runs)
+                targets.append(("upload_runs", "all"))
             publish_realtime_update(
                 scope="workspace",
                 resource_id=str(session_id),
                 actor=user_obj,
                 summary="Deep re-detection completed",
-                targets=build_session_sync_targets(sess_rt),
+                targets=targets,
             )
         except Exception:
             pass
@@ -479,12 +562,23 @@ def _run_comparison_worker(
         try:
             from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update
 
+            targets = list(build_tenure_sync_targets(db, tenure_id))
+            reconciled_runs = sorted(
+                {
+                    str(rid)
+                    for q in updated_quotes
+                    for rid in (q.get("reconciled_upload_run_ids") or [])
+                }
+            )
+            if reconciled_runs:
+                targets.extend(("upload_runs", rid) for rid in reconciled_runs)
+                targets.append(("upload_runs", "all"))
             publish_realtime_update(
                 scope="comparison",
                 resource_id=str(tenure_id),
                 actor=user_obj,
                 summary="Comparison deep re-detection completed",
-                targets=build_tenure_sync_targets(db, tenure_id),
+                targets=targets,
             )
         except Exception:
             pass
