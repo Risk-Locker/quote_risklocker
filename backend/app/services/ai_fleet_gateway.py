@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import random
 import sys
 import threading
 import time
@@ -1283,7 +1284,9 @@ class GeminiFleetGateway:
                                     fl.global_pause_until = max(float(fl.global_pause_until or 0.0), now + 6.0)
                         elif cool_slot:
                             lane.status = "cooling_err"
-                            lane.cooling_until = now + 15.0
+                            # Keep transient 502/503/504 lane cooldown brief (4s) so multi-lane spillover recovers fast
+                            cool_sec = 4.0 if status_code in (502, 503, 504) else 15.0
+                            lane.cooling_until = now + cool_sec
                         else:
                             lane.status = "in_flight" if lane.in_flight_count > 0 else "ready"
 
@@ -1337,7 +1340,8 @@ class GeminiFleetGateway:
                                 fl.global_pause_until = max(float(fl.global_pause_until or 0.0), now + 6.0)
                     elif cool_slot:
                         lane.status = "cooling_err"
-                        lane.cooling_until = now + 15.0
+                        cool_sec = 4.0 if status_code in (502, 503, 504) else 15.0
+                        lane.cooling_until = now + cool_sec
                     else:
                         lane.status = "in_flight" if lane.in_flight_count > 0 else "ready"
                 self._mem_events.appendleft(
@@ -1382,8 +1386,8 @@ class GeminiFleetGateway:
         requested_model: str | None = None,
         exclude_slot_ids: set[str] | None = None,
         batch_item_index: int | None = None,
-        timeout_seconds: float = 35.0,
-        max_attempts: int = 4,
+        timeout_seconds: float = 60.0,
+        max_attempts: int = 6,
         max_wait_seconds: float = 90.0,
         purpose: str = "extraction",
         filename: str | None = None,
@@ -1406,7 +1410,11 @@ class GeminiFleetGateway:
 
         base_payload = payload if payload is not None else payload_builder(resolve_active_gemini_model(requested_model))  # type: ignore[misc]
         est_tok = estimated_tokens if estimated_tokens is not None else estimate_payload_tokens(base_payload)
-        excluded = set(exclude_slot_ids or ())
+        hard_excluded = set(exclude_slot_ids or ())
+        transient_excluded: set[str] = set()
+        transient_5xx_count = 0
+        last_transient_status: int | None = None
+        last_error_msg: str = ""
         deadline = time.monotonic() + max(0.0, max_wait_seconds)
         effective_timeout = max(timeout_seconds, 10.0)
 
@@ -1420,7 +1428,7 @@ class GeminiFleetGateway:
                 res, wait_sec, is_daily = self.reserve_lane(
                     estimated_tokens=est_tok,
                     requested_model=requested_model,
-                    exclude_lane_ids=excluded,
+                    exclude_lane_ids=(hard_excluded | transient_excluded),
                     batch_item_index=batch_item_index if attempts_used == 0 else None,
                     purpose=purpose,
                     filename=filename,
@@ -1445,6 +1453,24 @@ class GeminiFleetGateway:
 
                 if wait_sec == float("inf"):
                     if self._last_block_reason == "no_eligible_keys":
+                        # If all lanes were only temporarily skipped on transient 429/5xx in this round,
+                        # reset transient exclusions and wait briefly before retrying instead of misreporting dead keys.
+                        if transient_excluded:
+                            transient_excluded.clear()
+                            requested_model = None
+                            remaining_transient = deadline - time.monotonic()
+                            if remaining_transient > 0.25:
+                                sleep_fn(min(3.0, max(0.2, remaining_transient - 0.1)))
+                                continue
+                            if allow_quota_raise and last_transient_status in (429, 502, 503, 504):
+                                raise QuotaExhaustedError(
+                                    f"Gemini lanes temporarily unavailable (HTTP {last_transient_status}: {last_error_msg[:180]})",
+                                    is_daily_exhausted=False,
+                                    wait_seconds=15.0,
+                                    resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=15),
+                                    status_code=last_transient_status,
+                                )
+                            return None
                         msg = (
                             f"No active Gemini keys eligible for '{purpose}' "
                             "(check paused keys, 401/403 auth quarantine, or workload scope assignments)."
@@ -1535,7 +1561,7 @@ class GeminiFleetGateway:
                             cool_slot=False,
                             endpoint_slot_override=slot_override,
                         )
-                        excluded.add(res.lane_id)
+                        hard_excluded.add(res.lane_id)
                         continue
                     usage = data.get("usageMetadata", {}) if isinstance(data, dict) else {}
                     p_tok = int(usage.get("promptTokenCount", 0) or 0)
@@ -1602,10 +1628,21 @@ class GeminiFleetGateway:
                             "error": err_msg[:200],
                         }
                     )
-                excluded.add(res.lane_id)
+                if response.status_code in (429, 500, 502, 503, 504):
+                    transient_excluded.add(res.lane_id)
+                    last_transient_status = response.status_code
+                    last_error_msg = err_msg
+                else:
+                    hard_excluded.add(res.lane_id)
                 # Clear model lock if requested model failed so spillover can use sibling model
-                if requested_model is not None and response.status_code in (404, 429, 503, 504):
+                if requested_model is not None and response.status_code in (404, 429, 502, 503, 504):
                     requested_model = None
+                if response.status_code in (500, 502, 503, 504) and attempts_used < max_attempts:
+                    transient_5xx_count += 1
+                    backoff = min(12.0, (1.5 * (2 ** min(transient_5xx_count - 1, 3))) + random.uniform(0.2, 0.7))
+                    remaining_retry = deadline - time.monotonic()
+                    if remaining_retry > 0.25:
+                        sleep_fn(min(backoff, remaining_retry - 0.1))
             except (httpx.TimeoutException, TimeoutError) as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -1632,9 +1669,17 @@ class GeminiFleetGateway:
                             "error": str(exc)[:200],
                         }
                     )
-                excluded.add(res.lane_id)
+                transient_excluded.add(res.lane_id)
+                last_transient_status = 504
+                last_error_msg = str(exc)[:200]
                 if requested_model is not None:
                     requested_model = None
+                if attempts_used < max_attempts:
+                    transient_5xx_count += 1
+                    backoff = min(12.0, (1.5 * (2 ** min(transient_5xx_count - 1, 3))) + random.uniform(0.2, 0.7))
+                    remaining_retry = deadline - time.monotonic()
+                    if remaining_retry > 0.25:
+                        sleep_fn(min(backoff, remaining_retry - 0.1))
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -1661,7 +1706,29 @@ class GeminiFleetGateway:
                             "error": str(exc)[:200],
                         }
                     )
-                excluded.add(res.lane_id)
+                if isinstance(exc, httpx.TransportError):
+                    transient_excluded.add(res.lane_id)
+                    last_transient_status = 503
+                    last_error_msg = str(exc)[:200]
+                    if requested_model is not None:
+                        requested_model = None
+                    if attempts_used < max_attempts:
+                        transient_5xx_count += 1
+                        backoff = min(12.0, (1.5 * (2 ** min(transient_5xx_count - 1, 3))) + random.uniform(0.2, 0.7))
+                        remaining_retry = deadline - time.monotonic()
+                        if remaining_retry > 0.25:
+                            sleep_fn(min(backoff, remaining_retry - 0.1))
+                else:
+                    hard_excluded.add(res.lane_id)
+
+        if allow_quota_raise and last_transient_status in (429, 502, 503, 504):
+            raise QuotaExhaustedError(
+                f"Gemini lanes temporarily unavailable after {attempts_used} attempt(s) (HTTP {last_transient_status}: {last_error_msg[:180]})",
+                is_daily_exhausted=False,
+                wait_seconds=20.0,
+                resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=20),
+                status_code=last_transient_status,
+            )
 
         return None
 
@@ -1694,7 +1761,11 @@ class GeminiFleetGateway:
 
         base_payload = payload if payload is not None else payload_builder(resolve_active_gemini_model(requested_model))  # type: ignore[misc]
         est_tok = estimated_tokens if estimated_tokens is not None else estimate_payload_tokens(base_payload)
-        excluded = set(exclude_slot_ids or ())
+        hard_excluded = set(exclude_slot_ids or ())
+        transient_excluded: set[str] = set()
+        transient_5xx_count = 0
+        last_transient_status: int | None = None
+        last_error_msg: str = ""
         deadline = time.monotonic() + max(0.0, max_wait_seconds)
         effective_read_timeout = max(timeout_seconds, 30.0)
 
@@ -1714,7 +1785,7 @@ class GeminiFleetGateway:
                 res, wait_sec, is_daily = self.reserve_lane(
                     estimated_tokens=est_tok,
                     requested_model=requested_model,
-                    exclude_lane_ids=excluded,
+                    exclude_lane_ids=(hard_excluded | transient_excluded),
                     purpose=purpose,
                     actor_user_id=actor_user_id,
                     priority=priority,
@@ -1735,6 +1806,22 @@ class GeminiFleetGateway:
 
                 if wait_sec == float("inf"):
                     if self._last_block_reason == "no_eligible_keys":
+                        if transient_excluded:
+                            transient_excluded.clear()
+                            requested_model = None
+                            remaining_transient = deadline - time.monotonic()
+                            if remaining_transient > 0.25:
+                                sleep_fn(min(3.0, max(0.2, remaining_transient - 0.1)))
+                                continue
+                            if allow_quota_raise and last_transient_status in (429, 502, 503, 504):
+                                raise QuotaExhaustedError(
+                                    f"Gemini lanes temporarily unavailable (HTTP {last_transient_status}: {last_error_msg[:180]})",
+                                    is_daily_exhausted=False,
+                                    wait_seconds=15.0,
+                                    resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=15),
+                                    status_code=last_transient_status,
+                                )
+                            return None
                         msg = (
                             f"No active Gemini keys eligible for '{purpose}' "
                             "(check paused keys, 401/403 auth quarantine, or workload scope assignments)."
@@ -1933,9 +2020,20 @@ class GeminiFleetGateway:
                             "error": err_msg[:200],
                         }
                     )
-                excluded.add(res.lane_id)
-                if requested_model is not None and status_code in (404, 429, 503, 504):
+                if status_code in (429, 500, 502, 503, 504):
+                    transient_excluded.add(res.lane_id)
+                    last_transient_status = status_code
+                    last_error_msg = err_msg
+                else:
+                    hard_excluded.add(res.lane_id)
+                if requested_model is not None and status_code in (404, 429, 502, 503, 504):
                     requested_model = None
+                if status_code in (500, 502, 503, 504) and attempts_used < max_attempts:
+                    transient_5xx_count += 1
+                    backoff = min(10.0, (1.5 * (2 ** min(transient_5xx_count - 1, 2))) + random.uniform(0.2, 0.6))
+                    remaining_retry = deadline - time.monotonic()
+                    if remaining_retry > 0.25:
+                        sleep_fn(min(backoff, remaining_retry - 0.1))
             except InterruptedError:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -1969,9 +2067,17 @@ class GeminiFleetGateway:
                             "error": str(exc)[:200],
                         }
                     )
-                excluded.add(res.lane_id)
+                transient_excluded.add(res.lane_id)
+                last_transient_status = 504
+                last_error_msg = str(exc)[:200]
                 if requested_model is not None:
                     requested_model = None
+                if attempts_used < max_attempts:
+                    transient_5xx_count += 1
+                    backoff = min(10.0, (1.5 * (2 ** min(transient_5xx_count - 1, 2))) + random.uniform(0.2, 0.6))
+                    remaining_retry = deadline - time.monotonic()
+                    if remaining_retry > 0.25:
+                        sleep_fn(min(backoff, remaining_retry - 0.1))
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - start_t) * 1000)
                 self.release_lane(
@@ -1994,7 +2100,29 @@ class GeminiFleetGateway:
                             "error": str(exc)[:200],
                         }
                     )
-                excluded.add(res.lane_id)
+                if isinstance(exc, httpx.TransportError):
+                    transient_excluded.add(res.lane_id)
+                    last_transient_status = 503
+                    last_error_msg = str(exc)[:200]
+                    if requested_model is not None:
+                        requested_model = None
+                    if attempts_used < max_attempts:
+                        transient_5xx_count += 1
+                        backoff = min(10.0, (1.5 * (2 ** min(transient_5xx_count - 1, 2))) + random.uniform(0.2, 0.6))
+                        remaining_retry = deadline - time.monotonic()
+                        if remaining_retry > 0.25:
+                            sleep_fn(min(backoff, remaining_retry - 0.1))
+                else:
+                    hard_excluded.add(res.lane_id)
+
+        if allow_quota_raise and last_transient_status in (429, 502, 503, 504):
+            raise QuotaExhaustedError(
+                f"Gemini stream unavailable after {attempts_used} attempt(s) (HTTP {last_transient_status}: {last_error_msg[:180]})",
+                is_daily_exhausted=False,
+                wait_seconds=15.0,
+                resume_at_utc=datetime.now(timezone.utc) + timedelta(seconds=15),
+                status_code=last_transient_status,
+            )
 
         return None
 

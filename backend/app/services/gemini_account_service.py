@@ -263,6 +263,14 @@ class GeminiAccountManager:
                             s_set = session.get(AppSetting, "gemini_key_workload_scopes")
                             if s_set and isinstance(s_set.value, dict):
                                 scope_map = dict(s_set.value.get("scopes", {}) or {})
+                            m_set = session.get(AppSetting, "gemini_model_config")
+                            if m_set and isinstance(m_set.value, dict):
+                                par = m_set.value.get("parallel_models")
+                                if par:
+                                    self._parallel_models = tuple(m for m in par if m in PARALLEL_MODELS)
+                                pri = m_set.value.get("primary_model")
+                                if pri and pri in PARALLEL_MODELS:
+                                    self._primary_model = pri
                     except Exception as exc:
                         logger.debug("Could not read manual keys from DB: %s", exc)
 
@@ -886,6 +894,10 @@ class GeminiAccountManager:
             elif status_code == 504:
                 acc.status = "timeout"
                 acc.status_label = "Timeout (504)"
+                acc.status_color = "amber"
+            elif status_code in (502, 503):
+                acc.status = "ready"
+                acc.status_label = f"Transient {status_code}"
                 acc.status_color = "amber"
             else:
                 acc.status = "error"

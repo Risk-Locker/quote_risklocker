@@ -168,6 +168,7 @@ export function LedgerModalsContainer({
         loading={modals.revertingHit}
         error={modals.revertHitError}
         onJustResetHit={modals.handleRevertJustHit}
+        onRecheckInComparison={modals.handleRevertAndRecheckComparison}
         onReplaceCovernote={modals.handleRevertAndReplaceCovernote}
         onUnlinkCovernote={modals.handleRevertAndUnlinkCovernote}
         onClose={modals.handleCloseRevertHitModal}

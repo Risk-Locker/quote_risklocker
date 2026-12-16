@@ -1241,7 +1241,17 @@ def test_convert_session_and_unlink_covernote(db_session: Session):
     assert matrix["covernote_policy"] is not None
     assert matrix["covernote_policy"]["session_id"] == sess_quote.id
 
-    # 2. Unlink covernote
+    # 1b. Reverting Hit to Issue Policy (draft) keeps Cover Note attached and never auto-re-HITs on Comparison read
+    tenure.stage = "Issue Policy"
+    tenure.status = "draft"
+    db_session.commit()
+    matrix_reverted = get_marketing_comparison(db_session, tenure.id)
+    assert matrix_reverted["covernote_policy"] is not None
+    assert matrix_reverted["covernote_policy"]["session_id"] == sess_quote.id
+    assert matrix_reverted["tenure"]["stage"] == "Issue Policy"
+    assert matrix_reverted["tenure"]["is_policy_confirmed"] is False
+
+    # 2. Delete Cover Note moves session cleanly to Trash (no ghost unlinked_covernote)
     res_unlink = unlink_tenure_covernote(
         tenure_id=tenure.id,
         db=db_session,
@@ -1251,28 +1261,29 @@ def test_convert_session_and_unlink_covernote(db_session: Session):
     assert tenure.covernote_session_id is None
     assert tenure.stage == "Quotations"
     assert tenure.status == "draft"
-    # Matrix no longer has covernote_policy, but lists sess_quote in unlinked_covernotes
+    assert sess_quote.status == "trash"
+    assert sess_quote.is_tenure_active is False
     matrix_after = get_marketing_comparison(db_session, tenure.id)
     assert matrix_after["covernote_policy"] is None
-    assert len(matrix_after["unlinked_covernotes"]) == 1
-    assert matrix_after["unlinked_covernotes"][0]["session_id"] == sess_quote.id
+    assert len(matrix_after["unlinked_covernotes"]) == 0
 
-    # 3. Re-link covernote
+    # 3. Link another Cover Note session cleanly
     from app.api.routers.comparison import link_tenure_covernote, LinkCovernoteRequest
     res_relink = link_tenure_covernote(
         tenure_id=tenure.id,
-        payload=LinkCovernoteRequest(session_id=sess_quote.id),
+        payload=LinkCovernoteRequest(session_id=sess_2.id),
         db=db_session,
         user=owner,
     )
     assert res_relink["status"] == "success"
-    assert tenure.covernote_session_id == sess_quote.id
+    assert tenure.covernote_session_id == sess_2.id
     assert tenure.stage == "Close - Win"
     assert tenure.status == "hit"
 
     matrix_relinked = get_marketing_comparison(db_session, tenure.id)
     assert matrix_relinked["covernote_policy"] is not None
-    assert matrix_relinked["covernote_policy"]["session_id"] == sess_quote.id
+    assert matrix_relinked["covernote_policy"]["session_id"] == sess_2.id
+    assert matrix_relinked["tenure"]["is_policy_confirmed"] is True
     assert len(matrix_relinked["unlinked_covernotes"]) == 0
 
 

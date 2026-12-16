@@ -32,6 +32,7 @@ from app.models.tables import (
     Session as SessionModel,
     Subagent,
     TenureComparisonEntry,
+    TenureQuoteTask,
     TrackedVehicle,
     User,
 )
@@ -209,6 +210,7 @@ class UpdateTenureLedgerRequest(BaseModel):
     miss_reason: str | None = None
     external_insurer: str | None = None
     create_next_year_deal: bool | None = None
+    clear_checked: bool | None = None
 
 
 class BulkConfirmHitRequest(BaseModel):
@@ -2004,18 +2006,26 @@ def update_tenure_ledger_fields(
         "is_main": tenure.is_main,
     }
 
-    if payload.stage is not None and payload.stage != tenure.stage:
-        # Pipeline Lock Invariant:
-        # If an official Cover Note is active, do not allow reverting to earlier pre-policy stages
-        if payload.stage in ("Quotations", "Checked", "Material to Client", "Follow Up", "Client Approved") and tenure.covernote_session_id:
-            detail_msg = (
-                "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
-                if payload.stage in ("Quotations", "Checked", "Material to Client")
-                else f"Cannot revert stage to {payload.stage} while an official Cover Note is linked. Unlink the Cover Note in the Marketing Comparison table first."
-            )
+    currently_hit = tenure.stage == "Close - Win" or tenure.status == "hit"
+    reverting_hit = payload.status is not None and payload.status != "hit"
+    confirming_policy = (
+        payload.stage == "Issue Policy"
+        and (payload.status is None or payload.status == "hit")
+        and not currently_hit
+    )
+
+    if payload.stage is not None and (payload.stage != tenure.stage or reverting_hit or confirming_policy):
+        # Allow free backward/forward stepping across pre-policy stages once Hit is reverted
+        # (even when Cover Note PDF remains attached for rechecking). Only block skipping
+        # straight from active Close - Win / hit without reverting Hit status.
+        if (
+            currently_hit
+            and not reverting_hit
+            and payload.stage in ("Quotations", "Checked", "Material to Client", "Follow Up", "Client Approved")
+        ):
             raise HTTPException(
                 status_code=400,
-                detail=detail_msg,
+                detail="Revert Hit status first before moving back to an earlier stage.",
             )
         from app.services.insurance_tenure_service import record_stage_timestamp
 
@@ -2033,14 +2043,43 @@ def update_tenure_ledger_fields(
             elif payload.stage == "Checked":
                 tenure.checked_at = now
                 tenure.checked_by_id = user.id
+                if tenure.status == "miss" and payload.status is None:
+                    tenure.status = "draft"
+            elif payload.stage in ("Quotations", "Material to Client", "Follow Up", "Client Approved", "Issue Policy"):
+                if tenure.status == "miss" and payload.status is None:
+                    tenure.status = "draft"
             record_stage_timestamp(tenure, payload.stage, now=now)
+
+    if payload.clear_checked is True and tenure.status != "hit" and tenure.stage != "Close - Win":
+        tenure.checked_at = None
+        tenure.checked_by_id = None
+        tenure.checked_session_id = None
+        for q_task in db.scalars(
+            select(TenureQuoteTask).where(
+                TenureQuoteTask.tenure_id == tenure.id,
+                TenureQuoteTask.status == "checked",
+            )
+        ).all():
+            q_task.status = "uploaded"
+            q_task.checked_at = None
+            q_task.checked_by_id = None
+        for q_sess in db.scalars(
+            select(SessionModel).where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+                SessionModel.document_type != "covernote",
+            )
+        ).all():
+            q_sess.checked_at = None
+            q_sess.checked_by_id = None
 
     if payload.status is not None and payload.status != tenure.status:
         tenure.status = payload.status
         if payload.status == "hit" and tenure.stage != "Close - Win":
-            tenure.stage = "Close - Win"
             from app.services.insurance_tenure_service import record_stage_timestamp
-            record_stage_timestamp(tenure, "Close - Win")
+            record_stage_timestamp(tenure, "Issue Policy", now=now)
+            tenure.stage = "Close - Win"
+            record_stage_timestamp(tenure, "Close - Win", now=now)
         elif payload.status != "hit" and tenure.stage == "Close - Win":
             tenure.stage = payload.stage if payload.stage else "Issue Policy"
 

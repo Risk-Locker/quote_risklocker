@@ -2487,6 +2487,8 @@ def _build_marketing_comparison_payload(
             "coverage_period_formatted": active_period_formatted,
             "covernote_session_id": effective_covernote_session_id,
             "policy_number": tenure.policy_number or (covernote_policy.get("policy_number") if covernote_policy else None),
+            "stage": tenure.stage,
+            "is_policy_confirmed": bool(tenure.stage == "Close - Win" or tenure.status == "hit"),
             "is_covernote_issued": bool(covernote_policy),
             "winning_file_id": (covernote_policy.get("uploaded_file_id") if covernote_policy else None) or (winner_entry.get("uploaded_file_id") if winner_entry else None),
             "winning_file_name": (covernote_policy.get("uploaded_file_name") if covernote_policy else None) or (winner_entry.get("original_filename") if winner_entry else None),

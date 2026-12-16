@@ -5,12 +5,15 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   ArrowSquareOut,
-  ArrowUp,
-  Check,
+  ChatCircleDots,
   CircleDashed,
+  MagnifyingGlass,
+  PaperPlaneTilt,
   Plus,
   ShieldCheck,
+  Stamp,
   Trash,
+  UploadSimple,
   UserSwitch,
   X,
 } from "@phosphor-icons/react";
@@ -34,27 +37,135 @@ interface ToQuoteCellProps {
   onRemoveTask: (tenureId: string, companyId: string) => Promise<void>;
 }
 
-function getTaskSubtitle(task: QuoteTaskItem): string {
-  const picSuffix = task.assigned_user_name ? ` · PIC: ${task.assigned_user_name}` : "";
-  if (task.status === "policy_issued") {
-    const actor = task.policy_issued_by_name || task.display_actor || task.uploaded_by_name;
-    return `${actor ? `Policy issued by ${actor}` : "Policy issued (Cover Note)"}${picSuffix}`;
+type PendingPhaseKey =
+  | "pending_upload"
+  | "pending_check"
+  | "pending_mtc"
+  | "pending_followup"
+  | "pending_policy"
+  | "done"
+  | "closed"
+  | "skipped";
+
+function resolveTaskPhase(task: QuoteTaskItem, tenureStage?: string | null): PendingPhaseKey {
+  const raw = (task.pending_phase || "").trim();
+  if (
+    raw === "pending_upload" ||
+    raw === "pending_check" ||
+    raw === "pending_mtc" ||
+    raw === "pending_followup" ||
+    raw === "pending_policy" ||
+    raw === "done" ||
+    raw === "closed" ||
+    raw === "skipped"
+  ) {
+    return raw;
   }
+  if (task.status === "policy_issued") return "done";
+  if (task.status === "closed") return "closed";
+  if (task.status === "skipped") return "skipped";
+  if (task.status === "uploaded") return "pending_check";
   if (task.status === "checked") {
-    if (task.auto_checked_by_policy) {
-      return `Auto-checked (Policy Issued)${picSuffix}`;
-    }
-    const actor = task.checked_by_name || task.display_actor || task.uploaded_by_name;
-    return `${actor ? `Checked · ${actor}` : "Quotation checked"}${picSuffix}`;
+    const st = (tenureStage || "").trim();
+    if (st === "Client Approved" || st === "Issue Policy") return "pending_policy";
+    if (st === "Material to Client" || st === "Follow Up") return "pending_followup";
+    return "pending_mtc";
   }
-  if (task.status === "uploaded") {
-    const actor = task.uploaded_by_name || task.display_actor;
-    return `${actor ? `Uploaded by ${actor}` : "Quote uploaded"} (Needs Check)${picSuffix}`;
+  return "pending_upload";
+}
+
+interface PhaseVisualSpec {
+  shortTag: string;
+  label: string;
+  pillClass: string;
+  badgeClass: string;
+}
+
+const PHASE_SPECS: Record<PendingPhaseKey, PhaseVisualSpec> = {
+  pending_upload: {
+    shortTag: "Upload",
+    label: "Pending Upload",
+    pillClass: "bg-amber-50/55 text-amber-900 border border-amber-200/60 hover:bg-amber-100/75",
+    badgeClass: "bg-amber-50 text-amber-800 border border-amber-200",
+  },
+  pending_check: {
+    shortTag: "Check",
+    label: "Pending Check",
+    pillClass: "bg-sky-50/85 text-sky-950 border border-sky-200/75 hover:bg-sky-100/80",
+    badgeClass: "bg-sky-50 text-sky-800 border border-sky-200",
+  },
+  pending_mtc: {
+    shortTag: "MTC",
+    label: "Pending MTC",
+    pillClass: "bg-indigo-50/85 text-indigo-950 border border-indigo-200/75 hover:bg-indigo-100/80",
+    badgeClass: "bg-indigo-50 text-indigo-800 border border-indigo-200",
+  },
+  pending_followup: {
+    shortTag: "Follow",
+    label: "Pending Follow Up",
+    pillClass: "bg-amber-50/85 text-amber-950 border border-amber-200/80 hover:bg-amber-100/85",
+    badgeClass: "bg-amber-50 text-amber-900 border border-amber-200",
+  },
+  pending_policy: {
+    shortTag: "Policy?",
+    label: "Pending Policy",
+    pillClass: "bg-orange-50/90 text-orange-950 border border-orange-200/85 hover:bg-orange-100/85",
+    badgeClass: "bg-orange-50 text-orange-900 border border-orange-200",
+  },
+  done: {
+    shortTag: "Issued",
+    label: "Policy Issued",
+    pillClass: "bg-[#1b1717] text-white border border-[#1b1717] hover:bg-black",
+    badgeClass: "bg-[#1b1717] text-white border border-[#1b1717]",
+  },
+  closed: {
+    shortTag: "Closed",
+    label: "Closed",
+    pillClass: "bg-neutral-100 text-neutral-600 border border-neutral-200",
+    badgeClass: "bg-neutral-100 text-neutral-600 border border-neutral-200",
+  },
+  skipped: {
+    shortTag: "Skipped",
+    label: "Skipped",
+    pillClass: "bg-neutral-100 text-neutral-500 border border-neutral-200",
+    badgeClass: "bg-neutral-100 text-neutral-500 border border-neutral-200",
+  },
+};
+
+function renderPhaseIcon(phase: PendingPhaseKey) {
+  switch (phase) {
+    case "done":
+      return <ShieldCheck size={10} weight="fill" className="text-emerald-400 shrink-0" />;
+    case "pending_policy":
+      return <Stamp size={10} weight="bold" className="text-orange-600 shrink-0" />;
+    case "pending_followup":
+      return <ChatCircleDots size={10} weight="bold" className="text-amber-600 shrink-0" />;
+    case "pending_mtc":
+      return <PaperPlaneTilt size={10} weight="bold" className="text-indigo-600 shrink-0" />;
+    case "pending_check":
+      return <MagnifyingGlass size={10} weight="bold" className="text-sky-600 shrink-0" />;
+    case "pending_upload":
+      return <UploadSimple size={10} weight="bold" className="text-amber-600 shrink-0" />;
+    default:
+      return <CircleDashed size={10} weight="bold" className="text-neutral-500 shrink-0" />;
   }
-  if (task.status === "closed") {
-    return `Deal closed${picSuffix}`;
+}
+
+function getTaskSubtitle(task: QuoteTaskItem, tenureStage?: string | null): string {
+  const phase = resolveTaskPhase(task, tenureStage);
+  const spec = PHASE_SPECS[phase];
+  const parts: string[] = [task.pending_phase_label || spec.label];
+  if (task.uploaded_by_name) {
+    parts.push(`Up: ${task.uploaded_by_name}`);
   }
-  return task.assigned_user_name ? `Pending · ${task.assigned_user_name}` : "Pending · Unassigned";
+  if (task.checked_by_name && !task.auto_checked_by_policy) {
+    parts.push(`Chk: ${task.checked_by_name}`);
+  }
+  if (phase === "done" && task.policy_issued_by_name) {
+    parts.push(`Issuer: ${task.policy_issued_by_name}`);
+  }
+  parts.push(task.assigned_user_name ? `PIC: ${task.assigned_user_name}` : "PIC: Unassigned");
+  return parts.join(" · ");
 }
 
 export function ToQuoteCell({
@@ -209,56 +320,42 @@ export function ToQuoteCell({
       ) : (
         <div className="space-y-0.5">
           {visibleTasks.map((task) => {
-            const isPolicy = task.status === "policy_issued";
-            const isChecked = task.status === "checked";
-            const isUploaded = task.status === "uploaded";
-            const isClosed = task.status === "closed";
+            const phase = resolveTaskPhase(task, tenure.stage);
+            const spec = PHASE_SPECS[phase];
+            const isPolicy = phase === "done";
+            const ownerActor =
+              phase === "done"
+                ? task.assigned_user_name || task.policy_issued_by_name || task.display_actor || task.uploaded_by_name
+                : phase === "closed"
+                  ? task.assigned_user_name
+                  : task.assigned_user_name || (phase === "pending_upload" ? null : task.uploaded_by_name || task.display_actor);
 
-            let pillClass = "bg-amber-50/75 text-amber-950 border border-amber-200/60 hover:bg-amber-100/80";
-            let rightTag = task.assigned_user_name || "Unassigned";
-
-            if (isPolicy) {
-              pillClass = "bg-[#1b1717] text-white border border-[#1b1717] hover:bg-black";
-              const actor = task.policy_issued_by_name || task.display_actor || task.uploaded_by_name;
-              rightTag = actor ? `Policy · ${actor}` : "Policy";
-            } else if (isChecked) {
-              pillClass = "bg-emerald-50/85 text-emerald-950 border border-emerald-200/70 hover:bg-emerald-100/80";
-              const actor = task.checked_by_name || task.display_actor || task.uploaded_by_name;
-              rightTag = actor ? `${actor} · Checked` : "Checked";
-            } else if (isUploaded) {
-              pillClass = "bg-sky-50/85 text-sky-950 border border-sky-200/70 hover:bg-sky-100/80";
-              const actor = task.assigned_user_name || task.uploaded_by_name || task.display_actor;
-              rightTag = actor ? `${actor} · Uploaded` : "Uploaded";
-            } else if (isClosed) {
-              pillClass = "bg-neutral-100 text-neutral-600 border border-neutral-200";
-              rightTag = task.assigned_user_name || "Closed";
-            }
+            const rightTag =
+              phase === "closed"
+                ? ownerActor || "Closed"
+                : ownerActor
+                  ? `${ownerActor} · ${spec.shortTag}`
+                  : phase === "pending_upload"
+                    ? `Unassigned · ${spec.shortTag}`
+                    : spec.shortTag;
 
             return (
               <button
                 key={task.company_id}
                 type="button"
                 onClick={() => setOpen((v) => !v)}
-                className={`w-full flex items-center justify-between gap-1.5 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-left transition-colors cursor-pointer ${pillClass}`}
-                title={`${task.company_name} — ${getTaskSubtitle(task)} — click to manage`}
+                className={`w-full flex items-center justify-between gap-1.5 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-left transition-colors cursor-pointer ${spec.pillClass}`}
+                title={`${task.company_name} — ${getTaskSubtitle(task, tenure.stage)} — click to manage or reassign`}
               >
                 <span className="inline-flex items-center gap-1 min-w-0">
-                  {isPolicy ? (
-                    <ShieldCheck size={10} weight="fill" className="text-emerald-400 shrink-0" />
-                  ) : isChecked ? (
-                    <Check size={10} weight="bold" className="text-emerald-600 shrink-0" />
-                  ) : isUploaded ? (
-                    <ArrowUp size={10} weight="bold" className="text-sky-600 shrink-0" />
-                  ) : (
-                    <CircleDashed size={10} weight="bold" className="text-amber-600 shrink-0" />
-                  )}
+                  {renderPhaseIcon(phase)}
                   <span className={`font-bold truncate ${isCompact ? "text-[10px]" : "text-[10.5px]"}`}>
                     {task.compact_name || task.short_name}
                   </span>
                 </span>
                 <span
-                  className={`text-[9px] font-semibold truncate max-w-[92px] shrink-0 ${
-                    isPolicy ? "text-neutral-200" : "opacity-80"
+                  className={`text-[9px] font-semibold truncate max-w-[104px] shrink-0 ${
+                    isPolicy ? "text-neutral-200" : "opacity-85"
                   }`}
                 >
                   {rightTag}
@@ -338,6 +435,8 @@ export function ToQuoteCell({
                   const busy = busyCompanyId === task.company_id;
                   const saved = savedCompanyId === task.company_id;
                   const canRemove = !["uploaded", "checked", "policy_issued"].includes(task.status);
+                  const phase = resolveTaskPhase(task, tenure.stage);
+                  const spec = PHASE_SPECS[phase];
                   return (
                     <div
                       key={task.company_id}
@@ -345,15 +444,10 @@ export function ToQuoteCell({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 font-bold text-[11px] text-[#1b1717] truncate">
-                          <span className="truncate">
-                            {task.status === "policy_issued"
-                              ? "★ "
-                              : task.status === "checked"
-                                ? "✓ "
-                                : task.status === "uploaded"
-                                  ? "↑ "
-                                  : "○ "}
-                            {task.compact_name || task.short_name}
+                          {renderPhaseIcon(phase)}
+                          <span className="truncate">{task.compact_name || task.short_name}</span>
+                          <span className={`rounded px-1 py-0.2 text-[9px] font-semibold shrink-0 ${spec.badgeClass}`}>
+                            {task.pending_phase_label || spec.label}
                           </span>
                           {saved && (
                             <span className="text-[9.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1 py-0.2 shrink-0">
@@ -361,8 +455,8 @@ export function ToQuoteCell({
                             </span>
                           )}
                         </div>
-                        <div className="text-[9.5px] text-neutral-500 truncate">
-                          {getTaskSubtitle(task)}
+                        <div className="text-[9.5px] text-neutral-500 truncate mt-0.5">
+                          {getTaskSubtitle(task, tenure.stage)}
                         </div>
                         {task.uploaded_session_id && (
                           <Link
@@ -380,20 +474,26 @@ export function ToQuoteCell({
                         )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <select
-                          value={task.assigned_user_id || ""}
-                          disabled={busy}
-                          onChange={(e) => void handleAssignChange(task, e.target.value)}
-                          aria-label={`Reassign ${task.compact_name}`}
-                          className="h-6 min-w-[110px] max-w-[126px] rounded border border-neutral-300 bg-white px-1.5 text-[10.5px] font-medium text-neutral-800 cursor-pointer disabled:opacity-60"
-                        >
-                          <option value="">Unassigned</option>
-                          {staffOptions.map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {st.name}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span className="text-[8.5px] font-semibold uppercase tracking-wide text-neutral-400">
+                            Task Owner
+                          </span>
+                          <select
+                            value={task.assigned_user_id || ""}
+                            disabled={busy}
+                            onChange={(e) => void handleAssignChange(task, e.target.value)}
+                            aria-label={`Reassign who proceeds with ${task.compact_name}`}
+                            title="Reassign who proceeds with this task (independent of who uploaded)"
+                            className="h-6 min-w-[110px] max-w-[126px] rounded border border-neutral-300 bg-white px-1.5 text-[10.5px] font-medium text-neutral-800 cursor-pointer disabled:opacity-60"
+                          >
+                            <option value="">Unassigned</option>
+                            {staffOptions.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {st.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                         {canRemove && (
                           <button
                             type="button"

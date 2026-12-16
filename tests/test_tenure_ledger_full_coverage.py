@@ -1797,8 +1797,10 @@ def test_per_quotation_checked_task_override_timeline_sort_and_suggested_compari
             by_plate1 = {it["vehicle_no"]: it for it in r1.json()["items"]}
             open_tasks1 = {tk["compact_name"]: tk for tk in by_plate1["QCHK100"]["quote_tasks"]["tasks"]}
             assert open_tasks1["STMB"]["status"] == "checked"
-            assert open_tasks1["STMB"]["is_done"] is True
+            assert open_tasks1["STMB"]["pending_phase"] == "pending_mtc"
+            assert open_tasks1["STMB"]["is_done"] is False
             assert open_tasks1["Liberty"]["status"] == "uploaded"
+            assert open_tasks1["Liberty"]["pending_phase"] == "pending_check"
             assert open_tasks1["Liberty"]["is_done"] is False
 
             snap_stmb1 = build_workspace_snapshot(db, nina, q_stmb.id)
@@ -2096,6 +2098,142 @@ def test_follow_up_client_approved_stages_and_insurer_scoped_to_quote_sort():
             )
             assert r_all_bot.status_code == 200
             assert r_all_bot.json()["items"][0]["vehicle_no"] == "FUC300"
+    finally:
+        db.close()
+
+
+def test_quote_tasks_five_phase_pending_and_post_upload_reassignment():
+    """Verify 5-phase pending semantics (is_done only on HIT) and persistent post-upload staff reassignment."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+    from app.api.deps import current_user, get_db
+    from app.api.routers import tenures as tenures_router
+    from app.core.errors import register_error_handlers
+    from app.models.tables import TenureQuoteTask
+    from app.services.quote_task_service import (
+        mark_tenure_quote_task_checked,
+        resolve_quote_tasks_for_tenures_batch,
+    )
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db = SessionLocal()
+
+    try:
+        uploader = User(id=new_id(), email="uploader@risklocker.local", name="Ali", password_hash="x", role="staff", status="active")
+        owner_b = User(id=new_id(), email="ownerb@risklocker.local", name="Siti", password_hash="x", role="staff", status="active")
+        comp_qbe = InsuranceCompany(id=new_id(), name="QBE Insurance (Malaysia) Berhad", slug="qbe", status="active")
+        comp_stmb = InsuranceCompany(id=new_id(), name="Syarikat Takaful Malaysia Am Berhad", slug="takaful-malaysia", status="active")
+        db.add_all([uploader, owner_b, comp_qbe, comp_stmb])
+        db.flush()
+
+        t = resolve_or_create_tenure(
+            db,
+            vehicle_no="PHZ555",
+            customer_name="Five Phase Client",
+            start_date=datetime(2028, 4, 1, tzinfo=timezone.utc),
+            end_date=datetime(2029, 3, 31, tzinfo=timezone.utc),
+        )
+        t.stage = "Quotations"
+        t.status = "draft"
+
+        q_sess = _make_quote_session(
+            db,
+            owner_id=uploader.id,
+            tenure_id=t.id,
+            company=comp_qbe.name,
+            document_type="quotation",
+        )
+        q_sess.company_id = comp_qbe.id
+        db.add(
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=t.id,
+                company_id=comp_stmb.id,
+                assigned_user_id=uploader.id,
+                status="pending",
+                source="custom",
+            )
+        )
+        db.commit()
+
+        # Phase 1 & 2: Pending Upload vs Pending Check (never is_done!)
+        res_1 = resolve_quote_tasks_for_tenures_batch(db, [t])[t.id]["tasks"]
+        by_c = {item["company_id"]: item for item in res_1}
+        assert by_c[comp_stmb.id]["pending_phase"] == "pending_upload"
+        assert by_c[comp_stmb.id]["is_done"] is False
+        assert by_c[comp_qbe.id]["pending_phase"] == "pending_check"
+        assert by_c[comp_qbe.id]["uploaded_by_name"] == "Ali"
+        assert by_c[comp_qbe.id]["is_done"] is False
+
+        # Reassign post-upload task from Ali (uploader) to Siti (proceed owner) via API
+        app = FastAPI()
+        register_error_handlers(app)
+        app.include_router(tenures_router.router, prefix="/api")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[current_user] = lambda: uploader
+
+        with TestClient(app) as client:
+            r_patch = client.patch(
+                f"/api/tenures/{t.id}/quote-tasks/{comp_qbe.id}",
+                json={"assigned_user_id": owner_b.id, "update_assigned_user": True},
+            )
+            assert r_patch.status_code == 200, r_patch.text
+            patched_qbe = next(x for x in r_patch.json()["quote_tasks"]["tasks"] if x["company_id"] == comp_qbe.id)
+            assert patched_qbe["assigned_user_id"] == owner_b.id
+            assert patched_qbe["assigned_user_name"] == "Siti"
+            assert patched_qbe["uploaded_by_name"] == "Ali"
+            assert patched_qbe["assignment_overridden"] is True
+
+        # Marking quote checked in Workspace MUST keep assigned_user_id == Siti and transition to pending_mtc (still NOT is_done)
+        mark_tenure_quote_task_checked(db, t, q_sess, user=uploader)
+        db.commit()
+        res_2 = resolve_quote_tasks_for_tenures_batch(db, [t])[t.id]["tasks"]
+        qbe_2 = next(x for x in res_2 if x["company_id"] == comp_qbe.id)
+        assert qbe_2["assigned_user_name"] == "Siti"
+        assert qbe_2["pending_phase"] == "pending_mtc"
+        assert qbe_2["is_done"] is False
+
+        # Material to Client / Follow Up -> pending_followup
+        t.stage = "Material to Client"
+        res_3 = resolve_quote_tasks_for_tenures_batch(db, [t])[t.id]["tasks"]
+        qbe_3 = next(x for x in res_3 if x["company_id"] == comp_qbe.id)
+        assert qbe_3["pending_phase"] == "pending_followup"
+        assert qbe_3["is_done"] is False
+
+        # Reverted Cover Note attached at Issue Policy (status="draft") -> pending_policy (still NOT is_done!)
+        cn_sess = _make_quote_session(
+            db,
+            owner_id=uploader.id,
+            tenure_id=t.id,
+            company=comp_qbe.name,
+            document_type="covernote",
+        )
+        cn_sess.company_id = comp_qbe.id
+        t.covernote_session_id = cn_sess.id
+        t.stage = "Issue Policy"
+        t.status = "draft"
+        db.commit()
+        res_4 = resolve_quote_tasks_for_tenures_batch(db, [t])[t.id]["tasks"]
+        qbe_4 = next(x for x in res_4 if x["company_id"] == comp_qbe.id)
+        assert qbe_4["pending_phase"] == "pending_policy"
+        assert qbe_4["is_done"] is False
+
+        # Final HIT (Close - Win / hit) -> Policy Issued / done!
+        t.stage = "Close - Win"
+        t.status = "hit"
+        db.commit()
+        res_5 = resolve_quote_tasks_for_tenures_batch(db, [t])[t.id]["tasks"]
+        qbe_5 = next(x for x in res_5 if x["company_id"] == comp_qbe.id)
+        assert qbe_5["status"] == "policy_issued"
+        assert qbe_5["pending_phase"] == "done"
+        assert qbe_5["is_done"] is True
     finally:
         db.close()
 

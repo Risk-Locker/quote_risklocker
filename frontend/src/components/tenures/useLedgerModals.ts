@@ -419,8 +419,12 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setRevertingHit(true);
     setRevertHitError(null);
     try {
-      await state.patchTenureField(revertHitModalTenure.id, { stage: "Issue Policy", status: "draft" });
-      toast("Hit status reverted to Issue Policy.", "success");
+      await state.patchTenureField(
+        revertHitModalTenure.id,
+        { stage: "Issue Policy", status: "draft" },
+        { throwOnError: true },
+      );
+      toast("Hit reverted to Pending Policy Confirmation (Cover Note kept for recheck).", "success");
       setRevertHitModalTenure(null);
       _refreshLedgerAfterHitRevert();
     } catch (err: unknown) {
@@ -432,13 +436,42 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     }
   };
 
+  const handleRevertAndRecheckComparison = async () => {
+    if (!revertHitModalTenure) return;
+    const target = revertHitModalTenure;
+    setRevertingHit(true);
+    setRevertHitError(null);
+    try {
+      await state.patchTenureField(
+        target.id,
+        { stage: "Issue Policy", status: "draft" },
+        { throwOnError: true },
+      );
+      setRevertHitModalTenure(null);
+      _refreshLedgerAfterHitRevert();
+      if (typeof window !== "undefined") {
+        window.open(`/comparison?tenure_id=${target.id}`, "_blank", "noopener,noreferrer");
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRevertHitError(msg || "Failed to reset Hit status.");
+      toast("Failed to reset Hit status: " + msg, "error");
+    } finally {
+      setRevertingHit(false);
+    }
+  };
+
   const handleRevertAndReplaceCovernote = async () => {
     if (!revertHitModalTenure) return;
     const target = revertHitModalTenure;
     setRevertingHit(true);
     setRevertHitError(null);
     try {
-      await state.patchTenureField(target.id, { stage: "Issue Policy", status: "draft" });
+      await state.patchTenureField(
+        target.id,
+        { stage: "Issue Policy", status: "draft" },
+        { throwOnError: true },
+      );
       setRevertHitModalTenure(null);
       _refreshLedgerAfterHitRevert();
       setCovernoteUploadTenure(target);
@@ -457,13 +490,13 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     setRevertHitError(null);
     try {
       await api(`/comparison/${revertHitModalTenure.id}/covernote`, { method: "DELETE" });
-      toast("Cover note unlinked and Hit status reset.", "success");
+      toast("Cover note deleted to Trash and deal reset.", "success");
       setRevertHitModalTenure(null);
       _refreshLedgerAfterHitRevert();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setRevertHitError(msg || "Failed to unlink cover note.");
-      toast("Failed to unlink cover note: " + msg, "error");
+      setRevertHitError(msg || "Failed to delete cover note.");
+      toast("Failed to delete cover note: " + msg, "error");
     } finally {
       setRevertingHit(false);
     }
@@ -521,6 +554,7 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     handleOpenRevertHitModal,
     handleCloseRevertHitModal,
     handleRevertJustHit,
+    handleRevertAndRecheckComparison,
     handleRevertAndReplaceCovernote,
     handleRevertAndUnlinkCovernote,
 

@@ -68,6 +68,8 @@ export interface PreviousPolicyValuationPaneProps {
   isUploadingPrevPolicy?: boolean;
   onUnlinkCovernote: () => void;
   onUnlinkTimelineCovernote?: (targetTenureId: string, periodLabel: string) => Promise<void>;
+  isTogglingPolicyIssue?: boolean;
+  onTogglePolicyIssued?: (confirmIssued: boolean) => Promise<void>;
   onOpenEditCovernote?: () => void;
   onOpenEditTimelineCard?: (card: PolicyTimelineCardData) => void;
   onPatchCovernoteField?: (patch: Record<string, any>) => Promise<void>;
@@ -113,6 +115,8 @@ export function PreviousPolicyValuationPane({
   isUploadingPrevPolicy = false,
   onUnlinkCovernote,
   onUnlinkTimelineCovernote,
+  isTogglingPolicyIssue = false,
+  onTogglePolicyIssued,
   onOpenEditCovernote,
   onOpenEditTimelineCard,
   onPatchCovernoteField,
@@ -406,7 +410,9 @@ export function PreviousPolicyValuationPane({
           onUpdateAddonConfig={onUpdateAddonConfig}
           isReadOnly={isReadOnly}
           isUnlinkingCovernote={isUnlinkingCovernote}
+          isTogglingPolicyIssue={isTogglingPolicyIssue}
           remoteFocus={remoteFocus}
+          onTogglePolicyIssued={onTogglePolicyIssued}
           onPatchCovernoteField={onPatchCovernoteField}
           onOpenEditCovernote={onOpenEditCovernote}
           onUnlinkCovernote={onUnlinkCovernote}

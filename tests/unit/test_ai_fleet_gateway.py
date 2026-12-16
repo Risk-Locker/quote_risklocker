@@ -635,4 +635,126 @@ def test_gateway_spillover_on_503_and_504_and_honest_no_eligible_keys(monkeypatc
     assert "No active Gemini keys eligible" in str(exc_auth.value)
 
 
+def test_gateway_503_backoff_recovers_without_false_no_eligible_keys(monkeypatch):
+    from app.extraction.model_discovery_service import ALLOWED_PRODUCTION_MODELS
+
+    acc = GeminiAccount(id="env_0", key="AIzaKeyOne1234567890", label="Key 1", status="ready", workload_scope="all")
+    _mock_pool_accounts(monkeypatch, [acc])
+    gateway = GeminiFleetGateway(force_memory=True)
+
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    # Attempts 1 & 2 both return 503 (saturating ALL 2 lanes for this key),
+    # then Attempt 3 recovers after clearing transient_excluded + sleeping backoff.
+    def _post_503_all_then_ok(url: str, payload_arg: dict, timeout: float):
+        model_name = url.split("/models/")[1].split(":")[0]
+        assert model_name in ALLOWED_PRODUCTION_MODELS
+        calls.append(model_name)
+        if len(calls) <= 2:
+            return _FakeResp(503, {"error": {"message": "This model is currently experiencing high demand."}})
+        return _FakeResp(
+            200,
+            {
+                "candidates": [{"content": {"parts": [{"text": "recovered"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 3, "totalTokenCount": 13},
+            },
+        )
+
+    res = gateway.execute_gemini_request(
+        payload={"contents": [{"role": "user", "parts": [{"text": "hello"}]}]},
+        requested_model="gemini-3.1-flash-lite",
+        purpose="extraction",
+        max_attempts=5,
+        http_post_fn=_post_503_all_then_ok,
+        sleep_fn=lambda s: sleeps.append(float(s)),
+    )
+    assert res is not None
+    assert len(calls) == 3
+    assert set(calls) <= ALLOWED_PRODUCTION_MODELS
+    assert any(s > 0.5 for s in sleeps)
+
+    # Sustained 503 exhaustion across all attempts raises QuotaExhaustedError(status_code=503, is_daily_exhausted=False)
+    gw_exhaust = GeminiFleetGateway(force_memory=True)
+    with pytest.raises(QuotaExhaustedError) as exc_503:
+        gw_exhaust.execute_gemini_request(
+            payload={"contents": [{"role": "user", "parts": [{"text": "hello"}]}]},
+            purpose="extraction",
+            max_attempts=3,
+            allow_quota_raise=True,
+            http_post_fn=lambda u, p, t: _FakeResp(503, {"error": {"message": "High demand"}}),
+            sleep_fn=lambda _s: None,
+        )
+    assert exc_503.value.status_code == 503
+    assert exc_503.value.is_daily_exhausted is False
+
+
+def test_visual_crops_use_jpeg_and_worker_requeues_transient_503(monkeypatch):
+    import fitz
+    from app.extraction import gemini_extractor, visual_zone_crops
+    from app.core.errors import AIExtractionUnavailableException
+    from app.models.tables import Job, User, new_id
+    from app.workers import extraction_worker
+
+    doc = fitz.open()
+    pg = doc.new_page()
+    pg.insert_text((40, 50), "Liberty General Insurance Registration ABC1234 Basic 1000.00 Total 1090.00")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    crops = visual_zone_crops.render_schedule_and_pricing_crops(pdf_bytes)
+    assert crops
+    assert crops[0][0][:3] == b"\xff\xd8\xff"
+    assert gemini_extractor._detect_image_mime(crops[0][0]) == "image/jpeg"
+
+    # Worker requeues (instead of failing) on transient 503 AIExtractionUnavailableException
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    with SessionLocal() as db:
+        u = User(id=new_id(), name="Worker Test", email="worker@risklocker.test", role="staff", status="active", password_hash="x")
+        j = Job(
+            id=new_id(),
+            job_type="extract_pdf",
+            idempotency_key="idem-503",
+            owner_id=u.id,
+            state="queued",
+            priority=10,
+            payload={},
+            result={},
+            safe_error={},
+            progress=0,
+            phase="queued",
+            attempt=0,
+            max_attempts=3,
+            available_at=datetime.now(timezone.utc),
+        )
+        db.add_all([u, j])
+        db.commit()
+
+        def _raise_503(*args, **kwargs):
+            raise AIExtractionUnavailableException(
+                reason="Service temporarily overloaded",
+                status_code=503,
+                detail="Service temporarily overloaded",
+            )
+
+        monkeypatch.setattr(extraction_worker, "process_extraction_job", _raise_503)
+        res_job = extraction_worker.run_one_job(db, SimpleNamespace(), worker_id="w-1", storage=SimpleNamespace())
+        assert res_job is not None
+        assert res_job.state == "queued"
+        assert res_job.attempt == 0
+        assert res_job.paused_reason and "overloaded" in res_job.paused_reason.lower()
+
+
+
 

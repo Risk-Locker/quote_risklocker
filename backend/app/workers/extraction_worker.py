@@ -342,7 +342,8 @@ def process_extraction_job(
     batch_id = str(batch.id)
     upload_run_id = str(getattr(job, "upload_run_id", None) or "") or None
     job_priority = int(getattr(job, "priority", 100) or 100)
-    enable_dual_consensus = job_priority < 50
+    # Proof-First 1-pass for both single & batch uploads (escalates to sibling model + Referee only on discrepancy)
+    enable_dual_consensus = False
     source_filename = str(uploaded.original_filename or "")
     _init_opts = dict(draft.display_options or {})
     _init_mode = str(_init_opts.get("upload_document_mode") or "").lower()
@@ -2059,38 +2060,75 @@ def run_one_job(
             returned_job = fresh_job
     except AIExtractionUnavailableException as exc:
         logger.error(
-            "Job %s (%s) failed with AIExtractionUnavailableException: %s",
+            "Job %s (%s) AI extraction temporarily unavailable (%s): %s",
             job_id,
             job_type,
+            getattr(exc, "status_code", 503),
             exc.message,
         )
         db.rollback()
         fresh_job = db.get(Job, job_id)
         if fresh_job is not None:
-            permanently_failed = fail_job(
-                db,
-                fresh_job,
-                worker_id=worker_id,
-                code="ai_quota_exhausted",
-                message=exc.message,
+            is_transient_ai = (
+                getattr(exc, "status_code", 503) in (429, 502, 503, 504)
+                and "no gemini api key" not in str(exc.message or "").lower()
             )
-            if upload_run_id:
+            if is_transient_ai:
+                resume_at = datetime.now(timezone.utc) + timedelta(seconds=25)
+                requeue_job_for_quota(
+                    db,
+                    fresh_job,
+                    worker_id=worker_id,
+                    resume_at=resume_at,
+                    pause_daily=False,
+                    reason=exc.message,
+                )
+                get_fleet_gateway().record_fleet_event(
+                    level="warn",
+                    event_type="requeue_transient_503",
+                    job_id=job_id,
+                    upload_run_id=upload_run_id,
+                    message=f"Requeued job {job_id} for +25s retry on transient AI HTTP {getattr(exc, 'status_code', 503)}: {exc.message[:160]}",
+                    db=db,
+                )
+                db.commit()
                 try:
-                    from app.services.upload_run_service import sync_upload_run_status
+                    from app.services.realtime_hub import publish_realtime_update
 
-                    sync_upload_run_status(db, upload_run_id)
-                    db.commit()
+                    publish_realtime_update(
+                        scope="upload_runs",
+                        resource_id=upload_run_id or "all",
+                        summary="Job waiting for AI model availability",
+                        targets=[("upload_runs", "all")],
+                    )
                 except Exception:
                     pass
-            if permanently_failed:
-                _safe_notify_job_failed(
+                returned_job = fresh_job
+            else:
+                permanently_failed = fail_job(
                     db,
-                    job=fresh_job,
-                    upload_run_id=upload_run_id,
-                    error_code="ai_quota_exhausted",
-                    error_message=exc.message,
+                    fresh_job,
+                    worker_id=worker_id,
+                    code="ai_quota_exhausted",
+                    message=exc.message,
                 )
-            returned_job = fresh_job
+                if upload_run_id:
+                    try:
+                        from app.services.upload_run_service import sync_upload_run_status
+
+                        sync_upload_run_status(db, upload_run_id)
+                        db.commit()
+                    except Exception:
+                        pass
+                if permanently_failed:
+                    _safe_notify_job_failed(
+                        db,
+                        job=fresh_job,
+                        upload_run_id=upload_run_id,
+                        error_code="ai_quota_exhausted",
+                        error_message=exc.message,
+                    )
+                returned_job = fresh_job
     except RenderJobProcessingError as exc:
         logger.error(
             "Job %s (%s) failed with RenderJobProcessingError: [%s] %s",

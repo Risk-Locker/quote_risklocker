@@ -773,14 +773,32 @@ def is_tenure_policy_updated(
     *,
     has_covernote_session: bool = False,
 ) -> bool:
-    """Return True when the tenure already has an updated/issued policy (Cover Note, policy no, or HIT)."""
+    """Return True ONLY when the policy is confirmed issued / HIT (Close - Win or hit)."""
+    _ = has_covernote_session
     return bool(
-        getattr(t, "covernote_session_id", None)
-        or has_covernote_session
-        or (getattr(t, "policy_number", None) and str(t.policy_number).strip())
-        or getattr(t, "stage", None) == "Close - Win"
+        getattr(t, "stage", None) == "Close - Win"
         or getattr(t, "status", None) == "hit"
     )
+
+
+def derive_quote_task_pending_phase(eff_status: str, tenure_stage: str | None) -> tuple[str, str]:
+    """Map resolved task status + tenure pipeline stage into the 5-phase operational indicator."""
+    if eff_status == "policy_issued":
+        return "done", "Policy Issued"
+    if eff_status == "closed":
+        return "closed", "Closed"
+    if eff_status == "skipped":
+        return "skipped", "Skipped"
+    if eff_status == "pending":
+        return "pending_upload", "Pending Upload"
+    if eff_status == "uploaded":
+        return "pending_check", "Pending Check"
+    st = (tenure_stage or "").strip()
+    if st in ("Client Approved", "Issue Policy"):
+        return "pending_policy", "Pending Policy"
+    if st in ("Material to Client", "Follow Up"):
+        return "pending_followup", "Pending Follow Up"
+    return "pending_mtc", "Pending MTC"
 
 
 def _resolve_quoted_and_policy_for_tenure(
@@ -1065,8 +1083,6 @@ def resolve_quote_tasks_for_tenures_batch(
         is_closed = bool(
             t.stage in ("Close - Win", "Close - Lose")
             or t.status in ("hit", "miss")
-            or t.covernote_session_id
-            or (t.policy_number and str(t.policy_number).strip())
         )
         checked_by_user = getattr(t, "checked_by", None) or (
             staff_map.get(t.checked_by_id) if getattr(t, "checked_by_id", None) else None
@@ -1246,7 +1262,7 @@ def resolve_quote_tasks_for_tenures_batch(
                 up_at = item["stored_uploaded_at"]
                 up_sid = item["stored_session_id"]
                 display_actor = None
-            elif cid == policy_comp_id:
+            elif cid == policy_comp_id and policy_updated:
                 eff_status = "policy_issued"
                 stage_label = "Policy"
                 up_uid = (qinfo or {}).get("uploaded_by_id") or item["stored_uploaded_by_id"]
@@ -1300,19 +1316,31 @@ def resolve_quote_tasks_for_tenures_batch(
                     eff_status = "uploaded"
                     stage_label = "Uploaded"
                     display_actor = up_name
+            elif cid == policy_comp_id and not policy_updated:
+                # Attached unconfirmed Cover Note PDF waiting for Issue Policy confirmation (reverted Hit)
+                eff_status = "checked"
+                stage_label = "Pending Policy"
+                up_uid = (cn_sess.owner_id if cn_sess else None) or item["stored_uploaded_by_id"]
+                up_user = staff_map.get(up_uid) if up_uid else None
+                up_name = display_staff_name(up_user)
+                up_at = policy_issued_at or item["stored_uploaded_at"]
+                up_sid = policy_session_id or item["stored_session_id"]
+                eff_checked_at = stored_chk_at or getattr(t, "checked_at", None)
+                eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
+                display_actor = assigned_name or up_name
             elif explicit_st in ("uploaded", "checked", "policy_issued"):
                 up_uid = item["stored_uploaded_by_id"]
                 up_user = staff_map.get(up_uid) if up_uid else None
                 up_name = display_staff_name(up_user)
                 up_at = item["stored_uploaded_at"]
                 up_sid = item["stored_session_id"]
-                if explicit_st == "policy_issued":
+                if explicit_st == "policy_issued" and policy_updated:
                     eff_status = "policy_issued"
                     stage_label = "Policy"
                     eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
                     eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
                     display_actor = up_name or assigned_name
-                elif explicit_st == "checked" and (policy_updated or stored_chk_at):
+                elif explicit_st in ("checked", "policy_issued") and (policy_updated or stored_chk_at):
                     eff_status = "checked"
                     stage_label = "Checked"
                     eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
@@ -1342,6 +1370,7 @@ def resolve_quote_tasks_for_tenures_batch(
                 up_sid = item["stored_session_id"]
                 display_actor = assigned_name
 
+            pending_phase, pending_phase_label = derive_quote_task_pending_phase(eff_status, getattr(t, "stage", None))
             tasks.append({
                 "id": item["id"],
                 "company_id": cid,
@@ -1352,8 +1381,10 @@ def resolve_quote_tasks_for_tenures_batch(
                 "assigned_user_name": assigned_name,
                 "assignment_overridden": bool(item.get("assignment_overridden", False)),
                 "status": eff_status,
-                "is_done": eff_status in ("checked", "policy_issued"),
+                "is_done": eff_status == "policy_issued",
                 "stage_label": stage_label,
+                "pending_phase": pending_phase,
+                "pending_phase_label": pending_phase_label,
                 "source": item["source"],
                 "uploaded_session_id": up_sid,
                 "uploaded_by_id": up_uid,
@@ -1447,6 +1478,8 @@ def resolve_quote_tasks_for_tenures_batch(
                     "status": "pending",
                     "is_done": False,
                     "stage_label": "To Quote",
+                    "pending_phase": "pending_upload",
+                    "pending_phase_label": "Pending Upload",
                     "source": "suggested",
                     "uploaded_session_id": None,
                     "uploaded_by_id": None,
@@ -1660,6 +1693,12 @@ def upsert_tenure_quote_task(
                 parsed_up_at = datetime.fromisoformat(str(existing_resolved["uploaded_at"]))
             except Exception:
                 parsed_up_at = None
+        parsed_chk_at = None
+        if existing_resolved and existing_resolved.get("checked_at"):
+            try:
+                parsed_chk_at = datetime.fromisoformat(str(existing_resolved["checked_at"]))
+            except Exception:
+                parsed_chk_at = None
         row = TenureQuoteTask(
             id=new_id(),
             tenure_id=tenure.id,
@@ -1671,6 +1710,7 @@ def upsert_tenure_quote_task(
             uploaded_session_id=existing_resolved.get("uploaded_session_id") if existing_resolved else None,
             uploaded_by_id=existing_resolved.get("uploaded_by_id") if existing_resolved else None,
             uploaded_at=parsed_up_at,
+            checked_at=parsed_chk_at,
         )
         db.add(row)
     else:

@@ -68,10 +68,25 @@ def _open_pdf_doc(pdf_bytes: bytes | None) -> Any | None:
         return None
 
 
-def _render_clip_png(page: Any, clip: Any | None, dpi: int) -> bytes | None:
+def _render_clip_png(
+    page: Any,
+    clip: Any | None,
+    dpi: int,
+    *,
+    image_format: str = "jpeg",
+    jpeg_quality: int = 88,
+) -> bytes | None:
     try:
         pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
-        data = pix.tobytes("png")
+        fmt = (image_format or "jpeg").lower()
+        data: bytes | None = None
+        if fmt in ("jpeg", "jpg"):
+            try:
+                data = pix.tobytes("jpeg", jpg_quality=jpeg_quality)
+            except Exception:
+                data = pix.tobytes("png")
+        else:
+            data = pix.tobytes("png")
         return data if data and len(data) > 100 else None
     except Exception as exc:
         logger.debug("Could not render PDF clip at %ddpi: %s", dpi, exc)
@@ -80,7 +95,7 @@ def _render_clip_png(page: Any, clip: Any | None, dpi: int) -> bytes | None:
 
 def render_header_footer_crops(
     pdf_bytes: bytes,
-    dpi: int = 300,
+    dpi: int = 200,
 ) -> list[tuple[bytes, str]]:
     """Render Page 1 header logo strip and bottom footer brand strip at high DPI."""
     doc = _open_pdf_doc(pdf_bytes)
@@ -125,8 +140,8 @@ def render_header_footer_crops(
 def render_schedule_and_pricing_crops(
     pdf_bytes: bytes,
     *,
-    dpi: int = 350,
-    zoom_pricing_dpi: int = 400,
+    dpi: int = 220,
+    zoom_pricing_dpi: int = 300,
     include_pricing_zoom: bool = False,
     max_pages: int = 3,
     page_number_map: Sequence[int] | None = None,

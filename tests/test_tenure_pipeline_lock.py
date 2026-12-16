@@ -13,9 +13,11 @@ from app.api.routers import tenures as routes
 from app.models.tables import (
     Base,
     Batch,
+    InsuranceCompany,
     InsuranceTenure,
     QuotationDraft,
     Session as SessionModel,
+    TenureQuoteTask,
     TrackedVehicle,
     UploadedFile,
     User,
@@ -91,6 +93,27 @@ def test_pipeline_locked_when_covernote_linked(client: TestClient, db_session: S
     db_session.add(cn_session)
     db_session.flush()
 
+    comp = InsuranceCompany(id=new_id(), name="Etiqa General Insurance Berhad", slug="etiqa", status="active")
+    db_session.add(comp)
+    db_session.flush()
+
+    q_uf = UploadedFile(id=new_id(), batch_id=batch.id, owner_id=test_user.id, original_filename="quote.pdf", content_type="application/pdf", storage_path="/test/q.pdf")
+    q_qd = QuotationDraft(id=new_id(), uploaded_file_id=q_uf.id, owner_id=test_user.id, fields={})
+    db_session.add_all([q_uf, q_qd])
+    db_session.flush()
+    q_session = SessionModel(
+        id=new_id(),
+        owner_id=test_user.id,
+        uploaded_file_id=q_uf.id,
+        draft_id=q_qd.id,
+        document_type="quotation",
+        detected_company=comp.name,
+        status="active",
+        checked_at=now,
+        checked_by_id=test_user.id,
+    )
+    db_session.add(q_session)
+
     tenure = InsuranceTenure(
         id=new_id(),
         tracked_vehicle_id=tv.id,
@@ -99,51 +122,84 @@ def test_pipeline_locked_when_covernote_linked(client: TestClient, db_session: S
         coverage_start_date=now,
         coverage_end_date=end,
         expiry_month="2027-10",
-        stage="Issue Policy",
-        status="draft",
+        stage="Close - Win",
+        status="hit",
         covernote_session_id=cn_session.id,
+        checked_at=now,
+        checked_by_id=test_user.id,
+        checked_session_id=q_session.id,
         is_discarded=False,
     )
     db_session.add(tenure)
+    db_session.flush()
+    q_session.tenure_id = tenure.id
+    q_task = TenureQuoteTask(
+        id=new_id(),
+        tenure_id=tenure.id,
+        company_id=comp.id,
+        assigned_user_id=test_user.id,
+        status="checked",
+        source="custom",
+        uploaded_session_id=q_session.id,
+        checked_at=now,
+        checked_by_id=test_user.id,
+    )
+    db_session.add(q_task)
     db_session.commit()
 
-    # 1. Attempting to regress to 'Quotations' MUST be rejected with HTTP 400
-    res_quote = client.patch(
-        f"/api/tenures/{tenure.id}/ledger-fields",
-        json={"stage": "Quotations"},
-    )
-    assert res_quote.status_code == 400
-    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_quote.json()["detail"]
+    # 1. While actively HIT (Close - Win / hit), jumping straight to pre-policy stages WITHOUT reverting Hit is rejected (400)
+    for blocked in ("Quotations", "Checked", "Material to Client", "Follow Up", "Client Approved"):
+        res_blk = client.patch(
+            f"/api/tenures/{tenure.id}/ledger-fields",
+            json={"stage": blocked},
+        )
+        assert res_blk.status_code == 400
+        assert "Revert Hit status first" in res_blk.json()["detail"]
 
-    # 2. Attempting to regress to 'Checked' MUST also be rejected with HTTP 400
-    res_chk = client.patch(
+    # 2. Reverting Hit -> Issue Policy (status="draft") succeeds AND keeps Cover Note PDF attached
+    res_rev = client.patch(
         f"/api/tenures/{tenure.id}/ledger-fields",
-        json={"stage": "Checked"},
+        json={"stage": "Issue Policy", "status": "draft"},
     )
-    assert res_chk.status_code == 400
-    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_chk.json()["detail"]
+    assert res_rev.status_code == 200
+    assert res_rev.json()["stage"] == "Issue Policy"
+    db_session.refresh(tenure)
+    assert tenure.status == "draft"
+    assert tenure.covernote_session_id == cn_session.id
 
-    # 3. Attempting to regress to 'Material to Client' MUST also be rejected with HTTP 400
-    res_mat = client.patch(
+    # 3. Once Hit is reverted, bidirectional stepping backward & forward succeeds while keeping Cover Note PDF intact
+    for st in ("Follow Up", "Material to Client", "Checked"):
+        r_step = client.patch(
+            f"/api/tenures/{tenure.id}/ledger-fields",
+            json={"stage": st, "status": "draft"},
+        )
+        assert r_step.status_code == 200
+        db_session.refresh(tenure)
+        assert tenure.stage == st
+        assert tenure.covernote_session_id == cn_session.id
+
+    # Reverting all the way back to Quotations with clear_checked=True clears Checked lock cleanly without deleting Cover Note
+    r_q = client.patch(
         f"/api/tenures/{tenure.id}/ledger-fields",
-        json={"stage": "Material to Client"},
+        json={"stage": "Quotations", "status": "draft", "clear_checked": True},
     )
-    assert res_mat.status_code == 400
-    assert "Cannot revert stage to Quotations, Checked, or Material to Client while an official Cover Note is linked" in res_mat.json()["detail"]
+    assert r_q.status_code == 200
+    db_session.refresh(tenure)
+    db_session.refresh(q_task)
+    db_session.refresh(q_session)
+    assert tenure.stage == "Quotations"
+    assert tenure.covernote_session_id == cn_session.id
+    assert tenure.checked_at is None
+    assert q_task.status == "uploaded"
+    assert q_session.checked_at is None
 
-    # 3. Advancing to 'Close - Win' is allowed
-    res_win = client.patch(
+    # 4. Re-confirming Issue Policy from reverted state promotes cleanly back to Close - Win / hit
+    r_confirm = client.patch(
         f"/api/tenures/{tenure.id}/ledger-fields",
-        json={"stage": "Close - Win"},
+        json={"stage": "Issue Policy", "status": "hit"},
     )
-    assert res_win.status_code == 200
-
-    # 4. Once covernote is unlinked, reverting to Quotations is allowed
-    tenure.covernote_session_id = None
-    db_session.commit()
-
-    res_quote_after_unlink = client.patch(
-        f"/api/tenures/{tenure.id}/ledger-fields",
-        json={"stage": "Quotations"},
-    )
-    assert res_quote_after_unlink.status_code == 200
+    assert r_confirm.status_code == 200
+    db_session.refresh(tenure)
+    assert tenure.stage == "Close - Win"
+    assert tenure.status == "hit"
+    assert tenure.covernote_session_id == cn_session.id
