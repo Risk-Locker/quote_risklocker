@@ -182,18 +182,22 @@ class _MemoryLaneState:
 
 
 def estimate_payload_tokens(payload: dict[str, Any]) -> int:
-    """Rough safe pre-flight token estimator for JSON + inline PDF/PNG payloads."""
+    """Rough safe pre-flight token estimator for JSON + inline PDF/PNG payloads (snake_case & camelCase)."""
     try:
         serialized = json.dumps(payload, default=str)
-        # Base64 PDF/PNG bytes overstate text tokens (~0.25 tok/char); 258 tok per media part + 0.25/text char
+        # Base64 PDF/PNG bytes overstate text tokens; handle both inline_data and inlineData + PDFs
         parts_tokens = 0
         text_chars = 0
         for msg in payload.get("contents") or []:
             for part in msg.get("parts") or []:
-                if "inline_data" in part:
-                    data_len = len(str((part["inline_data"] or {}).get("data") or ""))
-                    # Approx 1 page per 120KB b64 (~1800 tok) or minimum 258 tok per image
-                    parts_tokens += max(258, min(16_000, data_len // 75))
+                media = part.get("inline_data") or part.get("inlineData")
+                if isinstance(media, dict):
+                    data_len = len(str(media.get("data") or ""))
+                    mime = str(media.get("mime_type") or media.get("mimeType") or "").lower()
+                    if "pdf" in mime:
+                        parts_tokens += max(512, min(48_000, data_len // 120))
+                    else:
+                        parts_tokens += max(258, min(16_000, data_len // 75))
                 elif "text" in part:
                     text_chars += len(str(part["text"] or ""))
         sys_parts = ((payload.get("system_instruction") or {}).get("parts") or [])

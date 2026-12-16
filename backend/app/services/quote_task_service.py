@@ -491,6 +491,7 @@ def save_quote_assignments_settings(
     _, companies_by_id, _ = _build_company_lookup(db)
     _, staff_map = _load_active_staff(db)
 
+    changed_insurer_staff: dict[str, tuple[str | None, str | None]] = {}
     if isinstance(payload.get("insurer_assignments"), list):
         existing_assigns = {
             row.insurance_company_id: row
@@ -517,7 +518,10 @@ def save_quote_assignments_settings(
                 )
                 db.add(row)
                 existing_assigns[cid] = row
+                if uid is not None:
+                    changed_insurer_staff[cid] = (None, uid)
             elif row.assigned_user_id != uid:
+                changed_insurer_staff[cid] = (row.assigned_user_id, uid)
                 row.assigned_user_id = uid
                 row.updated_by_id = user.id
 
@@ -709,6 +713,12 @@ def save_quote_assignments_settings(
             if srid not in kept_sr_ids:
                 db.delete(sr_obj)
 
+    db.flush()
+    sync_summary = _sync_open_quote_tasks_after_settings_save(
+        db,
+        changed_insurer_staff=changed_insurer_staff,
+    )
+
     record_audit_event(
         db,
         user.id,
@@ -720,10 +730,255 @@ def save_quote_assignments_settings(
             "insurer_count": len(payload.get("insurer_assignments") or []),
             "window_count": len(payload.get("windows") or []),
             "special_rule_count": len(payload.get("special_rules") or []),
+            "sync_summary": sync_summary,
         },
     )
     db.commit()
-    return get_quote_assignments_settings(db)
+    return {
+        **get_quote_assignments_settings(db),
+        "sync_summary": sync_summary,
+    }
+
+
+def _load_sibling_dates_by_vehicle(
+    db: Session,
+    tenures: list[InsuranceTenure],
+) -> dict[str, list[tuple[str, datetime | None, datetime | None]]]:
+    tv_ids = list({t.tracked_vehicle_id for t in tenures if t.tracked_vehicle_id})
+    sibling_dates_by_tv: dict[str, list[tuple[str, datetime | None, datetime | None]]] = defaultdict(list)
+    if tv_ids:
+        sib_rows = db.execute(
+            select(
+                InsuranceTenure.id,
+                InsuranceTenure.tracked_vehicle_id,
+                InsuranceTenure.coverage_start_date,
+                InsuranceTenure.created_at,
+            ).where(
+                InsuranceTenure.tracked_vehicle_id.in_(tv_ids),
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded.is_(False),
+            )
+        ).all()
+        for tid_s, tvid_s, cov_s, crt_s in sib_rows:
+            if tvid_s:
+                sibling_dates_by_tv[tvid_s].append((tid_s, _as_utc(cov_s), _as_utc(crt_s)))
+    return sibling_dates_by_tv
+
+
+def _has_earlier_tenure_for_vehicle(
+    t: InsuranceTenure,
+    sibling_dates_by_tv: dict[str, list[tuple[str, datetime | None, datetime | None]]],
+) -> bool:
+    if t.previous_tenure_id or not t.tracked_vehicle_id:
+        return False
+    t_start = _as_utc(t.coverage_start_date)
+    t_crt = _as_utc(t.created_at)
+    for sib_id, sib_start, sib_crt in sibling_dates_by_tv.get(t.tracked_vehicle_id, ()):
+        if sib_id == t.id:
+            continue
+        if t_start and sib_start and sib_start < t_start:
+            return True
+        if t_start == sib_start and t_crt and sib_crt and sib_crt < t_crt:
+            return True
+    return False
+
+
+def _resolve_template_cids_for_tenure(
+    t: InsuranceTenure,
+    *,
+    is_closed: bool,
+    scenario: str,
+    bucket: str,
+    active_windows: list[QuoteTemplateWindow],
+    tpl_by_win_slot: dict[tuple[str | None, str, str], QuoteTaskTemplate],
+    special_rules: list[QuoteSpecialAccountRule],
+) -> tuple[QuoteTemplateWindow | None, list[str], str | None]:
+    t_start_date = _to_date(getattr(t, "coverage_start_date", None))
+    matched_window: QuoteTemplateWindow | None = None
+    template_cids: list[str] = []
+    applied_rule_label: str | None = None
+
+    if is_closed or t_start_date is None:
+        return matched_window, template_cids, applied_rule_label
+
+    for w in active_windows:
+        w_from = _to_date(w.policy_start_from)
+        w_to = _to_date(w.policy_start_to)
+        if w_from and w_to and w_from <= t_start_date <= w_to:
+            matched_window = w
+            break
+
+    if matched_window is not None:
+        tv_obj = getattr(t, "tracked_vehicle", None)
+        t_cust_id = getattr(t, "customer_id", None) or (
+            getattr(tv_obj, "customer_id", None) if tv_obj else None
+        )
+        matched_special = _select_matching_special_rule(
+            special_rules,
+            window_id=matched_window.id,
+            scenario=scenario,
+            bucket=bucket,
+            customer_id=t_cust_id,
+            customer_name=getattr(t, "customer_name", None) or "",
+        )
+        if matched_special is not None:
+            template_cids = list(matched_special.company_ids or [])
+            applied_rule_label = f"Special: {matched_special.customer_name_pattern}"
+        else:
+            tpl = tpl_by_win_slot.get((matched_window.id, scenario, bucket))
+            if tpl and tpl.company_ids:
+                template_cids = list(tpl.company_ids or [])
+                applied_rule_label = matched_window.name
+    elif not active_windows:
+        legacy_tpl = tpl_by_win_slot.get((None, scenario, bucket))
+        if legacy_tpl and legacy_tpl.company_ids:
+            eff_from = _as_utc(legacy_tpl.effective_from)
+            t_created = _as_utc(t.created_at)
+            t_end = _as_utc(t.coverage_end_date)
+            if eff_from is None or (t_created and t_created >= eff_from) or (t_end and t_end >= eff_from):
+                template_cids = list(legacy_tpl.company_ids or [])
+                applied_rule_label = "Default Template"
+
+    return matched_window, template_cids, applied_rule_label
+
+
+def _sync_open_quote_tasks_after_settings_save(
+    db: Session,
+    *,
+    changed_insurer_staff: dict[str, tuple[str | None, str | None]],
+) -> dict[str, int]:
+    """Propagate Settings changes to open non-overridden tasks while preserving Policy Issued & manual overrides."""
+    from sqlalchemy import or_
+
+    open_tenure_ids = list(
+        db.scalars(
+            select(TenureQuoteTask.tenure_id)
+            .join(InsuranceTenure, InsuranceTenure.id == TenureQuoteTask.tenure_id)
+            .where(
+                InsuranceTenure.deleted_at.is_(None),
+                InsuranceTenure.is_discarded.is_(False),
+                or_(InsuranceTenure.status.is_(None), InsuranceTenure.status.notin_(["hit", "miss"])),
+                or_(InsuranceTenure.stage.is_(None), InsuranceTenure.stage.notin_(["Close - Win", "Close - Lose"])),
+            )
+            .distinct()
+        ).all()
+    )
+    if not open_tenure_ids:
+        return {"reassigned_tasks": 0, "removed_empty_tasks": 0}
+
+    open_tenures = list(
+        db.scalars(
+            select(InsuranceTenure)
+            .options(selectinload(InsuranceTenure.tracked_vehicle))
+            .where(InsuranceTenure.id.in_(open_tenure_ids))
+        ).all()
+    )
+    if not open_tenures:
+        return {"reassigned_tasks": 0, "removed_empty_tasks": 0}
+
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    active_windows = list(
+        db.scalars(
+            select(QuoteTemplateWindow)
+            .where(QuoteTemplateWindow.is_active.is_(True))
+            .order_by(QuoteTemplateWindow.policy_start_from.asc())
+        ).all()
+    )
+    tpl_by_win_slot = {
+        (r.window_id, r.scenario, r.vehicle_bucket): r
+        for r in db.scalars(select(QuoteTaskTemplate)).all()
+    }
+    special_rules = list(
+        db.scalars(
+            select(QuoteSpecialAccountRule).where(QuoteSpecialAccountRule.is_active.is_(True))
+        ).all()
+    )
+    sibling_dates_by_tv = _load_sibling_dates_by_vehicle(db, open_tenures)
+
+    tasks_by_tenure: dict[str, list[TenureQuoteTask]] = defaultdict(list)
+    for row in db.scalars(
+        select(TenureQuoteTask).where(TenureQuoteTask.tenure_id.in_(open_tenure_ids))
+    ).all():
+        tasks_by_tenure[row.tenure_id].append(row)
+
+    quoted_cids_by_tenure: dict[str, set[str]] = defaultdict(set)
+    for s in db.scalars(
+        select(SessionModel)
+        .options(selectinload(SessionModel.draft))
+        .where(
+            SessionModel.tenure_id.in_(open_tenure_ids),
+            SessionModel.status != "trash",
+        )
+    ).all():
+        if not s.tenure_id or getattr(s, "is_tenure_active", True) is False:
+            continue
+        cid = _match_session_company_id(s, companies_by_id, companies_by_norm)
+        if cid:
+            quoted_cids_by_tenure[s.tenure_id].add(cid)
+
+    for ce in db.scalars(
+        select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id.in_(open_tenure_ids))
+    ).all():
+        cid = (
+            ce.company_id
+            if (getattr(ce, "company_id", None) and ce.company_id in companies_by_id)
+            else _match_company_id_by_name(getattr(ce, "company_name", None), companies_by_id, companies_by_norm)
+        )
+        if cid:
+            quoted_cids_by_tenure[ce.tenure_id].add(cid)
+
+    reassigned_tasks = 0
+    removed_empty_tasks = 0
+
+    for t in open_tenures:
+        has_earlier = _has_earlier_tenure_for_vehicle(t, sibling_dates_by_tv)
+        scenario = classify_tenure_scenario(t, has_earlier_tenure_for_vehicle=has_earlier)
+        bucket = classify_vehicle_bucket(getattr(t, "tracked_vehicle", None), t)
+        _, template_cids, _ = _resolve_template_cids_for_tenure(
+            t,
+            is_closed=False,
+            scenario=scenario,
+            bucket=bucket,
+            active_windows=active_windows,
+            tpl_by_win_slot=tpl_by_win_slot,
+            special_rules=special_rules,
+        )
+        current_template_cids = {str(x).strip() for x in template_cids if str(x or "").strip()}
+        real_cids = quoted_cids_by_tenure.get(t.id, set())
+
+        for task_row in tasks_by_tenure.get(t.id, ()):
+            if (
+                task_row.source == "template"
+                and task_row.status == "pending"
+                and not bool(getattr(task_row, "assignment_overridden", False))
+                and task_row.uploaded_session_id is None
+                and task_row.company_id not in current_template_cids
+                and task_row.company_id not in real_cids
+            ):
+                db.delete(task_row)
+                removed_empty_tasks += 1
+                continue
+
+            if task_row.company_id in changed_insurer_staff:
+                old_uid, new_uid = changed_insurer_staff[task_row.company_id]
+                if (
+                    task_row.status in ("pending", "uploaded", "checked")
+                    and not bool(getattr(task_row, "assignment_overridden", False))
+                    and task_row.source in ("template", "custom")
+                    and (
+                        task_row.assigned_user_id == old_uid
+                        or (task_row.assigned_user_id is None and task_row.status == "pending")
+                    )
+                    and task_row.assigned_user_id != new_uid
+                ):
+                    task_row.assigned_user_id = new_uid
+                    reassigned_tasks += 1
+
+    db.flush()
+    return {
+        "reassigned_tasks": reassigned_tasks,
+        "removed_empty_tasks": removed_empty_tasks,
+    }
 
 
 def _select_matching_special_rule(
@@ -1017,24 +1272,7 @@ def resolve_quote_tasks_for_tenures_batch(
             loaded_sess_by_id[s.id] = s
 
     # Detect earlier historical tenures per vehicle for Renewal vs New Enquiry classification
-    tv_ids = list({t.tracked_vehicle_id for t in tenures if t.tracked_vehicle_id})
-    sibling_dates_by_tv: dict[str, list[tuple[str, datetime | None, datetime | None]]] = defaultdict(list)
-    if tv_ids:
-        sib_rows = db.execute(
-            select(
-                InsuranceTenure.id,
-                InsuranceTenure.tracked_vehicle_id,
-                InsuranceTenure.coverage_start_date,
-                InsuranceTenure.created_at,
-            ).where(
-                InsuranceTenure.tracked_vehicle_id.in_(tv_ids),
-                InsuranceTenure.deleted_at.is_(None),
-                InsuranceTenure.is_discarded.is_(False),
-            )
-        ).all()
-        for tid_s, tvid_s, cov_s, crt_s in sib_rows:
-            if tvid_s:
-                sibling_dates_by_tv[tvid_s].append((tid_s, _as_utc(cov_s), _as_utc(crt_s)))
+    sibling_dates_by_tv = _load_sibling_dates_by_vehicle(db, tenures)
 
     # Batch load any missing referenced users (assigners, uploaders, checkers, covernote issuers)
     extra_uid_candidates: set[str] = set()
@@ -1064,19 +1302,7 @@ def resolve_quote_tasks_for_tenures_batch(
 
     out: dict[str, dict[str, Any]] = {}
     for t in tenures:
-        has_earlier = False
-        if not t.previous_tenure_id and t.tracked_vehicle_id:
-            t_start = _as_utc(t.coverage_start_date)
-            t_crt = _as_utc(t.created_at)
-            for sib_id, sib_start, sib_crt in sibling_dates_by_tv.get(t.tracked_vehicle_id, ()):
-                if sib_id == t.id:
-                    continue
-                if t_start and sib_start and sib_start < t_start:
-                    has_earlier = True
-                    break
-                if t_start == sib_start and t_crt and sib_crt and sib_crt < t_crt:
-                    has_earlier = True
-                    break
+        has_earlier = _has_earlier_tenure_for_vehicle(t, sibling_dates_by_tv)
 
         scenario = classify_tenure_scenario(t, has_earlier_tenure_for_vehicle=has_earlier)
         bucket = classify_vehicle_bucket(getattr(t, "tracked_vehicle", None), t)
@@ -1109,67 +1335,52 @@ def resolve_quote_tasks_for_tenures_batch(
         )
 
         # Resolve Policy Start-Date Window + Special Rule ONLY for open tenures
-        t_start_date = _to_date(getattr(t, "coverage_start_date", None))
-        matched_window: QuoteTemplateWindow | None = None
-        template_cids: list[str] = []
-        applied_rule_label: str | None = None
-
-        if not is_closed and t_start_date is not None:
-            for w in active_windows:
-                w_from = _to_date(w.policy_start_from)
-                w_to = _to_date(w.policy_start_to)
-                if w_from and w_to and w_from <= t_start_date <= w_to:
-                    matched_window = w
-                    break
-
-            if matched_window is not None:
-                tv_obj = getattr(t, "tracked_vehicle", None)
-                t_cust_id = getattr(t, "customer_id", None) or (
-                    getattr(tv_obj, "customer_id", None) if tv_obj else None
-                )
-                matched_special = _select_matching_special_rule(
-                    special_rules,
-                    window_id=matched_window.id,
-                    scenario=scenario,
-                    bucket=bucket,
-                    customer_id=t_cust_id,
-                    customer_name=getattr(t, "customer_name", None) or "",
-                )
-                if matched_special is not None:
-                    template_cids = list(matched_special.company_ids or [])
-                    applied_rule_label = f"Special: {matched_special.customer_name_pattern}"
-                else:
-                    tpl = tpl_by_win_slot.get((matched_window.id, scenario, bucket))
-                    if tpl and tpl.company_ids:
-                        template_cids = list(tpl.company_ids or [])
-                        applied_rule_label = matched_window.name
-            elif not active_windows:
-                # Fallback if legacy window_id=NULL templates exist on a bare DB
-                legacy_tpl = tpl_by_win_slot.get((None, scenario, bucket))
-                if legacy_tpl and legacy_tpl.company_ids:
-                    eff_from = _as_utc(legacy_tpl.effective_from)
-                    t_created = _as_utc(t.created_at)
-                    t_end = _as_utc(t.coverage_end_date)
-                    if eff_from is None or (t_created and t_created >= eff_from) or (t_end and t_end >= eff_from):
-                        template_cids = list(legacy_tpl.company_ids or [])
-                        applied_rule_label = "Default Template"
+        matched_window, template_cids, applied_rule_label = _resolve_template_cids_for_tenure(
+            t,
+            is_closed=is_closed,
+            scenario=scenario,
+            bucket=bucket,
+            active_windows=active_windows,
+            tpl_by_win_slot=tpl_by_win_slot,
+            special_rules=special_rules,
+        )
+        template_cids_set = {str(x).strip() for x in template_cids if str(x or "").strip()}
 
         # Combine explicit DB rows + active window template slots + historical comparison/policy markers
         raw_items: list[dict[str, Any]] = []
         seen_cids: set[str] = set()
         t_explicit = explicit_by_tenure.get(t.id, [])
-        has_explicit_template_rows = any(r.source == "template" for r in t_explicit)
 
         for r in t_explicit:
             comp = companies_by_id.get(r.company_id) or db.get(InsuranceCompany, r.company_id)
             if not comp:
                 continue
-            seen_cids.add(comp.id)
+            has_real_quote_or_policy = (comp.id in quoted_by_comp) or (comp.id == policy_comp_id)
             is_override = bool(getattr(r, "assignment_overridden", False))
-            if r.assigned_user_id is not None or is_override or r.source in ("seeded", "custom"):
+            is_untouched_empty_template = (
+                not is_closed
+                and r.source == "template"
+                and r.status == "pending"
+                and not has_real_quote_or_policy
+                and not is_override
+                and r.uploaded_session_id is None
+            )
+            if is_untouched_empty_template and comp.id not in template_cids_set:
+                continue
+
+            seen_cids.add(comp.id)
+            if is_closed or policy_updated or r.status == "policy_issued":
                 eff_uid = r.assigned_user_id
+            elif is_override or r.source == "seeded":
+                eff_uid = r.assigned_user_id
+            elif r.source == "template":
+                eff_uid = assign_by_comp[comp.id] if comp.id in assign_by_comp else r.assigned_user_id
             else:
-                eff_uid = assign_by_comp.get(comp.id)
+                eff_uid = (
+                    assign_by_comp[comp.id]
+                    if (comp.id in assign_by_comp and r.assigned_user_id is None)
+                    else r.assigned_user_id
+                )
             raw_items.append({
                 "id": r.id,
                 "comp": comp,
@@ -1184,7 +1395,7 @@ def resolve_quote_tasks_for_tenures_batch(
                 "stored_checked_by_id": getattr(r, "checked_by_id", None),
             })
 
-        if not is_closed and not has_explicit_template_rows and template_cids:
+        if not is_closed and template_cids:
             for raw_cid in template_cids:
                 cid = str(raw_cid or "").strip()
                 if not cid or cid in seen_cids:
@@ -1371,6 +1582,14 @@ def resolve_quote_tasks_for_tenures_batch(
                 display_actor = assigned_name
 
             pending_phase, pending_phase_label = derive_quote_task_pending_phase(eff_status, getattr(t, "stage", None))
+            is_reassigned_after_upload = bool(
+                up_uid
+                and eff_status in ("uploaded", "checked", "policy_issued")
+                and (
+                    (eff_uid is not None and eff_uid != up_uid)
+                    or (eff_uid is None and bool(item.get("assignment_overridden", False)))
+                )
+            )
             tasks.append({
                 "id": item["id"],
                 "company_id": cid,
@@ -1380,6 +1599,7 @@ def resolve_quote_tasks_for_tenures_batch(
                 "assigned_user_id": eff_uid,
                 "assigned_user_name": assigned_name,
                 "assignment_overridden": bool(item.get("assignment_overridden", False)),
+                "reassigned_after_upload": is_reassigned_after_upload,
                 "status": eff_status,
                 "is_done": eff_status == "policy_issued",
                 "stage_label": stage_label,
@@ -1475,6 +1695,7 @@ def resolve_quote_tasks_for_tenures_batch(
                     "assigned_user_id": eff_uid,
                     "assigned_user_name": assigned_name,
                     "assignment_overridden": False,
+                    "reassigned_after_upload": False,
                     "status": "pending",
                     "is_done": False,
                     "stage_label": "To Quote",
@@ -1517,13 +1738,11 @@ def materialize_template_tasks_for_tenure(
     db: Session,
     tenure: InsuranceTenure,
 ) -> list[TenureQuoteTask]:
-    """Freeze active template tasks as TenureQuoteTask rows when none of source='template' exist yet."""
+    """Freeze missing active template tasks as TenureQuoteTask rows for a tenure."""
     existing = list(
         db.scalars(select(TenureQuoteTask).where(TenureQuoteTask.tenure_id == tenure.id)).all()
     )
     existing_by_cid = {r.company_id: r for r in existing}
-    if any(r.source == "template" for r in existing):
-        return existing
 
     sessions = list(
         db.scalars(
@@ -1541,6 +1760,7 @@ def materialize_template_tasks_for_tenure(
     )
     resolved = resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id) or {}
     created: list[TenureQuoteTask] = list(existing)
+    added_any = False
     for item in resolved.get("tasks") or []:
         if item.get("source") != "template":
             continue
@@ -1565,7 +1785,9 @@ def materialize_template_tasks_for_tenure(
         db.add(row)
         existing_by_cid[cid] = row
         created.append(row)
-    db.flush()
+        added_any = True
+    if added_any:
+        db.flush()
     return created
 
 
@@ -1779,25 +2001,128 @@ def mark_tenure_quote_task_uploaded(
     tenure: InsuranceTenure,
     session: SessionModel,
 ) -> None:
-    """Freeze template tasks upon quote upload and mark the session's company uploaded if known."""
+    """Freeze template tasks on upload, auto-add unlisted insurers, and assign open task ownership to uploader."""
     if getattr(session, "document_type", "quotation") == "covernote":
+        return
+    if is_tenure_policy_updated(tenure):
         return
     _, companies_by_id, companies_by_norm = _build_company_lookup(db)
     cid = _match_session_company_id(session, companies_by_id, companies_by_norm)
     if not cid:
         return
+    prior_row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == cid,
+        )
+    )
+    is_new_upload = (prior_row is None) or (prior_row.uploaded_session_id != session.id)
     materialize_template_tasks_for_tenure(db, tenure)
+
+    uploader_id = getattr(session, "owner_id", None)
+    default_uid = db.scalar(
+        select(InsurerStaffAssignment.assigned_user_id).where(
+            InsurerStaffAssignment.insurance_company_id == cid
+        )
+    )
     row = db.scalar(
         select(TenureQuoteTask).where(
             TenureQuoteTask.tenure_id == tenure.id,
             TenureQuoteTask.company_id == cid,
         )
     )
-    if row is not None and row.status not in ("checked", "policy_issued"):
-        row.status = "uploaded"
+    if row is None:
+        target_uid = uploader_id or default_uid
+        claimed_by_other = bool(uploader_id and uploader_id != default_uid)
+        db.add(
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=tenure.id,
+                company_id=cid,
+                assigned_user_id=target_uid,
+                assignment_overridden=claimed_by_other,
+                status="uploaded",
+                source="custom",
+                uploaded_session_id=session.id,
+                uploaded_by_id=uploader_id,
+                uploaded_at=session.created_at or _utcnow(),
+            )
+        )
+        db.flush()
+        return
+
+    if row.status == "policy_issued":
+        return
+
+    if is_new_upload:
+        if row.uploaded_session_id is not None and row.status == "checked":
+            row.status = "uploaded"
+            row.checked_at = None
+            row.checked_by_id = None
+        elif row.status in ("pending", "skipped"):
+            row.status = "uploaded"
         row.uploaded_session_id = session.id
-        row.uploaded_by_id = getattr(session, "owner_id", None)
+        row.uploaded_by_id = uploader_id
         row.uploaded_at = session.created_at or _utcnow()
+        if uploader_id:
+            row.assigned_user_id = uploader_id
+            row.assignment_overridden = uploader_id != default_uid
+    db.flush()
+
+
+def mark_tenure_quote_task_manual_entry(
+    db: Session,
+    tenure: InsuranceTenure,
+    *,
+    company_id: str | None,
+    company_name: str | None,
+    actor_id: str | None,
+) -> None:
+    """Assign an open insurer quote task to the staff member creating a new manual/fast quote entry."""
+    if is_tenure_policy_updated(tenure) or not actor_id:
+        return
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    cid = (
+        company_id
+        if (company_id and company_id in companies_by_id)
+        else _match_company_id_by_name(company_name, companies_by_id, companies_by_norm)
+    )
+    if not cid:
+        return
+    materialize_template_tasks_for_tenure(db, tenure)
+    default_uid = db.scalar(
+        select(InsurerStaffAssignment.assigned_user_id).where(
+            InsurerStaffAssignment.insurance_company_id == cid
+        )
+    )
+    row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == cid,
+        )
+    )
+    now = _utcnow()
+    if row is None:
+        db.add(
+            TenureQuoteTask(
+                id=new_id(),
+                tenure_id=tenure.id,
+                company_id=cid,
+                assigned_user_id=actor_id,
+                assignment_overridden=(actor_id != default_uid),
+                status="uploaded",
+                source="custom",
+                uploaded_by_id=actor_id,
+                uploaded_at=now,
+            )
+        )
+    elif row.status in ("pending", "skipped") and row.uploaded_session_id is None:
+        row.status = "uploaded"
+        row.uploaded_by_id = actor_id
+        row.uploaded_at = now
+        row.assigned_user_id = actor_id
+        row.assignment_overridden = actor_id != default_uid
+    db.flush()
 
 
 def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:

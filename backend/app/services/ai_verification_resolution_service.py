@@ -286,6 +286,15 @@ def resume_session_ledger_and_seal(
             materialize_comparison_entries(db, str(target_tenure.id))
     except Exception:
         pass
+    if not is_cn:
+        try:
+            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
+
+            savepoint_qt = db.begin_nested() if hasattr(db, "begin_nested") else contextlib.nullcontext()
+            with savepoint_qt:
+                mark_tenure_quote_task_uploaded(db, target_tenure, sess)
+        except Exception:
+            pass
     return target_tenure
 
 

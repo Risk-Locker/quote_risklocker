@@ -334,13 +334,19 @@ def _run_deterministic_checks(
         )
 
     if accounting_quarantine_reason:
+        clean_reason = re.sub(
+            r"^(?:Accounting Proof Gate:\s*)+",
+            "",
+            str(accounting_quarantine_reason).strip(),
+            flags=re.IGNORECASE,
+        ).strip()
         findings.append(
             VerificationFindingPayload(
                 conflict_type="pricing_or_benefit_drift",
                 severity="warning",
                 field="total_amount",
                 extracted_value=str(extracted.get("total_amount") or ""),
-                summary=f"Accounting Proof Gate: {accounting_quarantine_reason}",
+                summary=f"Accounting Proof Gate: {clean_reason}",
             )
         )
     return findings
@@ -466,15 +472,34 @@ def _is_false_fee_adjusted_total_mismatch(
     *,
     extracted: dict[str, Any],
 ) -> bool:
-    """Suppress false total_amount vs PDF total_payable mismatches explained by roadtax/service fees."""
+    """Suppress false mismatches caused by internal roadtax/service_fee or configured TPO surcharge."""
     ctype = str(item.get("conflict_type") or "")
     fld = str(item.get("field") or "").strip().lower()
-    if ctype != "pdf_value_mismatch" or fld not in {"total_amount", "total_payable", "premium"}:
+    if ctype != "pdf_value_mismatch":
         return False
+
+    field_tokens = [tok for tok in re.split(r"[\s,/&+|]+", fld) if tok and tok != "and"]
+    if field_tokens and all(tok in {"roadtax", "road_tax", "service_fee", "runner_fee"} for tok in field_tokens):
+        return True
+
+    if fld not in {"total_amount", "total_payable", "premium", "motor_premium"}:
+        return False
+
     pdf_num = _to_decimal(item.get("pdf_value"))
     motor_num = _to_decimal(extracted.get("motor_premium"))
     tot_num = _to_decimal(extracted.get("total_amount"))
     ext_num = _to_decimal(item.get("extracted_value") or extracted.get("total_amount"))
+    tpo_surcharge = _to_decimal(extracted.get("tpo_extra_premium")) or Decimal("0.00")
+    pre_tpo_num = _to_decimal(extracted.get("pdf_motor_premium"))
+
+    if pdf_num is not None and tpo_surcharge > Decimal("0.00"):
+        if pre_tpo_num is not None and abs(pdf_num - pre_tpo_num) <= Decimal("0.05"):
+            return True
+        if motor_num is not None and abs((motor_num - tpo_surcharge) - pdf_num) <= Decimal("0.05"):
+            return True
+        if ext_num is not None and abs((ext_num - tpo_surcharge) - pdf_num) <= Decimal("0.05"):
+            return True
+
     if pdf_num is None or motor_num is None or tot_num is None:
         return False
     if abs(pdf_num - motor_num) <= Decimal("0.05") and ext_num is not None and abs(ext_num - tot_num) <= Decimal("0.05"):
@@ -543,7 +568,10 @@ def _call_gemini_verification_gate(
     prompt_text = (
         f"Filename: {source_filename}\n"
         "Audit the attached PDF pages visually against BOTH `extracted_fields` and `database_candidates`.\n"
-        "1. Verify customer_name, new_brn (12-digit SSM), old_brn (e.g. 1085614-T / 787273-M), NRIC/Passport, vehicle plate, chassis, insurer, sum insured, NCD, gross premium, motor_premium, roadtax, service_fee, and total_amount (`motor_premium + roadtax + service_fee`) match what is printed on the PDF. Note: insurer PDFs print `motor_premium` as `total_payable`; if `total_amount` equals `motor_premium + roadtax + service_fee` and PDF `total_payable` matches `motor_premium`, that is VALID and NOT a mismatch.\n"
+        "1. Verify customer_name, new_brn (12-digit SSM), old_brn (e.g. 1085614-T / 787273-M), NRIC/Passport, vehicle plate, chassis, insurer, sum insured, NCD, gross premium, motor_premium, and total_amount match what is printed on the PDF:\n"
+        "   - `roadtax` and `service_fee` (RiskLocker agency runner fee) are internal calculated fields NOT printed on insurer PDFs — NEVER flag `roadtax` or `service_fee` as missing, placeholder, or mismatched (and NEVER confuse `service_fee` with insurer `service_tax` / SST).\n"
+        "   - Insurer PDFs print `motor_premium` as `total_payable`; if `total_amount` equals `motor_premium + roadtax + service_fee` and PDF `total_payable` matches `motor_premium`, that is VALID and NOT a mismatch.\n"
+        "   - When `tpo_extra_premium` > 0 (Third Party Only / MMIP surcharge), `motor_premium` and `total_amount` intentionally include `+tpo_extra_premium` on top of the PDF `total_payable` (`pdf_motor_premium`); if `pdf_motor_premium` (or `motor_premium - tpo_extra_premium`) matches PDF `total_payable`, that is VALID and NOT a mismatch.\n"
         "2. Malaysian Entity & Dual-BRN Tolerance Rules (CRITICAL — do NOT raise false holds):\n"
         "   - Punctuation/connector differences (`&` vs `AND` vs omitted, `.`, `-`, `(M)` vs `M`, `SDN. BHD.` vs `SDN BHD`) on the same company name are NORMAL and NOT a conflict.\n"
         "   - Quotations omitting customer BRN (common on AmAssurance/Kurnia) when the company name matches `database_candidates` are VERIFIED, NOT a conflict.\n"

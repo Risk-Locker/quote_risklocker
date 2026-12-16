@@ -48,8 +48,8 @@ export function IssueDiffCard({
 
   return (
     <div
-      className={`rounded-[var(--rl-radius)] border bg-[var(--rl-surface)] p-3.5 shadow-card transition-all space-y-2.5 ${
-        isCritical ? "border-[var(--rl-red)]/45 bg-[var(--rl-red-light)]/20" : "border-amber-300 bg-amber-50/25"
+      className={`rounded-[var(--rl-radius)] border bg-white p-3.5 transition-colors space-y-2.5 ${
+        isCritical ? "border-rose-300" : "border-[#d8dae0]"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

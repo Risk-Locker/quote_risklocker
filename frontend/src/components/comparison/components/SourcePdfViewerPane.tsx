@@ -49,10 +49,10 @@ export function SourcePdfViewerPane({
         {!embedded && (
           <div
             onMouseDown={onStartResizing}
-            className="absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize hover:bg-[#1b1717]/40 z-30 flex items-center justify-center group"
+            className="absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize hover:bg-black/15 transition-colors z-30 flex items-center justify-center group"
             title="Click & drag to resize PDF viewer"
           >
-            <div className="w-1 h-12 rounded-full bg-neutral-300 group-hover:bg-[#1b1717] transition-colors" />
+            <div className={`w-1 h-12 rounded-full transition-colors ${isResizing ? "bg-black" : "bg-[#52525b] group-hover:bg-black"}`} />
           </div>
         )}
 
@@ -134,10 +134,10 @@ export function SourcePdfViewerPane({
       {/* Draggable Resize Divider on Left Edge */}
       <div
         onMouseDown={onStartResizing}
-        className="absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize hover:bg-[#1b1717]/40 z-30 flex items-center justify-center group"
+        className="absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize hover:bg-black/15 transition-colors z-30 flex items-center justify-center group"
         title="Click & drag to resize PDF viewer"
       >
-        <div className="w-1 h-16 rounded-full bg-neutral-300 group-hover:bg-[#1b1717] transition-colors" />
+        <div className={`w-1 h-16 rounded-full transition-colors ${isResizing ? "bg-black" : "bg-[#52525b] group-hover:bg-black"}`} />
       </div>
 
       <div className="flex items-center justify-between p-3.5 border-b border-[#e5e5ea] bg-[#f5f5f7]">

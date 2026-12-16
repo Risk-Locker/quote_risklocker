@@ -1889,3 +1889,90 @@ def test_historical_audit_ignores_plate_in_vehicle_plate_history_and_migration_1
     assert "f.tenure_id IS NULL OR f.tenure_id <> s.tenure_id" in mig127
     assert "-- 6a." in mig127 and "-- 6b." in mig127
 
+
+def test_verification_gate_suppresses_tpo_surcharge_internal_fees_and_dedupes_prefix():
+    from app.services.ai_verification_gate_service import (
+        _is_false_fee_adjusted_total_mismatch,
+        _run_deterministic_checks,
+    )
+
+    tpo_extracted = {
+        "coverage_type": "Third Party",
+        "motor_premium": "474.50",
+        "pdf_motor_premium": "374.50",
+        "tpo_extra_premium": "100.00",
+        "roadtax": "0.00",
+        "service_fee": "0.00",
+        "total_amount": "474.50",
+    }
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {
+                "conflict_type": "pdf_value_mismatch",
+                "field": "total_amount",
+                "pdf_value": "374.50",
+                "extracted_value": "474.50",
+            },
+            extracted=tpo_extracted,
+        )
+        is True
+    )
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {
+                "conflict_type": "pdf_value_mismatch",
+                "field": "motor_premium",
+                "pdf_value": "374.50",
+                "extracted_value": "474.50",
+            },
+            extracted=tpo_extracted,
+        )
+        is True
+    )
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {
+                "conflict_type": "pdf_value_mismatch",
+                "field": "total_amount",
+                "pdf_value": "374.50",
+                "extracted_value": "500.00",
+            },
+            extracted={**tpo_extracted, "motor_premium": "500.00", "total_amount": "500.00", "pdf_motor_premium": ""},
+        )
+        is False
+    )
+
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {"conflict_type": "pdf_value_mismatch", "field": "roadtax"},
+            extracted=tpo_extracted,
+        )
+        is True
+    )
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {"conflict_type": "pdf_value_mismatch", "field": "roadtax, service_fee"},
+            extracted=tpo_extracted,
+        )
+        is True
+    )
+    assert (
+        _is_false_fee_adjusted_total_mismatch(
+            {"conflict_type": "pdf_value_mismatch", "field": "service_tax", "pdf_value": "24.68", "extracted_value": "0.00"},
+            extracted=tpo_extracted,
+        )
+        is False
+    )
+
+    det = _run_deterministic_checks(
+        extracted={"customer_name": "TEST SDN BHD", "total_amount": "1077.00"},
+        candidate_customers=[],
+        matched_vehicle=None,
+        target_tenure=None,
+        target_tenure_customer=None,
+        accounting_quarantine_reason="Accounting Proof Gate: Optional covers sum RM 641.25 != RM 591.25",
+    )
+    assert len(det) == 1
+    assert det[0].summary == "Accounting Proof Gate: Optional covers sum RM 641.25 != RM 591.25"
+
+

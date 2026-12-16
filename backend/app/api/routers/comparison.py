@@ -1173,6 +1173,21 @@ def upsert_entry(
                 entry_id=saved_entry.id,
                 company_name=saved_entry.company_name,
             )
+        if tenure_obj is not None and saved_entry is not None and existing_before is None:
+            from app.services.quote_task_service import (
+                mark_tenure_quote_task_manual_entry,
+                resolve_quote_tasks_for_tenures_batch,
+            )
+
+            mark_tenure_quote_task_manual_entry(
+                db,
+                tenure_obj,
+                company_id=getattr(saved_entry, "company_id", None),
+                company_name=getattr(saved_entry, "company_name", None),
+                actor_id=user.id,
+            )
+            if isinstance(res, dict):
+                res["quote_tasks"] = resolve_quote_tasks_for_tenures_batch(db, [tenure_obj]).get(tenure_obj.id)
         verification_res = None
         if tenure_obj is not None and saved_entry is not None:
             from app.services.workspace_value_verifier import safe_run_verification, verify_comparison_entry_values

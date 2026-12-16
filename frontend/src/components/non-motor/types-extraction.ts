@@ -129,9 +129,37 @@ export interface NonMotorUncertainItem {
   page_number?: number | null;
 }
 
+export interface NonMotorEndorsementItem {
+  endorsement_no?: string | null;
+  effective_date?: string | null;
+  additional_or_refund_due?: string | null;
+  summary: string;
+  page_number?: number | null;
+}
+
+export interface NonMotorPageLogEntry {
+  page_number: number;
+  status: "read" | "skipped";
+  page_role: string;
+  detected_summary: string;
+  items_found?: number;
+}
+
+export interface NonMotorFleetCallLog {
+  stage?: string | null;
+  model?: string | null;
+  lane_id?: string | null;
+  status_code?: number | null;
+  is_success?: boolean;
+  total_tokens?: number;
+  latency_ms?: number;
+  error?: string | null;
+}
+
 export interface NonMotorExtractedPayload {
   policy_summary?: NonMotorPolicySummary;
   locations_and_risks?: NonMotorLocationRisk[];
+  endorsements?: NonMotorEndorsementItem[];
   dynamic_sections?: NonMotorDynamicSection[];
   coverage_items?: NonMotorCoverageItem[];
   perils_covered?: NonMotorPerilItem[];
@@ -141,5 +169,6 @@ export interface NonMotorExtractedPayload {
   not_found_or_missing?: NonMotorMissingAuditItem[];
   uncertain_or_low_clarity?: NonMotorUncertainItem[];
   key_highlights?: string[];
-  page_index?: Array<{ page_number: number; page_type: string; brief_label: string }>;
+  page_logs?: NonMotorPageLogEntry[];
+  page_index?: Array<{ page_number: number; page_type?: string; brief_label?: string; detected_summary?: string }>;
 }

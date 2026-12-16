@@ -95,7 +95,7 @@ export function WorkspaceDockPaneContent({
   }
   if (paneId === "review") {
     return (
-      <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] overflow-hidden shadow-card">
+      <div className="h-full rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-hidden">
         <NonMotorAnalysisPanel
           session={currentSession}
           sampleMode={sampleMode}
@@ -109,7 +109,7 @@ export function WorkspaceDockPaneContent({
     );
   }
   return (
-    <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] overflow-hidden shadow-card">
+    <div className="h-full rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-hidden">
       <NonMotorPdfDrawer
         sessionId={currentSession.id}
         documents={currentSession.documents}

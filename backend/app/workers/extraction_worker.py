@@ -496,6 +496,8 @@ def process_extraction_job(
         or "mmip" in fn_val
         or _has_mmip
     )
+    applied_tpo_surcharge = "0.00"
+    pre_tpo_motor_premium = ""
     if is_tpo:
         if not cov_val or "third" not in cov_val:
             fields["coverage_type"] = {"value": "Third Party", "status": "ready", "message": ""}
@@ -512,12 +514,17 @@ def process_extraction_job(
             if isinstance(premium_f, dict) and premium_f.get("value"):
                 curr_p = to_decimal(premium_f["value"], ZERO)
                 if curr_p > ZERO:
+                    pre_tpo_motor_premium = f"{q2(curr_p):.2f}"
+                    applied_tpo_surcharge = f"{q2(surcharge):.2f}"
                     premium_f["value"] = f"{q2(curr_p + surcharge):.2f}"
                     fields["premium"] = premium_f
             tot_f = fields.get("total_amount")
             if isinstance(tot_f, dict) and tot_f.get("value"):
                 curr_tot = to_decimal(tot_f["value"], ZERO)
                 if curr_tot > ZERO:
+                    if not pre_tpo_motor_premium:
+                        pre_tpo_motor_premium = f"{q2(curr_tot):.2f}"
+                    applied_tpo_surcharge = f"{q2(surcharge):.2f}"
                     tot_f["value"] = f"{q2(curr_tot + surcharge):.2f}"
                     fields["total_amount"] = tot_f
 
@@ -1094,11 +1101,14 @@ def process_extraction_job(
             "vehicle_no": clean_plate or effective_veh_no,
             "chassis_no": clean_chassis,
             "insurance_company": session.detected_company,
+            "coverage_type": _fval("coverage_type"),
             "coverage_amount": _fval("coverage_amount"),
             "basic_premium": _fval("basic_premium"),
             "ncd_percent": _fval("ncd_percent"),
             "gross_premium": _fval("gross_premium"),
             "motor_premium": _fval("premium") or _fval("motor_premium") or _fval("premium_due"),
+            "pdf_motor_premium": pre_tpo_motor_premium or (_fval("premium") or _fval("motor_premium") or _fval("premium_due")),
+            "tpo_extra_premium": applied_tpo_surcharge,
             "roadtax": _fval("roadtax"),
             "service_fee": _fval("service_fee"),
             "total_amount": _fval("total_amount"),

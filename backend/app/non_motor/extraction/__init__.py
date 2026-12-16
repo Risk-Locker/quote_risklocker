@@ -1,4 +1,4 @@
-"""Modular 2-Pass Pure Gemini Vision extraction package for Non-Motor PDFs (`rl_nonmotor`)."""
+"""Zero-regex Native-PDF Gemini extraction package for Non-Motor (`rl_nonmotor`)."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ from app.non_motor.extraction.clause_classifier import (
     normalize_clause_code,
 )
 from app.non_motor.extraction.page_telemetry import (
-    analyze_pdf_page_telemetry,
-    build_pdf_telemetry_map,
-    extract_aligned_page_text,
-    extract_structured_text_for_pages,
+    build_sub_pdf,
+    count_pdf_pages,
+    render_page_thumbnails,
 )
 from app.non_motor.extraction.page_triage import (
+    DIRECT_NATIVE_PAGE_LIMIT,
     MAX_DIRECT_PAGES,
+    MAX_OPERATIVE_PAGES,
     MAX_TRIAGE_PAGES,
     MIN_TRIAGE_PAGES,
     SKIPPABLE_PAGE_TYPES,
@@ -62,7 +63,9 @@ def _merge_batch_results(
 
 __all__ = [
     "DEFAULT_CHARGEABLE_RULES",
+    "DIRECT_NATIVE_PAGE_LIMIT",
     "MAX_DIRECT_PAGES",
+    "MAX_OPERATIVE_PAGES",
     "MAX_TRIAGE_PAGES",
     "MIN_TRIAGE_PAGES",
     "OPERATIVE_BATCH_SIZE",
@@ -71,18 +74,16 @@ __all__ = [
     "TRIAGE_BATCH_SIZE",
     "_extract_json_from_gemini_response",
     "_merge_batch_results",
-    "analyze_pdf_page_telemetry",
     "base_clause_family",
     "build_non_motor_batch_prompt",
-    "build_pdf_telemetry_map",
+    "build_sub_pdf",
     "classify_clause_charge_type",
     "compute_rolling_batch_eta",
+    "count_pdf_pages",
     "emit_extraction_progress",
-    "extract_aligned_page_text",
     "extract_clause_family_prefix",
     "extract_non_motor_pdf_with_vision",
     "extract_non_thought_text",
-    "extract_structured_text_for_pages",
     "get_non_motor_ai_status",
     "merge_clauses_and_perils",
     "merge_coverages_and_premiums",
@@ -91,5 +92,6 @@ __all__ = [
     "normalize_clause_category",
     "normalize_clause_code",
     "parse_decimal_amount",
+    "render_page_thumbnails",
     "triage_operative_pages",
 ]

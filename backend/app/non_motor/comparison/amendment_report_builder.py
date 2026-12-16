@@ -1,4 +1,4 @@
-"""Notepad / Email / Excel copy-paste Amendment Report builder with all-page PDF lookup."""
+"""AI-first Amendment Report builder with page citation resolution (zero regex)."""
 
 from __future__ import annotations
 
@@ -37,13 +37,42 @@ def _resolve_pair_slots(session_obj: NonMotorSession, pair: str) -> tuple[str, s
 
 
 def _check_quote_policy_period(slot_payloads: dict[str, dict[str, Any]]) -> tuple[str | None, bool]:
-    qp = (slot_payloads.get("renewal_quotation") or {}).get("policy_summary") or {}
-    pp = (slot_payloads.get("renewal_policy") or {}).get("policy_summary") or {}
-    qf, qt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to"))
-    pf, pt = parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
+    qp, pp = (slot_payloads.get("renewal_quotation") or {}).get("policy_summary") or {}, (slot_payloads.get("renewal_policy") or {}).get("policy_summary") or {}
+    qf, qt, pf, pt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to")), parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
     if qf and qt and pf and pt:
         return ("Aligned" if qf == pf and qt == pt else "Dates Differ vs Quote!"), (qf != pf or qt != pt)
     return None, False
+
+
+def _collect_ai_findings_and_citations(
+    session_obj: NonMotorSession,
+    target_slot: str,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    ai_comp = session_obj.comparison_payload if isinstance(session_obj.comparison_payload, dict) else {}
+    raw_findings = ai_comp.get("crucial_findings") or []
+    issues: list[dict[str, Any]] = []
+    citations_map: dict[str, list[dict[str, Any]]] = {}
+    for f in raw_findings:
+        if not isinstance(f, dict) or not f.get("title"):
+            continue
+        sev = str(f.get("severity") or "warning").lower()
+        if sev not in ("critical", "warning"):
+            continue
+        cits = [
+            {"page": int(c["page_number"]), "snippet": str(c.get("label") or f["title"]), "exact": True}
+            for c in (f.get("citations") or [])
+            if isinstance(c, dict) and isinstance(c.get("page_number"), int) and c["page_number"] > 0 and (c.get("slot") in (None, target_slot))
+        ]
+        qid = str(f.get("id") or f["title"])
+        citations_map[qid] = cits
+        issues.append({
+            "id": f"ai:{qid}", "category": str(f.get("category") or "AI Audit"),
+            "severity": sev, "field": str(f["title"]),
+            "found": str(f.get("found_in_target") or f.get("detail") or "See AI detail"),
+            "expected": str(f.get("expected_from_baseline") or f.get("impact") or "Verify against baseline"),
+            "delta": None, "search_query": qid,
+        })
+    return issues, citations_map
 
 
 def _collect_pair_issues(
@@ -51,10 +80,13 @@ def _collect_pair_issues(
     pair_view: dict[str, Any],
     base_slot: str,
     target_slot: str,
-) -> tuple[list[dict[str, Any]], int]:
-    issues: list[dict[str, Any]] = []
-    seen_labels: set[str] = set()
-    matched = 0
+) -> tuple[list[dict[str, Any]], int, dict[str, list[dict[str, Any]]]]:
+    ai_issues, citations_map = _collect_ai_findings_and_citations(session_obj, target_slot)
+    if ai_issues:
+        matched = sum(1 for r in pair_view["must_check_rows"] if r["status"] != "mismatch")
+        return ai_issues, matched, citations_map
+
+    issues, seen_labels, matched = [], set(), 0
     for r in pair_view["must_check_rows"]:
         if r["status"] != "mismatch":
             matched += 1
@@ -63,28 +95,24 @@ def _collect_pair_issues(
         bv, tv = r["values"].get(base_slot) or "Missing", r["values"].get(target_slot) or "Missing"
         issues.append({"id": f"mc:{r['key']}", "category": "Must-Check", "severity": "critical" if r["key"] in ("chargeable_perils", "policy_period", "situation_of_risk", "sum_insured_totals") else "warning", "field": r["label"], "found": tv, "expected": bv, "delta": r.get("delta_text"), "search_query": tv if tv != "Missing" else ""})
     for f in pair_view["field_diffs"]:
-        if f["label"] in _IGNORED_REF_LABELS or f["label"] in seen_labels:
-            continue
-        if not f["changed"]:
-            matched += 1
+        if f["label"] in _IGNORED_REF_LABELS or f["label"] in seen_labels or not f["changed"]:
+            matched += 0 if f["changed"] else 1
             continue
         issues.append({"id": f"fd:{f['label']}", "category": "Field Diff", "severity": "warning", "field": f["label"], "found": f["target_value"] or "Missing", "expected": f["base_value"] or "Missing", "delta": None, "search_query": f["target_value"] or ""})
     for p in pair_view["peril_diffs"]:
         if p["status"] == "match":
             matched += 1
             continue
-        bv, tv = p["values"].get(base_slot) or "Not Included", p["values"].get(target_slot) or "Not Included"
-        issues.append({"id": f"pr:{p['key']}", "category": "Perils & Clauses", "severity": "critical" if p["charge_type"] == "chargeable" else "warning", "field": f"{p.get('canonical_code') or ''} {p['title']}".strip(), "found": tv, "expected": bv, "delta": p["status"].upper(), "search_query": p.get("canonical_code") or p["title"]})
+        issues.append({"id": f"pr:{p['key']}", "category": "Perils & Clauses", "severity": "critical" if p["charge_type"] == "chargeable" else "warning", "field": f"{p.get('canonical_code') or ''} {p['title']}".strip(), "found": p["values"].get(target_slot) or "Not Included", "expected": p["values"].get(base_slot) or "Not Included", "delta": p["status"].upper(), "search_query": p.get("canonical_code") or p["title"]})
     for prop in pair_view["property_item_diffs"]:
         if prop["status"] == "match":
             matched += 1
             continue
-        bv, tv = prop["values"].get(base_slot) or "Missing", prop["values"].get(target_slot) or "Missing"
-        issues.append({"id": f"pi:{prop['key']}", "category": "Property Items", "severity": "warning", "field": f"{prop['item_no']} {prop['title']}".strip(), "found": tv, "expected": bv, "delta": "CHANGED", "search_query": prop["title"]})
+        issues.append({"id": f"pi:{prop['key']}", "category": "Property Items", "severity": "warning", "field": f"{prop['item_no']} {prop['title']}".strip(), "found": prop["values"].get(target_slot) or "Missing", "expected": prop["values"].get(base_slot) or "Missing", "delta": "CHANGED", "search_query": prop["title"]})
     for w in (session_obj.warnings or []):
         if w.status == "open":
             issues.append({"id": f"wrn:{w.id}", "category": "Warning", "severity": w.severity, "field": w.title, "found": w.detail or w.title, "expected": "Resolve / Confirm", "delta": w.warning_type, "search_query": ""})
-    return issues, matched
+    return issues, matched, {}
 
 
 def _format_report_texts(
@@ -105,16 +133,14 @@ def _format_report_texts(
     checklist, email_bullets, tsv = [], [f"Hi Team, kindly assist to amend the following {len(issues)} item(s) for {ins} ({pol}) in {target_doc_name}:", ""], ["#\tCategory\tField\tFound in PDF\tShould Be\tPages Found"]
     for idx, iss in enumerate(issues, start=1):
         pages = ", ".join(f"p.{o['page']}" for o in iss.get("occurrences") or []) or "-"
-        fld = normalize_whitespace(iss["field"])[:28]
-        fnd = normalize_whitespace(iss["found"])[:29]
-        exp = normalize_whitespace(iss["expected"])[:29]
+        fld, fnd, exp = normalize_whitespace(iss["field"])[:28], normalize_whitespace(iss["found"])[:29], normalize_whitespace(iss["expected"])[:29]
         rows_txt.append(f"{str(idx).ljust(2)} | {fld.ljust(28)} | {fnd.ljust(29)} | {exp.ljust(29)} | {pages}")
         occ_cnt = len(iss.get("occurrences") or [])
         loc_note = f" [{occ_cnt} place(s): {pages}]" if occ_cnt else ""
-        checklist.append(f"{idx}. {iss['field']}{loc_note}\n   - Wrong in PDF : {iss['found']}\n   - Replace with : {iss['expected']}")
+        checklist.append(f"{idx}. {iss['field']}{loc_note}\n   - Found  : {iss['found']}\n   - Target : {iss['expected']}")
         email_bullets.append(f"{idx}. {iss['field']}: Currently shows \"{iss['found']}\" -> kindly update to \"{iss['expected']}\"{loc_note}.")
         tsv.append(f"{idx}\t{iss['category']}\t{iss['field']}\t{iss['found']}\t{iss['expected']}\t{pages}")
-    notepad = "\n".join([*hdr, *rows_txt, "", "DETAILED REPLACEMENT CHECKLIST (COPY & PASTE)", "-" * 84, *checklist])
+    notepad = "\n".join([*hdr, *rows_txt, "", "DETAILED CHECKLIST (COPY & PASTE)", "-" * 84, *checklist])
     return {"notepad_text": notepad, "email_text": "\n".join(email_bullets), "tsv_text": "\n".join(tsv)}
 
 
@@ -125,19 +151,18 @@ def build_amendment_report(
     session_id: str,
     pair: str = "auto",
 ) -> dict[str, Any]:
-    """Generate actionable issues list with multi-page PDF occurrences and Notepad/Email/TSV text."""
+    """Generate actionable issues list from AI audit + citations with zero regex."""
     session_obj = get_active_session(db, session_id)
     pair_key, base_slot, target_slot = _resolve_pair_slots(session_obj, pair)
     slot_docs = {d.slot: d for d in (session_obj.documents or []) if d.deleted_at is None}
-    rules = load_clause_rules(db)
     payloads = {s: d.extracted_payload for s, d in slot_docs.items() if d.extraction_status == "ready" and isinstance(d.extracted_payload, dict)}
     p_delta, p_bad = _check_quote_policy_period(payloads) if pair_key == "quote_vs_policy" else evaluate_period_continuity(payloads)
-    pair_view = build_focused_pair_view(payloads, rules, base_slot=base_slot, target_slot=target_slot, period_delta=p_delta, period_mismatch=p_bad)
+    pair_view = build_focused_pair_view(payloads, load_clause_rules(db), base_slot=base_slot, target_slot=target_slot, period_delta=p_delta, period_mismatch=p_bad)
     if not pair_view:
         texts = _format_report_texts(session_obj, pair_key, "N/A", [])
         return {"session_id": str(session_obj.id), "pair": pair_key, "base_slot": base_slot, "target_slot": target_slot, "pdf_scanned": False, "issue_count": 0, "matched_count": 0, "issues": [], **texts}
 
-    issues, matched_count = _collect_pair_issues(session_obj, pair_view, base_slot, target_slot)
+    issues, matched_count, citations_map = _collect_pair_issues(session_obj, pair_view, base_slot, target_slot)
     target_doc = slot_docs.get(target_slot)
     pdf_bytes: bytes | None = None
     if target_doc is not None:
@@ -145,12 +170,12 @@ def build_amendment_report(
             pdf_bytes, _ = fetch_slot_pdf_bytes(db, settings, session_id=session_id, slot=target_slot)
         except AppError:
             pdf_bytes = None
-    fallback_pages = ((target_doc.extracted_payload or {}).get("policy_summary") or {}).get("source_pages") if target_doc else []
-    scan = find_value_occurrences_in_pdf(pdf_bytes, [i["search_query"] for i in issues if i["search_query"]], fallback_pages=fallback_pages or [])
+    fb_pages = ((target_doc.extracted_payload or {}).get("policy_summary") or {}).get("source_pages") if target_doc else []
+    page_logs = ((target_doc.extracted_payload or {}).get("page_logs") or []) if target_doc else []
+    scan = find_value_occurrences_in_pdf(pdf_bytes, [i["search_query"] for i in issues if i["search_query"]], fallback_pages=fb_pages or [], page_logs=page_logs, ai_citations=citations_map)
     for iss in issues:
         occs = scan["matches"].get(iss.pop("search_query", ""), [])
-        iss["occurrences"] = occs
-        iss["occurrence_count"] = len(occs)
+        iss["occurrences"], iss["occurrence_count"] = occs, len(occs)
     texts = _format_report_texts(session_obj, pair_key, target_doc.original_filename if target_doc else target_slot, issues)
     return {
         "session_id": str(session_obj.id), "pair": pair_key, "base_slot": base_slot, "target_slot": target_slot,

@@ -794,13 +794,16 @@ export function ReviewPhase({
                         onPointerDown={resizer.startSeparatorDrag}
                         aria-label={`Resize ${prevKey} and ${panelKey} panels`}
                         title="Drag to resize column (double-click to reset)"
-                        className="group w-2.5 mx-0.5 flex items-center justify-center cursor-col-resize self-stretch z-10 shrink-0 select-none"
+                        className="group relative w-2.5 mx-0.5 flex items-center justify-center cursor-col-resize self-stretch z-10 shrink-0 select-none"
                       >
                         <div
-                          className={`w-1 h-20 rounded-full transition-colors ${
-                            resizer.isDragging
-                              ? "bg-[var(--rl-red)]"
-                              : "bg-[var(--rl-border)] group-hover:bg-[var(--rl-red)]"
+                          className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] transition-colors ${
+                            resizer.isDragging ? "bg-black" : "bg-[#52525b] group-hover:bg-black"
+                          }`}
+                        />
+                        <div
+                          className={`relative z-10 w-1.5 h-20 rounded-full transition-colors ${
+                            resizer.isDragging ? "bg-black" : "bg-[#3f3f46] group-hover:bg-black"
                           }`}
                         />
                       </Separator>

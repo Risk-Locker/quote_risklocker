@@ -41,12 +41,12 @@ export function ViewExecutiveBrief({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] p-4 shadow-card flex flex-wrap items-start justify-between gap-3">
+      <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white p-4 flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 flex-1 min-w-[240px]">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-red)]">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748b]">
             Executive Renewal Brief
           </div>
-          <p className="text-[13.5px] font-medium text-[var(--rl-text-strong)] leading-relaxed">
+          <p className="text-[13.5px] font-medium text-[#111318] leading-relaxed text-pretty">
             {aiComp?.executive_verdict || "Click Run AI Review to generate your one-page executive verdict, pros/cons, and client update draft."}
           </p>
         </div>
@@ -84,8 +84,8 @@ export function ViewExecutiveBrief({
 
       {aiComp && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-[var(--rl-radius)] border border-emerald-200 bg-emerald-50/50 p-4 space-y-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-emerald-800">
+          <div className="rounded-[var(--rl-radius)] border border-emerald-200 bg-emerald-50/40 p-4 space-y-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-emerald-900">
               <CheckCircle size={14} weight="fill" />
               What Got Better
             </div>
@@ -98,17 +98,17 @@ export function ViewExecutiveBrief({
             )}
           </div>
 
-          <div className="rounded-[var(--rl-radius)] border border-amber-200 bg-amber-50/50 p-4 space-y-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-amber-900">
-              <WarningCircle size={14} weight="fill" />
+          <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-[#f8f9fb] p-4 space-y-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-[#111318]">
+              <WarningCircle size={14} weight="fill" className="text-amber-600" />
               Watch Out / Narrowed
             </div>
             {aiComp.whats_worse_or_risky && aiComp.whats_worse_or_risky.length > 0 ? (
-              <ul className="list-disc pl-4 space-y-1 text-[12.5px] text-amber-950">
+              <ul className="list-disc pl-4 space-y-1 text-[12.5px] text-[#111318]">
                 {aiComp.whats_worse_or_risky.map((x, i) => <li key={i}>{x}</li>)}
               </ul>
             ) : (
-              <p className="text-[12px] text-amber-900">No major restrictions flagged.</p>
+              <p className="text-[12px] text-[#64748b]">No major restrictions flagged.</p>
             )}
           </div>
         </div>

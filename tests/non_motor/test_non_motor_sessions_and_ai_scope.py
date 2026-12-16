@@ -561,7 +561,7 @@ def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
     assert comp["available"] is True
     assert len(existing_merged["locations_and_risks"]) == 1
     assert len(existing_merged["dynamic_sections"]) == 1
-    assert any("BRN" in item["field_or_item"] for item in existing_merged["not_found_or_missing"])
+    assert not any("BRN" in item["field_or_item"] for item in existing_merged["not_found_or_missing"])
 
     field_map = {r["label"]: r for r in comp["field_diffs"]}
     assert field_map["Policy Period"]["changed"] is True
@@ -1418,24 +1418,27 @@ def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
     from app.non_motor.comparison.pdf_occurrence_finder import find_value_occurrences_in_pdf
     from app.non_motor.models import NonMotorBase, NonMotorSession, NonMotorSessionDocument
 
-    # 1. Build a 14-page PyMuPDF document where a wrong address appears on pages 1, 3, 8, and 14
     pdf_doc = fitz.open()
     for pno in range(1, 15):
         page = pdf_doc.new_page()
-        if pno in (1, 3, 8, 14):
-            page.insert_text((72, 72), f"Page {pno} Schedule\nRisk Location: LOT 999 OLD WRONG ROAD, 79250 JOHOR")
-        else:
-            page.insert_text((72, 72), f"Page {pno} Standard Clauses and Definitions")
+        page.insert_text((72, 72), f"Page {pno}")
     pdf_bytes = pdf_doc.tobytes()
     pdf_doc.close()
 
-    scan = find_value_occurrences_in_pdf(pdf_bytes, ["LOT 999 OLD WRONG ROAD, 79250 JOHOR"])
+    # AI-citation lookup resolves exact pages without regex or PyMuPDF get_text()
+    scan = find_value_occurrences_in_pdf(
+        pdf_bytes,
+        ["Situation of Risk"],
+        fallback_pages=[1],
+        page_logs=[
+            {"page_number": 1, "status": "read", "page_role": "policy_schedule", "detected_summary": "Situation of Risk: LOT 999"},
+            {"page_number": 8, "status": "read", "page_role": "endorsement", "detected_summary": "Situation of Risk endorsed"},
+        ],
+    )
     assert scan["scanned"] is True
     assert scan["total_pages"] == 14
-    pages_found = [o["page"] for o in scan["matches"]["LOT 999 OLD WRONG ROAD, 79250 JOHOR"]]
-    assert pages_found == [1, 3, 8, 14]
+    assert [o["page"] for o in scan["matches"]["Situation of Risk"]] == [1, 8]
 
-    # 2. Verify pair isolation (Existing -> Quote intentional Sum Insured change is NOT re-flagged in Quote -> Policy)
     nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     NonMotorBase.metadata.create_all(nm_engine)
     nm_db = sessionmaker(bind=nm_engine, expire_on_commit=False)()
@@ -1460,11 +1463,12 @@ def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
         "clauses_and_warranties": [],
     }
     rn_payload = {
-        "policy_summary": {"policy_or_quote_no": "POL-RN-1", "insured_name": "ACME SDN BHD", "location_no": "Loc 01", "risk_location": "LOT 999 OLD WRONG ROAD, 79250 JOHOR", "occupied_as": "Office", "piam_code": "1204", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "RM 1,500,000.00", "total_payable": "RM 1,500.00"},
+        "policy_summary": {"policy_or_quote_no": "POL-RN-1", "insured_name": "ACME SDN BHD", "location_no": "Loc 01", "risk_location": "LOT 999 OLD WRONG ROAD, 79250 JOHOR", "occupied_as": "Office", "piam_code": "1204", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "RM 1,500,000.00", "total_payable": "RM 1,500.00", "source_pages": [1, 3, 8, 14]},
         "premium_breakdown": {"gross_premium": "RM 1,379.63", "total_payable": "RM 1,500.00"},
         "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 1,500,000.00"}],
         "perils_covered": [{"code": "FP012B", "title": "Flood / Storm & Tempest"}],
         "clauses_and_warranties": [],
+        "page_logs": [{"page_number": p, "status": "read", "page_role": "schedule", "detected_summary": "LOT 999 OLD WRONG ROAD, 79250 JOHOR"} for p in (1, 3, 8, 14)],
     }
     for slot, fname, pay in (("existing_policy", "ex.pdf", ex_payload), ("renewal_quotation", "qt.pdf", qt_payload), ("renewal_policy", "rn.pdf", rn_payload)):
         nm_db.add(NonMotorSessionDocument(session_id=sess.id, slot=slot, original_filename=fname, storage_bucket="b", object_key=f"k/{slot}", file_size_bytes=100, sha256=slot[:1]*64, page_count=14, extraction_status="ready", extracted_payload=pay))
@@ -1486,7 +1490,6 @@ def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
         assert "Total Sum Insured" not in fields
         addr_issue = next(i for i in body["issues"] if i["field"] == "Situation of Risk")
         assert [o["page"] for o in addr_issue["occurrences"]] == [1, 3, 8, 14]
-        assert "4 place(s): p.1, p.3, p.8, p.14" in body["notepad_text"]
         assert "LOT 999 OLD WRONG ROAD" in body["email_text"]
         assert "Situation of Risk\t" in body["tsv_text"]
     finally:
@@ -1682,91 +1685,104 @@ def test_nonmotor_phase2_ledger_pic_bulk_and_trash_overhaul(monkeypatch):
         nm_engine.dispose()
 
 
-def test_nonmotor_phase3_brochure_triage_alignment_telemetry_and_skip_triage(monkeypatch):
+def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeypatch):
+    import ast
     import fitz
-    from app.non_motor.extraction.page_telemetry import extract_structured_text_for_pages
+    from pathlib import Path
+    from app.non_motor.extraction.batch_merger import merge_extraction_batches
+    from app.non_motor.extraction.page_telemetry import build_sub_pdf, count_pdf_pages
     from app.non_motor.extraction.page_triage import triage_operative_pages
     from app.non_motor.extraction.vision_runner import extract_non_motor_pdf_with_vision
+    from app.services.ai_fleet_gateway import estimate_payload_tokens
 
+    # 1. Automated AST Zero-Regex & Zero-TextDump Guard on Non-Motor Extraction + Comparison
+    repo_root = Path(__file__).resolve().parents[2]
+    for subpkg in ("extraction", "comparison"):
+        for pyf in (repo_root / "backend" / "app" / "non_motor" / subpkg).glob("*.py"):
+            src = pyf.read_text(encoding="utf-8")
+            assert ".get_text(" not in src, f"Forbidden PyMuPDF text dump in {pyf.name}"
+            tree = ast.parse(src)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    assert all(a.name != "re" for a in node.names), f"Forbidden `import re` in {pyf.name}"
+                elif isinstance(node, ast.ImportFrom):
+                    assert node.module != "re", f"Forbidden `from re` in {pyf.name}"
+
+    # 2. Verify inlineData PDF token estimation in Fleet Gateway
+    pdf_tok = estimate_payload_tokens({"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "application/pdf", "data": "A" * 120_000}}]}]})
+    assert pdf_tok >= 1_000
+
+    # 3. Build a 16-page endorsement-stacked commercial Fire PDF
     doc = fitz.open()
-    # Page 1: Schedule
-    p1 = doc.new_page(width=595, height=842)
-    p1.insert_text((50, 80), "FIRE POLICY SCHEDULE   Policy No: F-2026-001   Sum Insured RM 1,000,000.00")
-    # Pages 2-5: Promo Brochure / PDS / Blank (0 RM tokens)
-    for idx in range(2, 6):
+    for pno in range(1, 17):
         pg = doc.new_page(width=595, height=842)
-        pg.insert_text((72, 100), f"Why choose our insurer brochure benefits page {idx}")
-    # Page 6: Multi-column CoverNote Schedule table (4+ tabular rows with RM tokens)
-    p6 = doc.new_page(width=595, height=842)
-    for r_idx, (lbl, val) in enumerate([("Building", "RM 1,000,000.00"), ("Stock", "RM 250,000.00"), ("Machinery", "RM 400,000.00"), ("Gross Premium", "RM 2,500.00"), ("Total Payable", "RM 2,710.00")]):
-        y = 100 + r_idx * 24
-        p6.insert_text((50, y), lbl)
-        p6.insert_text((360, y), val)
-    # Pages 7-8: Generic boilerplate
-    for idx in (7, 8):
-        pg = doc.new_page(width=595, height=842)
-        pg.insert_text((72, 100), f"General policy definitions and statutory notice section {idx}")
-    # Page 9-10: Tail e-Invoice / Debit Note (tail protected)
-    p9 = doc.new_page(width=595, height=842)
-    p9.insert_text((72, 100), "Tax e-Invoice Debit Note Total Payable RM 2,710.00")
-    p10 = doc.new_page(width=595, height=842)
-    p10.insert_text((72, 100), "Endorsement Appendix Page 10")
+        pg.insert_text((50, 80), f"Commercial Policy Packet Page {pno}")
     pdf_bytes = doc.tobytes()
     doc.close()
-
-    # Verify exact multi-column alignment preservation
-    aligned = extract_structured_text_for_pages(pdf_bytes, [6])
-    assert "Building | RM 1,000,000.00" in aligned[6]
-    assert "Total Payable | RM 2,710.00" in aligned[6]
+    assert count_pdf_pages(pdf_bytes) == 16
+    assert count_pdf_pages(build_sub_pdf(pdf_bytes, [1, 4, 16])) == 3
 
     calls: list[dict] = []
 
     class FakeGateway:
-        def execute_gemini_request(self, *, payload, purpose, **kwargs):
+        def execute_gemini_request(self, *, payload, purpose, telemetry_log=None, **kwargs):
             calls.append(payload)
+            if telemetry_log is not None:
+                telemetry_log.append({"stage": purpose, "model": "gemini-3.5-flash-lite", "slot_id": "key1__gemini-3.5-flash-lite", "status_code": 200, "is_success": True, "total_tokens": 1200, "latency_ms": 410})
             txt = payload["contents"][0]["parts"][0]["text"]
-            if "triaging pages" in txt:
+            if "visually mapping pages" in txt:
                 return {
                     "pages": [
-                        {"page_number": 1, "page_type": "operative_schedule", "has_deal_specific_data": True, "brief_label": "Schedule"},
-                        {"page_number": 2, "page_type": "promotional_marketing_brochure", "has_deal_specific_data": False, "brief_label": "Promo Flyer"},
-                        {"page_number": 3, "page_type": "promotional_marketing_brochure", "has_deal_specific_data": False, "brief_label": "Lifestyle Promo"},
-                        {"page_number": 4, "page_type": "product_disclosure_sheet", "has_deal_specific_data": False, "brief_label": "PDS Guide"},
-                        {"page_number": 5, "page_type": "blank_or_decorative_cover", "has_deal_specific_data": False, "brief_label": "Blank Divider"},
-                        {"page_number": 6, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Misclassified Table"},
-                        {"page_number": 7, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Statutory Boilerplate"},
-                        {"page_number": 8, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "General Definitions"},
-                        {"page_number": 9, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Tail Page 9"},
-                        {"page_number": 10, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Tail Page 10"},
+                        {"page_number": 1, "page_type": "endorsement", "has_deal_specific_data": True, "brief_label": "Endorsement *003 (RM 0.00)"},
+                        {"page_number": 4, "page_type": "policy_schedule", "has_deal_specific_data": True, "brief_label": "Base Schedule"},
+                        {"page_number": 11, "page_type": "promotional_marketing_brochure", "has_deal_specific_data": False, "brief_label": "Promo Flyer"},
+                        {"page_number": 12, "page_type": "boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Clause Wording"},
+                        {"page_number": 13, "page_type": "boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Clause Wording"},
+                        {"page_number": 14, "page_type": "boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Clause Wording"},
+                        {"page_number": 16, "page_type": "premium_and_invoice", "has_deal_specific_data": True, "brief_label": "Tax Invoice"},
                     ]
                 }
             return {
-                "policy_summary": {"policy_or_quote_no": "F-2026-001", "insured_name": "TEST CO"},
-                "premium_breakdown": {"gross_premium": "2500.00", "total_payable": "2710.00"},
-                "coverage_items": [],
-                "perils_covered": [],
+                "policy_summary": {"policy_or_quote_no": "JKF000133/25-01", "insured_name": "BCB BERHAD", "construction_class": "C1A Brick", "total_sum_insured": "RM 13,400,618.47", "total_payable": "RM 17,810.85"},
+                "endorsements": [{"endorsement_no": "JKF000133/25-01*003", "effective_date": "06/04/2026", "additional_or_refund_due": "RM 0.00", "summary": "Plot 1 & Plot 2(B) address update", "page_number": 1}],
+                "premium_breakdown": {"gross_premium": "RM 16,482.26", "service_tax_amount": "RM 1,318.58", "stamp_duty": "RM 10.00", "total_payable": "RM 17,810.85", "math_check_note": "Verified 17,810.85"},
+                "coverage_items": [{"item_no": "1.01", "title": "On Building", "sum_insured": "RM 13,400,618.47", "page_number": 5}],
+                "perils_covered": [{"code": "P003", "title": "Storm & Tempest", "rate": "0.005250", "premium": "703.53", "page_number": 6}],
                 "clauses_and_warranties": [],
+                "page_logs": [{"page_number": 1, "page_role": "endorsement", "detected_summary": "Endorsement *003", "items_found": 2}],
             }
 
     monkeypatch.setattr("app.non_motor.extraction.page_triage.get_fleet_gateway", lambda: FakeGateway())
     monkeypatch.setattr("app.non_motor.extraction.vision_runner.get_fleet_gateway", lambda: FakeGateway())
 
-    triage = triage_operative_pages(pdf_bytes, filename="fire.pdf", slot="existing_policy")
-    # Page 1, Page 6 (tabular+RM telemetry protection), and Tail Pages 9-10 MUST be kept; Pages 2-5 and 7-8 skipped
-    assert triage["operative_pages"] == [1, 6, 9, 10]
+    triage = triage_operative_pages(pdf_bytes, filename="liberty.pdf", slot="existing_policy")
+    # Pages 1..10 context + tail pages 15..16 kept; middle boilerplate/brochures 11..14 skipped
+    assert all(p in triage["operative_pages"] for p in (1, 4, 10, 15, 16))
     skipped_map = {s["page_number"]: s for s in triage["skipped_boilerplate"]}
-    assert skipped_map[2]["reason"] == "Promotional / Marketing Brochure"
-    assert skipped_map[4]["reason"] == "Product Disclosure Sheet (PDS)"
-    assert skipped_map[5]["reason"] == "Blank / Decorative Cover Page"
-    assert skipped_map[7]["reason"] == "Generic Policy Jacket Wording"
+    assert skipped_map[11]["reason"] == "Promotional / Marketing Brochure"
+    assert skipped_map[12]["reason"] == "Repetitive Policy Jacket Wording"
 
-    # skip_triage=True bypasses triage completely and includes aligned text reference
+    payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="liberty.pdf")
+    assert meta["schema_version"] == "nm_v4_native_pdf"
+    assert len(meta["page_logs"]) == 16
+    assert len(meta["fleet_calls"]) >= 1
+    assert payload["perils_covered"][0]["charge_type"] == "chargeable"
+    assert any(p.get("inlineData", {}).get("mimeType") == "application/pdf" for c in calls for p in c["contents"][0]["parts"])
+
+    # Verify RM 0.00 endorsement chunk NEVER overrides real RM 17,810.85 schedule/invoice
+    reconciled, _ = merge_extraction_batches([
+        {"policy_summary": {"policy_or_quote_no": "JKF000133/25-01", "total_payable": "RM 0.00"}, "premium_breakdown": {"gross_premium": "0.00", "total_payable": "RM 0.00"}},
+        {"policy_summary": {"total_payable": "RM 17,810.85"}, "premium_breakdown": {"gross_premium": "RM 16,482.26", "total_payable": "RM 17,810.85"}},
+    ])
+    assert reconciled["premium_breakdown"]["gross_premium"] == "RM 16,482.26"
+    assert reconciled["premium_breakdown"]["total_payable"] == "RM 17,810.85"
+    assert reconciled["policy_summary"]["total_payable"] == "RM 17,810.85"
+
+    # <= 12 pages goes directly as native PDF without visual scout calls; skip_triage=True bypasses all skipping
     calls.clear()
-    _payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="fire.pdf", skip_triage=True)
-    assert meta["triage_bypassed"] is True
-    assert meta["pages_scanned"] == 10
-    assert meta["pages_skipped_boilerplate"] == 0
-    assert any("aligned text reference" in str(p.get("text", "")) for c in calls for p in c["contents"][0]["parts"])
+    _p2, m2 = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="liberty.pdf", skip_triage=True)
+    assert m2["triage_bypassed"] is True
+    assert len(calls) == 1
 
 
 

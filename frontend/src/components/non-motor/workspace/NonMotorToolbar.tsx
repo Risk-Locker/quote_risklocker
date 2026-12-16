@@ -1,6 +1,8 @@
 "use client";
 
-import { ArrowsInSimple, ArrowsOutSimple, FilePdf, NotePencil, Robot, Sparkle } from "@phosphor-icons/react";
+import Link from "next/link";
+import type { Route } from "next";
+import { ArrowsInSimple, ArrowsOutSimple, Cpu, FilePdf, NotePencil, Robot, Sparkle } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import {
   LAYOUT_OPTIONS,
@@ -59,10 +61,7 @@ type NonMotorToolbarProps = {
 function ToolbarRightDock({
   session, sampleMode, checkPair, openPanes, runningCompare, notesOpen, hasNotes, deletingSession,
   onRunCompare, onTogglePane, onOpenCopilot, onToggleNotes, onCopyQuoteSheet, onToggleSample, onResetLayout, onToggleNotRenewing, onDeleteSession,
-}: Pick<
-  NonMotorToolbarProps,
-  "session" | "sampleMode" | "checkPair" | "openPanes" | "runningCompare" | "notesOpen" | "hasNotes" | "deletingSession" | "onRunCompare" | "onTogglePane" | "onOpenCopilot" | "onToggleNotes" | "onCopyQuoteSheet" | "onToggleSample" | "onResetLayout" | "onToggleNotRenewing" | "onDeleteSession"
->) {
+}: Pick<NonMotorToolbarProps, "session" | "sampleMode" | "checkPair" | "openPanes" | "runningCompare" | "notesOpen" | "hasNotes" | "deletingSession" | "onRunCompare" | "onTogglePane" | "onOpenCopilot" | "onToggleNotes" | "onCopyQuoteSheet" | "onToggleSample" | "onResetLayout" | "onToggleNotRenewing" | "onDeleteSession">) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <CopyIssuesButton session={session} sampleMode={sampleMode} checkPair={checkPair} />
@@ -71,18 +70,21 @@ function ToolbarRightDock({
           {session.comparison_status === "ready" ? "Refresh AI" : "Run AI Review"}
         </Button>
       )}
-      <div className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] p-0.5 gap-0.5">
-        <button type="button" onClick={() => onTogglePane("review")} className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold cursor-pointer ${openPanes.review ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"}`}>
+      <div className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7] p-0.5 gap-0.5">
+        <button type="button" onClick={() => onTogglePane("review")} className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold cursor-pointer ${openPanes.review ? "bg-[#111318] text-white" : "text-[#475569] hover:text-[#111318]"}`}>
           <Sparkle size={12} weight={openPanes.review ? "fill" : "regular"} /> Review
         </button>
         {!sampleMode && (
-          <button type="button" onClick={() => onTogglePane("pdf")} className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold cursor-pointer ${openPanes.pdf ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"}`}>
+          <button type="button" onClick={() => onTogglePane("pdf")} className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold cursor-pointer ${openPanes.pdf ? "bg-[#111318] text-white" : "text-[#475569] hover:text-[#111318]"}`}>
             <FilePdf size={12} weight={openPanes.pdf ? "fill" : "regular"} /> PDF
           </button>
         )}
-        <button type="button" onClick={onOpenCopilot} className="inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold bg-[var(--rl-red)] text-white hover:opacity-90 cursor-pointer" title="Open Non-Motor AI Copilot with this policy loaded">
+        <button type="button" onClick={onOpenCopilot} className="inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold bg-[#111318] text-white hover:bg-black cursor-pointer" title="Open Non-Motor AI Copilot with this policy loaded">
           <Robot size={12} weight="fill" /> Copilot
         </button>
+        <Link href={"/settings/ai-engine" as Route} title="Open AI Fleet Monitor" className="inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-semibold text-[#475569] hover:text-[#111318]">
+          <Cpu size={12} weight="bold" /> Fleet
+        </Link>
       </div>
       {!sampleMode && (
         <Button size="sm" variant={notesOpen ? "primary" : "secondary"} icon={<NotePencil size={13} weight="bold" />} onClick={onToggleNotes}>
@@ -90,15 +92,10 @@ function ToolbarRightDock({
         </Button>
       )}
       <ToolbarOverflowMenu
-        sampleMode={sampleMode}
-        canCopyQuoteSheet={Boolean(session.comparison_summary?.quote_input_sheet)}
-        isNotRenewing={session.workflow_stage === "not_renewing"}
-        deletingSession={deletingSession}
-        onCopyQuoteSheet={onCopyQuoteSheet}
-        onToggleSample={onToggleSample}
-        onResetLayout={onResetLayout}
-        onToggleNotRenewing={onToggleNotRenewing}
-        onDeleteSession={onDeleteSession}
+        sampleMode={sampleMode} canCopyQuoteSheet={Boolean(session.comparison_summary?.quote_input_sheet)}
+        isNotRenewing={session.workflow_stage === "not_renewing"} deletingSession={deletingSession}
+        onCopyQuoteSheet={onCopyQuoteSheet} onToggleSample={onToggleSample} onResetLayout={onResetLayout}
+        onToggleNotRenewing={onToggleNotRenewing} onDeleteSession={onDeleteSession}
       />
     </div>
   );
@@ -111,7 +108,7 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
   const hasQp = Boolean(props.session.comparison_summary?.pair_views?.quote_vs_policy);
 
   return (
-    <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-[var(--rl-surface)] px-3.5 py-2.5 shadow-card space-y-2 shrink-0">
+    <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white px-3.5 py-2.5 space-y-2 shrink-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ToolbarIdentityGroup {...props} />
         <ToolbarRightDock {...props} />
@@ -169,7 +166,7 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
                     type="button"
                     onClick={() => props.onSelectIssueSortMode(m.key)}
                     className={`rounded-[4px] px-2 py-1 font-semibold cursor-pointer ${
-                      props.issueSortMode === m.key ? "bg-[var(--rl-red)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+                      props.issueSortMode === m.key ? "bg-[#111318] text-white" : "text-[#475569] hover:text-[#111318]"
                     }`}
                   >
                     {m.label}

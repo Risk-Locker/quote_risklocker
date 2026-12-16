@@ -1,18 +1,18 @@
-"""Focused 2-slot comparison helper (Existing -> Quote or Quote -> Policy) without false carry-over diffs."""
+"""Zero-regex 2-slot focused comparison helper with semantic & Decimal tolerance."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from app.non_motor.comparison.formatters import FIELD_DIFF_SPECS, format_policy_period, slot_location_no
+from app.non_motor.comparison.formatters import (
+    FIELD_DIFF_SPECS,
+    format_policy_period,
+    slot_location_no,
+    values_semantically_equal,
+)
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
 from app.non_motor.models import VALID_SLOTS
-from app.shared.text_utils import normalize_whitespace
-
-
-def _norm_eq(a: Any, b: Any) -> bool:
-    return normalize_whitespace(str(a or "")).lower() == normalize_whitespace(str(b or "")).lower()
 
 
 def _diff_pair_perils(base_p: dict[str, Any], target_p: dict[str, Any], rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -25,9 +25,9 @@ def _diff_pair_perils(base_p: dict[str, Any], target_p: dict[str, Any], rules: l
             if not isinstance(entry, dict) or not entry.get("title"):
                 continue
             title = str(entry["title"]).strip()
-            info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules)
+            info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules, ai_charge_type=entry.get("charge_type"))
             canon = info["canonical_code"] or info["normalized_code"]
-            key = canon or f"TITLE:{normalize_whitespace(title).lower()}"
+            key = canon or f"TITLE:{' '.join(title.lower().split())}"
             row = peril_map.setdefault(
                 key,
                 {"key": key, "canonical_code": canon or None, "title": title, "charge_type": info["charge_type"], "values": {}},
@@ -52,13 +52,13 @@ def _diff_pair_props(base_p: dict[str, Any], target_p: dict[str, Any]) -> list[d
             if not isinstance(item, dict) or not item.get("title"):
                 continue
             item_no, title = str(item.get("item_no") or "").strip(), str(item["title"]).strip()
-            key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{normalize_whitespace(title).lower()[:60]}"
+            key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{' '.join(title.lower().split())[:60]}"
             row = prop_map.setdefault(key, {"key": key, "item_no": item_no or f"#{idx + 1}", "title": title, "values": {}})
             row["values"][slot_key] = str(item.get("sum_insured") or "").strip() or "Covered"
     out: list[dict[str, Any]] = []
     for r in prop_map.values():
         bv, tv = r["values"].get("base"), r["values"].get("target")
-        status = "match" if bv and tv and _norm_eq(bv, tv) else "changed"
+        status = "match" if bv and tv and values_semantically_equal(bv, tv) else "changed"
         out.append({**r, "status": status})
     return out
 
@@ -85,7 +85,7 @@ def _build_pair_must_checks(
         bv, tv = getter(base_p), getter(target_p)
         bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
-        bad = force_bad or not bv_s or not tv_s or not _norm_eq(bv_s, tv_s)
+        bad = force_bad or (False if (bv_s is None and tv_s is None) else (not bv_s or not tv_s or not values_semantically_equal(bv_s, tv_s)))
         vals = {s: (bv_s if s == base_slot else (tv_s if s == target_slot else None)) for s in VALID_SLOTS}
         return {"key": key, "label": label, "values": vals, "status": "mismatch" if bad else "match", "delta_text": delta}
 
@@ -114,7 +114,7 @@ def build_focused_pair_view(
     period_delta: str | None,
     period_mismatch: bool,
 ) -> dict[str, Any] | None:
-    """Build an isolated pair diff between `base_slot` and `target_slot`."""
+    """Build an isolated pair diff between `base_slot` and `target_slot` with zero regex."""
     base_p, target_p = slot_payloads.get(base_slot), slot_payloads.get(target_slot)
     if not base_p or not target_p:
         return None
@@ -128,7 +128,7 @@ def build_focused_pair_view(
         bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
         if bv_s or tv_s:
-            field_diffs.append({"section": section, "label": label, "base_value": bv_s, "target_value": tv_s, "changed": not _norm_eq(bv_s, tv_s)})
+            field_diffs.append({"section": section, "label": label, "base_value": bv_s, "target_value": tv_s, "changed": not values_semantically_equal(bv_s, tv_s)})
     return {
         "base_slot": base_slot,
         "target_slot": target_slot,
