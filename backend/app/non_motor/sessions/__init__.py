@@ -5,7 +5,10 @@ from __future__ import annotations
 from app.non_motor.sessions.comparison_orchestrator import start_session_ai_comparison
 from app.non_motor.sessions.extraction_orchestrator import start_slot_extraction
 from app.non_motor.ledger import (
+    assign_session_pic,
+    bulk_update_sessions,
     chain_next_renewal,
+    list_nonmotor_pics,
     quick_upload_existing_policy,
     resolve_verification_warning,
     verify_session_stage,
@@ -30,12 +33,15 @@ from app.non_motor.sessions.slot_document_service import (
 
 __all__ = [
     "NON_MOTOR_MAX_PDF_BYTES",
+    "assign_session_pic",
+    "bulk_update_sessions",
     "chain_next_renewal",
     "create_session",
     "delete_session",
     "fetch_slot_pdf_bytes",
     "get_active_session",
     "get_session_detail",
+    "list_nonmotor_pics",
     "list_sessions",
     "list_sessions_ledger",
     "quick_upload_existing_policy",

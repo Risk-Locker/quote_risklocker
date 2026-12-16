@@ -32,11 +32,10 @@ import {
   HardDrives,
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
+import { useActivePortal } from "@/hooks/useActivePortal";
 import {
   clearAuthCache,
-  hasPortalAccess,
   hasPortalAdmin,
-  useAuth,
 } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -135,16 +134,50 @@ const nonMotorNavSections: NavSection[] = [
   },
 ];
 
+function isNavItemActive(itemHref: Route, pathname: string): boolean {
+  const isSharedSettings = pathname.startsWith("/settings") && !pathname.startsWith("/settings/security");
+  if (itemHref.startsWith("/builder")) return pathname.startsWith("/builder");
+  if (itemHref.startsWith("/upload")) return pathname.startsWith("/upload");
+  if (itemHref === "/clients" || itemHref === "/client-records") {
+    return (
+      pathname.startsWith("/clients") ||
+      pathname.startsWith("/client-records") ||
+      pathname.startsWith("/companies") ||
+      pathname.startsWith("/subagents")
+    );
+  }
+  if (itemHref === "/non-motor") return pathname === "/non-motor";
+  if (itemHref === "/non-motor/compare") {
+    return (
+      pathname === "/non-motor/compare" ||
+      pathname.startsWith("/non-motor/compare/") ||
+      pathname.startsWith("/non-motor/sessions/")
+    );
+  }
+  if (itemHref === "/non-motor/settings" || itemHref === "/settings/system-checks") {
+    return pathname === itemHref || pathname.startsWith(`${itemHref}/`) || isSharedSettings;
+  }
+  return pathname === itemHref || pathname.startsWith(`${itemHref}/`);
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const {
+    user,
+    authLoading,
+    canMotor,
+    canNonMotor,
+    isNonMotorRoute,
+    isSettingsRoute,
+    isSharedSystemRoute,
+    isNonMotorPortal: useNonMotorSidebar,
+    portalSynced,
+  } = useActivePortal();
   const [signingOut, setSigningOut] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [activePortal, setActivePortal] = useState<"motor" | "non_motor">("motor");
-  const [portalSynced, setPortalSynced] = useState(false);
   const [latestPolicyIssue, setLatestPolicyIssue] = useState<{
     tenure_id?: string;
     vehicle_no?: string;
@@ -224,41 +257,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const stageLabel = user?.stage_label || "";
 
-  const isNonMotorRoute = Boolean(pathname?.startsWith("/non-motor"));
-  const isSettingsRoute = Boolean(pathname?.startsWith("/settings"));
-  const isSharedSystemRoute = isSettingsRoute || pathname === "/inbox";
-  const canMotor = hasPortalAccess(user, "motor");
-  const canNonMotor = hasPortalAccess(user, "non_motor");
   const isPlatformAdmin = user?.role === "dev" || user?.role === "admin";
   const isStaff = user?.role === "staff";
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      if (isNonMotorRoute) {
-        window.sessionStorage.setItem("rl_active_portal", "non_motor");
-        setActivePortal("non_motor");
-      } else if (!isSharedSystemRoute && !pathname?.startsWith("/hub")) {
-        window.sessionStorage.setItem("rl_active_portal", "motor");
-        setActivePortal("motor");
-      } else if (isSharedSystemRoute) {
-        const stored = window.sessionStorage.getItem("rl_active_portal");
-        if (stored === "non_motor" || stored === "motor") {
-          setActivePortal(stored);
-        }
-      }
-    } catch {
-      // Best effort
-    } finally {
-      setPortalSynced(true);
-    }
-  }, [pathname, isNonMotorRoute, isSharedSystemRoute]);
+  const canNonMotorAdmin = isPlatformAdmin || hasPortalAdmin(user, "non_motor");
 
   // Client-side route guard:
   // 1) Staff users cannot view platform admin/builder/settings/extraction/system pages
   // 2) Portal-specific users cannot open a hidden portal (Motor vs Non-Motor)
   const isRestrictedPlatformRoute =
     Boolean(isStaff) &&
+    !(canNonMotorAdmin && pathname.startsWith("/non-motor/settings")) &&
     (pathname.startsWith("/builder") ||
       pathname.startsWith("/extraction") ||
       pathname.startsWith("/settings") ||
@@ -271,10 +279,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isPortalDenied =
     Boolean(user) &&
     ((isNonMotorRoute && !canNonMotor) || (isMotorRoute && !canMotor));
-
-  const useNonMotorSidebar =
-    isNonMotorRoute ||
-    (isSharedSystemRoute && canNonMotor && (!canMotor || activePortal === "non_motor"));
 
   const isRestrictedForStaff = isRestrictedPlatformRoute || isPortalDenied;
 
@@ -418,7 +422,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     href={"/upload/marketing-comparison" as Route}
                     className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                      !useNonMotorSidebar && !isSettingsRoute
+                      !useNonMotorSidebar
                         ? "bg-[var(--rl-black)] text-white"
                         : "text-[var(--rl-text-muted)] hover:bg-white hover:text-[var(--rl-text-strong)]"
                     }`}
@@ -608,29 +612,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       )}
                       {section.items.map((item) => {
                         const Icon = item.icon;
-                        const isBuilder = item.href.startsWith("/builder");
-                        const isUpload = item.href.startsWith("/upload");
-                        const isAccountsHub = item.href === "/clients";
-                        const isNonMotorSessionsRoot = item.href === "/non-motor";
-                        const isNonMotorCompare = item.href === "/non-motor/compare";
-                        const active = !isSectionLocked && (
-                          isBuilder
-                            ? pathname.startsWith("/builder")
-                            : isUpload
-                            ? pathname.startsWith("/upload")
-                            : isAccountsHub
-                            ? pathname.startsWith("/clients") ||
-                              pathname.startsWith("/client-records") ||
-                              pathname.startsWith("/companies") ||
-                              pathname.startsWith("/subagents")
-                            : isNonMotorSessionsRoot
-                            ? pathname === "/non-motor"
-                            : isNonMotorCompare
-                            ? pathname === "/non-motor/compare" ||
-                              pathname.startsWith("/non-motor/compare/") ||
-                              pathname.startsWith("/non-motor/sessions/")
-                            : pathname === item.href || pathname.startsWith(`${item.href}/`)
-                        );
+                        const active = !isSectionLocked && isNavItemActive(item.href, pathname);
                         return (
                           <Link
                             key={item.href}
@@ -728,29 +710,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   )}
                   {section.items.map((item) => {
                     const Icon = item.icon;
-                    const isBuilder = item.href.startsWith("/builder");
-                    const isUpload = item.href.startsWith("/upload");
-                    const isAccountsHub = item.href === "/clients" || item.href === "/client-records";
-                    const isNonMotorSessionsRoot = item.href === "/non-motor";
-                    const isNonMotorCompare = item.href === "/non-motor/compare";
-                    const active = !isSectionLocked && (
-                      isBuilder
-                        ? pathname.startsWith("/builder")
-                        : isUpload
-                        ? pathname.startsWith("/upload")
-                        : isAccountsHub
-                        ? pathname.startsWith("/clients") ||
-                          pathname.startsWith("/client-records") ||
-                          pathname.startsWith("/companies") ||
-                          pathname.startsWith("/subagents")
-                        : isNonMotorSessionsRoot
-                        ? pathname === "/non-motor"
-                        : isNonMotorCompare
-                        ? pathname === "/non-motor/compare" ||
-                          pathname.startsWith("/non-motor/compare/") ||
-                          pathname.startsWith("/non-motor/sessions/")
-                        : pathname === item.href || pathname.startsWith(`${item.href}/`)
-                    );
+                    const active = !isSectionLocked && isNavItemActive(item.href, pathname);
 
                     const navLink = (
                       <Link

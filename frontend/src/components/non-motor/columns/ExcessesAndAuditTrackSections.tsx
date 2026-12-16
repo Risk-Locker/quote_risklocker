@@ -1,5 +1,7 @@
 "use client";
 
+import { Sparkle } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
 import type { NonMotorDocumentDetail, NonMotorExtractedPayload, NonMotorSlotKey } from "../types";
 import { PagePill } from "../workspace/progress-primitives";
 import { AlignedSectionHeader } from "./AlignedTrackRow";
@@ -10,16 +12,22 @@ export function ExcessesAndAuditTrackSections({
   payload,
   excessesOpen,
   auditOpen,
+  sampleMode,
+  isExtracting,
   onToggleSection,
   onInspectPage,
+  onTriggerExtract,
 }: {
   slot: NonMotorSlotKey;
   document: NonMotorDocumentDetail | null;
   payload: NonMotorExtractedPayload | null;
   excessesOpen: boolean;
   auditOpen: boolean;
+  sampleMode?: boolean;
+  isExtracting?: boolean;
   onToggleSection: (k: string) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onTriggerExtract?: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
 }) {
   const excesses = Array.isArray(payload?.excesses_and_deductibles) ? payload.excesses_and_deductibles : [];
   const locations = Array.isArray(payload?.locations_and_risks) ? payload.locations_and_risks : [];
@@ -29,6 +37,8 @@ export function ExcessesAndAuditTrackSections({
   const skippedPages = Array.isArray(document?.extraction_meta?.skipped_boilerplate_pages)
     ? document.extraction_meta.skipped_boilerplate_pages
     : [];
+  const triageBypassed = Boolean(document?.extraction_meta?.triage_bypassed);
+  const canSkipTriage = !sampleMode && Boolean(onTriggerExtract) && (skippedPages.length > 0 || ((document?.page_count || 0) >= 4 && !triageBypassed));
 
   return (
     <>
@@ -100,10 +110,34 @@ export function ExcessesAndAuditTrackSections({
                   <div className="text-amber-800">{u.note}</div>
                 </div>
               ))}
+              {triageBypassed && (
+                <div className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-[10px] font-semibold text-emerald-900">
+                  Full Read Active (Triage bypassed — all pages read)
+                </div>
+              )}
               {skippedPages.length > 0 && (
-                <div className="text-[10px] text-[var(--rl-text-muted)] pt-1">
-                  Skipped {skippedPages.length} boilerplate page(s):{" "}
-                  <span className="font-mono">{skippedPages.map((p) => `p.${p.page_number}`).join(", ")}</span>
+                <div className="rounded border border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-2 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase text-[var(--rl-text-muted)]">
+                    Skipped Pages ({skippedPages.length})
+                  </div>
+                  <div className="space-y-1">
+                    {skippedPages.map((p) => (
+                      <div key={p.page_number} className="flex items-start justify-between gap-1.5 text-[10.5px]">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--rl-text-strong)]">{p.reason || "Skipped Page"}</span>
+                          {p.brief_label && <span className="text-[var(--rl-text-muted)]"> — {p.brief_label}</span>}
+                        </div>
+                        <PagePill page={p.page_number} onClick={(pg) => onInspectPage(slot, pg)} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {canSkipTriage && onTriggerExtract && (
+                <div className="pt-1">
+                  <Button type="button" size="sm" variant="secondary" loading={Boolean(isExtracting)} icon={<Sparkle size={12} weight="bold" />} onClick={() => onTriggerExtract(slot, { skipTriage: true })}>
+                    Re-Read All Pages (No Skip)
+                  </Button>
                 </div>
               )}
             </div>

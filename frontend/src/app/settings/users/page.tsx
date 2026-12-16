@@ -51,8 +51,8 @@ export default function SettingsUsersPage() {
   const { toast } = useToast();
 
   async function load() {
-    const result = await api<{ users: ManagedUser[] }>("/users");
-    setUsers(result.users);
+    const result = await api<{ users?: ManagedUser[] }>("/users");
+    setUsers(Array.isArray(result?.users) ? result.users : []);
   }
 
   useEffect(() => {

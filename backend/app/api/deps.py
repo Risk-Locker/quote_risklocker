@@ -33,6 +33,10 @@ def settings_dep() -> Settings:
     return get_settings()
 
 
+def primary_db_dep(db: Session = Depends(get_db)) -> Session:
+    return db
+
+
 def ensure_trusted_origin(request: Request, settings: Settings) -> None:
     if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
         return

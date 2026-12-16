@@ -106,3 +106,93 @@ def test_draft_mapper_sets_detected_value_and_prefers_realistic_sum_insured():
     assert fields["sum_insured"]["value"] == "71,000.00"
     # detected_value must be set
     assert fields["sum_insured"]["detected_value"] == "71,000.00"
+
+
+def test_orchestrator_handles_non_plate_vehicle_no_without_nonetype_len_crash(tmp_path):
+    """Non-plate vehicle_no or invalid existing chassis/engine candidates must not trigger len(None)."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.extraction.orchestrator import ExtractionOrchestrator
+    from app.extraction.types import CandidateValue
+
+    pdf_path = tmp_path / "dummy.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+
+    fake_native = SimpleNamespace(
+        method_summary=["native_pymupdf"],
+        raw_text="SYARIKAT TAKAFUL MALAYSIA\nPROTON SAGA\n",
+        page_text=[{"page": 1, "text": "SYARIKAT TAKAFUL MALAYSIA\nPROTON SAGA\n"}],
+        words=[],
+        blocks=[],
+        tables=[],
+        images=[],
+        warnings=[],
+    )
+    fake_gemini = {
+        "insurance_company": "Takaful Malaysia",
+        "customer_name": "TEST OWNER",
+        "vehicle_no": "NEW",
+        "chassis_no": "",
+        "engine_no": "",
+        "coverage_amount": "50000.00",
+        "premium": "1413.50",
+        "total_amount": "1413.50",
+        "detected_benefits": [],
+    }
+
+    with patch("app.extraction.orchestrator.extract_native", return_value=fake_native), \
+         patch(
+             "app.extraction.orchestrator._collect_filename_and_brand_candidates",
+             return_value={
+                 "chassis_no": [CandidateValue(field="chassis_no", value="NA", score=0.5, source_method="test")],
+                 "engine_no": [CandidateValue(field="engine_no", value="TBD", score=0.5, source_method="test")],
+             },
+         ), \
+         patch("app.extraction.canonical_draft_builder.run_orchestrator_vision_step", return_value=(fake_gemini, SimpleNamespace(passed=True, quarantine_reason=None))):
+        res = ExtractionOrchestrator().extract_file(
+            pdf_path,
+            source_filename="20260318_JRM7337_CoverNote_STMB.pdf",
+            db_companies=[{"company_id": "stmb-1", "name": "Takaful Malaysia", "aliases": ["Takaful Malaysia", "STMB"]}],
+        )
+
+    assert res["draft"]["fields"]["total_amount"]["value"] == "1413.50"
+    assert res["full_record"]["candidates"]["chassis_no"] == []
+    assert res["full_record"]["candidates"]["engine_no"] == []
+
+
+def test_orchestrator_does_not_mislabel_framework_bugs_as_ai_quota_exhausted(tmp_path):
+    """Local Python errors after Gemini returns must propagate honestly instead of masquerading as ai_quota_exhausted."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import pytest
+
+    from app.extraction.orchestrator import ExtractionOrchestrator
+
+    pdf_path = tmp_path / "dummy.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+    fake_native = SimpleNamespace(
+        method_summary=["native_pymupdf"],
+        raw_text="SYARIKAT TAKAFUL MALAYSIA\nPROTON SAGA\n",
+        page_text=[{"page": 1, "text": "SYARIKAT TAKAFUL MALAYSIA\nPROTON SAGA\n"}],
+        words=[],
+        blocks=[],
+        tables=[],
+        images=[],
+        warnings=[],
+    )
+    fake_gemini = {
+        "insurance_company": "Takaful Malaysia",
+        "vehicle_no": "NEW",
+        "premium": "1413.50",
+        "detected_benefits": [],
+    }
+
+    with patch("app.extraction.orchestrator.extract_native", return_value=fake_native), \
+         patch("app.extraction.canonical_draft_builder.run_orchestrator_vision_step", return_value=(fake_gemini, SimpleNamespace(passed=True, quarantine_reason=None))), \
+         patch("app.services.identity_normalization_service.extract_dual_government_ids", side_effect=RuntimeError("boom_postproc")):
+        with pytest.raises(RuntimeError, match="boom_postproc"):
+            ExtractionOrchestrator().extract_file(
+                pdf_path,
+                source_filename="20260318_JRM7337_CoverNote_STMB.pdf",
+            )

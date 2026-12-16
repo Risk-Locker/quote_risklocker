@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -177,3 +178,30 @@ def can_manage_target(actor: User, target_role: str) -> bool:
     if actor.role == Role.ADMIN.value:
         return target_role != Role.DEV.value
     return False
+
+
+def list_portal_staff_directory(db: Session, portal_key: str) -> list[dict[str, Any]]:
+    """List active staff/admin users granted access to a specific portal."""
+    if portal_key not in PORTAL_KEYS:
+        return []
+    users = list(db.scalars(select(User).where(User.status == "active")).all())
+    items: list[dict[str, Any]] = []
+    for u in users:
+        role = resolve_user_portal_roles(u).get(portal_key, "none")
+        if role in ACTIVE_PORTAL_ROLES:
+            items.append({
+                "id": str(u.id),
+                "name": (u.name or u.email or "").strip(),
+                "email": u.email,
+                "portal_role": role,
+            })
+    items.sort(key=lambda x: (x["name"].lower(), x["email"].lower()))
+    return items
+
+
+def resolve_portal_user_name(db: Session, user_id: str) -> str | None:
+    """Resolve an active user's display name for portal assignment."""
+    u = db.get(User, user_id)
+    if u is None or u.status != "active":
+        return None
+    return (u.name or u.email or "").strip() or None

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     AuthContext,
     current_auth,
+    primary_db_dep,
     require_nonmotor_operator,
     require_nonmotor_portal_user,
     settings_dep,
@@ -19,7 +20,10 @@ from app.api.routers.common import DecimalNumberAPIRoute
 from app.core.config import Settings
 from app.non_motor.db import get_nonmotor_db
 from app.non_motor.ledger import (
+    assign_session_pic,
+    bulk_update_sessions,
     chain_next_renewal,
+    list_nonmotor_pics,
     quick_upload_existing_policy,
     resolve_verification_warning,
     verify_session_stage,
@@ -36,6 +40,23 @@ class NonMotorVerifyStageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stage: str = Field(..., min_length=1, max_length=32)
+    auto_chain_next_renewal: bool = True
+
+
+class NonMotorAssignPicRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assigned_pic_user_id: str | None = Field(default=None, max_length=64)
+    assigned_pic_name: str | None = Field(default=None, max_length=160)
+
+
+class NonMotorBulkActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_ids: list[str] = Field(..., min_length=1, max_length=200)
+    action: str = Field(..., min_length=1, max_length=32)
+    assigned_pic_user_id: str | None = Field(default=None, max_length=64)
+    assigned_pic_name: str | None = Field(default=None, max_length=160)
 
 
 class NonMotorWarningResolveRequest(BaseModel):
@@ -92,6 +113,51 @@ async def non_motor_quick_upload_session(
     )
 
 
+@ledger_router.get("/pics")
+def non_motor_list_pics(
+    _auth: AuthContext = Depends(current_auth),
+    primary_db: Session = Depends(primary_db_dep),
+) -> dict[str, Any]:
+    """List active staff/admin users eligible as Non-Motor PIC."""
+    return {"pics": list_nonmotor_pics(primary_db)}
+
+
+@ledger_router.patch("/sessions/{session_id}/pic")
+def non_motor_assign_pic(
+    session_id: str,
+    payload: NonMotorAssignPicRequest,
+    _op: Any = Depends(require_nonmotor_operator),
+    primary_db: Session = Depends(primary_db_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    """Assign or clear PIC on a Non-Motor Ledger deal."""
+    return assign_session_pic(
+        db,
+        primary_db,
+        session_id=session_id,
+        pic_user_id=payload.assigned_pic_user_id,
+        pic_name=payload.assigned_pic_name,
+    )
+
+
+@ledger_router.post("/sessions/bulk")
+def non_motor_bulk_sessions(
+    payload: NonMotorBulkActionRequest,
+    _op: Any = Depends(require_nonmotor_operator),
+    primary_db: Session = Depends(primary_db_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    """Execute bulk Non-Motor Ledger action (trash, assign PIC, mark not renewing, reactivate)."""
+    return bulk_update_sessions(
+        db,
+        primary_db,
+        session_ids=payload.session_ids,
+        action=payload.action,
+        pic_user_id=payload.assigned_pic_user_id,
+        pic_name=payload.assigned_pic_name,
+    )
+
+
 @ledger_router.post("/sessions/{session_id}/verify-stage")
 def non_motor_verify_stage(
     session_id: str,
@@ -99,8 +165,15 @@ def non_motor_verify_stage(
     op: Any = Depends(require_nonmotor_operator),
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
-    """Sign off Quote Verified, Verified Complete, or Not Renewing on a Non-Motor Ledger deal."""
-    return verify_session_stage(db, session_id, stage=payload.stage, actor_email=op.email)
+    """Sign off, undo, mark not-renewing, or reactivate a Non-Motor Ledger deal."""
+    return verify_session_stage(
+        db,
+        session_id,
+        stage=payload.stage,
+        actor_email=op.email,
+        actor_user_id=str(op.id),
+        auto_chain_next_renewal=payload.auto_chain_next_renewal,
+    )
 
 
 @ledger_router.post("/sessions/{session_id}/chain-next-renewal")

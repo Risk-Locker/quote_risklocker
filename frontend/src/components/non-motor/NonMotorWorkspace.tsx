@@ -3,6 +3,7 @@
 import { Fragment } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { PageLoading } from "@/components/ui/page-loading";
+import { DealProgressStepper } from "./workspace/DealProgressStepper";
 import { NonMotorProgressBanner } from "./workspace/NonMotorProgressBanner";
 import { NonMotorToolbar } from "./workspace/NonMotorToolbar";
 import { useNonMotorWorkspaceController } from "./workspace/useNonMotorWorkspaceController";
@@ -24,6 +25,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const layoutProps: WorkspaceLayoutProps = {
     session: activeSession,
     sampleMode: ctrl.sampleMode,
+    checkPair: ctrl.checkPair,
+    issueSortMode: ctrl.issueSortMode,
     visibleSlots: ctrl.visibleSlots,
     sectionCollapsed: ctrl.sectionCollapsed,
     uploadingSlot: ctrl.uploadingSlot,
@@ -33,6 +36,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     verifyingStage: ctrl.verifyingStage,
     inspectedSlot: ctrl.inspectedSlot,
     focusedLabel: ctrl.focusedLabel,
+    onSetCheckPair: ctrl.setCheckPair,
+    onSetIssueSortMode: ctrl.selectIssueSortMode,
     onFocusLabel: ctrl.setFocusedLabel,
     onToggleSection: ctrl.toggleSection,
     onToggleSlot: ctrl.toggleSlot,
@@ -44,6 +49,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     onVerifyStage: ctrl.handleVerifyStage,
     onChainNextRenewal: ctrl.handleChainNextRenewal,
     onResolveWarning: ctrl.handleResolveWarning,
+    onDeleteSession: ctrl.handleDeleteCurrentSession,
     onCopyQuoteInputSheet: ctrl.handleCopyQuoteInputSheet,
   };
 
@@ -75,6 +81,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         session={activeSession}
         sampleMode={ctrl.sampleMode}
         viewMode={ctrl.viewMode}
+        checkPair={ctrl.checkPair}
+        issueSortMode={ctrl.issueSortMode}
         openPanes={ctrl.openPanes}
         visibleSlots={ctrl.visibleSlots}
         allCollapsed={ctrl.allCollapsed}
@@ -84,6 +92,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         runningCompare={ctrl.runningCompare}
         notesOpen={ctrl.notesOpen}
         hasNotes={Boolean(session.notes?.trim())}
+        deletingSession={ctrl.deletingSession}
         onTitleDraftChange={ctrl.setTitleDraft}
         onStartEditTitle={() => {
           ctrl.setTitleDraft(session.title);
@@ -101,12 +110,26 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
           ctrl.setNotesOpen((v) => !v);
         }}
         onSelectView={ctrl.selectView}
+        onSelectCheckPair={ctrl.setCheckPair}
+        onSelectIssueSortMode={ctrl.selectIssueSortMode}
         onTogglePane={ctrl.togglePane}
         onOpenCopilot={ctrl.handleOpenCopilot}
         onResetLayout={ctrl.handleResetLayout}
         onCopyQuoteSheet={ctrl.handleCopyQuoteInputSheet}
+        onToggleNotRenewing={() => void ctrl.handleVerifyStage(activeSession.workflow_stage === "not_renewing" ? "reactivate" : "not_renewing")}
+        onDeleteSession={() => void ctrl.handleDeleteCurrentSession()}
         onToggleSlot={ctrl.toggleSlot}
         onToggleAllSections={ctrl.toggleAllSections}
+      />
+
+      <DealProgressStepper
+        session={activeSession}
+        sampleMode={ctrl.sampleMode}
+        verifyingStage={ctrl.verifyingStage}
+        activeCheckPair={ctrl.checkPair}
+        onInspectSlot={(slot) => ctrl.handleInspectPage(slot, 1)}
+        onVerifyStage={(st, opts) => void ctrl.handleVerifyStage(st, opts)}
+        onSelectCheckPair={ctrl.setCheckPair}
       />
 
       {ctrl.notesOpen && !ctrl.sampleMode && (

@@ -10,6 +10,7 @@ export type AlignedTrackRowProps = {
   value: string | null | undefined;
   baselineValue?: string | null | undefined;
   slot: NonMotorSlotKey;
+  baselineSlot?: NonMotorSlotKey;
   mono?: boolean;
   isLast?: boolean;
   wordDiff?: boolean;
@@ -21,10 +22,10 @@ export type AlignedTrackRowProps = {
 };
 
 export function AlignedTrackRow({
-  label, value, baselineValue, slot, mono, isLast, wordDiff,
+  label, value, baselineValue, slot, baselineSlot = "existing_policy", mono, isLast, wordDiff,
   deltaBadge, critical, highlightedLabel, onHoverLabel, pending,
 }: AlignedTrackRowProps) {
-  const diff = isDifferentFromBaseline(slot, value, baselineValue);
+  const diff = isDifferentFromBaseline(slot, value, baselineValue, baselineSlot);
   const isHl = Boolean(highlightedLabel && highlightedLabel.toLowerCase() === label.toLowerCase());
 
   const bgClass = isHl
@@ -63,7 +64,7 @@ export function AlignedTrackRow({
         ) : (
           value || <span className="text-[var(--rl-text-muted)]">—</span>
         )}
-        {deltaBadge && slot !== "existing_policy" && (
+        {deltaBadge && slot !== baselineSlot && (
           <div className="mt-0.5 font-mono text-[10px] font-bold text-[var(--rl-red)]">{deltaBadge}</div>
         )}
       </dd>

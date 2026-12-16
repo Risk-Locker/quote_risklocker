@@ -1413,6 +1413,364 @@ def test_portal_scoped_inbox_notifications():
         primary_engine.dispose()
 
 
+def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
+    import fitz
+    from app.non_motor.comparison.pdf_occurrence_finder import find_value_occurrences_in_pdf
+    from app.non_motor.models import NonMotorBase, NonMotorSession, NonMotorSessionDocument
+
+    # 1. Build a 14-page PyMuPDF document where a wrong address appears on pages 1, 3, 8, and 14
+    pdf_doc = fitz.open()
+    for pno in range(1, 15):
+        page = pdf_doc.new_page()
+        if pno in (1, 3, 8, 14):
+            page.insert_text((72, 72), f"Page {pno} Schedule\nRisk Location: LOT 999 OLD WRONG ROAD, 79250 JOHOR")
+        else:
+            page.insert_text((72, 72), f"Page {pno} Standard Clauses and Definitions")
+    pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    scan = find_value_occurrences_in_pdf(pdf_bytes, ["LOT 999 OLD WRONG ROAD, 79250 JOHOR"])
+    assert scan["scanned"] is True
+    assert scan["total_pages"] == 14
+    pages_found = [o["page"] for o in scan["matches"]["LOT 999 OLD WRONG ROAD, 79250 JOHOR"]]
+    assert pages_found == [1, 3, 8, 14]
+
+    # 2. Verify pair isolation (Existing -> Quote intentional Sum Insured change is NOT re-flagged in Quote -> Policy)
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    nm_db = sessionmaker(bind=nm_engine, expire_on_commit=False)()
+    admin_user = User(id="u-nm-1", name="Admin", email="admin@risklocker.test", role="admin", status="active", password_hash="x")
+
+    sid = "11111111-1111-4111-8111-000000000099"
+    sess = NonMotorSession(id=sid, title="Amend Check Deal", policy_class="Fire", status="in_progress", workflow_stage="policy_uploaded")
+    nm_db.add(sess)
+    nm_db.flush()
+    ex_payload = {
+        "policy_summary": {"policy_or_quote_no": "POL-EX-1", "insured_name": "ACME SDN BHD", "location_no": "Loc 01", "risk_location": "LOT 453 CORRECT ROAD, 79250 JOHOR", "occupied_as": "Office", "piam_code": "1204", "period_from": "01/01/2026", "period_to": "31/12/2026", "total_sum_insured": "RM 1,000,000.00", "total_payable": "RM 1,000.00"},
+        "premium_breakdown": {"gross_premium": "RM 916.67", "total_payable": "RM 1,000.00"},
+        "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 1,000,000.00"}],
+        "perils_covered": [{"code": "FP012B", "title": "Flood / Storm & Tempest"}],
+        "clauses_and_warranties": [],
+    }
+    qt_payload = {
+        "policy_summary": {"policy_or_quote_no": "QUO-2027-1", "insured_name": "ACME SDN BHD", "location_no": "Loc 01", "risk_location": "LOT 453 CORRECT ROAD, 79250 JOHOR", "occupied_as": "Office", "piam_code": "1204", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "RM 1,500,000.00", "total_payable": "RM 1,500.00"},
+        "premium_breakdown": {"gross_premium": "RM 1,379.63", "total_payable": "RM 1,500.00"},
+        "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 1,500,000.00"}],
+        "perils_covered": [{"code": "FP012B", "title": "Flood / Storm & Tempest"}],
+        "clauses_and_warranties": [],
+    }
+    rn_payload = {
+        "policy_summary": {"policy_or_quote_no": "POL-RN-1", "insured_name": "ACME SDN BHD", "location_no": "Loc 01", "risk_location": "LOT 999 OLD WRONG ROAD, 79250 JOHOR", "occupied_as": "Office", "piam_code": "1204", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "RM 1,500,000.00", "total_payable": "RM 1,500.00"},
+        "premium_breakdown": {"gross_premium": "RM 1,379.63", "total_payable": "RM 1,500.00"},
+        "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 1,500,000.00"}],
+        "perils_covered": [{"code": "FP012B", "title": "Flood / Storm & Tempest"}],
+        "clauses_and_warranties": [],
+    }
+    for slot, fname, pay in (("existing_policy", "ex.pdf", ex_payload), ("renewal_quotation", "qt.pdf", qt_payload), ("renewal_policy", "rn.pdf", rn_payload)):
+        nm_db.add(NonMotorSessionDocument(session_id=sess.id, slot=slot, original_filename=fname, storage_bucket="b", object_key=f"k/{slot}", file_size_bytes=100, sha256=slot[:1]*64, page_count=14, extraction_status="ready", extracted_payload=pay))
+    nm_db.commit()
+
+    monkeypatch.setattr("app.non_motor.comparison.amendment_report_builder.fetch_slot_pdf_bytes", lambda _db, _s, *, session_id, slot: (pdf_bytes, "rn.pdf"))
+    app.dependency_overrides[current_user] = lambda: admin_user
+    app.dependency_overrides[current_auth] = lambda: AuthContext(user=admin_user, session=AuthSession(id="s-am", user_id=admin_user.id, token_hash="h"), raw_token="tok")
+    app.dependency_overrides[get_nonmotor_db] = lambda: nm_db
+    try:
+        client = TestClient(app)
+        res = client.get(f"/api/non-motor/sessions/{sid}/amendment-report?pair=quote_vs_policy")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["pair"] == "quote_vs_policy"
+        assert body["pdf_scanned"] is True
+        fields = [i["field"] for i in body["issues"]]
+        assert "Situation of Risk" in fields
+        assert "Total Sum Insured" not in fields
+        addr_issue = next(i for i in body["issues"] if i["field"] == "Situation of Risk")
+        assert [o["page"] for o in addr_issue["occurrences"]] == [1, 3, 8, 14]
+        assert "4 place(s): p.1, p.3, p.8, p.14" in body["notepad_text"]
+        assert "LOT 999 OLD WRONG ROAD" in body["email_text"]
+        assert "Situation of Risk\t" in body["tsv_text"]
+    finally:
+        app.dependency_overrides.clear()
+        nm_db.close()
+        nm_engine.dispose()
+
+
+def _setup_phase2_env(monkeypatch):
+    from app.models.tables import AuthSession, Base, User
+    from app.non_motor.models import NonMotorBase, NonMotorPortalMeta
+    from app.services.auth_service import create_user
+    from app.storage.supabase import StoredPdf
+
+    primary_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(primary_engine)
+    primary_db = sessionmaker(bind=primary_engine, expire_on_commit=False)()
+
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    nm_factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
+    with nm_factory() as seed_db:
+        seed_db.add(NonMotorPortalMeta(id=1, schema_stage="revisions_v4", notes="phase2"))
+        seed_db.commit()
+
+    dev_actor = User(id="00000000-0000-0000-0000-000000000002", name="Dev", email="dev@risklocker.test", role="dev", status="active", password_hash="x")
+    primary_db.add(dev_actor)
+    primary_db.commit()
+    nm_admin = create_user(primary_db, dev_actor, "nm.p2@risklocker.test", "admin", name="Aisyah NM", portal_roles={"motor": "none", "non_motor": "admin"})
+    nm_staff = create_user(primary_db, dev_actor, "nm.staff2@risklocker.test", "staff", name="Farid NM", portal_roles={"motor": "none", "non_motor": "staff"})
+    motor_only = create_user(primary_db, dev_actor, "motor.p2@risklocker.test", "staff", name="Motor User", portal_roles={"motor": "staff", "non_motor": "none"})
+
+    bucket_store: dict[tuple[str, str], bytes] = {}
+
+    class FakeStorage:
+        def __init__(self, settings=None, client=None, bucket=None):
+            self._bucket = bucket or "risklocker-nonmotor-pdfs"
+
+        def upload_pdf(self, object_key: str, data: bytes, *, max_bytes: int | None = None) -> StoredPdf:
+            bucket_store[(self._bucket, object_key)] = data
+            return StoredPdf(object_key=object_key, bucket=self._bucket, size_bytes=len(data), sha256="a" * 64, etag="e1")
+
+        def download_bytes(self, object_key: str) -> bytes:
+            return bucket_store[(self._bucket, object_key)]
+
+        def delete_pdf(self, object_key: str) -> None:
+            bucket_store.pop((self._bucket, object_key), None)
+
+    monkeypatch.setattr("app.non_motor.sessions.slot_document_service.SupabaseStorage", FakeStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.SupabaseStorage", FakeStorage)
+    monkeypatch.setattr("app.non_motor.trash.trash_service.SupabaseStorage", FakeStorage)
+    monkeypatch.setattr("app.non_motor.trash.trash_bulk_service.SupabaseStorage", FakeStorage)
+    monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.get_nonmotor_engine", lambda _s=None: nm_engine)
+    monkeypatch.setattr("app.non_motor.sessions.comparison_orchestrator.get_nonmotor_engine", lambda _s=None: nm_engine)
+
+    def _override_nm_db():
+        s = nm_factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[current_user] = lambda: nm_admin
+    app.dependency_overrides[current_auth] = lambda: AuthContext(user=nm_admin, session=AuthSession(id="s-p2", user_id=nm_admin.id, token_hash="h"), raw_token="tok")
+    app.dependency_overrides[get_db] = lambda: primary_db
+    app.dependency_overrides[get_nonmotor_db] = _override_nm_db
+    return primary_engine, primary_db, nm_engine, nm_factory, nm_admin, nm_staff, motor_only
+
+
+def test_nonmotor_phase2_revisions_undo_auto_rollover_and_cycle_uniqueness(monkeypatch):
+    from app.non_motor.models import NonMotorSessionDocument
+
+    primary_engine, primary_db, nm_engine, nm_factory, *_ = _setup_phase2_env(monkeypatch)
+    sample_pdf = _make_sample_pdf(["Fire Policy JKW000237/26-01"])
+    try:
+        client = TestClient(app)
+        s1 = client.post("/api/non-motor/sessions", json={"title": "Cycle Test", "policy_class": "Fire"}).json()["id"]
+        assert client.post(f"/api/non-motor/sessions/{s1}/documents/existing_policy", files={"file": ("ex1.pdf", sample_pdf, "application/pdf")}).status_code == 200
+        assert client.post(f"/api/non-motor/sessions/{s1}/documents/renewal_quotation", files={"file": ("qt1.pdf", sample_pdf, "application/pdf")}).status_code == 200
+        assert client.post(f"/api/non-motor/sessions/{s1}/documents/renewal_policy", files={"file": ("rn1.pdf", sample_pdf, "application/pdf")}).status_code == 200
+
+        with nm_factory() as db:
+            for doc in db.scalars(select(NonMotorSessionDocument).where(NonMotorSessionDocument.session_id == s1, NonMotorSessionDocument.deleted_at.is_(None))).all():
+                doc.extraction_status = "ready"
+                if doc.slot == "existing_policy":
+                    doc.extracted_payload = {
+                        "policy_summary": {"policy_or_quote_no": "JKW000237/26-01", "insured_name": "ALPHA MFG SDN BHD", "interested_parties": "MAYBANK BERHAD", "period_from": "01/01/2026", "period_to": "31/12/2026", "total_sum_insured": "RM 1,000,000.00"},
+                        "locations_and_risks": [{"location_no": "1", "address_or_site": "Lot 1"}, {"location_no": "2", "address_or_site": "Lot 2"}],
+                        "premium_breakdown": {"gross_premium": "RM 1,000.00", "total_payable": "RM 1,090.00"},
+                    }
+                elif doc.slot == "renewal_quotation":
+                    doc.extracted_payload = {"policy_summary": {"policy_or_quote_no": "Q-2027-01", "insured_name": "ALPHA MFG SDN BHD", "period_from": "01/01/2027", "period_to": "31/12/2027"}, "premium_breakdown": {"gross_premium": "RM 1,000.00", "total_payable": "RM 1,090.00"}}
+                else:
+                    doc.extracted_payload = {"policy_summary": {"policy_or_quote_no": "JKW000237/26-01", "insured_name": "ALPHA MFG SDN BHD", "period_from": "01/01/2027", "period_to": "31/12/2027"}, "premium_breakdown": {"gross_premium": "RM 1,000.00", "total_payable": "RM 1,090.00"}}
+            db.commit()
+
+        assert client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_verified"}).json()["workflow_stage"] == "quote_verified"
+
+        # Replace Quote -> revision_number increments to 2, old Rev 1 moves to Trash with delete_reason='replaced_revision', stale quote signoff resets
+        rep = client.post(f"/api/non-motor/sessions/{s1}/documents/renewal_quotation", files={"file": ("qt_rev2.pdf", sample_pdf, "application/pdf")})
+        assert rep.status_code == 200
+        rep_json = rep.json()
+        assert rep_json["documents"]["renewal_quotation"]["revision_number"] == 2
+        assert rep_json["quote_verified_at"] is None
+        assert rep_json["workflow_stage"] == "policy_uploaded"
+
+        trash_docs = client.get("/api/non-motor/trash").json()["documents"]
+        assert len(trash_docs) == 1
+        assert trash_docs[0]["revision_number"] == 1
+        assert trash_docs[0]["delete_reason"] == "replaced_revision"
+        assert trash_docs[0]["has_active_slot_doc"] is True
+
+        # Verify Quote -> Re-open Quote Check -> Verify Quote -> Approve Issued Policy (auto_chain_next_renewal=True)
+        client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_verified"})
+        reopened = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_uploaded"}).json()
+        assert reopened["workflow_stage"] == "quote_uploaded"
+        assert reopened["quote_verified_at"] is None
+
+        client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_verified"})
+        approved = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "verified_complete", "auto_chain_next_renewal": True}).json()
+        assert approved["workflow_stage"] == "verified_complete"
+        next_id = approved["next_session_id"]
+        assert next_id is not None
+
+        # Next cycle shares master policy no. with 2027-12-31 expiry -> zero duplicate warnings!
+        next_detail = client.get(f"/api/non-motor/sessions/{next_id}").json()
+        assert next_detail["previous_session_id"] == s1
+        assert next_detail["existing_policy_no"] == "JKW000237/26-01"
+        assert next_detail["existing_period_to"] == "2027-12-31"
+        assert next_detail["open_warnings"] == []
+
+        # Idempotent chain-next-renewal returns the exact same next_id
+        assert client.post(f"/api/non-motor/sessions/{s1}/chain-next-renewal").json()["id"] == next_id
+
+        # Unlock Policy -> Mark Not Renewing -> Reactivate
+        unlocked = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "policy_uploaded"}).json()
+        assert unlocked["workflow_stage"] == "policy_uploaded"
+        assert unlocked["policy_verified_at"] is None
+        nr = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "not_renewing"}).json()
+        assert nr["workflow_stage"] == "not_renewing"
+        assert len(client.get("/api/non-motor/ledger?urgency=not_renewing").json()["sessions"]) == 1
+        assert all(x["id"] != s1 for x in client.get("/api/non-motor/ledger").json()["sessions"])
+        react = client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "reactivate"}).json()
+        assert react["workflow_stage"] == "policy_uploaded"
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_nonmotor_phase2_ledger_pic_bulk_and_trash_overhaul(monkeypatch):
+    primary_engine, primary_db, nm_engine, _nm_factory, nm_admin, nm_staff, motor_only = _setup_phase2_env(monkeypatch)
+    sample_pdf = _make_sample_pdf(["Doc"])
+    try:
+        client = TestClient(app)
+        pics = client.get("/api/non-motor/pics").json()["pics"]
+        pic_ids = {p["id"] for p in pics}
+        assert str(nm_admin.id) in pic_ids and str(nm_staff.id) in pic_ids
+        assert str(motor_only.id) not in pic_ids
+
+        s1 = client.post("/api/non-motor/sessions", json={"title": "Bulk Deal 1"}).json()["id"]
+        s2 = client.post("/api/non-motor/sessions", json={"title": "Bulk Deal 2"}).json()["id"]
+        client.post(f"/api/non-motor/sessions/{s1}/documents/renewal_quotation", files={"file": ("q1.pdf", sample_pdf, "application/pdf")})
+        client.post(f"/api/non-motor/sessions/{s1}/verify-stage", json={"stage": "quote_verified"})
+        # Replace once -> Rev 1 goes to trash with replaced_revision
+        client.post(f"/api/non-motor/sessions/{s1}/documents/renewal_quotation", files={"file": ("q2.pdf", sample_pdf, "application/pdf")})
+
+        assigned = client.patch(f"/api/non-motor/sessions/{s1}/pic", json={"assigned_pic_user_id": str(nm_staff.id)}).json()
+        assert assigned["assigned_pic_name"] == "Farid NM"
+
+        assert client.post("/api/non-motor/sessions/bulk", json={"session_ids": [s1, s2], "action": "assign_pic", "assigned_pic_user_id": str(nm_admin.id)}).json()["affected_count"] == 2
+        assert client.post("/api/non-motor/sessions/bulk", json={"session_ids": [s2], "action": "mark_not_renewing"}).json()["affected_count"] == 1
+        assert client.get(f"/api/non-motor/sessions/{s2}").json()["workflow_stage"] == "not_renewing"
+
+        # Restore Rev 1 over Rev 2 -> swaps Rev 2 to trash ('restored_swap') and clears stale sign-offs
+        trash = client.get("/api/non-motor/trash").json()
+        old_doc_id = trash["documents"][0]["id"]
+        swap_res = client.post(f"/api/non-motor/trash/documents/{old_doc_id}/restore").json()
+        assert swap_res["swapped_active"] is True
+        trash_after = client.get("/api/non-motor/trash").json()["documents"]
+        assert trash_after[0]["delete_reason"] == "restored_swap"
+
+        # Bulk move to trash + bulk restore + bulk delete forever
+        assert client.post("/api/non-motor/sessions/bulk", json={"session_ids": [s2], "action": "move_to_trash"}).json()["affected_count"] == 1
+        assert client.post("/api/non-motor/trash/bulk-restore", json={"items": [{"entity_type": "session", "entity_id": s2}]}).json()["restored"] == 1
+        assert client.post("/api/non-motor/sessions/bulk", json={"session_ids": [s2], "action": "move_to_trash"}).json()["affected_count"] == 1
+        assert client.post("/api/non-motor/trash/bulk-delete-forever", json={"items": [{"entity_type": "session", "entity_id": s2}]}).json()["deleted"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_nonmotor_phase3_brochure_triage_alignment_telemetry_and_skip_triage(monkeypatch):
+    import fitz
+    from app.non_motor.extraction.page_telemetry import extract_structured_text_for_pages
+    from app.non_motor.extraction.page_triage import triage_operative_pages
+    from app.non_motor.extraction.vision_runner import extract_non_motor_pdf_with_vision
+
+    doc = fitz.open()
+    # Page 1: Schedule
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((50, 80), "FIRE POLICY SCHEDULE   Policy No: F-2026-001   Sum Insured RM 1,000,000.00")
+    # Pages 2-5: Promo Brochure / PDS / Blank (0 RM tokens)
+    for idx in range(2, 6):
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_text((72, 100), f"Why choose our insurer brochure benefits page {idx}")
+    # Page 6: Multi-column CoverNote Schedule table (4+ tabular rows with RM tokens)
+    p6 = doc.new_page(width=595, height=842)
+    for r_idx, (lbl, val) in enumerate([("Building", "RM 1,000,000.00"), ("Stock", "RM 250,000.00"), ("Machinery", "RM 400,000.00"), ("Gross Premium", "RM 2,500.00"), ("Total Payable", "RM 2,710.00")]):
+        y = 100 + r_idx * 24
+        p6.insert_text((50, y), lbl)
+        p6.insert_text((360, y), val)
+    # Pages 7-8: Generic boilerplate
+    for idx in (7, 8):
+        pg = doc.new_page(width=595, height=842)
+        pg.insert_text((72, 100), f"General policy definitions and statutory notice section {idx}")
+    # Page 9-10: Tail e-Invoice / Debit Note (tail protected)
+    p9 = doc.new_page(width=595, height=842)
+    p9.insert_text((72, 100), "Tax e-Invoice Debit Note Total Payable RM 2,710.00")
+    p10 = doc.new_page(width=595, height=842)
+    p10.insert_text((72, 100), "Endorsement Appendix Page 10")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    # Verify exact multi-column alignment preservation
+    aligned = extract_structured_text_for_pages(pdf_bytes, [6])
+    assert "Building | RM 1,000,000.00" in aligned[6]
+    assert "Total Payable | RM 2,710.00" in aligned[6]
+
+    calls: list[dict] = []
+
+    class FakeGateway:
+        def execute_gemini_request(self, *, payload, purpose, **kwargs):
+            calls.append(payload)
+            txt = payload["contents"][0]["parts"][0]["text"]
+            if "triaging pages" in txt:
+                return {
+                    "pages": [
+                        {"page_number": 1, "page_type": "operative_schedule", "has_deal_specific_data": True, "brief_label": "Schedule"},
+                        {"page_number": 2, "page_type": "promotional_marketing_brochure", "has_deal_specific_data": False, "brief_label": "Promo Flyer"},
+                        {"page_number": 3, "page_type": "promotional_marketing_brochure", "has_deal_specific_data": False, "brief_label": "Lifestyle Promo"},
+                        {"page_number": 4, "page_type": "product_disclosure_sheet", "has_deal_specific_data": False, "brief_label": "PDS Guide"},
+                        {"page_number": 5, "page_type": "blank_or_decorative_cover", "has_deal_specific_data": False, "brief_label": "Blank Divider"},
+                        {"page_number": 6, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Misclassified Table"},
+                        {"page_number": 7, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Statutory Boilerplate"},
+                        {"page_number": 8, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "General Definitions"},
+                        {"page_number": 9, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Tail Page 9"},
+                        {"page_number": 10, "page_type": "generic_boilerplate_wording", "has_deal_specific_data": False, "brief_label": "Tail Page 10"},
+                    ]
+                }
+            return {
+                "policy_summary": {"policy_or_quote_no": "F-2026-001", "insured_name": "TEST CO"},
+                "premium_breakdown": {"gross_premium": "2500.00", "total_payable": "2710.00"},
+                "coverage_items": [],
+                "perils_covered": [],
+                "clauses_and_warranties": [],
+            }
+
+    monkeypatch.setattr("app.non_motor.extraction.page_triage.get_fleet_gateway", lambda: FakeGateway())
+    monkeypatch.setattr("app.non_motor.extraction.vision_runner.get_fleet_gateway", lambda: FakeGateway())
+
+    triage = triage_operative_pages(pdf_bytes, filename="fire.pdf", slot="existing_policy")
+    # Page 1, Page 6 (tabular+RM telemetry protection), and Tail Pages 9-10 MUST be kept; Pages 2-5 and 7-8 skipped
+    assert triage["operative_pages"] == [1, 6, 9, 10]
+    skipped_map = {s["page_number"]: s for s in triage["skipped_boilerplate"]}
+    assert skipped_map[2]["reason"] == "Promotional / Marketing Brochure"
+    assert skipped_map[4]["reason"] == "Product Disclosure Sheet (PDS)"
+    assert skipped_map[5]["reason"] == "Blank / Decorative Cover Page"
+    assert skipped_map[7]["reason"] == "Generic Policy Jacket Wording"
+
+    # skip_triage=True bypasses triage completely and includes aligned text reference
+    calls.clear()
+    _payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="fire.pdf", skip_triage=True)
+    assert meta["triage_bypassed"] is True
+    assert meta["pages_scanned"] == 10
+    assert meta["pages_skipped_boilerplate"] == 0
+    assert any("aligned text reference" in str(p.get("text", "")) for c in calls for p in c["contents"][0]["parts"])
+
+
+
+
 
 
 

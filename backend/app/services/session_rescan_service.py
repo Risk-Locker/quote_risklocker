@@ -1080,6 +1080,16 @@ def rescan_session(
         except Exception as sync_err:
             logger.warning("Could not auto-sync comparison tenure %s: %s", tenure_id, sync_err)
 
+    from app.services.redetect_job_service import reconcile_recovered_session_jobs
+
+    reconcile_recovered_session_jobs(
+        db,
+        session=target_session,
+        draft=target_draft,
+        uploaded=target_uploaded,
+        now=now,
+    )
+
     db.commit()
 
     draft_fields = target_draft.fields or {}

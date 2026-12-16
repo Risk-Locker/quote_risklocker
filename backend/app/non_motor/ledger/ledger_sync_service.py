@@ -12,6 +12,11 @@ from app.non_motor.domain.flexible_dates import parse_flexible_policy_date
 from app.non_motor.domain.policy_identifiers import extract_primary_policy_identifier, normalize_policy_no
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.ledger.benchmarks import load_clause_rules
+from app.non_motor.ledger.cycle_and_stage_helper import (
+    find_cycle_policy_conflict,
+    reconcile_workflow_stage,
+    reset_stale_slot_signoffs,
+)
 from app.non_motor.ledger.warnings_service import close_auto_warning, upsert_auto_warning
 from app.non_motor.models import (
     VALID_SLOTS,
@@ -29,18 +34,22 @@ def _sync_policy_identity_and_dup_check(
     qt_doc: NonMotorSessionDocument | None,
     rn_doc: NonMotorSessionDocument | None,
 ) -> str | None:
+    ex_ps = (ex_doc.extracted_payload.get("policy_summary") or {}) if ex_doc else {}
+    ex_period_to = parse_flexible_policy_date(ex_ps.get("period_to")) if ex_doc else None
+    session_obj.existing_period_to = ex_period_to
+
     raw_ex_no, _ = extract_primary_policy_identifier(ex_doc.extracted_payload if ex_doc else {})
     norm_ex_no = normalize_policy_no(raw_ex_no)
     session_obj.existing_policy_no = raw_ex_no[:120] if raw_ex_no else None
     if norm_ex_no:
-        conflict = db.scalar(select(NonMotorSession).where(NonMotorSession.id != session_obj.id, NonMotorSession.deleted_at.is_(None), NonMotorSession.existing_policy_no_norm == norm_ex_no))
+        conflict = find_cycle_policy_conflict(db, session_id=str(session_obj.id), norm_policy_no=norm_ex_no, period_to=ex_period_to)
         if conflict:
             session_obj.existing_policy_no_norm = None
             upsert_auto_warning(
                 db, session_id=str(session_obj.id), document_id=str(ex_doc.id) if ex_doc else None,
                 warning_type="duplicate_policy_no", severity="critical",
                 title=f"Duplicate Existing Policy No.: {raw_ex_no}",
-                detail=f"Another active ledger session ('{conflict.title}') already owns Policy No. {raw_ex_no}. Open that existing session to continue the renewal, or keep this as a separate reference.",
+                detail=f"Another active ledger session ('{conflict.title}') already owns Policy No. {raw_ex_no} for this period. Open that original deal or delete this duplicate.",
                 conflicting_session_id=str(conflict.id),
                 payload={"policy_no": raw_ex_no, "normalized": norm_ex_no, "existing_title": conflict.title},
             )
@@ -81,6 +90,9 @@ def _sync_typed_metadata_and_amounts(
     session_obj.risk_location_short = (str(anchor_ps.get("risk_location") or "").strip()[:300] or None) if anchor_doc else None
     session_obj.occupied_as = (str(anchor_ps.get("occupied_as") or "").strip()[:200] or None) if anchor_doc else None
     session_obj.piam_code = (str(anchor_ps.get("piam_code") or "").strip()[:60] or None) if anchor_doc else None
+    session_obj.interested_parties = (str(anchor_ps.get("interested_parties") or "").strip()[:255] or None) if anchor_doc else None
+    locs = (anchor_doc.extracted_payload.get("locations_and_risks") or []) if anchor_doc and isinstance(anchor_doc.extracted_payload, dict) else []
+    session_obj.risk_locations_count = max(1, len(locs)) if anchor_doc else 1
 
     session_obj.existing_period_from = parse_flexible_policy_date(ex_ps.get("period_from")) if ex_doc else None
     session_obj.existing_period_to = parse_flexible_policy_date(ex_ps.get("period_to")) if ex_doc else None
@@ -200,14 +212,4 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
     open_warnings = db.scalars(select(NonMotorVerificationWarning).where(NonMotorVerificationWarning.session_id == session_obj.id, NonMotorVerificationWarning.status == "open")).all()
     session_obj.critical_alert_count = sum(1 for w in open_warnings if w.severity == "critical")
     session_obj.mismatch_count = sum(1 for r in comp["must_check_rows"] if r["status"] in ("mismatch", "changed", "critical"))
-
-    cur_stage = session_obj.workflow_stage or "draft"
-    if cur_stage != "not_renewing":
-        if rn_doc is not None and cur_stage != "verified_complete":
-            session_obj.workflow_stage = "policy_uploaded"
-        elif qt_doc is not None and cur_stage not in ("quote_verified", "policy_uploaded", "verified_complete"):
-            session_obj.workflow_stage = "quote_uploaded"
-        elif ex_doc is not None and cur_stage == "draft":
-            session_obj.workflow_stage = "baseline_ready"
-        elif not ready_docs:
-            session_obj.workflow_stage = "draft"
+    reconcile_workflow_stage(session_obj, slot_map, ready_docs)

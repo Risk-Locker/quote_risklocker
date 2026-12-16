@@ -448,7 +448,10 @@ export function StagingBatchArena({ runId }: { runId: string }) {
             const sessionRoute = item.session_id
               ? `${run.is_test ? "/sessions/sandbox" : "/sessions"}/${item.session_id}`
               : null;
-            const isBusyRow = item.state === "processing" || replacingSessionId === (item.session_id || item.job_id);
+            const isBusyRow =
+              item.state === "processing" ||
+              replacingSessionId === (item.session_id || item.job_id) ||
+              (Boolean(item.session_id) && redetectingSessionId === item.session_id);
             return (
               <div
                 key={item.job_id}
@@ -534,7 +537,7 @@ export function StagingBatchArena({ runId }: { runId: string }) {
                       }}
                       icon={<ArrowsClockwise size={13} weight="bold" className={redetectingSessionId === item.session_id ? "animate-spin" : ""} />}
                     >
-                      Re-detect
+                      {redetectingSessionId === item.session_id ? "Re-detecting..." : "Re-detect"}
                     </Button>
                   ) : null}
 

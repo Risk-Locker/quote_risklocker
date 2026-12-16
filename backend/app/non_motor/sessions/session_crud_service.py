@@ -42,8 +42,11 @@ _validate_slot = validate_slot
 
 def _apply_urgency_filter(items: list[dict[str, Any]], urgency: str | None, thresholds: dict[str, int]) -> list[dict[str, Any]]:
     urg = (urgency or "").strip().lower()
+    if urg == "not_renewing":
+        return [i for i in items if i["workflow_stage"] == "not_renewing"]
+    active = [i for i in items if i["workflow_stage"] != "not_renewing"]
     if not urg or urg == "all":
-        return items
+        return active
     prep_d = int(thresholds.get("prepare_days", 90))
     issue_d = int(thresholds.get("issue_window_days", 60))
     urgent_d = int(thresholds.get("urgent_days", 30))
@@ -58,7 +61,7 @@ def _apply_urgency_filter(items: list[dict[str, Any]], urgency: str | None, thre
         "verified": lambda i: i["workflow_stage"] == "verified_complete",
     }
     pred = filters.get(urg)
-    return [i for i in items if pred(i)] if pred else items
+    return [i for i in active if pred(i)] if pred else active
 
 
 def list_sessions(
@@ -88,13 +91,24 @@ def list_sessions(
                 NonMotorSession.insurer_name.ilike(like_q),
                 NonMotorSession.risk_location_short.ilike(like_q),
                 NonMotorSession.piam_code.ilike(like_q),
+                NonMotorSession.interested_parties.ilike(like_q),
+                NonMotorSession.assigned_pic_name.ilike(like_q),
             )
         )
     if stage and stage.strip().lower() != "all":
         stmt = stmt.where(NonMotorSession.workflow_stage == stage.strip().lower())
     rows = db.scalars(stmt.order_by(desc(NonMotorSession.updated_at))).all()
+    next_rows = db.execute(
+        select(NonMotorSession.previous_session_id, NonMotorSession.id).where(
+            NonMotorSession.deleted_at.is_(None),
+            NonMotorSession.previous_session_id.is_not(None),
+        )
+    ).all()
+    next_map = {str(prev_id): str(sid) for prev_id, sid in next_rows if prev_id}
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
-    items = [serialize_session_list_item(r, thresholds=thresholds) for r in rows]
+    items = [serialize_session_list_item(r, thresholds=thresholds, next_session_id=next_map.get(str(r.id))) for r in rows]
+    if stage and stage.strip().lower() == "not_renewing" and not urgency:
+        return items
     return _apply_urgency_filter(items, urgency, thresholds)
 
 
@@ -106,20 +120,22 @@ def list_sessions_ledger(
     stage: str | None = None,
 ) -> dict[str, Any]:
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
-    all_items = list_sessions(db, query=query, urgency=None, stage=None)
+    all_raw = list_sessions(db, query=query, urgency="all", stage=None)
+    not_renewing_items = list_sessions(db, query=query, urgency="not_renewing", stage=None)
     filtered = list_sessions(db, query=query, urgency=urgency, stage=stage)
     prep_d = int(thresholds.get("prepare_days", 90))
     issue_d = int(thresholds.get("issue_window_days", 60))
     urgent_d = int(thresholds.get("urgent_days", 30))
     counts = {
-        "all": len(all_items),
-        "expiring_90": sum(1 for i in all_items if i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d),
-        "urgent_60": sum(1 for i in all_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d),
-        "urgent_30": sum(1 for i in all_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d),
-        "open_warnings": sum(1 for i in all_items if (i.get("open_warnings_count") or 0) > 0),
-        "quote_check": sum(1 for i in all_items if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
-        "policy_check": sum(1 for i in all_items if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
-        "verified": sum(1 for i in all_items if i["workflow_stage"] == "verified_complete"),
+        "all": len(all_raw),
+        "expiring_90": sum(1 for i in all_raw if i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d),
+        "urgent_60": sum(1 for i in all_raw if i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d),
+        "urgent_30": sum(1 for i in all_raw if i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d),
+        "open_warnings": sum(1 for i in all_raw if (i.get("open_warnings_count") or 0) > 0),
+        "quote_check": sum(1 for i in all_raw if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
+        "policy_check": sum(1 for i in all_raw if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
+        "verified": sum(1 for i in all_raw if i["workflow_stage"] == "verified_complete"),
+        "not_renewing": len(not_renewing_items),
     }
     return {"sessions": filtered, "counts": counts, "thresholds": thresholds}
 
@@ -151,7 +167,17 @@ def create_session(
 def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
     rules = load_clause_rules(db)
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
-    return serialize_session_detail(get_active_session(db, session_id), clause_rules=rules, thresholds=thresholds)
+    next_id = db.scalar(
+        select(NonMotorSession.id)
+        .where(NonMotorSession.previous_session_id == session_id, NonMotorSession.deleted_at.is_(None))
+        .limit(1)
+    )
+    return serialize_session_detail(
+        get_active_session(db, session_id),
+        clause_rules=rules,
+        thresholds=thresholds,
+        next_session_id=str(next_id) if next_id else None,
+    )
 
 
 def update_session(
@@ -193,5 +219,6 @@ def delete_session(db: Session, session_id: str) -> dict[str, Any]:
     for doc in session_obj.documents or []:
         if doc.deleted_at is None:
             doc.deleted_at = now
+            doc.delete_reason = "session_deleted"
     db.commit()
     return {"ok": True, "id": str(session_obj.id)}

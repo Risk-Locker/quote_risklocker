@@ -47,10 +47,10 @@ export function SlotColumnHeader({
   fileInputRef: RefObject<HTMLInputElement | null>;
   onFilesSelected: (files: FileList | null) => void;
   onHideSlot?: () => void;
-  onTriggerExtract: (slot: NonMotorSlotKey) => void;
+  onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
-  onVerifyStage?: (stage: NonMotorWorkflowStage) => void;
+  onVerifyStage?: (stage: NonMotorWorkflowStage | "reactivate", options?: { autoChainNextRenewal?: boolean }) => void;
   onChainNextRenewal?: () => void;
   onCopyQuoteInputSheet?: () => void;
 }) {
@@ -103,8 +103,19 @@ export function SlotColumnHeader({
             <div className="flex items-start gap-2 min-w-0">
               <FilePdf size={16} weight="fill" className="text-[var(--rl-red)] shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-bold text-[var(--rl-text-strong)] truncate" title={document.original_filename}>
-                  {document.original_filename}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="text-[12px] font-bold text-[var(--rl-text-strong)] truncate" title={document.original_filename}>
+                    {document.original_filename}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-[9.5px] font-bold ${
+                      (document.revision_number ?? 1) > 1
+                        ? "bg-amber-100 text-amber-900 border border-amber-300"
+                        : "bg-[var(--rl-surface)] text-[var(--rl-text-muted)] border border-[var(--rl-border)]"
+                    }`}
+                  >
+                    Rev {document.revision_number ?? 1}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--rl-text-muted)]">
                   <span>{document.page_count}p</span>

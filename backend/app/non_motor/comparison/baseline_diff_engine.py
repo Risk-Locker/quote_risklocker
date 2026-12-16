@@ -186,6 +186,25 @@ def build_ten_must_check_rows(
     ]
 
 
+def _compute_pair_views(slot_payloads: dict[str, dict[str, Any]], clause_rules: list[dict[str, Any]] | None) -> dict[str, Any]:
+    from app.non_motor.comparison.formatters import parse_policy_date
+    from app.non_motor.comparison.pair_diff_helper import build_focused_pair_view
+
+    views: dict[str, Any] = {}
+    p_delta, p_bad = evaluate_period_continuity(slot_payloads)
+    if "existing_policy" in slot_payloads and "renewal_quotation" in slot_payloads:
+        views["existing_vs_quote"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_quotation", period_delta=p_delta, period_mismatch=p_bad)
+    if "renewal_quotation" in slot_payloads and "renewal_policy" in slot_payloads:
+        qp = (slot_payloads["renewal_quotation"].get("policy_summary") or {})
+        pp = (slot_payloads["renewal_policy"].get("policy_summary") or {})
+        qf, qt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to"))
+        pf, pt = parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
+        qp_bad = bool(qf and qt and pf and pt and (qf != pf or qt != pt))
+        qp_delta = ("Dates Differ vs Quote!" if qp_bad else ("Aligned" if qf and qt and pf and pt else None))
+        views["quote_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="renewal_quotation", target_slot="renewal_policy", period_delta=qp_delta, period_mismatch=qp_bad)
+    return views
+
+
 def build_baseline_comparison_bundle(
     slot_docs: dict[str, Any],
     clause_rules: list[dict[str, Any]] | None = None,
@@ -202,11 +221,13 @@ def build_baseline_comparison_bundle(
     available = len(slot_payloads) >= 2
     field_diffs = _build_field_diffs(slot_payloads) if available else []
     ai_comp = saved_ai_comparison if (available and isinstance(saved_ai_comparison, dict) and saved_ai_comparison) else None
+    pair_views = _compute_pair_views(slot_payloads, clause_rules)
     comparison_summary = {
         "available": available, "ready_slots": list(slot_payloads.keys()),
         "metrics": fin["metrics"] if available else [], "field_diffs": field_diffs,
         "must_check_rows": must_check_rows, "property_item_diffs": property_item_diffs,
         "peril_diffs": peril_diffs, "quote_input_sheet": quote_input_sheet, "ai_comparison": ai_comp,
+        "pair_views": pair_views,
     }
     return {
         "comparison_summary": comparison_summary, "must_check_rows": must_check_rows,

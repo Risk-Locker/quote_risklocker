@@ -32,6 +32,10 @@ const MOCK_SESSION_ITEM = {
   existing_policy_no_norm: "JKW000237/26-01",
   insured_name: "BCB HEIGHTS SDN. BHD.",
   insurer_name: "Liberty General Insurance Berhad",
+  interested_parties: "MAYBANK ISLAMIC BERHAD",
+  risk_locations_count: 2,
+  assigned_pic_user_id: "u-pic-1",
+  assigned_pic_name: "Aisyah NM",
   existing_duration_label: "11 days",
   existing_total_due: "RM 1,000.00",
   renewal_total_due: "RM 1,250.00",
@@ -43,7 +47,11 @@ const MOCK_SESSION_ITEM = {
   urgency_label: "18d left",
   uploaded_count: 2,
   ready_count: 2,
-  slots: {},
+  slots: {
+    existing_policy: { id: "doc-1", slot: "existing_policy", original_filename: "existing.pdf", page_count: 2, file_size_bytes: 10240, revision_number: 1, extraction_status: "ready", updated_at: "2026-12-15T10:00:00Z" },
+    renewal_quotation: { id: "doc-2", slot: "renewal_quotation", original_filename: "quote.pdf", page_count: 5, file_size_bytes: 12000, revision_number: 2, extraction_status: "ready", updated_at: "2026-12-15T10:00:00Z" },
+    renewal_policy: { id: "doc-3", slot: "renewal_policy", original_filename: "policy.pdf", page_count: 4, file_size_bytes: 12000, revision_number: 1, extraction_status: "ready", updated_at: "2026-12-15T10:00:00Z" },
+  },
   updated_at: "2026-12-15T10:00:00Z",
 };
 
@@ -94,7 +102,8 @@ const MOCK_SESSION_DETAIL = {
       storage_bucket: "risklocker-nonmotor-pdfs",
       file_size_bytes: 12000,
       sha256: "b".repeat(64),
-      page_count: 2,
+      page_count: 5,
+      revision_number: 2,
       extraction_status: "ready",
       extraction_error: null,
       extracted_payload: {
@@ -115,12 +124,52 @@ const MOCK_SESSION_DETAIL = {
         perils_covered: [],
         clauses_and_warranties: [],
       },
-      extraction_meta: { pages_scanned: 2, total_pages: 2 },
+      extraction_meta: {
+        pages_scanned: 3,
+        total_pages: 5,
+        skipped_boilerplate_pages: [
+          { page_number: 2, page_type: "promotional_marketing_brochure", reason: "Promotional / Marketing Brochure", brief_label: "Insurer Promo Flyer" },
+        ],
+      },
       uploaded_by_email: "nm.admin@risklocker.test",
       created_at: "2026-12-15T10:00:00Z",
       updated_at: "2026-12-15T10:00:00Z",
     },
-    renewal_policy: null,
+    renewal_policy: {
+      id: "doc-3",
+      session_id: "sess-1",
+      slot: "renewal_policy",
+      original_filename: "policy.pdf",
+      storage_bucket: "risklocker-nonmotor-pdfs",
+      file_size_bytes: 12000,
+      sha256: "c".repeat(64),
+      page_count: 4,
+      revision_number: 1,
+      extraction_status: "ready",
+      extraction_error: null,
+      extracted_payload: {
+        policy_summary: {
+          insurer: "Liberty",
+          policy_or_quote_no: "JKW000237/27-01",
+          location_no: "Loc 01",
+          risk_location: "Lot 453, Jalan Industri, Johor Bahru",
+          occupied_as: "Warehouse",
+          piam_code: "1204",
+          period_from: "12/01/2026",
+          period_to: "11/01/2027",
+          total_sum_insured: "RM 1,000,000.00",
+          total_payable: "RM 1,250.00",
+        },
+        premium_breakdown: { gross_premium: "RM 1,148.15", total_payable: "RM 1,250.00" },
+        coverage_items: [{ item_no: "1", title: "Building", sum_insured: "RM 1,000,000.00" }],
+        perils_covered: [{ code: "FP012B", title: "Flood / Storm & Tempest" }],
+        clauses_and_warranties: [],
+      },
+      extraction_meta: { pages_scanned: 4, total_pages: 4 },
+      uploaded_by_email: "nm.admin@risklocker.test",
+      created_at: "2026-12-15T10:00:00Z",
+      updated_at: "2026-12-15T10:00:00Z",
+    },
   },
   comparison_summary: {
     available: true,
@@ -147,7 +196,16 @@ const MOCK_SESSION_DETAIL = {
   },
 };
 
-async function installNonMotorMocks(page: Page, tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[] }) {
+async function installNonMotorMocks(
+  page: Page,
+  tracker: {
+    rulePutBodies: Array<Record<string, unknown>>;
+    deleteForeverCalled: boolean;
+    notifQueries: string[];
+    verifyBodies?: Array<Record<string, unknown>>;
+    extractUrls?: string[];
+  },
+) {
   let currentRule = { ...MOCK_RULE };
   await page.route("**/api/**", (route) => {
     const url = route.request().url();
@@ -161,8 +219,56 @@ async function installNonMotorMocks(page: Page, tracker: { rulePutBodies: Array<
     if (url.includes("/api/realtime/live-staff")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ staff: [] }) });
     if (url.includes("/api/realtime/events")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "retry: 60000\n: ok\n\n" });
     if (url.includes("/api/realtime/activity")) return route.fulfill({ status: 204, body: "" });
+    if (url.includes("/api/users")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ users: [] }) });
     if (url.includes("/api/non-motor/health")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "Ready", portal: "non_motor", database_isolated: true, schema_stage: "ledger_v3", storage_bucket: "risklocker-nonmotor-pdfs", ai_engine: { ai_ready: true, mode: "dedicated", dedicated_keys_count: 1, shared_fallback_keys_count: 0, key_labels: ["NM-1"] } }) });
-    if (url.includes("/api/non-motor/ledger")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [MOCK_SESSION_ITEM], counts: { all: 1, expiring_90: 1, urgent_60: 1, urgent_30: 1, open_warnings: 0, quote_check: 1, policy_check: 0, verified: 0 } }) });
+    if (url.includes("/api/non-motor/pics")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ pics: [{ id: "u-pic-1", name: "Aisyah NM", email: "aisyah@risklocker.test", portal_role: "admin" }] }) });
+    if (url.includes("/api/non-motor/ledger")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [MOCK_SESSION_ITEM], counts: { all: 1, expiring_90: 1, urgent_60: 1, urgent_30: 1, open_warnings: 0, quote_check: 1, policy_check: 0, verified: 0, not_renewing: 0 } }) });
+    if (url.includes("/api/non-motor/sessions/sess-1/verify-stage") && method === "POST") {
+      const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
+      tracker.verifyBodies?.push(body);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...MOCK_SESSION_DETAIL, workflow_stage: body.stage || "verified_complete", next_session_id: "sess-next-1" }) });
+    }
+    if (url.includes("/api/non-motor/sessions/sess-1/documents/renewal_quotation/extract") && method === "POST") {
+      tracker.extractUrls?.push(url);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_SESSION_DETAIL) });
+    }
+    if (url.includes("/api/non-motor/sessions/sess-1/amendment-report")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          session_id: "sess-1",
+          pair: "existing_vs_quote",
+          base_slot: "existing_policy",
+          target_slot: "renewal_quotation",
+          pdf_scanned: true,
+          total_pages: 14,
+          issue_count: 1,
+          matched_count: 9,
+          issues: [
+            {
+              id: "mc:location_no",
+              category: "Must-Check",
+              severity: "warning",
+              field: "Location No.",
+              found: "Loc 02",
+              expected: "Loc 01",
+              delta: null,
+              occurrences: [
+                { page: 1, snippet: "Location No. Loc 02" },
+                { page: 3, snippet: "Location No. Loc 02" },
+                { page: 8, snippet: "Location No. Loc 02" },
+                { page: 14, snippet: "Location No. Loc 02" },
+              ],
+              occurrence_count: 4,
+            },
+          ],
+          notepad_text: "1. Location No. [4 place(s): p.1, p.3, p.8, p.14]",
+          email_text: "1. Location No.: update Loc 02 to Loc 01",
+          tsv_text: "#\tField\tFound\tShould Be\tPages Found\n1\tLocation No.\tLoc 02\tLoc 01\tp.1, p.3, p.8, p.14",
+        }),
+      });
+    }
     if (url.includes("/api/non-motor/sessions/sess-1")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_SESSION_DETAIL) });
     if (url.includes("/api/non-motor/settings/clause-rules/") && method === "PUT") {
       const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
@@ -175,7 +281,7 @@ async function installNonMotorMocks(page: Page, tracker: { rulePutBodies: Array<
       tracker.deleteForeverCalled = true;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, deleted: 1 }) });
     }
-    if (url.includes("/api/non-motor/trash")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [{ id: "tr-1", title: "Trashed Fire Deal", existing_policy_no: "POL-OLD-99", policy_class: "Fire & Property", deleted_at: "2026-12-15T09:00:00Z" }], documents: [] }) });
+    if (url.includes("/api/non-motor/trash")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [{ id: "tr-1", title: "Trashed Fire Deal", existing_policy_no: "POL-OLD-99", policy_class: "Fire & Property", deleted_at: "2026-12-15T09:00:00Z" }], documents: [{ id: "td-1", session_id: "sess-1", session_title: "BCB HEIGHTS SDN BHD", existing_policy_no: "JKW000237/26-01", slot: "renewal_quotation", original_filename: "quote_v1.pdf", page_count: 5, revision_number: 1, delete_reason: "replaced_revision", has_active_slot_doc: true, active_slot_filename: "quote.pdf", active_slot_revision: 2, deleted_at: "2026-12-15T09:30:00Z" }] }) });
     if (url.includes("/api/non-motor/copilot/status")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ai_ready: true, dedicated_non_motor_keys_count: 1, total_rpd_remaining: 480 }) });
     if (url.includes("/api/non-motor/copilot/threads")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ threads: [] }) });
     if (url.includes("/api/non-motor/copilot/memories")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ memories: [] }) });
@@ -192,30 +298,37 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     page.on("response", (r) => { if (r.status() >= 500) serverErrors.push(`${r.status()} ${r.url()}`); });
 
     await context.addCookies([{ name: "risklocker_session", value: "mock-nm", domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }]);
-    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[] } = {
+    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[]; verifyBodies?: Array<Record<string, unknown>>; extractUrls?: string[] } = {
       rulePutBodies: [],
       deleteForeverCalled: false,
       notifQueries: [],
+      verifyBodies: [],
+      extractUrls: [],
     };
     await installNonMotorMocks(page, tracker);
 
     await page.goto("/non-motor");
     await expect(page.getByText("JKW000237/26-01")).toBeVisible();
     await expect(page.getByText("11 days")).toBeVisible();
+    await expect(page.getByText("Expiry Timeline")).toBeVisible();
+    await expect(page.getByLabel("Filter by insurer")).toBeVisible();
     await expect(page.getByText("NON-MOTOR OPERATIONS")).toBeVisible();
 
     await page.goto("/non-motor/settings");
     await expect(page.getByRole("heading", { name: "Non-Motor Settings" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Gemini AI Fleet" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Workflow" })).toHaveCount(0);
     await expect(page.getByRole("cell", { name: "FP012B", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Exact only" }).click();
     await expect.poll(() => tracker.rulePutBodies.length).toBe(1);
     expect(tracker.rulePutBodies[0].match_base_prefix).toBe(true);
-    await page.getByRole("button", { name: "Renewal Windows" }).click();
+    await page.getByRole("link", { name: "Renewal Windows" }).click();
     await expect(page.getByText("Non-Motor Renewal Alert Windows")).toBeVisible();
-    await page.getByRole("button", { name: "Non-Motor AI & Brain" }).click();
+    await page.getByRole("link", { name: "AI & Brain" }).click();
     await expect(page.getByText(/Non-Motor Copilot Memories/)).toBeVisible();
-    await page.getByRole("button", { name: "Shared Platform" }).click();
-    await expect(page.getByText("AI Engine & Dedicated Keys")).toBeVisible();
+    await page.getByRole("link", { name: "Users" }).click();
+    await expect(page.getByText("NON-MOTOR OPERATIONS")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Perils & Clauses" })).toBeVisible();
 
     await page.goto("/non-motor/trash");
     await expect(page.getByText("Trashed Fire Deal")).toBeVisible();
@@ -227,14 +340,59 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     expect(serverErrors).toEqual([]);
   });
 
+  test("Phase 2 & 3 Workspace/Ledger/Trash controls: Rev 2, Approve auto-chain modal, skip_triage, Swap Restore & Bulk", async ({ page, context }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+    await context.addCookies([{ name: "risklocker_session", value: "mock-nm", domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }]);
+    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[]; verifyBodies: Array<Record<string, unknown>>; extractUrls: string[] } = {
+      rulePutBodies: [],
+      deleteForeverCalled: false,
+      notifQueries: [],
+      verifyBodies: [],
+      extractUrls: [],
+    };
+    await installNonMotorMocks(page, tracker);
+
+    await page.goto("/non-motor");
+    await expect(page.getByText("Interested: MAYBANK ISLAMIC BERHAD")).toBeVisible();
+    await expect(page.getByText("2 sites")).toBeVisible();
+    await expect(page.getByText("R2")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Not Renewing/i })).toBeVisible();
+    await page.getByLabel("Select all visible deals").check();
+    await expect(page.getByText("1 selected")).toBeVisible();
+
+    await page.goto("/non-motor/sessions/sess-1");
+    await expect(page.getByText("Rev 2").first()).toBeVisible();
+    await expect(page.getByText("Promotional / Marketing Brochure")).toBeVisible();
+    await page.getByRole("button", { name: "Re-Read All Pages (No Skip)" }).first().click();
+    await expect.poll(() => tracker.extractUrls.some((u) => u.includes("skip_triage=true"))).toBe(true);
+
+    await page.getByRole("button", { name: "Approve Issued Policy" }).click();
+    await expect(page.getByText("Auto-create Next Renewal Cycle")).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "Approve & Seal Policy" }).click();
+    await expect.poll(() => tracker.verifyBodies.length).toBe(1);
+    expect(tracker.verifyBodies[0].auto_chain_next_renewal).toBe(true);
+    await expect(page.getByRole("link", { name: /Open Next Cycle/i })).toBeVisible();
+
+    await page.goto("/non-motor/trash");
+    await page.getByRole("button", { name: /Replaced Revisions \(1\)/i }).click();
+    await expect(page.getByText("quote_v1.pdf")).toBeVisible();
+    await page.getByRole("button", { name: "Restore" }).click();
+    await expect(page.getByText("Replace Active Slot PDF on Restore?")).toBeVisible();
+    await page.keyboard.press("Escape");
+    expect(pageErrors).toEqual([]);
+  });
+
   test("Sticky rl_active_portal preserves Non-Motor sidebar on /inbox and Workspace renders 10 Must-Checks + Changes Only", async ({ page, context }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
     await context.addCookies([{ name: "risklocker_session", value: "mock-nm", domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }]);
-    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[] } = {
+    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[]; verifyBodies?: Array<Record<string, unknown>>; extractUrls?: string[] } = {
       rulePutBodies: [],
       deleteForeverCalled: false,
       notifQueries: [],
+      verifyBodies: [],
+      extractUrls: [],
     };
     await installNonMotorMocks(page, tracker);
 
@@ -247,11 +405,15 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     expect(tracker.notifQueries.some((u) => u.includes("portal=non_motor"))).toBe(true);
 
     await page.goto("/non-motor/sessions/sess-1");
-    await expect(page.getByText("10 Checks").first()).toBeVisible();
     await expect(page.getByText("+RM 250.00").first()).toBeVisible();
-    await page.getByRole("button", { name: /Changes Only/i }).click();
-    await expect(page.getByText("10 Must-Check Verification Summary (Baseline: Existing Policy)")).toBeVisible();
-    await expect(page.getByText("Mismatch!")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Issues First/i })).toBeVisible();
+    await page.getByRole("button", { name: /Issues Triage/i }).click();
+    await expect(page.getByText("Flagged Issues & Differences (5)")).toBeVisible();
+    await expect(page.getByText("All 14 PDF pages scanned")).toBeVisible();
+    await expect(page.getByText("Found in 4 places:")).toBeVisible();
+    await expect(page.getByRole("button", { name: "p.14", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Copy Issues \(Notepad\)/i }).first()).toBeVisible();
+    await expect(page.getByText(/Verified & Matching Items/)).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });

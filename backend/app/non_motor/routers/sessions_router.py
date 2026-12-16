@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from app.api.deps import (
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import resolve_user_portal_roles
 from app.core.config import Settings
+from app.non_motor.comparison import build_amendment_report
 from app.non_motor.db import get_nonmotor_db
 from app.non_motor.extraction import get_non_motor_ai_status
 from app.non_motor.models import NonMotorPortalMeta
@@ -158,11 +159,31 @@ def non_motor_stream_document_pdf(
 def non_motor_extract_document(
     session_id: str,
     slot: str,
+    skip_triage: bool = Query(default=False),
     op: Any = Depends(require_nonmotor_operator),
     settings: Settings = Depends(settings_dep),
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
-    return start_slot_extraction(db, settings, session_id=session_id, slot=slot, actor_user_id=str(op.id))
+    return start_slot_extraction(
+        db,
+        settings,
+        session_id=session_id,
+        slot=slot,
+        actor_user_id=str(op.id),
+        skip_triage=skip_triage,
+    )
+
+
+@sessions_router.get("/sessions/{session_id}/amendment-report")
+def non_motor_get_amendment_report(
+    session_id: str,
+    pair: str = Query(default="auto", max_length=32),
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    """Build copy-paste amendment table with multi-page PDF occurrence locations."""
+    return build_amendment_report(db, settings, session_id=session_id, pair=pair)
 
 
 @sessions_router.post("/sessions/{session_id}/compare")

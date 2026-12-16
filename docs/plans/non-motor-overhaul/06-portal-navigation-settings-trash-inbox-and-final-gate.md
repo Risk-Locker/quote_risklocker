@@ -31,7 +31,7 @@
 - Create: `frontend/src/components/non-motor/settings/ClauseRulesCatalogTab.tsx` (~145L)
 - Create: `frontend/src/components/non-motor/settings/RenewalThresholdsTab.tsx` (~95L)
 - Create: `frontend/src/components/non-motor/settings/NonMotorBrainTab.tsx` (~110L)
-- Create: `frontend/src/components/non-motor/settings/PlatformShortcutsTab.tsx` (~75L)
+- Superseded in Phase 1 by unified `<SettingsNav />` in `frontend/src/components/settings-nav.tsx` (historically `PlatformShortcutsTab.tsx`)
 - Slim down: `frontend/src/app/non-motor/settings/page.tsx` (`388L -> <= 95L` composing those 4 tabs inside `<AppShell>`)
 - Create: `frontend/src/components/non-motor/trash/NonMotorTrashView.tsx` (~195L, using `ConfirmDialog` — zero `window.confirm`)
 - Slim down: `frontend/src/app/non-motor/trash/page.tsx` (`285L -> <= 20L`)

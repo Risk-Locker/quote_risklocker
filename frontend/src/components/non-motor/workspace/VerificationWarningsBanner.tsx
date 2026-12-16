@@ -3,8 +3,9 @@
 import Link from "next/link";
 import type { Route } from "next";
 import { useState } from "react";
-import { ArrowSquareOut, Check, Warning, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, Check, Trash, Warning, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import type { NonMotorVerificationWarning } from "../types";
 
@@ -13,18 +14,22 @@ type ResolveAction = "dismiss" | "keep_separate_ref" | "resolve";
 type VerificationWarningsBannerProps = {
   warnings: NonMotorVerificationWarning[];
   onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
+  onDeleteSession?: () => void | Promise<void>;
 };
 
 function WarningBannerCard({
   warning,
   onResolve,
+  onDeleteSession,
 }: {
   warning: NonMotorVerificationWarning;
   onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
+  onDeleteSession?: () => void | Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [refDraft, setRefDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const isCrit = warning.severity === "critical";
   const isDup = warning.warning_type === "duplicate_policy_no";
@@ -94,8 +99,19 @@ function WarningBannerCard({
             className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-black)] bg-[var(--rl-black)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90"
           >
             <ArrowSquareOut size={12} weight="bold" />
-            Open Existing Deal
+            Open Original Deal
           </Link>
+        )}
+        {isDup && onDeleteSession && (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={busy}
+            icon={<Trash size={12} weight="bold" />}
+            onClick={() => setConfirmDeleteOpen(true)}
+          >
+            Delete Duplicate
+          </Button>
         )}
         {isDup && onResolve && !editing && (
           <Button
@@ -123,16 +139,28 @@ function WarningBannerCard({
           </button>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title="Delete Duplicate Deal?"
+        message="This moves the current duplicate deal to Non-Motor Trash so you can keep only the original deal."
+        confirmLabel="Delete Duplicate"
+        loading={busy}
+        onConfirm={async () => {
+          setConfirmDeleteOpen(false);
+          await onDeleteSession?.();
+        }}
+      />
     </div>
   );
 }
 
-export function VerificationWarningsBanner({ warnings, onResolve }: VerificationWarningsBannerProps) {
+export function VerificationWarningsBanner({ warnings, onResolve, onDeleteSession }: VerificationWarningsBannerProps) {
   if (!warnings || warnings.length === 0) return null;
   return (
     <div className="space-y-2">
       {warnings.map((w) => (
-        <WarningBannerCard key={w.id} warning={w} onResolve={onResolve} />
+        <WarningBannerCard key={w.id} warning={w} onResolve={onResolve} onDeleteSession={onDeleteSession} />
       ))}
     </div>
   );

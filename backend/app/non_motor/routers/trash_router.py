@@ -19,7 +19,9 @@ from app.api.deps import (
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.core.config import Settings
 from app.non_motor.db import get_nonmotor_db
-from app.non_motor.trash.trash_service import (
+from app.non_motor.trash import (
+    bulk_delete_trash_forever,
+    bulk_restore_trash,
     delete_trash_forever,
     empty_nonmotor_trash,
     list_nonmotor_trash,
@@ -38,6 +40,19 @@ class NonMotorTrashDeleteForeverRequest(BaseModel):
 
     entity_type: str = Field(..., min_length=1, max_length=32)
     entity_id: str = Field(..., min_length=1, max_length=64)
+
+
+class NonMotorTrashBulkItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_type: str = Field(..., min_length=1, max_length=32)
+    entity_id: str = Field(..., min_length=1, max_length=64)
+
+
+class NonMotorTrashBulkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[NonMotorTrashBulkItem] = Field(..., min_length=1, max_length=200)
 
 
 @trash_router.get("/trash")
@@ -83,3 +98,22 @@ def non_motor_trash_empty(
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
     return empty_nonmotor_trash(db, settings)
+
+
+@trash_router.post("/trash/bulk-restore")
+def non_motor_trash_bulk_restore(
+    payload: NonMotorTrashBulkRequest,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return bulk_restore_trash(db, items=[item.model_dump() for item in payload.items])
+
+
+@trash_router.post("/trash/bulk-delete-forever")
+def non_motor_trash_bulk_delete_forever(
+    payload: NonMotorTrashBulkRequest,
+    _admin: Any = Depends(require_nonmotor_portal_admin),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return bulk_delete_trash_forever(db, settings, items=[item.model_dump() for item in payload.items])

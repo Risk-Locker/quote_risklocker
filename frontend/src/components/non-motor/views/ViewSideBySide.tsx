@@ -2,14 +2,17 @@
 
 import { useMemo, useState } from "react";
 import { Eye } from "@phosphor-icons/react";
-import { countAlignedTracks } from "../columns/aligned-tracks";
+import { countAlignedTracks, extractDisplayPayload } from "../columns/aligned-tracks";
 import { DocumentSlotColumn } from "../columns/DocumentSlotColumn";
 import { VerificationWarningsBanner } from "../workspace/VerificationWarningsBanner";
+import { collectMismatchedMustCheckKeys, resolveActiveCheckPair, resolvePairSlice } from "../workspace/pair-summary-utils";
 import { SLOT_META, SLOT_ORDER, type WorkspaceLayoutProps } from "../types";
 
 export function ViewSideBySide({
   session,
   sampleMode,
+  checkPair,
+  issueSortMode,
   visibleSlots,
   sectionCollapsed,
   uploadingSlot,
@@ -27,10 +30,19 @@ export function ViewSideBySide({
   onVerifyStage,
   onChainNextRenewal,
   onResolveWarning,
+  onDeleteSession,
   onCopyQuoteInputSheet,
 }: WorkspaceLayoutProps) {
   const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
-  const shownSlots = visibleSlots.length > 0 ? visibleSlots : SLOT_ORDER;
+  const activePair = resolveActiveCheckPair(session, checkPair);
+  const pairSlice = useMemo(() => resolvePairSlice(session.comparison_summary, activePair), [session.comparison_summary, activePair]);
+
+  const pairSlots = activePair === "existing_vs_quote"
+    ? SLOT_ORDER.filter((s) => s !== "renewal_policy" && visibleSlots.includes(s))
+    : activePair === "quote_vs_policy"
+      ? SLOT_ORDER.filter((s) => s !== "existing_policy" && visibleSlots.includes(s))
+      : visibleSlots;
+  const shownSlots = pairSlots.length > 0 ? pairSlots : visibleSlots.length > 0 ? visibleSlots : SLOT_ORDER;
   const hiddenSlots = SLOT_ORDER.filter((s) => !shownSlots.includes(s));
 
   const gridColsClass =
@@ -40,16 +52,13 @@ export function ViewSideBySide({
         ? "grid-cols-1 lg:grid-cols-2"
         : "grid-cols-1 lg:grid-cols-3";
 
-  const totalTracks = useMemo(() => countAlignedTracks(sectionCollapsed), [sectionCollapsed]);
-  const baselineDoc = session.documents.existing_policy;
-  const baselinePayload =
-    baselineDoc?.extraction_status === "ready"
-      ? baselineDoc.extracted_payload
-      : baselineDoc?.extraction_meta?.progress?.partial_payload || null;
-
-  const mustCheckRows = session.comparison_summary?.must_check_rows || [];
-  const propertyItemDiffs = session.comparison_summary?.property_item_diffs || [];
-  const perilDiffs = session.comparison_summary?.peril_diffs || [];
+  const mismatchedKeys = useMemo(() => collectMismatchedMustCheckKeys(pairSlice.mustCheckRows), [pairSlice.mustCheckRows]);
+  const totalTracks = useMemo(
+    () => countAlignedTracks(sectionCollapsed, { issueSortMode, mismatchedKeys }),
+    [sectionCollapsed, issueSortMode, mismatchedKeys],
+  );
+  const baselineDoc = session.documents[pairSlice.baseSlot];
+  const { payload: baselinePayload } = extractDisplayPayload(baselineDoc);
   const openWarnings = session.open_warnings || [];
 
   return (
@@ -61,6 +70,7 @@ export function ViewSideBySide({
             ? undefined
             : (wid, act, ref) => onResolveWarning?.(wid, act, ref)
         }
+        onDeleteSession={sampleMode ? undefined : onDeleteSession}
       />
 
       {hiddenSlots.length > 0 && (
@@ -89,12 +99,14 @@ export function ViewSideBySide({
           <DocumentSlotColumn
             key={slot}
             slot={slot}
+            baselineSlot={pairSlice.baseSlot}
+            issueSortMode={issueSortMode}
             session={session}
             document={session.documents[slot]}
             baselinePayload={baselinePayload}
-            mustCheckRows={mustCheckRows}
-            propertyItemDiffs={propertyItemDiffs}
-            perilDiffs={perilDiffs}
+            mustCheckRows={pairSlice.mustCheckRows}
+            propertyItemDiffs={pairSlice.propertyItemDiffs}
+            perilDiffs={pairSlice.perilDiffs}
             sampleMode={sampleMode}
             uploading={uploadingSlot === slot}
             extractingRequest={extractingSlot === slot}
