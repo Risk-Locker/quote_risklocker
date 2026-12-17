@@ -30,6 +30,7 @@ export type LedgerSortColumn =
   | "analysis_excess"
   | "analysis_premium"
   | "analysis_ncd"
+  | "sum_insured"
   | "last_activity"
   | "quote_amount"
   | "insurer_name"
@@ -39,7 +40,7 @@ export type LedgerSortColumn =
 export type QuoteTaskStatusFilter = "all" | "pending" | "uploaded" | "checked" | "policy_issued" | "empty";
 
 export type LedgerDensity = "comfortable" | "compact";
-export type LedgerOptionalColumn = "to_quote" | "policy_analysis" | "last_activity" | "created_at";
+export type LedgerOptionalColumn = "to_quote" | "policy_analysis" | "sum_insured" | "last_activity" | "created_at";
 export type LedgerAnchor = "all" | "expiring" | "starting";
 export type PlateFilter = "all" | "plated" | "unplated";
 
@@ -190,6 +191,9 @@ export interface CovernotePolicyInfo {
   policy_number?: string | null;
   total_payable?: number | string | null;
   sum_insured?: number | string | null;
+  sum_insured_display?: string | null;
+  valuation_type?: string | null;
+  is_tpo?: boolean;
   coverage_start_date?: string | null;
   coverage_end_date?: string | null;
   coverage_period_formatted?: string | null;
@@ -204,6 +208,22 @@ export interface CovernotePolicyInfo {
   last_edited_at?: string | null;
   is_previous_year_policy?: boolean;
   previous_policy_year?: number | null;
+}
+
+export interface InsurerSumInsuredItem {
+  key: string;
+  session_id: string | null;
+  company_id?: string | null;
+  company: string;
+  short_name: string;
+  sum_insured: string | null;
+  sum_insured_display: string | null;
+  valuation_type?: string | null;
+  is_tpo?: boolean;
+  is_winner?: boolean;
+  is_policy?: boolean;
+  source: "quotation" | "comparison" | "covernote" | string;
+  rank?: number | null;
 }
 
 export interface TenureRow {
@@ -260,6 +280,9 @@ export interface TenureRow {
     version: number;
     total_payable: string | null;
     sum_insured: string | null;
+    sum_insured_display?: string | null;
+    valuation_type?: string | null;
+    is_tpo?: boolean;
     uploaded_file_id?: string | null;
     file_name?: string | null;
     coverage_start_date?: string | null;
@@ -273,6 +296,7 @@ export interface TenureRow {
     last_edited_by_name?: string | null;
     last_edited_at?: string | null;
   }>;
+  insurer_sum_insured?: InsurerSumInsuredItem[];
   generated_quotations: Array<{
     session_id: string;
     quotation_ref: string;

@@ -2572,6 +2572,298 @@ def test_quote_task_auto_assign_uploader_handover_and_settings_sync():
         db.close()
 
 
+def test_ledger_insurer_sum_insured_column_and_sorting(db_session: Session):
+    """Verify per-insurer Sum Insured SSOT hydration, formatting, TPO, Cover Note, and sorting."""
+    dummy_user = User(id=new_id(), email="si@risklocker.local", role="admin")
+    c_allianz = InsuranceCompany(id=new_id(), name="Allianz General Insurance Company (Malaysia) Berhad", slug="allianz")
+    c_etiqa = InsuranceCompany(id=new_id(), name="Etiqa General Takaful Berhad", slug="etiqa")
+    c_qbe = InsuranceCompany(id=new_id(), name="QBE Insurance (Malaysia) Berhad", slug="qbe")
+    c_zurich = InsuranceCompany(id=new_id(), name="Zurich General Insurance Malaysia Berhad", slug="zurich")
+    db_session.add_all([dummy_user, c_allianz, c_etiqa, c_qbe, c_zurich])
+    db_session.flush()
+
+    start_dt = datetime(2027, 6, 1, tzinfo=timezone.utc)
+    end_dt = datetime(2028, 5, 31, tzinfo=timezone.utc)
+
+    # 1. Multi-insurer quotation tenure + manual fast-quote comparison entry (session_id=None) + deduplication
+    t_multi = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1001",
+        customer_name="Multi Insurer Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    t_multi.winning_company_id = c_allianz.id
+    s_allianz = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_multi.id,
+        company=c_allianz.name,
+        fields={"sum_insured": {"value": "85000.00"}, "total_amount": {"value": "1400.00"}},
+    )
+    s_allianz.draft.company_id = c_allianz.id
+    s_etiqa = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_multi.id,
+        company=c_etiqa.name,
+        fields={"sum_insured": {"value": "82500.50"}, "total_amount": {"value": "1450.00"}},
+    )
+    s_etiqa.draft.company_id = c_etiqa.id
+    db_session.add_all([
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=t_multi.id,
+            session_id=s_allianz.id,
+            company_id=c_allianz.id,
+            company_name=c_allianz.name,
+            sum_insured=85000.00,
+            valuation_type="agreed_value",
+            agreed_value=True,
+            total_payable=1400.00,
+            rank=1,
+            is_recommended=True,
+        ),
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=t_multi.id,
+            session_id=s_etiqa.id,
+            company_id=c_etiqa.id,
+            company_name=c_etiqa.name,
+            sum_insured=82500.50,
+            valuation_type="market_value",
+            agreed_value=False,
+            total_payable=1450.00,
+            rank=2,
+        ),
+        # Manual fast-quote comparison entry without a session
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=t_multi.id,
+            session_id=None,
+            company_id=c_qbe.id,
+            company_name=c_qbe.name,
+            sum_insured=80000.00,
+            valuation_type="market_value",
+            agreed_value=False,
+            total_payable=1500.00,
+            rank=3,
+            is_manual=True,
+        ),
+    ])
+
+    # 2. Draft-only quotation with "RM 65,000.00" currency prefix and market_value
+    t_draft_only = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1002",
+        customer_name="Draft Only Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    s_draft = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_draft_only.id,
+        company=c_zurich.name,
+        fields={
+            "sum_insured": {"value": "RM 65,000.00"},
+            "valuation_type": {"value": "market_value"},
+            "total_amount": {"value": "1100.00"},
+        },
+    )
+    s_draft.draft.company_id = c_zurich.id
+
+    # 3. Issued covernote policy + Hit-without-covernote falling back to winning comparison entry
+    t_covernote = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1003",
+        customer_name="Covernote Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    s_cn = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_covernote.id,
+        company=c_allianz.name,
+        document_type="covernote",
+        fields={
+            "sum_insured": {"value": "120000.00"},
+            "valuation_type": {"value": "agreed_value"},
+            "total_amount": {"value": "2300.00"},
+        },
+    )
+    s_cn.policy_number = "POL-CN-999"
+    s_cn.draft.company_id = c_allianz.id
+    t_covernote.covernote_session_id = s_cn.id
+    t_covernote.winning_company_id = c_allianz.id
+    t_covernote.stage = "Close - Win"
+    t_covernote.status = "hit"
+
+    t_hit_no_cn = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1004",
+        customer_name="Hit No Covernote Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    t_hit_no_cn.winning_company_id = c_qbe.id
+    t_hit_no_cn.stage = "Close - Win"
+    t_hit_no_cn.status = "hit"
+    t_hit_no_cn.won_premium = 980.00
+    db_session.add(
+        TenureComparisonEntry(
+            id=new_id(),
+            tenure_id=t_hit_no_cn.id,
+            session_id=None,
+            company_id=c_qbe.id,
+            company_name=c_qbe.name,
+            sum_insured=42000.00,
+            valuation_type="market_value",
+            total_payable=980.00,
+            rank=1,
+            is_recommended=True,
+        )
+    )
+
+    # 4. Third Party Only (TPO) policy
+    t_tpo = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1005",
+        customer_name="TPO Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    t_tpo.coverage_type = "Third Party"
+    s_tpo = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_tpo.id,
+        company=c_etiqa.name,
+        fields={"coverage_type": {"value": "Third Party Only"}, "total_amount": {"value": "350.00"}},
+    )
+    s_tpo.draft.company_id = c_etiqa.id
+
+    # 5. Upcoming renewal with no current quotes -> exposes previous_covernote_policy.sum_insured_display
+    t_prev = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1006",
+        customer_name="Prev Policy Client",
+        start_date=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        end_date=datetime(2027, 5, 31, tzinfo=timezone.utc),
+    )
+    s_prev_cn = _make_quote_session(
+        db_session,
+        owner_id=dummy_user.id,
+        tenure_id=t_prev.id,
+        company=c_allianz.name,
+        document_type="covernote",
+        fields={"sum_insured": {"value": "95000.00"}, "total_amount": {"value": "1950.00"}},
+    )
+    s_prev_cn.policy_number = "POL-PREV-1006"
+    s_prev_cn.draft.company_id = c_allianz.id
+    t_prev.covernote_session_id = s_prev_cn.id
+    t_prev.winning_company_id = c_allianz.id
+    t_prev.stage = "Close - Win"
+    t_prev.status = "hit"
+
+    t_next = resolve_or_create_tenure(
+        db_session,
+        vehicle_no="VSI 1006",
+        customer_name="Prev Policy Client",
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    t_next.previous_tenure_id = t_prev.id
+
+    db_session.commit()
+
+    res = list_tenures(
+        year="2027",
+        anchor="starting",
+        page_size=50,
+        db=db_session,
+        user=dummy_user,
+    )
+    by_id = {item["id"]: item for item in res["items"]}
+
+    # Multi-insurer assertions (exact Decimal formatting, AV/MV, and manual entry without dupes)
+    multi_items = by_id[t_multi.id]["insurer_sum_insured"]
+    assert len(multi_items) == 3
+    assert [x["company_id"] for x in multi_items] == [c_allianz.id, c_etiqa.id, c_qbe.id]
+    assert multi_items[0]["sum_insured"] == "85000.00"
+    assert multi_items[0]["sum_insured_display"] == "85,000"
+    assert multi_items[0]["valuation_type"] == "agreed_value"
+    assert multi_items[0]["is_winner"] is True
+    assert multi_items[1]["sum_insured"] == "82500.50"
+    assert multi_items[1]["sum_insured_display"] == "82,500.50"
+    assert multi_items[1]["valuation_type"] == "market_value"
+    assert multi_items[2]["source"] == "comparison"
+    assert multi_items[2]["session_id"] is None
+    assert multi_items[2]["sum_insured_display"] == "80,000"
+
+    # Draft-only currency prefix normalization ("RM 65,000.00" -> "65,000" without double RM)
+    draft_items = by_id[t_draft_only.id]["insurer_sum_insured"]
+    assert len(draft_items) == 1
+    assert draft_items[0]["sum_insured"] == "65000.00"
+    assert draft_items[0]["sum_insured_display"] == "65,000"
+    assert draft_items[0]["valuation_type"] == "market_value"
+
+    # Issued covernote policy appears as is_policy=True with formatted sum_insured_display
+    cn_items = by_id[t_covernote.id]["insurer_sum_insured"]
+    assert len(cn_items) == 1
+    assert cn_items[0]["is_policy"] is True
+    assert cn_items[0]["sum_insured_display"] == "120,000"
+    assert cn_items[0]["valuation_type"] == "agreed_value"
+    assert by_id[t_covernote.id]["covernote_policy"]["sum_insured_display"] == "120,000"
+
+    # Hit without covernote session falls back to winning comparison entry cleanly
+    hit_items = by_id[t_hit_no_cn.id]["insurer_sum_insured"]
+    assert [x["is_policy"] for x in hit_items] == [False, True]
+    assert hit_items[1]["sum_insured_display"] == "42,000"
+    assert by_id[t_hit_no_cn.id]["covernote_policy"]["sum_insured_display"] == "42,000"
+
+    # Third Party Only (TPO)
+    tpo_items = by_id[t_tpo.id]["insurer_sum_insured"]
+    assert len(tpo_items) == 1
+    assert tpo_items[0]["is_tpo"] is True
+    assert tpo_items[0]["valuation_type"] == "not_applicable"
+    assert tpo_items[0]["sum_insured"] is None
+    assert tpo_items[0]["sum_insured_display"] is None
+
+    # Previous policy fallback when upcoming renewal has no current quotes
+    assert by_id[t_next.id]["insurer_sum_insured"] == []
+    assert by_id[t_next.id]["previous_covernote_policy"]["sum_insured_display"] == "95,000"
+
+    # Sorting by sum_insured: desc (highest first, nulls last) and asc (lowest first, nulls last)
+    res_desc = list_tenures(
+        year="2027",
+        anchor="starting",
+        sort_by="sum_insured",
+        sort_dir="desc",
+        page_size=50,
+        db=db_session,
+        user=dummy_user,
+    )
+    desc_ids = [item["id"] for item in res_desc["items"]]
+    assert desc_ids.index(t_multi.id) < desc_ids.index(t_hit_no_cn.id)
+    assert desc_ids.index(t_hit_no_cn.id) < desc_ids.index(t_tpo.id)
+
+    res_asc = list_tenures(
+        year="2027",
+        anchor="starting",
+        sort_by="sum_insured",
+        sort_dir="asc",
+        page_size=50,
+        db=db_session,
+        user=dummy_user,
+    )
+    asc_ids = [item["id"] for item in res_asc["items"]]
+    assert asc_ids.index(t_hit_no_cn.id) < asc_ids.index(t_multi.id)
+    assert asc_ids.index(t_multi.id) < asc_ids.index(t_tpo.id)
+
+
+
 
 
 

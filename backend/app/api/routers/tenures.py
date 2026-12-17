@@ -59,11 +59,14 @@ from app.services.ledger_query_service import (
     compute_stage_summary,
     compute_yoy_stats,
     format_decimal_amount,
+    format_sum_insured_display,
+    load_authoritative_comparison_entries,
     load_authoritative_comparison_map,
     normalize_anchor,
     normalize_plate_filter,
     normalize_policy_status,
     parse_year_month,
+    resolve_insurer_sum_insured,
 )
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.services.quotation_reference_service import generate_quotation_reference
@@ -695,7 +698,7 @@ def list_tenures(
             "stage_order, stage_mtc_first, stage_follow_up_first, stage_approved_first, stage_policy_first, stage_checked_first, stage_quotations_first, "
             "to_quote_pending_first, to_quote_uploaded_first, to_quote_checked_first, to_quote_policy_first, to_quote_progress, "
             "days_in_stage, stage, analysis_excess, analysis_premium, analysis_ncd, "
-            "quote_amount, insurer_name, quote_count, created_at"
+            "sum_insured, quote_amount, insurer_name, quote_count, created_at"
         ),
     ),
     sort_dir: str | None = Query("desc", description="Sort direction asc or desc"),
@@ -1094,6 +1097,26 @@ def list_tenures(
             eff_amt.desc().nullslast() if is_desc else eff_amt.asc().nullslast(),
             InsuranceTenure.vehicle_no.asc(),
         )
+    elif s_by == "sum_insured":
+        rank1_si_subq = (
+            select(TenureComparisonEntry.sum_insured)
+            .where(
+                TenureComparisonEntry.tenure_id == InsuranceTenure.id,
+                TenureComparisonEntry.is_hidden.is_(False),
+                TenureComparisonEntry.sum_insured > 0,
+            )
+            .order_by(
+                eff_rank_expr.asc(),
+                TenureComparisonEntry.is_recommended.desc(),
+                TenureComparisonEntry.sum_insured.desc(),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        query = query.order_by(
+            rank1_si_subq.desc().nullslast() if is_desc else rank1_si_subq.asc().nullslast(),
+            InsuranceTenure.vehicle_no.asc(),
+        )
     elif s_by == "insurer_name":
         win_comp_subq = (
             select(InsuranceCompany.name)
@@ -1474,9 +1497,12 @@ def list_tenures(
         }
 
     tenure_ids = [t.id for t in tenures]
-    comp_by_session, comp_by_company = load_authoritative_comparison_map(db, tenure_ids)
     cn_session_ids = [t.covernote_session_id for t in tenures if t.covernote_session_id]
     prev_ids = list({t.previous_tenure_id for t in tenures if t.previous_tenure_id})
+    all_comp_tenure_ids = list({*tenure_ids, *prev_ids})
+    comp_by_session, comp_by_company, comp_by_name, comp_by_tenure = load_authoritative_comparison_entries(
+        db, all_comp_tenure_ids
+    )
     prev_tenures_by_id: dict[str, InsuranceTenure] = {}
     if prev_ids:
         prev_tenures = list(
@@ -1512,8 +1538,10 @@ def list_tenures(
                 .options(
                     selectinload(SessionModel.draft).load_only(
                         QuotationDraft.id,
+                        QuotationDraft.company_id,
                         QuotationDraft.uploaded_file_id,
                         QuotationDraft.fields,
+                        QuotationDraft.scalar_decisions,
                     ),
                     selectinload(SessionModel.uploaded_file),
                     selectinload(SessionModel.owner),
@@ -1565,8 +1593,17 @@ def list_tenures(
 
     def _build_covernote_info(target_t: InsuranceTenure, target_cn_sess: SessionModel | None) -> dict[str, Any] | None:
         has_pol = bool(target_t.policy_number and target_t.policy_number.strip())
+        win_ce = (
+            comp_by_company.get((target_t.id, target_t.winning_company_id))
+            if target_t.winning_company_id
+            else None
+        )
+        if win_ce is None:
+            t_entries = comp_by_tenure.get(target_t.id, [])
+            win_ce = next((ce for ce in t_entries if ce.is_recommended), None)
         if target_cn_sess:
             f_cn = target_cn_sess.draft.fields if target_cn_sess.draft and isinstance(target_cn_sess.draft.fields, dict) else {}
+            cn_sd = getattr(target_cn_sess.draft, "scalar_decisions", None) if target_cn_sess.draft else None
 
             def _cn_val(k: str) -> Any:
                 item = f_cn.get(k)
@@ -1580,12 +1617,19 @@ def list_tenures(
 
             ws_val = _cn_val("windscreen_sum_insured") or _cn_val("windscreen")
             tow_val = _cn_val("towing_km") or _cn_val("towing") or _cn_val("towing_limit") or "Unlimited"
-            cov_type = str(_cn_val("coverage_type") or "Comprehensive").title()
+            cov_type = str(_cn_val("coverage_type") or target_t.coverage_type or "Comprehensive").title()
             cn_comp_name = target_cn_sess.detected_company or (target_t.winning_company.name if target_t.winning_company else "Underwriter")
             cn_edit = latest_sess_changes.get(target_cn_sess.id) or {}
             cn_edit_name = cn_edit.get("actor_name") or display_staff_name(getattr(target_cn_sess, "last_edited_by", None))
             cn_edit_at = cn_edit.get("edited_at") or (
                 target_cn_sess.last_edited_at.isoformat() if getattr(target_cn_sess, "last_edited_at", None) else None
+            )
+            cn_si, cn_si_display, cn_val_type, cn_is_tpo = resolve_insurer_sum_insured(
+                win_ce,
+                f_cn,
+                cn_sd,
+                target_t.coverage_type,
+                prefer_draft=True,
             )
 
             return {
@@ -1594,7 +1638,10 @@ def list_tenures(
                 "short_name": get_insurer_compact_name(cn_comp_name),
                 "policy_number": target_cn_sess.policy_number or target_t.policy_number,
                 "total_payable": _cn_val("total_amount") or _cn_val("total_payable") or (q2(target_t.won_premium) if target_t.won_premium is not None else None),
-                "sum_insured": _cn_val("sum_insured") or _cn_val("coverage_amount"),
+                "sum_insured": cn_si,
+                "sum_insured_display": cn_si_display,
+                "valuation_type": cn_val_type,
+                "is_tpo": cn_is_tpo,
                 "coverage_start_date": s_date.isoformat() if s_date else None,
                 "coverage_end_date": e_date.isoformat() if e_date else None,
                 "coverage_period_formatted": cov_period_str,
@@ -1615,13 +1662,23 @@ def list_tenures(
             e_fmt = e_date.strftime("%d/%m/%Y") if e_date else ""
             cov_period_str = f"{s_fmt} - {e_fmt}" if s_fmt and e_fmt else (s_fmt or "—")
             win_comp_name = target_t.winning_company.name if target_t.winning_company else "Underwriter"
+            cn_si, cn_si_display, cn_val_type, cn_is_tpo = resolve_insurer_sum_insured(
+                win_ce,
+                None,
+                None,
+                target_t.coverage_type,
+                prefer_draft=False,
+            )
             return {
                 "session_id": None,
                 "company": win_comp_name,
                 "short_name": get_insurer_compact_name(win_comp_name),
                 "policy_number": target_t.policy_number,
                 "total_payable": q2(target_t.won_premium) if target_t.won_premium is not None else None,
-                "sum_insured": None,
+                "sum_insured": cn_si,
+                "sum_insured_display": cn_si_display,
+                "valuation_type": cn_val_type,
+                "is_tpo": cn_is_tpo,
                 "coverage_start_date": s_date.isoformat() if s_date else None,
                 "coverage_end_date": e_date.isoformat() if e_date else None,
                 "coverage_period_formatted": cov_period_str,
@@ -1648,12 +1705,15 @@ def list_tenures(
 
         sourced = []
         gen_quotes = []
+        matched_comp_ids: set[str] = set()
+        seen_quote_company_norms: set[str] = set()
         for s in sessions:
             if getattr(s, "document_type", "quotation") == "covernote" or s.id == t.covernote_session_id:
                 continue
 
             draft = s.draft
             f = draft.fields if draft else {}
+            sd = getattr(draft, "scalar_decisions", None) if draft else None
 
             def _val(k: str) -> Any:
                 item = f.get(k)
@@ -1663,16 +1723,23 @@ def list_tenures(
             comp_entry = comp_by_session.get((t.id, s.id))
             if comp_entry is None and s_comp_id:
                 comp_entry = comp_by_company.get((t.id, s_comp_id))
+            if comp_entry is None and s.detected_company:
+                comp_entry = comp_by_name.get((t.id, s.detected_company.strip().lower()))
+            if comp_entry is not None:
+                matched_comp_ids.add(comp_entry.id)
 
             raw_tot = comp_entry.total_payable if comp_entry is not None else (_val("total_amount") or _val("total_payable"))
             tot = format_decimal_amount(raw_tot)
-            raw_sum_ins = (
-                comp_entry.sum_insured
-                if (comp_entry is not None and comp_entry.sum_insured)
-                else (_val("sum_insured") or _val("coverage_amount"))
+            sum_ins, sum_ins_display, val_type, is_tpo = resolve_insurer_sum_insured(
+                comp_entry,
+                f,
+                sd,
+                t.coverage_type,
+                prefer_draft=False,
             )
-            sum_ins = format_decimal_amount(raw_sum_ins)
             comp = (comp_entry.company_name if comp_entry and comp_entry.company_name else None) or s.detected_company or "Unknown"
+            if comp and comp != "Unknown":
+                seen_quote_company_norms.add(comp.strip().lower())
 
             is_win = bool(
                 (comp_entry is not None and comp_entry.is_recommended)
@@ -1711,6 +1778,9 @@ def list_tenures(
                 "version": s.tenure_version,
                 "total_payable": tot,
                 "sum_insured": sum_ins,
+                "sum_insured_display": sum_ins_display,
+                "valuation_type": val_type,
+                "is_tpo": is_tpo,
                 "uploaded_file_id": s.uploaded_file_id,
                 "file_name": s_fn,
                 "coverage_start_date": s_start,
@@ -1723,6 +1793,7 @@ def list_tenures(
                 "uploaded_at": s.created_at.isoformat() if s.created_at else None,
                 "last_edited_by_name": s_edit_name,
                 "last_edited_at": s_edit_at,
+                "_company_id": s_comp_id or (comp_entry.company_id if comp_entry is not None else None),
                 "_sort_rank": sort_rank,
                 "_sort_payable": sort_payable,
             })
@@ -1735,10 +1806,80 @@ def list_tenures(
                     "status": s.quotation_status,
                 })
 
+        # Append any unmatched non-hidden manual/fast-quote comparison entries (e.g. session_id=None)
+        unmatched_comp_rows: list[dict[str, Any]] = []
+        for ce in comp_by_tenure.get(t.id, []):
+            if ce.id in matched_comp_ids:
+                continue
+            if ce.session_id and ce.session_id == t.covernote_session_id:
+                continue
+            ce_name_norm = (ce.company_name or "").strip().lower()
+            if ce_name_norm and ce_name_norm in seen_quote_company_norms:
+                continue
+            if ce_name_norm:
+                seen_quote_company_norms.add(ce_name_norm)
+            ce_si, ce_si_display, ce_val_type, ce_is_tpo = resolve_insurer_sum_insured(
+                ce,
+                None,
+                None,
+                t.coverage_type,
+                prefer_draft=False,
+            )
+            ce_is_win = bool(
+                ce.is_recommended or (t.winning_company_id and ce.company_id == t.winning_company_id)
+            )
+            ce_rank = ce.manual_rank or ce.rank or 999
+            ce_payable = to_decimal(ce.total_payable, Decimal("999999999"))
+            ce_comp_name = ce.company_name or "Unknown"
+            unmatched_comp_rows.append({
+                "key": f"c:{ce.id}",
+                "session_id": ce.session_id,
+                "company_id": ce.company_id,
+                "company": ce_comp_name,
+                "short_name": get_insurer_compact_name(ce_comp_name),
+                "sum_insured": ce_si,
+                "sum_insured_display": ce_si_display,
+                "valuation_type": ce_val_type,
+                "is_tpo": ce_is_tpo,
+                "is_winner": ce_is_win,
+                "is_policy": False,
+                "source": "comparison",
+                "rank": None if ce_rank >= 999 else ce_rank,
+                "_sort_rank": ce_rank,
+                "_sort_payable": ce_payable,
+            })
+
         sourced.sort(key=lambda q: (not q["is_winner"], q["_sort_rank"], q["_sort_payable"]))
+        quote_sum_insured_items: list[dict[str, Any]] = []
         for q in sourced:
-            q.pop("_sort_rank", None)
-            q.pop("_sort_payable", None)
+            q_rank = q.pop("_sort_rank", 999)
+            q_payable = q.pop("_sort_payable", Decimal("999999999"))
+            q_comp_id = q.pop("_company_id", None)
+            quote_sum_insured_items.append({
+                "key": f"q:{q['session_id']}",
+                "session_id": q["session_id"],
+                "company_id": q_comp_id,
+                "company": q["company"],
+                "short_name": q["short_name"] or q["company"],
+                "sum_insured": q["sum_insured"],
+                "sum_insured_display": q["sum_insured_display"],
+                "valuation_type": q["valuation_type"],
+                "is_tpo": q["is_tpo"],
+                "is_winner": q["is_winner"],
+                "is_policy": False,
+                "source": "quotation",
+                "rank": None if q_rank >= 999 else q_rank,
+                "_sort_rank": q_rank,
+                "_sort_payable": q_payable,
+            })
+        if unmatched_comp_rows:
+            quote_sum_insured_items.extend(unmatched_comp_rows)
+            quote_sum_insured_items.sort(
+                key=lambda item: (not item["is_winner"], item["_sort_rank"], item["_sort_payable"])
+            )
+        for item in quote_sum_insured_items:
+            item.pop("_sort_rank", None)
+            item.pop("_sort_payable", None)
 
         stage_up = t.stage_updated_at if t.stage_updated_at.tzinfo else t.stage_updated_at.replace(tzinfo=timezone.utc)
         days_in_stage = max(0, (now - stage_up).days) if t.stage_updated_at else 0
@@ -1752,6 +1893,24 @@ def list_tenures(
         if t.previous_tenure_id and t.previous_tenure_id in prev_tenures_by_id:
             pt = prev_tenures_by_id[t.previous_tenure_id]
             prev_covernote_info = _build_covernote_info(pt, prev_cn_by_parent_id.get(pt.id))
+
+        insurer_sum_insured = list(quote_sum_insured_items)
+        if covernote_info is not None:
+            insurer_sum_insured.append({
+                "key": f"p:{covernote_info['session_id'] or t.id}",
+                "session_id": covernote_info["session_id"],
+                "company_id": t.winning_company_id,
+                "company": covernote_info["company"],
+                "short_name": covernote_info["short_name"] or covernote_info["company"],
+                "sum_insured": covernote_info["sum_insured"],
+                "sum_insured_display": covernote_info["sum_insured_display"],
+                "valuation_type": covernote_info["valuation_type"],
+                "is_tpo": covernote_info["is_tpo"],
+                "is_winner": True,
+                "is_policy": True,
+                "source": "covernote",
+                "rank": None,
+            })
 
         win_quote = next((sq for sq in sourced if sq.get("is_winner")), None)
         has_selected_winner = bool(t.winning_company_id or t.won_premium is not None or win_quote)
@@ -1911,6 +2070,7 @@ def list_tenures(
             "ncd_percentage": q2(t.ncd_percentage) if getattr(t, "ncd_percentage", None) is not None else None,
             "ncd_source": getattr(t, "ncd_source", None),
             "sourced_quotes": sourced,
+            "insurer_sum_insured": insurer_sum_insured,
             "generated_quotations": gen_quotes,
             "is_projected": t.is_projected,
             "is_hidden": t.is_hidden,

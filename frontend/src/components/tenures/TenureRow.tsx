@@ -16,6 +16,7 @@ import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { VehicleCustomerCell } from "./row-cells/VehicleCustomerCell";
 import { CoveragePeriodCell } from "./row-cells/CoveragePeriodCell";
 import { PolicyAnalysisCells } from "./row-cells/PolicyAnalysisCells";
+import { SumInsuredCell } from "./row-cells/SumInsuredCell";
 import { QuotesActivityCell } from "./row-cells/QuotesActivityCell";
 import { CreatedAtCell, SubagentCell } from "./row-cells/PicCell";
 import { ToQuoteCell } from "./row-cells/ToQuoteCell";
@@ -240,6 +241,18 @@ export function TenureRowComponent({
           cellPadding={layout.cellPadding}
           subWidth={layout.widths.analysisSub}
         />
+      )}
+
+      {/* 5b. Sum Insured (By Insurer) */}
+      {layout.showSumInsured && (
+        <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.sumInsured}`}>
+          <SumInsuredCell
+            tenure={mainTenure}
+            isCompact={layout.isCompact}
+            search={search}
+            onOpenWorkspace={onOpenWorkspace}
+          />
+        </td>
       )}
 
       {/* 6. Latest Quote & Workspace */}
