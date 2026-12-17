@@ -53,6 +53,7 @@ export function TenureBulkActions({
         "Stage",
         "Status",
         "Winning Insurer",
+        "Sum Insured (By Insurer)",
         "Won Premium (RM)",
         "Road Tax (RM)",
         "Runner Fee (RM)",
@@ -72,6 +73,25 @@ export function TenureBulkActions({
         const policyNo = t.policy_number || t.covernote_policy?.policy_number || "—";
         const winningInsurer =
           t.winning_company_name || t.covernote_policy?.company || "—";
+        const sumInsuredCsv =
+          (t.insurer_sum_insured && t.insurer_sum_insured.length > 0
+            ? t.insurer_sum_insured
+                .map((item) => {
+                  const label = item.is_policy
+                    ? `${item.short_name || item.company} (Policy)`
+                    : item.short_name || item.company;
+                  if (item.is_tpo) return `${label}: TPO (N/A)`;
+                  if (!item.sum_insured_display) return `${label}: —`;
+                  const vt =
+                    item.valuation_type === "agreed_value"
+                      ? " (AV)"
+                      : item.valuation_type === "market_value"
+                        ? " (MV)"
+                        : "";
+                  return `${label}: RM ${item.sum_insured_display}${vt}`;
+                })
+                .join("; ")
+            : null) || "—";
         const wonPrem = t.won_premium != null ? t.won_premium.toFixed(2) : "—";
         const roadTax = t.road_tax != null ? t.road_tax.toFixed(2) : "0.00";
         const runnerFee = t.runner_fee != null ? t.runner_fee.toFixed(2) : "0.00";
@@ -90,6 +110,7 @@ export function TenureBulkActions({
           escapeCsv(t.stage),
           escapeCsv(t.status),
           escapeCsv(winningInsurer),
+          escapeCsv(sumInsuredCsv),
           escapeCsv(wonPrem),
           escapeCsv(roadTax),
           escapeCsv(runnerFee),

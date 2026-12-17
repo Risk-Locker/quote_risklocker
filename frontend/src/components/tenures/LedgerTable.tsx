@@ -128,6 +128,10 @@ const NCD_SORT_OPTIONS: SortOption[] = [
   { key: "analysis_ncd", label: "NCD vs Last Policy", shortBadge: "NCD", ascLabel: "Good 1st", descLabel: "Alert 1st", defaultDir: "desc" },
 ];
 
+const SUM_INSURED_SORT_OPTIONS: SortOption[] = [
+  { key: "sum_insured", label: "Sum Insured (Rank #1)", shortBadge: "SI", ascLabel: "Lowest", descLabel: "Highest", defaultDir: "desc" },
+];
+
 const QUOTES_SORT_OPTIONS: SortOption[] = [
   { key: "last_activity", label: "Latest Activity", shortBadge: "Recent", ascLabel: "Oldest", descLabel: "Newest", defaultDir: "desc" },
 ];
@@ -145,6 +149,7 @@ const ALL_SORT_OPTIONS: SortOption[] = [
   ...EXCESS_SORT_OPTIONS,
   ...PREMIUM_SORT_OPTIONS,
   ...NCD_SORT_OPTIONS,
+  ...SUM_INSURED_SORT_OPTIONS,
   ...QUOTES_SORT_OPTIONS,
   ...CREATED_AT_SORT_OPTIONS,
 ];
@@ -232,11 +237,12 @@ export function LedgerTable({
     if (layout.showToQuote) keys.push("to_quote");
     keys.push("coverage", "stage");
     if (layout.showPolicyAnalysis) keys.push("excess", "premium", "ncd");
+    if (layout.showSumInsured) keys.push("sum_insured");
     if (layout.showQuotes) keys.push("quotes");
     if (layout.showCreatedAt) keys.push("created_at");
     keys.push("actions");
     return keys;
-  }, [layout.showToQuote, layout.showPolicyAnalysis, layout.showQuotes, layout.showCreatedAt]);
+  }, [layout.showToQuote, layout.showPolicyAnalysis, layout.showSumInsured, layout.showQuotes, layout.showCreatedAt]);
 
   const measureMetrics = useCallback(() => {
     const tbl = tableRef.current;
@@ -664,6 +670,25 @@ export function LedgerTable({
             title="Rank 1 quotation vs Previous Policy comparison"
           >
             Policy Analysis
+          </th>
+        )}
+
+        {layout.showSumInsured && (
+          <th
+            data-col-key="sum_insured"
+            rowSpan={headerRowSpan}
+            className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.sumInsured}`}
+          >
+            <ColumnSortHeader
+              label="Sum Insured"
+              options={SUM_INSURED_SORT_OPTIONS}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectSort={onSort}
+              onResetSort={onResetSort}
+              compact={layout.isCompact}
+              title="Sort by Rank #1 Sum Insured across insurers"
+            />
           </th>
         )}
 

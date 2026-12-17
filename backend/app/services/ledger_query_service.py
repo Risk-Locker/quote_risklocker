@@ -6,12 +6,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import re
 from typing import Any, Literal
 import uuid
 
-from sqlalchemy import and_, exists, extract, false, func, or_, select
+from sqlalchemy import and_, case, exists, extract, false, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
+from app.domain.motor.money import ZERO, q2, to_decimal
+from app.domain.quote_sync_engine import is_manual_cleared_field
 from app.models.tables import (
     CustomerAccount,
     InsuranceCompany,
@@ -923,32 +926,180 @@ def compute_yoy_stats(db: Session, spec: LedgerFilterSpec) -> dict[str, Any]:
     }
 
 
-def load_authoritative_comparison_map(
+_CURRENCY_PREFIX_RE = re.compile(r"^\s*(?:MYR|RM)\s*", re.IGNORECASE)
+
+
+def is_third_party_only_coverage(coverage_type: str | None) -> bool:
+    """Return True when coverage_type is Third Party Only (TPO), excluding TPFT."""
+    cov = (coverage_type or "").strip().lower()
+    if not cov:
+        return False
+    return any(tok in cov for tok in ("third party", "third_party", "tpo")) and not any(
+        tok in cov for tok in ("fire", "tpft")
+    )
+
+
+def format_sum_insured_display(value: Any) -> str | None:
+    """Format a positive vehicle Sum Insured deterministically using Decimal (whole RM or 2dp)."""
+    if value is None or value == "":
+        return None
+    dec = q2(value, ZERO)
+    if dec <= ZERO:
+        return None
+    if dec == dec.to_integral_value():
+        return f"{int(dec):,}"
+    return f"{dec:,.2f}"
+
+
+def load_authoritative_comparison_entries(
     db: Session,
     tenure_ids: list[str],
-) -> tuple[dict[tuple[str, str], TenureComparisonEntry], dict[tuple[str, str], TenureComparisonEntry]]:
-    """Batch-load non-hidden TenureComparisonEntry rows for authoritative Decimal total_payable parity."""
+) -> tuple[
+    dict[tuple[str, str], TenureComparisonEntry],
+    dict[tuple[str, str], TenureComparisonEntry],
+    dict[tuple[str, str], TenureComparisonEntry],
+    dict[str, list[TenureComparisonEntry]],
+]:
+    """Batch-load non-hidden TenureComparisonEntry rows ordered by rank/recommended/payable."""
     if not tenure_ids:
-        return {}, {}
+        return {}, {}, {}, {}
 
+    eff_rank = case(
+        (
+            and_(
+                TenureComparisonEntry.manual_rank.is_not(None),
+                TenureComparisonEntry.manual_rank > 0,
+            ),
+            TenureComparisonEntry.manual_rank,
+        ),
+        (
+            and_(
+                TenureComparisonEntry.rank.is_not(None),
+                TenureComparisonEntry.rank > 0,
+            ),
+            TenureComparisonEntry.rank,
+        ),
+        else_=999,
+    )
     entries = list(
         db.scalars(
-            select(TenureComparisonEntry).where(
+            select(TenureComparisonEntry)
+            .where(
                 TenureComparisonEntry.tenure_id.in_(tenure_ids),
                 TenureComparisonEntry.is_hidden == False,
+            )
+            .order_by(
+                eff_rank.asc(),
+                TenureComparisonEntry.is_recommended.desc(),
+                TenureComparisonEntry.total_payable.asc(),
             )
         ).all()
     )
     by_session: dict[tuple[str, str], TenureComparisonEntry] = {}
     by_company: dict[tuple[str, str], TenureComparisonEntry] = {}
+    by_name: dict[tuple[str, str], TenureComparisonEntry] = {}
+    by_tenure: dict[str, list[TenureComparisonEntry]] = defaultdict(list)
+
     for entry in entries:
+        by_tenure[entry.tenure_id].append(entry)
         if entry.session_id:
             by_session[(entry.tenure_id, entry.session_id)] = entry
         if entry.company_id:
             existing = by_company.get((entry.tenure_id, entry.company_id))
             if existing is None or (entry.is_recommended and not existing.is_recommended):
                 by_company[(entry.tenure_id, entry.company_id)] = entry
+        norm_name = (entry.company_name or "").strip().lower()
+        if norm_name:
+            existing_n = by_name.get((entry.tenure_id, norm_name))
+            if existing_n is None or (entry.is_recommended and not existing_n.is_recommended):
+                by_name[(entry.tenure_id, norm_name)] = entry
+
+    return by_session, by_company, by_name, dict(by_tenure)
+
+
+def load_authoritative_comparison_map(
+    db: Session,
+    tenure_ids: list[str],
+) -> tuple[dict[tuple[str, str], TenureComparisonEntry], dict[tuple[str, str], TenureComparisonEntry]]:
+    """Batch-load non-hidden TenureComparisonEntry rows for authoritative Decimal total_payable parity."""
+    by_session, by_company, _by_name, _by_tenure = load_authoritative_comparison_entries(db, tenure_ids)
     return by_session, by_company
+
+
+def resolve_insurer_sum_insured(
+    comp_entry: TenureComparisonEntry | None,
+    draft_fields: dict[str, Any] | None,
+    scalar_decisions: dict[str, Any] | None,
+    tenure_coverage_type: str | None = None,
+    *,
+    prefer_draft: bool = False,
+) -> tuple[str | None, str | None, str, bool]:
+    """Resolve authoritative (sum_insured_2dp, sum_insured_display, valuation_type, is_tpo) in Decimal."""
+    from app.services.marketing_comparison.benefits_extractor import (
+        _extract_valuation_type,
+        _extract_vehicle_sum_insured,
+    )
+
+    f = draft_fields if isinstance(draft_fields, dict) else {}
+    sd = scalar_decisions if isinstance(scalar_decisions, dict) else None
+
+    draft_cov_raw = f.get("coverage_type")
+    draft_cov = (
+        draft_cov_raw.get("value") if isinstance(draft_cov_raw, dict) else draft_cov_raw
+    )
+    eff_cov = str(draft_cov or tenure_coverage_type or "").strip()
+    tpo_detected = is_third_party_only_coverage(eff_cov)
+
+    manually_cleared = any(
+        is_manual_cleared_field(f, k, scalar_decisions=sd)
+        for k in ("sum_insured", "coverage_amount")
+    )
+
+    def _entry_val_type(ce: TenureComparisonEntry) -> str:
+        vt = (ce.valuation_type or "").strip()
+        if vt == "not_applicable":
+            return "not_applicable"
+        if ce.agreed_value or vt == "agreed_value":
+            return "agreed_value"
+        return vt or "market_value"
+
+    si = ZERO
+    val_type = "market_value"
+
+    if prefer_draft:
+        if f:
+            si = q2(_extract_vehicle_sum_insured(f, s_obj=None, scalar_decisions=sd), ZERO)
+            val_type, _ = _extract_valuation_type(f, s_obj=None, scalar_decisions=sd)
+        if si <= ZERO and not manually_cleared and not tpo_detected and comp_entry is not None:
+            ce_si = q2(comp_entry.sum_insured, ZERO)
+            if ce_si > ZERO:
+                si = ce_si
+                if not f:
+                    val_type = _entry_val_type(comp_entry)
+    else:
+        if comp_entry is not None:
+            ce_si = q2(comp_entry.sum_insured, ZERO)
+            ce_overrides = comp_entry.manual_overrides or []
+            if ce_si > ZERO:
+                si = ce_si
+                val_type = _entry_val_type(comp_entry)
+            elif "sum_insured" in ce_overrides:
+                si = ZERO
+                val_type = _entry_val_type(comp_entry)
+            elif f:
+                si = q2(_extract_vehicle_sum_insured(f, s_obj=None, scalar_decisions=sd), ZERO)
+                val_type, _ = _extract_valuation_type(f, s_obj=None, scalar_decisions=sd)
+        elif f:
+            si = q2(_extract_vehicle_sum_insured(f, s_obj=None, scalar_decisions=sd), ZERO)
+            val_type, _ = _extract_valuation_type(f, s_obj=None, scalar_decisions=sd)
+
+    if si > ZERO:
+        return f"{si:.2f}", format_sum_insured_display(si), val_type, False
+
+    if tpo_detected or val_type == "not_applicable":
+        return None, None, "not_applicable", bool(tpo_detected)
+
+    return None, None, val_type, False
 
 
 def format_decimal_amount(value: Any) -> str | None:
@@ -956,7 +1107,8 @@ def format_decimal_amount(value: Any) -> str | None:
     if value is None or value == "":
         return None
     try:
-        dec = Decimal(str(value).replace(",", "").strip())
+        cleaned = _CURRENCY_PREFIX_RE.sub("", str(value)).replace(",", "").strip()
+        dec = Decimal(cleaned)
         return f"{dec:.2f}"
     except Exception:
         return str(value)

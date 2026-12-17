@@ -101,6 +101,7 @@ export interface LedgerFiltersBarProps {
 const OPTIONAL_COLUMNS = [
   { id: "to_quote", label: "To Quote (Checklist & PIC)" },
   { id: "policy_analysis", label: "Policy Analysis (Excess / Basic Prem / NCD)" },
+  { id: "sum_insured", label: "Sum Insured (By Insurer)" },
   { id: "last_activity", label: "Latest Quote & Workspace" },
   { id: "created_at", label: "Ledger Created" },
 ];
