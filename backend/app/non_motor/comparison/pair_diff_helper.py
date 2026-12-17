@@ -71,8 +71,9 @@ def _diff_pair_props(base_p: dict[str, Any], target_p: dict[str, Any]) -> list[d
                 continue
             item_no, title = str(item.get("item_no") or "").strip(), str(item["title"]).strip()
             key = f"NO:{item_no.lower()}" if item_no else f"TITLE:{' '.join(title.lower().split())[:60]}"
-            row = prop_map.setdefault(key, {"key": key, "item_no": item_no or f"#{idx + 1}", "title": title, "values": {}})
+            row = prop_map.setdefault(key, {"key": key, "item_no": item_no or f"#{idx + 1}", "title": title, "values": {}, "descriptions": {}})
             row["values"][slot_key] = str(item.get("sum_insured") or "").strip() or "Covered"
+            row["descriptions"][slot_key] = f"{item_no + ' ' if item_no else ''}{title}".strip()
     out: list[dict[str, Any]] = []
     for r in prop_map.values():
         bv, tv = r["values"].get("base"), r["values"].get("target")
@@ -162,7 +163,7 @@ def build_focused_pair_view(
             "semantic_verdict": "expected_diff" if expected_diff else ("material_diff" if is_mat else "equivalent"),
         })
     peril_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in raw_perils]
-    prop_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in raw_props]
+    prop_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}, "descriptions": {base_slot: r["descriptions"].get("base"), target_slot: r["descriptions"].get("target")}} for r in raw_props]
     pair_key = "quote_vs_policy" if (base_slot == "renewal_quotation" and target_slot == "renewal_policy") else (
         "existing_vs_quote" if (base_slot == "existing_policy" and target_slot == "renewal_quotation") else "existing_vs_policy"
     )

@@ -21,6 +21,7 @@ from app.auth.rbac import resolve_user_portal_roles
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.comparison import build_amendment_report
+from app.non_motor.comparison.pdf_annotator import build_annotated_diff_pdf
 from app.non_motor.comparison.pdf_occurrence_finder import locate_text_boxes_in_pdf
 from app.non_motor.db import get_nonmotor_db
 from app.non_motor.extraction import get_non_motor_ai_status
@@ -155,6 +156,43 @@ def non_motor_stream_document_pdf(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{safe_disp}"', "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+    )
+
+
+@sessions_router.get("/sessions/{session_id}/documents/{slot}/pdf/annotated")
+def non_motor_stream_annotated_pdf(
+    session_id: str,
+    slot: str,
+    q: str = Query(default="", max_length=400),
+    fallback_q: str = Query(default="", max_length=200),
+    page: int | None = Query(default=None, ge=1),
+    label: str = Query(default="", max_length=120),
+    download: bool = Query(default=False),
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> Response:
+    pdf_bytes, filename = fetch_slot_pdf_bytes(db, settings, session_id=session_id, slot=slot)
+    session_detail = get_session_detail(db, session_id)
+    annotated = build_annotated_diff_pdf(
+        pdf_bytes,
+        slot=slot,
+        session_detail=session_detail,
+        focus_query=q,
+        focus_fallback_query=fallback_q,
+        focus_page=page,
+        focus_label=label,
+    )
+    safe_disp = filename.replace('"', "")
+    disp_type = "attachment" if download else "inline"
+    return Response(
+        content=annotated,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disp_type}; filename="highlighted_{safe_disp}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=120",
+        },
     )
 
 

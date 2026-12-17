@@ -90,6 +90,13 @@ _UNIT_BOUNDS: dict[CapacityUnit, tuple[Decimal, Decimal]] = {
 }
 
 _COMMERCIAL_VEHICLE_TYPES = frozenset({"lorry", "truck", "commercial", "evcommercial"})
+_EV_PASSENGER_CAR_TYPES = frozenset({"evsalooncar", "evnonsalooncar"})
+_EV_PASSENGER_CAR_MIN_KW = Decimal("25")
+_EV_PASSENGER_CAR_MIN_W = Decimal("25000")
+
+
+def _is_ev_passenger_car(vehicle_type: str | None) -> bool:
+    return (vehicle_type or "").strip().lower() in _EV_PASSENGER_CAR_TYPES
 
 _REJECT_SUBSTRINGS = (
     "tempat duduk",
@@ -232,12 +239,27 @@ class VehicleCapacityParser:
             return None
 
     @classmethod
-    def _resolve_with_unit(cls, num: Decimal, unit: CapacityUnit, *, is_commercial_heavy: bool) -> VehicleCapacity | None:
+    def _resolve_with_unit(
+        cls,
+        num: Decimal,
+        unit: CapacityUnit,
+        *,
+        is_commercial_heavy: bool,
+        vehicle_type: str | None = None,
+        is_ev: bool = False,
+    ) -> VehicleCapacity | None:
         # Common-sense guard: a lorry labeled 15000 with a 'TON' column hint is 15000 KG, never 15000 TON.
         if unit == CapacityUnit.TON and is_commercial_heavy and Decimal("500") <= num <= Decimal("100000"):
             unit = CapacityUnit.KG
+        # An EV never uses combustion CC; legacy insurer 'Cubic Capacity: 9400' placeholders must be rejected.
+        if is_ev and unit == CapacityUnit.CC:
+            return None
         if not cls._within_bounds(num, unit):
             return None
+        if _is_ev_passenger_car(vehicle_type) and unit in {CapacityUnit.KW, CapacityUnit.W}:
+            kw_val = (num / Decimal("1000")) if unit == CapacityUnit.W else num
+            if kw_val < _EV_PASSENGER_CAR_MIN_KW:
+                return None
         if unit == CapacityUnit.CC and num == num.to_integral_value():
             num = Decimal(int(num))
         elif unit in {CapacityUnit.KG, CapacityUnit.W} and num == num.to_integral_value():
@@ -284,7 +306,13 @@ class VehicleCapacityParser:
             unit = _normalize_unit_token(m_full.group("unit"))
             if num is None or unit is None:
                 return None
-            return cls._resolve_with_unit(num, unit, is_commercial_heavy=comm_flag)
+            return cls._resolve_with_unit(
+                num,
+                unit,
+                is_commercial_heavy=comm_flag,
+                vehicle_type=vehicle_type,
+                is_ev=ev_flag,
+            )
 
         # 2. Pure numeric token (only when explicitly allowed or paired with an explicit_unit hint)
         hint_unit = _normalize_unit_token(explicit_unit)
@@ -296,25 +324,63 @@ class VehicleCapacityParser:
             if hint_unit is not None:
                 # Common-sense guard: e.g. lorry 15000 with TON hint -> 15000 KG
                 if comm_flag and hint_unit == CapacityUnit.TON and Decimal("500") <= num <= Decimal("100000"):
-                    return cls._resolve_with_unit(num, CapacityUnit.KG, is_commercial_heavy=True)
+                    return cls._resolve_with_unit(num, CapacityUnit.KG, is_commercial_heavy=True, vehicle_type=vehicle_type)
                 if comm_flag and hint_unit == CapacityUnit.CC and Decimal("0.5") <= num <= Decimal("100"):
-                    return cls._resolve_with_unit(num, CapacityUnit.TON, is_commercial_heavy=True)
+                    return cls._resolve_with_unit(num, CapacityUnit.TON, is_commercial_heavy=True, vehicle_type=vehicle_type)
+                # Reject legacy CC dummy fields on EVs (e.g. 'Cubic Capacity: 9400' must never become 9.4 kW)
                 if ev_flag and hint_unit == CapacityUnit.CC:
-                    hint_unit = CapacityUnit.W if num >= Decimal("5000") else CapacityUnit.KW
-                return cls._resolve_with_unit(num, hint_unit, is_commercial_heavy=comm_flag)
+                    return None
+                return cls._resolve_with_unit(
+                    num,
+                    hint_unit,
+                    is_commercial_heavy=comm_flag,
+                    vehicle_type=vehicle_type,
+                    is_ev=ev_flag,
+                )
 
             if comm_flag:
                 if Decimal("0.5") <= num <= Decimal("100"):
-                    return cls._resolve_with_unit(num, CapacityUnit.TON, is_commercial_heavy=True)
+                    return cls._resolve_with_unit(num, CapacityUnit.TON, is_commercial_heavy=True, vehicle_type=vehicle_type)
                 if Decimal("500") <= num <= Decimal("100000"):
-                    return cls._resolve_with_unit(num, CapacityUnit.KG, is_commercial_heavy=True)
+                    return cls._resolve_with_unit(num, CapacityUnit.KG, is_commercial_heavy=True, vehicle_type=vehicle_type)
                 return None
 
             if ev_flag:
-                if Decimal("5000") <= num <= Decimal("2500000"):
-                    return cls._resolve_with_unit(num, CapacityUnit.W, is_commercial_heavy=False)
+                if _is_ev_passenger_car(vehicle_type):
+                    if _EV_PASSENGER_CAR_MIN_W <= num <= Decimal("2500000"):
+                        return cls._resolve_with_unit(
+                            num,
+                            CapacityUnit.W,
+                            is_commercial_heavy=False,
+                            vehicle_type=vehicle_type,
+                            is_ev=True,
+                        )
+                    if _EV_PASSENGER_CAR_MIN_KW <= num <= Decimal("2500"):
+                        return cls._resolve_with_unit(
+                            num,
+                            CapacityUnit.KW,
+                            is_commercial_heavy=False,
+                            vehicle_type=vehicle_type,
+                            is_ev=True,
+                        )
+                    return None
+                min_w = Decimal("1000") if vt_low == "evmotorcycle" else Decimal("5000")
+                if min_w <= num <= Decimal("2500000"):
+                    return cls._resolve_with_unit(
+                        num,
+                        CapacityUnit.W,
+                        is_commercial_heavy=False,
+                        vehicle_type=vehicle_type,
+                        is_ev=True,
+                    )
                 if Decimal("1") <= num <= Decimal("2500"):
-                    return cls._resolve_with_unit(num, CapacityUnit.KW, is_commercial_heavy=False)
+                    return cls._resolve_with_unit(
+                        num,
+                        CapacityUnit.KW,
+                        is_commercial_heavy=False,
+                        vehicle_type=vehicle_type,
+                        is_ev=True,
+                    )
                 return None
 
             # ICE passenger / motorcycle bare number inference
@@ -327,6 +393,23 @@ class VehicleCapacityParser:
             return None
 
         return None
+
+    @classmethod
+    def is_plausible_for_vehicle(
+        cls,
+        raw: str | int | float | None,
+        *,
+        vehicle_type: str | None = None,
+        is_ev: bool = False,
+    ) -> bool:
+        """Return True when raw capacity parses cleanly and is physically plausible for vehicle_type."""
+        parsed = cls.parse(
+            raw,
+            vehicle_type=vehicle_type,
+            allow_bare_number=False,
+            is_ev=is_ev,
+        )
+        return parsed is not None and parsed.is_compatible_with(vehicle_type)
 
     @classmethod
     def extract_from_text(

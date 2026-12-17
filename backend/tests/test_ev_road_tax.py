@@ -163,3 +163,299 @@ def test_template_renderer_engine_capacity_formatting():
     html_ev_watts = render_quotation_html(ev_watts_fields)
     assert "150000 W" in html_ev_watts
 
+
+def test_ev_dummy_cc_rejected_and_passenger_ev_min_kw_enforced():
+    from decimal import Decimal
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+    # Legacy insurer dummy 'Cubic Capacity: 9400' on an EV must NEVER convert to 9.4 kW
+    assert (
+        VehicleCapacityParser.parse(
+            "9400",
+            vehicle_type="EVSaloonCar",
+            explicit_unit="CC",
+            allow_bare_number=True,
+            is_ev=True,
+        )
+        is None
+    )
+    assert VehicleCapacityParser.parse("9400 CC", vehicle_type="EVSaloonCar", is_ev=True) is None
+    assert VehicleCapacityParser.parse("9400", vehicle_type="EVSaloonCar", allow_bare_number=True, is_ev=True) is None
+    assert VehicleCapacityParser.parse("9.4 kW", vehicle_type="EVSaloonCar", is_ev=True) is None
+
+    # Valid passenger EV output (Tesla Model 3 Performance = 461000 W / 461 kW)
+    parsed_w = VehicleCapacityParser.parse("461000 W", vehicle_type="EVSaloonCar", is_ev=True)
+    assert parsed_w is not None
+    assert parsed_w.format_canonical() == "461000 W"
+    assert parsed_w.to_ev_kw() == Decimal("461.00")
+
+    # Electric Motorcycle below 25 kW remains valid
+    parsed_moto = VehicleCapacityParser.parse("7.5 kW", vehicle_type="EVMotorcycle", is_ev=True)
+    assert parsed_moto is not None
+    assert parsed_moto.format_canonical() == "7.5 kW"
+
+    # Plausibility check helper
+    assert VehicleCapacityParser.is_plausible_for_vehicle("9.4 kW", vehicle_type="EVSaloonCar") is False
+    assert VehicleCapacityParser.is_plausible_for_vehicle("461 kW", vehicle_type="EVSaloonCar") is True
+    assert VehicleCapacityParser.is_plausible_for_vehicle("7.5 kW", vehicle_type="EVMotorcycle") is True
+    assert VehicleCapacityParser.is_plausible_for_vehicle("2362 CC", vehicle_type="NonSaloonCar") is True
+
+
+def test_self_healing_canonical_identity_does_not_overwrite_valid_ev_kw():
+    from types import SimpleNamespace
+    from app.services.tenure_identity_sync_service import apply_canonical_ledger_identity_to_fields
+
+    poisoned_tv = SimpleNamespace(
+        vehicle_no="ANY368",
+        car_brand="TESLA",
+        car_model="Tesla Model 3 Performance",
+        vehicle_type="EVSaloonCar",
+        ownership_type="Private",
+        manufacture_year=2025,
+        engine_cc="9.4 kW",
+        engine_no="LRW3F7ET6SC548056",
+        chassis_no="LRW3F7ET6SC548056",
+        powertrain="EV",
+    )
+    fields = {
+        "vehicle_no": {"value": "ANY368", "status": "ready"},
+        "vehicle_type": {"value": "EVSaloonCar", "status": "ready"},
+        "engine_cc": {"value": "461000 W", "status": "ready"},
+    }
+    synced = apply_canonical_ledger_identity_to_fields(
+        fields,
+        tenure=None,
+        tv=poisoned_tv,
+        cust=None,
+        overwrite_existing=True,
+    )
+    assert synced["engine_cc"]["value"] == "461000 W"
+
+
+def test_ev_road_tax_db_parity_and_stale_rule_cleanup():
+    from decimal import Decimal
+    from datetime import date
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from app.models.tables import Base, RoadTaxRule
+    from app.services.road_tax_engine import _eval_formula, calculate_road_tax as engine_calculate_road_tax
+    from app.services.road_tax_service import seed_standard_road_tax_rules
+
+    # _eval_formula supports ceil() safely without eval()
+    assert _eval_formula("20 + (ceil((cc - 50000) / 10000) * 10)", 70000) == Decimal("40")
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as db:
+        # Insert a stale overlapping pre-2026 EV rule (min_cc=125001) alongside canonical 2026 rules
+        seed_standard_road_tax_rules(db)
+        db.add(
+            RoadTaxRule(
+                vehicle_type="EVNonSaloonCar",
+                owner_type="Individual",
+                jurisdiction="West Malaysia",
+                min_cc=125001,
+                max_cc=150000,
+                base_rate=Decimal("463.00"),
+                formula="463 + ((cc - 125000) / 50 * 0.88)",
+                source="Legacy Pre-2026",
+                effective_from=date(2024, 1, 1),
+                status="active",
+            )
+        )
+        db.commit()
+
+        # Unit parity: "220 kW" vs "220000 W" with db=db must both return RM 305.00 (never RM 20.00!)
+        assert engine_calculate_road_tax("220 kW", "EVNonSaloonCar", db=db) == Decimal("305.00")
+        assert engine_calculate_road_tax("220000 W", "EVNonSaloonCar", db=db) == Decimal("305.00")
+
+        # Tesla Model 3 Performance 461 kW / 461000 W -> RM 1,640.00
+        assert engine_calculate_road_tax("461 kW", "EVSaloonCar", db=db) == Decimal("1640.00")
+        assert engine_calculate_road_tax("461000 W", "EVSaloonCar", db=db) == Decimal("1640.00")
+
+        # East Malaysia 50% discount with db=db
+        assert engine_calculate_road_tax("220 kW", "EVNonSaloonCar", jurisdiction="Sabah", db=db) == Decimal("152.50")
+
+        # Re-seeding deactivates stale pre-2026 overlapping rows
+        seed_standard_road_tax_rules(db)
+        stale = db.scalar(
+            select(RoadTaxRule).where(
+                RoadTaxRule.vehicle_type == "EVNonSaloonCar",
+                RoadTaxRule.min_cc == 125001,
+                RoadTaxRule.jurisdiction == "West Malaysia",
+                RoadTaxRule.owner_type == "Individual",
+            )
+        )
+        assert stale is not None and stale.status == "inactive"
+
+
+def test_covernote_seal_and_zero_session_comparison_road_tax_fallback():
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models.tables import (
+        Base,
+        Batch,
+        CustomerAccount,
+        InsuranceTenure,
+        QuotationDraft,
+        Session as SessionModel,
+        TrackedVehicle,
+        UploadedFile,
+        User,
+        new_id,
+    )
+    from app.services.insurance_tenure_service import (
+        create_next_year_renewal_tenure,
+        seal_tenure_with_covernote,
+    )
+    from app.services.marketing_comparison_service import get_marketing_comparison, read_marketing_comparison
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as db:
+        u_id = new_id()
+        db.add(User(id=u_id, email="staff@example.com", password_hash="x", name="Staff", role="staff"))
+        b_id = new_id()
+        db.add(Batch(id=b_id, owner_id=u_id, name="Test Batch"))
+        c_id = new_id()
+        db.add(CustomerAccount(id=c_id, canonical_name="HOW SIEW CHEN", id_number="800101015555"))
+
+        # 1. Private NonSaloonCar (Toyota Vellfire 2362 CC) whose parent tenure starts with road_tax = 0.00
+        tv_id = new_id()
+        tv = TrackedVehicle(
+            id=tv_id,
+            vehicle_no="JRM8686",
+            car_brand="Toyota",
+            car_model="Toyota Vellfire",
+            engine_cc="2362 CC",
+            vehicle_type="NonSaloonCar",
+            ownership_type="Private",
+            customer_id=c_id,
+        )
+        db.add(tv)
+        parent_t = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=tv_id,
+            vehicle_no="JRM8686",
+            customer_id=c_id,
+            customer_name="HOW SIEW CHEN",
+            coverage_start_date=datetime(2025, 6, 23, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2026, 6, 22, tzinfo=timezone.utc),
+            expiry_month="2026-06",
+            road_tax=Decimal("0.00"),
+            include_road_tax=True,
+            include_runner_fee=True,
+            created_by_id=u_id,
+        )
+        db.add(parent_t)
+        uf_id, d_id, s_id = new_id(), new_id(), new_id()
+        db.add(
+            UploadedFile(
+                id=uf_id,
+                batch_id=b_id,
+                owner_id=u_id,
+                original_filename="cn.pdf",
+                content_type="application/pdf",
+                storage_path="cn.pdf",
+            )
+        )
+        db.add(
+            QuotationDraft(
+                id=d_id,
+                uploaded_file_id=uf_id,
+                owner_id=u_id,
+                fields={
+                    "vehicle_no": {"value": "JRM8686"},
+                    "engine_cc": {"value": "2362 CC"},
+                    "vehicle_type": {"value": "NonSaloonCar"},
+                    "total_amount": {"value": "2500.00"},
+                },
+            )
+        )
+        cn_sess = SessionModel(
+            id=s_id,
+            owner_id=u_id,
+            uploaded_file_id=uf_id,
+            draft_id=d_id,
+            tenure_id=parent_t.id,
+            document_type="covernote",
+        )
+        db.add(cn_sess)
+        db.flush()
+
+        child_t = seal_tenure_with_covernote(
+            db=db,
+            tenure=parent_t,
+            session=cn_sess,
+            user_id=u_id,
+            parsed_start=datetime(2025, 6, 23, tzinfo=timezone.utc),
+            parsed_end=datetime(2026, 6, 22, tzinfo=timezone.utc),
+            policy_number="AME0099774",
+        )
+        db.commit()
+
+        assert parent_t.road_tax == Decimal("729.60")
+        assert child_t is not None
+        assert child_t.road_tax == Decimal("729.60")
+
+        # 2. Simulate an existing 0-session renewal tenure stuck at road_tax = 0.00
+        child_t.road_tax = Decimal("0.00")
+        db.commit()
+
+        ro_payload = read_marketing_comparison(db, child_t.id)
+        assert ro_payload["tenure"]["road_tax"] == Decimal("729.60")
+        db.refresh(child_t)
+        assert child_t.road_tax == Decimal("0.00")  # HTTP GET path remains strictly read-only
+
+        rw_payload = get_marketing_comparison(db, child_t.id, allow_commit=True)
+        assert rw_payload["tenure"]["road_tax"] == Decimal("729.60")
+        db.refresh(child_t)
+        assert child_t.road_tax == Decimal("729.60")
+
+        # 3. Commercial heavy vehicle (Lorry 3000 KG) continues to default road_tax = 0.00 / excluded
+        lorry_tv_id = new_id()
+        db.add(
+            TrackedVehicle(
+                id=lorry_tv_id,
+                vehicle_no="JRB3583",
+                car_brand="HINO",
+                car_model="Hino WU 302R",
+                engine_cc="3000 KG",
+                vehicle_type="Lorry",
+                ownership_type="Company",
+                customer_id=c_id,
+            )
+        )
+        lorry_t = InsuranceTenure(
+            id=new_id(),
+            tracked_vehicle_id=lorry_tv_id,
+            vehicle_no="JRB3583",
+            customer_id=c_id,
+            customer_name="HOW SIEW CHEN",
+            coverage_start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            coverage_end_date=datetime(2026, 12, 31, tzinfo=timezone.utc),
+            expiry_month="2026-12",
+            status="hit",
+            stage="Close - Win",
+            road_tax=Decimal("0.00"),
+            include_road_tax=False,
+            include_runner_fee=False,
+            created_by_id=u_id,
+        )
+        db.add(lorry_t)
+        db.commit()
+
+        next_lorry_t = create_next_year_renewal_tenure(db, lorry_t, user_id=u_id)
+        db.commit()
+        assert next_lorry_t is not None
+        assert next_lorry_t.road_tax == Decimal("0.00")
+        assert next_lorry_t.include_road_tax is False
+
+        lorry_payload = get_marketing_comparison(db, next_lorry_t.id, allow_commit=True)
+        assert lorry_payload["tenure"]["road_tax"] == Decimal("0.00")
+        assert lorry_payload["tenure"]["include_road_tax"] is False
+

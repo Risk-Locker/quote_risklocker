@@ -34,6 +34,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const layoutProps: WorkspaceLayoutProps = {
     session: activeSession,
     sampleMode: ctrl.sampleMode,
+    matrixDisplayMode: ctrl.matrixDisplayMode,
     checkPair: ctrl.checkPair,
     issueSortMode: ctrl.issueSortMode,
     visibleSlots: ctrl.visibleSlots,
@@ -45,6 +46,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     verifyingStage: ctrl.verifyingStage,
     inspectedSlot: ctrl.inspectedSlot,
     focusedLabel: ctrl.focusedLabel,
+    onSetMatrixDisplayMode: ctrl.selectMatrixDisplayMode,
     onSetCheckPair: ctrl.setCheckPair,
     onSetIssueSortMode: ctrl.selectIssueSortMode,
     onFocusLabel: ctrl.setFocusedLabel,
@@ -65,7 +67,6 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const renderPane = (paneId: "workspace" | "review" | "pdf") => (
     <WorkspaceDockPaneContent
       paneId={paneId}
-      viewMode={ctrl.viewMode}
       currentSession={activeSession}
       layoutProps={layoutProps}
       sampleMode={ctrl.sampleMode}
@@ -73,6 +74,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       inspectedSlot={ctrl.inspectedSlot}
       inspectedPage={ctrl.inspectedPage}
       inspectTarget={ctrl.inspectTarget}
+      pdfDualMode={ctrl.pdfDualMode}
+      onSetPdfDualMode={ctrl.selectPdfDualMode}
       onRunCompare={ctrl.handleRunCompare}
       onFocusLabel={ctrl.setFocusedLabel}
       onInspectPage={ctrl.handleInspectPage}
@@ -82,13 +85,17 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     />
   );
 
+  const sheetWidthClass =
+    sheetPane === "pdf" && ctrl.pdfDualMode
+      ? "w-[min(96vw,960px)]"
+      : "w-[min(94vw,540px)]";
+
   return (
     <section className="flex flex-col gap-2 lg:h-[calc(100vh-76px)] lg:min-h-[600px]">
       <NonMotorToolbar
         session={activeSession}
         sampleMode={ctrl.sampleMode}
-        viewMode={ctrl.viewMode}
-        checkPair={ctrl.checkPair}
+        matrixDisplayMode={ctrl.matrixDisplayMode}
         issueSortMode={ctrl.issueSortMode}
         openPanes={ctrl.openPanes}
         visibleSlots={ctrl.visibleSlots}
@@ -111,8 +118,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
           if (!ctrl.notesOpen) ctrl.setNotesDraft(session.notes || "");
           ctrl.setNotesOpen((v) => !v);
         }}
-        onSelectView={ctrl.selectView}
-        onSelectCheckPair={ctrl.setCheckPair}
+        onSelectMatrixDisplayMode={ctrl.selectMatrixDisplayMode}
         onSelectIssueSortMode={ctrl.selectIssueSortMode}
         onTogglePane={ctrl.togglePane}
         onInspectSlot={(slot) => ctrl.handleInspectPage(slot, 1)}
@@ -160,7 +166,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
                 <Panel
                   id={pane.id}
                   defaultSize={`${ctrl.activeLayout[pane.id]}%`}
-                  minSize={pane.id === "workspace" ? "50%" : "24%"}
+                  minSize={pane.id === "workspace" ? "32%" : pane.id === "pdf" ? "28%" : "22%"}
                   className="min-w-0 h-full"
                 >
                   {renderPane(pane.id)}
@@ -176,7 +182,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       {sheetPane && (
         <>
           <div className="fixed inset-0 z-30 bg-black/20" onClick={ctrl.closeAllDrawers} />
-          <div className="fixed inset-y-0 right-0 z-40 w-[min(94vw,540px)] bg-white border-l border-[var(--rl-border)] shadow-[var(--rl-shadow-lift)] p-2">
+          <div className={`fixed inset-y-0 right-0 z-40 ${sheetWidthClass} bg-white border-l border-[var(--rl-border)] shadow-[var(--rl-shadow-lift)] p-2`}>
             {renderPane(sheetPane)}
           </div>
         </>

@@ -6,13 +6,12 @@ import { MatrixCoreSection } from "../matrix/MatrixCoreSection";
 import { MatrixSecondarySections } from "../matrix/MatrixSecondarySections";
 import { SlotMatrixHeader } from "../matrix/SlotMatrixHeader";
 import { VerificationWarningsBanner } from "../workspace/VerificationWarningsBanner";
-import { resolveActiveCheckPair, resolvePairSlice } from "../workspace/pair-summary-utils";
 import { SLOT_META, SLOT_ORDER, type WorkspaceLayoutProps } from "../types";
 
 export function ViewSideBySide({
   session,
   sampleMode,
-  checkPair,
+  matrixDisplayMode,
   issueSortMode,
   visibleSlots,
   sectionCollapsed,
@@ -30,18 +29,26 @@ export function ViewSideBySide({
   onResolveWarning,
   onDeleteSession,
 }: WorkspaceLayoutProps) {
-  const activePair = resolveActiveCheckPair(session, checkPair);
-  const pairSlice = useMemo(() => resolvePairSlice(session.comparison_summary, activePair), [session.comparison_summary, activePair]);
-
-  const pairSlots = activePair === "existing_vs_quote"
-    ? SLOT_ORDER.filter((s) => s !== "renewal_policy" && visibleSlots.includes(s))
-    : activePair === "quote_vs_policy"
-      ? SLOT_ORDER.filter((s) => s !== "existing_policy" && visibleSlots.includes(s))
-      : visibleSlots;
-  const shownSlots = pairSlots.length > 0 ? pairSlots : visibleSlots.length > 0 ? visibleSlots : SLOT_ORDER;
+  const shownSlots = visibleSlots.length > 0 ? visibleSlots : SLOT_ORDER;
   const hiddenSlots = SLOT_ORDER.filter((s) => !shownSlots.includes(s));
   const openWarnings = session.open_warnings || [];
-  const gridTemplateColumns = `210px repeat(${shownSlots.length}, minmax(220px, 1fr))`;
+  const summary = session.comparison_summary;
+
+  const isCheckMode = matrixDisplayMode === "check";
+  const gridTemplateColumns = useMemo(() => {
+    if (!isCheckMode) {
+      return `195px repeat(${shownSlots.length}, minmax(195px, 1fr))`;
+    }
+    const colTracks = shownSlots.map((slot) =>
+      slot === "existing_policy" ? "minmax(195px, 1.4fr)" : "minmax(106px, 128px)",
+    );
+    return `180px ${colTracks.join(" ")}`;
+  }, [isCheckMode, shownSlots]);
+
+  const tableMinWidth = useMemo(() => {
+    if (!isCheckMode) return 195 + shownSlots.length * 195;
+    return 180 + shownSlots.reduce((acc, s) => acc + (s === "existing_policy" ? 195 : 106), 0);
+  }, [isCheckMode, shownSlots]);
 
   return (
     <div className="space-y-2.5">
@@ -69,11 +76,12 @@ export function ViewSideBySide({
       )}
 
       <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white overflow-x-auto">
-        <div style={{ minWidth: `${210 + shownSlots.length * 220}px` }}>
+        <div style={{ minWidth: `${tableMinWidth}px` }}>
           <SlotMatrixHeader
             shownSlots={shownSlots}
-            baselineSlot={pairSlice.baseSlot}
+            baselineSlot="existing_policy"
             gridTemplateColumns={gridTemplateColumns}
+            compactNonBase={isCheckMode}
             documents={session.documents}
             sampleMode={sampleMode}
             uploadingSlot={uploadingSlot}
@@ -88,13 +96,14 @@ export function ViewSideBySide({
           />
           <MatrixCoreSection
             shownSlots={shownSlots}
-            baselineSlot={pairSlice.baseSlot}
+            baselineSlot="existing_policy"
             gridTemplateColumns={gridTemplateColumns}
+            displayMode={matrixDisplayMode}
             documents={session.documents}
-            summary={session.comparison_summary}
-            mustCheckRows={pairSlice.mustCheckRows}
-            propertyItemDiffs={pairSlice.propertyItemDiffs}
-            perilDiffs={pairSlice.perilDiffs}
+            summary={summary}
+            mustCheckRows={summary?.must_check_rows || []}
+            propertyItemDiffs={summary?.property_item_diffs || []}
+            perilDiffs={summary?.peril_diffs || []}
             issueSortMode={issueSortMode}
             focusedLabel={focusedLabel}
             onInspectPage={onInspectPage}
@@ -102,8 +111,10 @@ export function ViewSideBySide({
           <MatrixSecondarySections
             shownSlots={shownSlots}
             gridTemplateColumns={gridTemplateColumns}
+            displayMode={matrixDisplayMode}
             documents={session.documents}
-            fieldDiffs={pairSlice.fieldDiffs}
+            summary={summary}
+            fieldDiffs={summary?.field_diffs || []}
             sectionCollapsed={sectionCollapsed}
             issueSortMode={issueSortMode}
             sampleMode={sampleMode}

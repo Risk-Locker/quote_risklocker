@@ -966,7 +966,14 @@ def apply_canonical_ledger_identity_to_fields(
 
         eng_cc = str(getattr(tv, "engine_cc", None) or "").strip()
         if eng_cc and not is_blocked_vehicle_field_value(eng_cc):
-            _set_identity_value("engine_cc", eng_cc, clear_only_decision=True)
+            from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+            eff_vt = str(getattr(tv, "vehicle_type", None) or _current_str("vehicle_type") or "").strip()
+            tv_cc_ok = VehicleCapacityParser.is_plausible_for_vehicle(eng_cc, vehicle_type=eff_vt)
+            cur_cc = _current_str("engine_cc")
+            cur_cc_ok = bool(cur_cc) and VehicleCapacityParser.is_plausible_for_vehicle(cur_cc, vehicle_type=eff_vt)
+            if tv_cc_ok or not cur_cc_ok:
+                _set_identity_value("engine_cc", eng_cc, clear_only_decision=True)
 
         strict_eng = normalize_engine_strict(getattr(tv, "engine_no", None))
         if strict_eng:

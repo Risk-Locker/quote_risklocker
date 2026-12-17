@@ -5,6 +5,7 @@ import type {
   NonMotorDocumentDetail,
   NonMotorExtractedPayload,
   NonMotorIssueSortMode,
+  NonMotorMatrixDisplayMode,
   NonMotorMustCheckRow,
   NonMotorPdfInspectOptions,
   NonMotorPerilDiffRow,
@@ -14,7 +15,13 @@ import type {
 import { extractDisplayPayload } from "../columns/aligned-tracks";
 import { MatrixRow, type MatrixRowCell } from "./MatrixPrimitives";
 import { MatrixPropertyAndBenefits } from "./MatrixPropertyAndBenefits";
-import { formatMatrixPeriod, formatMatrixPiam, getFieldProvenance, isRowMaterialDiff, TOP_11_ORDER } from "./matrix-utils";
+import {
+  getPairSliceForSlot,
+  hasAnyMaterialMismatch,
+  isRowAnyAttention,
+  resolveScalarCellStatus,
+} from "./matrix-cell-status";
+import { formatMatrixPeriod, formatMatrixPiam, getFieldProvenance, TOP_11_ORDER } from "./matrix-utils";
 
 type CoreRowConfig = { key: string; label: string; mono?: boolean; getVal: (p: NonMotorExtractedPayload | null) => string | null | undefined };
 
@@ -34,6 +41,7 @@ export function MatrixCoreSection({
   shownSlots,
   baselineSlot,
   gridTemplateColumns,
+  displayMode,
   documents,
   summary,
   mustCheckRows,
@@ -46,6 +54,7 @@ export function MatrixCoreSection({
   shownSlots: NonMotorSlotKey[];
   baselineSlot: NonMotorSlotKey;
   gridTemplateColumns: string;
+  displayMode: NonMotorMatrixDisplayMode;
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   summary?: NonMotorComparisonSummary;
   mustCheckRows: NonMotorMustCheckRow[];
@@ -56,55 +65,95 @@ export function MatrixCoreSection({
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
   const payloads = Object.fromEntries(shownSlots.map((s) => [s, extractDisplayPayload(documents[s]).payload])) as Record<NonMotorSlotKey, NonMotorExtractedPayload | null>;
+  const basePayload = extractDisplayPayload(documents.existing_policy).payload;
   const mcByKey = Object.fromEntries(mustCheckRows.map((r) => [r.key, r])) as Record<string, NonMotorMustCheckRow>;
+
+  const quoteMcByKey = Object.fromEntries(
+    (summary?.pair_views?.existing_vs_quote?.must_check_rows || []).map((r) => [r.key, r]),
+  ) as Record<string, NonMotorMustCheckRow>;
+  const policyMcByKey = Object.fromEntries(
+    (summary?.pair_views?.existing_vs_policy?.must_check_rows || []).map((r) => [r.key, r]),
+  ) as Record<string, NonMotorMustCheckRow>;
+
   const scalarKeys = TOP_11_ORDER.filter((k) => k !== "property_insured_items" && k !== "chargeable_perils");
-  const orderedScalars = issueSortMode === "issues_first"
-    ? [...scalarKeys].sort((a, b) => Number(isRowMaterialDiff(mcByKey[b]?.status, mcByKey[b]?.semantic_verdict)) - Number(isRowMaterialDiff(mcByKey[a]?.status, mcByKey[a]?.semantic_verdict)))
-    : scalarKeys;
+
+  const builtRows = scalarKeys.map((key) => {
+    const cfg = SCALAR_CONFIGS[key];
+    const row = mcByKey[key];
+    const baseVal = row?.values?.existing_policy ?? cfg.getVal(basePayload) ?? null;
+
+    const cells: MatrixRowCell[] = shownSlots.map((slot) => {
+      const slotMc =
+        slot === "renewal_quotation"
+          ? quoteMcByKey[key]
+          : slot === "renewal_policy"
+            ? policyMcByKey[key]
+            : row;
+      const val = slotMc?.values?.[slot] ?? row?.values?.[slot] ?? cfg.getVal(payloads[slot]) ?? null;
+      const prov = getFieldProvenance(payloads[slot], key);
+      const cont = key === "policy_period" ? (slotMc?.period_continuity_by_slot?.[slot] || row?.period_continuity_by_slot?.[slot] || summary?.period_continuity_by_slot?.[slot]) : undefined;
+      const delta = slot !== baselineSlot ? (slotMc?.delta_text ?? row?.delta_by_slot?.[slot] ?? null) : null;
+      const docReady = documents[slot]?.extraction_status === "ready";
+      const resolved = resolveScalarCellStatus({
+        slot,
+        docReady,
+        value: val,
+        baseValue: baseVal,
+        pairRow: slotMc || (getPairSliceForSlot(summary?.pair_views, slot) ? null : row),
+        periodContinuity: cont,
+      });
+
+      return {
+        slot,
+        value: val,
+        subText: key === "policy_period" ? cont?.text || null : delta,
+        subTone: cont?.is_mismatch ? "danger" : "muted",
+        page: prov.page,
+        query: prov.quote || val,
+        fallbackQuery: val,
+        hasDoc: Boolean(documents[slot]),
+        status: resolved.status,
+        statusReason: resolved.reason,
+      };
+    });
+
+    const statuses = cells.map((c) => c.status);
+    const hasAttention = isRowAnyAttention(statuses) || hasAnyMaterialMismatch(row, statuses);
+    const hasHardDiff = hasAnyMaterialMismatch(row, statuses);
+    return { key, cfg, row, cells, hasAttention, hasHardDiff };
+  });
+
+  const orderedRows =
+    issueSortMode === "issues_first"
+      ? [...builtRows].sort((a, b) => Number(b.hasAttention) - Number(a.hasAttention))
+      : issueSortMode === "issues_only"
+        ? builtRows.filter((r) => r.hasAttention)
+        : builtRows;
 
   return (
     <div>
-      {orderedScalars.map((key) => {
-        const cfg = SCALAR_CONFIGS[key];
-        const row = mcByKey[key];
-        const isMat = isRowMaterialDiff(row?.status, row?.semantic_verdict);
-        if (issueSortMode === "issues_only" && !isMat) return null;
-        const cells: MatrixRowCell[] = shownSlots.map((slot) => {
-          const val = row?.values?.[slot] ?? cfg.getVal(payloads[slot]) ?? null;
-          const prov = getFieldProvenance(payloads[slot], key);
-          const cont = key === "policy_period" ? (row?.period_continuity_by_slot?.[slot] || summary?.period_continuity_by_slot?.[slot]) : undefined;
-          const delta = slot !== baselineSlot ? (row?.delta_by_slot?.[slot] ?? null) : null;
-          return {
-            slot,
-            value: val,
-            subText: key === "policy_period" ? cont?.text || null : delta,
-            subTone: cont?.is_mismatch ? "danger" : "muted",
-            page: prov.page,
-            query: prov.quote || val,
-            fallbackQuery: val,
-            hasDoc: Boolean(documents[slot]),
-          };
-        });
-        return (
-          <MatrixRow
-            key={key}
-            label={cfg.label}
-            gridTemplateColumns={gridTemplateColumns}
-            cells={cells}
-            isMaterial={isMat}
-            semanticVerdict={row?.semantic_verdict}
-            semanticReason={row?.semantic_reason}
-            mono={cfg.mono}
-            highlighted={Boolean(focusedLabel && focusedLabel.toLowerCase() === cfg.label.toLowerCase())}
-            onInspectPage={onInspectPage}
-          />
-        );
-      })}
+      {orderedRows.map(({ key, cfg, row, cells, hasHardDiff }) => (
+        <MatrixRow
+          key={key}
+          label={cfg.label}
+          gridTemplateColumns={gridTemplateColumns}
+          cells={cells}
+          displayMode={displayMode}
+          isMaterial={hasHardDiff}
+          semanticVerdict={row?.semantic_verdict}
+          semanticReason={row?.semantic_reason}
+          mono={cfg.mono}
+          highlighted={Boolean(focusedLabel && focusedLabel.toLowerCase() === cfg.label.toLowerCase())}
+          onInspectPage={onInspectPage}
+        />
+      ))}
 
       <MatrixPropertyAndBenefits
         shownSlots={shownSlots}
+        displayMode={displayMode}
         documents={documents}
         payloads={payloads}
+        summary={summary}
         propertyItemDiffs={propertyItemDiffs}
         perilDiffs={perilDiffs}
         gridTemplateColumns={gridTemplateColumns}

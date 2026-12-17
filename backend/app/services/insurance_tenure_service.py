@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
@@ -1055,6 +1056,56 @@ def mark_tenure_sent_to_client(
     return True
 
 
+def _resolve_non_commercial_tenure_road_tax(
+    db: Session,
+    tenure: InsuranceTenure,
+    tv: TrackedVehicle | None,
+    *,
+    fallback_draft_fields: dict[str, Any] | None = None,
+) -> Decimal:
+    """Resolve authoritative JPJ road tax for a non-commercial tenure when tenure.road_tax is unset/zero."""
+    existing_rt = q2(tenure.road_tax)
+    if existing_rt > ZERO:
+        return existing_rt
+    if tenure.include_road_tax is False:
+        return ZERO
+
+    eff_tv = tv or (db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None)
+    df = fallback_draft_fields if isinstance(fallback_draft_fields, dict) else {}
+
+    def _fval(key: str) -> str:
+        raw = df.get(key)
+        if isinstance(raw, dict):
+            return str(raw.get("value") or "").strip()
+        return str(raw or "").strip()
+
+    vtype = (getattr(eff_tv, "vehicle_type", None) or _fval("vehicle_type") or "").strip() or None
+    model = (getattr(eff_tv, "car_model", None) or _fval("car_model") or _fval("vehicle_model") or "").strip() or None
+    cap_str = (getattr(eff_tv, "engine_cc", None) or _fval("engine_cc") or "").strip()
+    owner_raw = (getattr(eff_tv, "ownership_type", None) or _fval("ownership_type") or _fval("client_type") or "").strip()
+
+    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+    from app.extraction.entity_classifier import is_commercial_heavy_vehicle
+    from app.services.road_tax_engine import calculate_road_tax_unified
+
+    if is_commercial_heavy_vehicle(vehicle_type=vtype, car_model=model, capacity_str=cap_str or None):
+        return ZERO
+    if not cap_str:
+        return ZERO
+    if VehicleCapacityParser.parse(cap_str, vehicle_type=vtype, allow_bare_number=False) is None:
+        return ZERO
+
+    owner_type = "Company" if owner_raw.lower() in {"company", "corporate", "business"} else "Individual"
+    res = calculate_road_tax_unified(
+        capacity=cap_str,
+        vehicle_type=vtype or "Car",
+        owner_type=owner_type,
+        jurisdiction="West Malaysia",
+        db=db,
+    )
+    return q2(res.get("road_tax"))
+
+
 def create_next_year_renewal_tenure(
     db: Session,
     tenure: InsuranceTenure,
@@ -1130,12 +1181,17 @@ def create_next_year_renewal_tenure(
         return vehicle_match
 
     from app.extraction.entity_classifier import is_commercial_heavy_vehicle
-    _tv = getattr(tenure, "tracked_vehicle", None)
+    _tv = getattr(tenure, "tracked_vehicle", None) or (
+        db.get(TrackedVehicle, tenure.tracked_vehicle_id) if tenure.tracked_vehicle_id else None
+    )
     _is_comm_renew = is_commercial_heavy_vehicle(
+        vehicle_type=getattr(_tv, "vehicle_type", None) if _tv else None,
         car_model=getattr(_tv, "car_model", None) if _tv else None,
         capacity_str=getattr(_tv, "engine_cc", None) if _tv else None,
     )
     from app.services.admin_service import get_runner_fee_default
+
+    inherited_rt = ZERO if _is_comm_renew else _resolve_non_commercial_tenure_road_tax(db, tenure, _tv)
 
     now = datetime.now(timezone.utc)
     next_tenure = InsuranceTenure(
@@ -1153,7 +1209,7 @@ def create_next_year_renewal_tenure(
         business_type="Renewal",
         previous_tenure_id=tenure.id,
         tenure_chain_id=tenure.tenure_chain_id,
-        road_tax=ZERO if _is_comm_renew else q2(tenure.road_tax),
+        road_tax=inherited_rt,
         runner_fee=ZERO if _is_comm_renew else (q2(tenure.runner_fee) if (tenure.runner_fee is not None and to_decimal(tenure.runner_fee) > ZERO) else q2(get_runner_fee_default(db))),
         include_road_tax=False if _is_comm_renew else tenure.include_road_tax,
         include_runner_fee=False if _is_comm_renew else tenure.include_runner_fee,
@@ -1481,6 +1537,17 @@ def seal_tenure_with_covernote(
         or getattr(session, "created_by_id", None)
         or tenure.created_by_id
     )
+    if q2(tenure.road_tax) <= ZERO and tenure.include_road_tax is not False:
+        resolved_rt = _resolve_non_commercial_tenure_road_tax(
+            db,
+            tenure,
+            getattr(tenure, "tracked_vehicle", None),
+            fallback_draft_fields=(
+                session.draft.fields if (session and session.draft and isinstance(session.draft.fields, dict)) else None
+            ),
+        )
+        if resolved_rt > ZERO:
+            tenure.road_tax = resolved_rt
     db.flush()
 
     next_tenure: InsuranceTenure | None = None

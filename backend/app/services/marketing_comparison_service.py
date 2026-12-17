@@ -660,8 +660,8 @@ def _build_marketing_comparison_payload(
     detected_cc = None
     detected_model = None
     detected_brand = None
-    detected_vtype = "Car"
-    detected_client_type = "Individual"
+    detected_vtype: str | None = None
+    detected_client_type: str | None = None
     is_detected_ev = False
     raw_capacity_token = None
 
@@ -669,7 +669,8 @@ def _build_marketing_comparison_payload(
 
     is_manual_clear_cc = False
     tv_raw_cc = tenure.tracked_vehicle.engine_cc if tenure.tracked_vehicle else None
-    tv_sanitized_cc = VehicleCapacityParser.sanitize_for_storage(tv_raw_cc)
+    tv_vtype_hint = getattr(tenure.tracked_vehicle, "vehicle_type", None) if tenure.tracked_vehicle else None
+    tv_sanitized_cc = VehicleCapacityParser.sanitize_for_storage(tv_raw_cc, vehicle_type=tv_vtype_hint)
     for s in sessions_desc:
         if s.draft and isinstance(s.draft.fields, dict):
             f_cc_obj = s.draft.fields.get("engine_cc")
@@ -692,21 +693,50 @@ def _build_marketing_comparison_payload(
                 cand_brand = _safe_str(f.get("car_brand") or f.get("make"))
                 if cand_brand and not is_blocked_vehicle_field_value(cand_brand):
                     detected_brand = cand_brand
+            if f.get("client_type") and not detected_client_type:
+                detected_client_type = _safe_str(f.get("client_type"))
+            if f.get("vehicle_type") and not detected_vtype:
+                detected_vtype = _safe_str(f.get("vehicle_type"))
             if not detected_cc and not is_manual_clear_cc:
                 raw_cc = _safe_str(f.get("engine_cc") or f.get("capacity"))
                 if not raw_cc and tenure.tracked_vehicle:
                     raw_cc = _safe_str(tenure.tracked_vehicle.engine_cc)
-                parsed_det = VehicleCapacityParser.parse(raw_cc, allow_bare_number=False)
+                parsed_det = VehicleCapacityParser.parse(
+                    raw_cc,
+                    vehicle_type=detected_vtype or tv_vtype_hint,
+                    allow_bare_number=False,
+                )
                 if parsed_det is not None:
                     rt_val, rt_unit = parsed_det.to_road_tax_tuple()
                     detected_cc = rt_val
                     if rt_unit == "kw":
                         is_detected_ev = True
                     raw_capacity_token = parsed_det.format_canonical()
-            if f.get("client_type") and not detected_client_type:
-                detected_client_type = _safe_str(f.get("client_type"))
-            if f.get("vehicle_type") and not detected_vtype:
-                detected_vtype = _safe_str(f.get("vehicle_type"))
+
+    # Fallback to canonical TrackedVehicle profile (essential for 0-session auto-created renewal tenures)
+    if tenure.tracked_vehicle:
+        tv = tenure.tracked_vehicle
+        if not detected_brand and tv.car_brand and not is_blocked_vehicle_field_value(tv.car_brand):
+            detected_brand = tv.car_brand
+        if not detected_model and tv.car_model and not is_blocked_vehicle_field_value(tv.car_model):
+            detected_model = tv.car_model
+        if not detected_vtype and tv.vehicle_type and not is_blocked_vehicle_field_value(tv.vehicle_type):
+            detected_vtype = tv.vehicle_type
+        if not detected_client_type and getattr(tv, "ownership_type", None):
+            detected_client_type = "Company" if str(tv.ownership_type).lower() == "company" else "Individual"
+        if not detected_cc and not is_manual_clear_cc and tv.engine_cc:
+            raw_tv_cc = _safe_str(tv.engine_cc)
+            parsed_tv = VehicleCapacityParser.parse(
+                raw_tv_cc,
+                vehicle_type=detected_vtype or tv.vehicle_type,
+                allow_bare_number=False,
+            )
+            if parsed_tv is not None:
+                rt_val, rt_unit = parsed_tv.to_road_tax_tuple()
+                detected_cc = rt_val
+                if rt_unit == "kw":
+                    is_detected_ev = True
+                raw_capacity_token = parsed_tv.format_canonical()
 
     inferred_cc, inferred_vtype = infer_vehicle_cc_and_type(detected_model)
     final_cc = detected_cc or (None if is_manual_clear_cc else inferred_cc)
@@ -738,7 +768,7 @@ def _build_marketing_comparison_payload(
     entity_type, resolved_vtype = classify_client_entity(
         customer_name=cand_cust,
         ic_or_brn=cand_ic,
-        ai_client_type=detected_client_type,
+        ai_client_type=detected_client_type or "Individual",
         current_vehicle_type=detected_vtype or inferred_vtype or fallback_vtype,
         car_model=detected_model,
         car_brand=detected_brand,

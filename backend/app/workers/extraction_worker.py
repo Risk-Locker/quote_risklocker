@@ -1609,9 +1609,15 @@ def process_extraction_job(
                     if _autofill_draft_field("vehicle_model", combined_vm):
                         autofill_mutated = True
                 if veh.engine_cc and not raw_cc:
-                    raw_cc = veh.engine_cc
-                    if _autofill_draft_field("engine_cc", veh.engine_cc):
-                        autofill_mutated = True
+                    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+                    if VehicleCapacityParser.is_plausible_for_vehicle(
+                        veh.engine_cc,
+                        vehicle_type=veh.vehicle_type,
+                    ):
+                        raw_cc = veh.engine_cc
+                        if _autofill_draft_field("engine_cc", veh.engine_cc):
+                            autofill_mutated = True
                 if veh.manufacture_year and not veh_yom_val:
                     veh_yom_val = veh.manufacture_year
                     if _autofill_draft_field("vehicle_year", veh.manufacture_year):
@@ -1633,8 +1639,18 @@ def process_extraction_job(
             if not has_ledger_mismatch and not is_ref_case:
                 if veh_yom_val and not veh.manufacture_year:
                     veh.manufacture_year = veh_yom_val
-                if raw_cc and not veh.engine_cc:
-                    veh.engine_cc = raw_cc
+                if raw_cc:
+                    from app.domain.motor.vehicle_capacity import VehicleCapacityParser
+
+                    draft_vt_for_cc = str((fields.get("vehicle_type") or {}).get("value") or "").strip() if isinstance(fields, dict) else ""
+                    eff_vt_for_cc = veh.vehicle_type or draft_vt_for_cc or None
+                    raw_cc_ok = VehicleCapacityParser.is_plausible_for_vehicle(raw_cc, vehicle_type=eff_vt_for_cc)
+                    veh_cc_ok = bool(veh.engine_cc) and VehicleCapacityParser.is_plausible_for_vehicle(
+                        veh.engine_cc,
+                        vehicle_type=eff_vt_for_cc,
+                    )
+                    if raw_cc_ok and (not veh.engine_cc or not veh_cc_ok):
+                        veh.engine_cc = raw_cc
                 strict_chassis = normalize_chassis_strict(clean_chassis)
                 if strict_chassis and not normalize_chassis_strict(veh.chassis_no):
                     c_clash = db.scalar(
@@ -1911,6 +1927,34 @@ def process_extraction_job(
             from app.services.marketing_comparison.materialize import materialize_comparison_entries
 
             materialize_comparison_entries(db, str(tenure_id_out))
+            parent_t = db.get(InsuranceTenure, str(tenure_id_out))
+            if (
+                parent_t is not None
+                and q2(parent_t.road_tax) > ZERO
+                and parent_t.include_road_tax is not False
+            ):
+                child_renewals = list(
+                    db.scalars(
+                        select(InsuranceTenure).where(
+                            InsuranceTenure.previous_tenure_id == parent_t.id,
+                            InsuranceTenure.deleted_at.is_(None),
+                            InsuranceTenure.is_discarded == False,
+                        )
+                    ).all()
+                )
+                child_updated = False
+                for child_t in child_renewals:
+                    if q2(child_t.road_tax) == ZERO and child_t.include_road_tax is not False:
+                        has_child_entries = db.scalar(
+                            select(TenureComparisonEntry.id)
+                            .where(TenureComparisonEntry.tenure_id == child_t.id)
+                            .limit(1)
+                        )
+                        if not has_child_entries:
+                            child_t.road_tax = q2(parent_t.road_tax)
+                            child_updated = True
+                if child_updated:
+                    db.commit()
         except Exception as _mat_exc:
             logger.warning("Post-extraction comparison materialization note for tenure %s: %s", tenure_id_out, _mat_exc)
         try:

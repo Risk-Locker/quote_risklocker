@@ -65,6 +65,21 @@ def _eval_ast_node(node: ast.AST, cc: int) -> Decimal | None:
             return op_func(operand)
         except (OverflowError, ValueError, ArithmeticError):
             return None
+    if isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "ceil"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            arg_val = _eval_ast_node(node.args[0], cc)
+            if arg_val is None:
+                return None
+            try:
+                return arg_val.to_integral_value(rounding=ROUND_CEILING)
+            except (OverflowError, ValueError, ArithmeticError):
+                return None
+        return None
     return None
 
 
@@ -462,7 +477,17 @@ def calculate_road_tax(
         else:
             norm_vtype = "EVSaloonCar"
 
-    # 1. Try resolving through active DB rules if Session provided
+    # 1. Electric Vehicles (ZEV - 2026 JPJ Guideline)
+    # Evaluated directly before DB bracket lookup so kW vs W inputs are normalized identically
+    # and cannot collide with stale or mismatched-unit rows in road_tax_rules.
+    if norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
+        watts = normalize_power_to_watts(cc)
+        kw = watts / Decimal("1000")
+        if norm_vtype == "EVMotorcycle":
+            return calculate_ev_motorcycle_road_tax(kw, norm_jur)
+        return calculate_ev_car_road_tax(kw, norm_jur)
+
+    # 2. Try resolving through active DB rules if Session provided
     if db is not None:
         matched_rule = find_matching_rule(
             db=db,
@@ -473,14 +498,6 @@ def calculate_road_tax(
         )
         if matched_rule is not None:
             return q2(compute_rate(matched_rule, engine_cc))
-
-    # 2. Electric Vehicles (ZEV - 2026 JPJ Guideline)
-    if norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
-        watts = normalize_power_to_watts(cc)
-        kw = watts / Decimal("1000")
-        if norm_vtype == "EVMotorcycle":
-            return calculate_ev_motorcycle_road_tax(kw, norm_jur)
-        return calculate_ev_car_road_tax(kw, norm_jur)
 
     # 2. Non-Saloon Car (SUV / MPV / 4x4 / Pickup - Identical for Individual & Company)
     if norm_vtype == "NonSaloonCar":

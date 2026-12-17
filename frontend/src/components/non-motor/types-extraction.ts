@@ -13,7 +13,8 @@ export type NonMotorWorkflowStage =
   | "verified_complete"
   | "not_renewing";
 
-export type NonMotorLayoutVariant = "side_by_side" | "changes" | "brief";
+export type NonMotorLayoutVariant = "side_by_side";
+export type NonMotorMatrixDisplayMode = "check" | "values";
 export type NonMotorCheckPair = "all" | "existing_vs_quote" | "quote_vs_policy";
 export type NonMotorIssueSortMode = "issues_first" | "issues_only" | "all_order";
 

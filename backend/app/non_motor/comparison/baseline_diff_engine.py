@@ -271,6 +271,9 @@ def _compute_pair_views(
     if "existing_policy" in slot_payloads and "renewal_quotation" in slot_payloads:
         eq_p = period_by_slot["renewal_quotation"]
         views["existing_vs_quote"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_quotation", period_delta=eq_p["text"], period_mismatch=bool(eq_p["is_mismatch"]), ai_comparison=ai_comp)
+    if "existing_policy" in slot_payloads and "renewal_policy" in slot_payloads:
+        ep_p = period_by_slot["renewal_policy"]
+        views["existing_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_policy", period_delta=ep_p["text"], period_mismatch=bool(ep_p["is_mismatch"]), ai_comparison=ai_comp)
     if "renewal_quotation" in slot_payloads and "renewal_policy" in slot_payloads:
         qp = evaluate_quote_policy_period(slot_payloads)
         views["quote_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="renewal_quotation", target_slot="renewal_policy", period_delta=qp["text"], period_mismatch=bool(qp["is_mismatch"]), ai_comparison=ai_comp)

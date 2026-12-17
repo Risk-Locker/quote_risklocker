@@ -9,6 +9,7 @@ import type {
   NonMotorFleetCallLog,
   NonMotorIssueSortMode,
   NonMotorLayoutVariant,
+  NonMotorMatrixDisplayMode,
   NonMotorPageLogEntry,
   NonMotorSlotKey,
   NonMotorWorkflowStage,
@@ -18,7 +19,21 @@ export interface NonMotorPdfInspectOptions {
   query?: string | null;
   fallbackQuery?: string | null;
   label?: string | null;
-  tone?: "diff" | "match" | "info";
+  tone?: "diff" | "review" | "match" | "info";
+  baselinePage?: number | null;
+  baselineQuery?: string | null;
+  baselineFallbackQuery?: string | null;
+  counterparts?: Partial<
+    Record<
+      NonMotorSlotKey,
+      {
+        page?: number | null;
+        query?: string | null;
+        fallbackQuery?: string | null;
+        tone?: "diff" | "review" | "match" | "info";
+      }
+    >
+  >;
 }
 
 export interface NonMotorPdfLocateBox {
@@ -485,12 +500,13 @@ export interface NonMotorComparisonSummary {
     minor_wording_count: number;
     structured_material_count: number;
   };
-  pair_views?: Partial<Record<"existing_vs_quote" | "quote_vs_policy", NonMotorPairViewSummary>>;
+  pair_views?: Partial<Record<"existing_vs_quote" | "existing_vs_policy" | "quote_vs_policy", NonMotorPairViewSummary>>;
 }
 
 export interface WorkspaceLayoutProps {
   session: NonMotorSessionDetail;
   sampleMode: boolean;
+  matrixDisplayMode: NonMotorMatrixDisplayMode;
   checkPair: NonMotorCheckPair;
   issueSortMode: NonMotorIssueSortMode;
   visibleSlots: NonMotorSlotKey[];
@@ -502,6 +518,7 @@ export interface WorkspaceLayoutProps {
   verifyingStage?: boolean;
   inspectedSlot: NonMotorSlotKey;
   focusedLabel: string | null;
+  onSetMatrixDisplayMode: (mode: NonMotorMatrixDisplayMode) => void;
   onSetCheckPair: (pair: NonMotorCheckPair) => void;
   onSetIssueSortMode: (mode: NonMotorIssueSortMode) => void;
   onFocusLabel: (label: string | null) => void;
