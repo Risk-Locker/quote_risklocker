@@ -7,11 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { NonMotorAnalysisPanel } from "../NonMotorAnalysisPanel";
 import { NonMotorPdfDrawer } from "../NonMotorPdfDrawer";
-import { ViewChangesOnly } from "../views/ViewChangesOnly";
-import { ViewExecutiveBrief } from "../views/ViewExecutiveBrief";
 import { ViewSideBySide } from "../views/ViewSideBySide";
 import type {
-  NonMotorLayoutVariant,
   NonMotorPdfInspectOptions,
   NonMotorSessionDetail,
   NonMotorSlotKey,
@@ -58,7 +55,6 @@ export function SessionNotesDrawer({
 
 export function WorkspaceDockPaneContent({
   paneId,
-  viewMode,
   currentSession,
   layoutProps,
   sampleMode,
@@ -66,6 +62,8 @@ export function WorkspaceDockPaneContent({
   inspectedSlot,
   inspectedPage,
   inspectTarget,
+  pdfDualMode,
+  onSetPdfDualMode,
   onRunCompare,
   onFocusLabel,
   onInspectPage,
@@ -74,7 +72,6 @@ export function WorkspaceDockPaneContent({
   onClosePane,
 }: {
   paneId: "workspace" | NonMotorDockPaneId;
-  viewMode: NonMotorLayoutVariant;
   currentSession: NonMotorSessionDetail;
   layoutProps: WorkspaceLayoutProps;
   sampleMode: boolean;
@@ -82,6 +79,8 @@ export function WorkspaceDockPaneContent({
   inspectedSlot: NonMotorSlotKey;
   inspectedPage: number;
   inspectTarget?: PdfInspectTarget;
+  pdfDualMode: boolean;
+  onSetPdfDualMode: (dual: boolean) => void;
   onRunCompare: () => void;
   onFocusLabel: (l: string | null) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -92,13 +91,7 @@ export function WorkspaceDockPaneContent({
   if (paneId === "workspace") {
     return (
       <div className="h-full overflow-y-auto pr-0.5 space-y-3">
-        {viewMode === "side_by_side" ? (
-          <ViewSideBySide {...layoutProps} />
-        ) : viewMode === "changes" ? (
-          <ViewChangesOnly {...layoutProps} />
-        ) : (
-          <ViewExecutiveBrief {...layoutProps} />
-        )}
+        <ViewSideBySide {...layoutProps} />
       </div>
     );
   }
@@ -124,11 +117,9 @@ export function WorkspaceDockPaneContent({
         documents={currentSession.documents}
         activeSlot={inspectedSlot}
         pageNumber={inspectedPage}
-        inspectQuery={inspectTarget?.query}
-        inspectFallbackQuery={inspectTarget?.fallbackQuery}
-        inspectLabel={inspectTarget?.label}
-        inspectTone={inspectTarget?.tone}
-        inspectNonce={inspectTarget?.nonce}
+        inspectTarget={inspectTarget}
+        dualMode={pdfDualMode}
+        onSetDualMode={onSetPdfDualMode}
         onSelectSlot={onSelectPdfSlot}
         onPageChange={onPageChange}
         onClose={() => onClosePane("pdf")}

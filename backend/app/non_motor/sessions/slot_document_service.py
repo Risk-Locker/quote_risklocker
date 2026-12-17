@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from typing import Any
 from uuid import uuid4
 
@@ -20,6 +22,38 @@ from app.services.document_security import quarantined_pdf
 from app.storage.supabase import StorageError, StorageNotFound, SupabaseStorage
 
 NON_MOTOR_MAX_PDF_BYTES = 35 * 1024 * 1024
+_PDF_CACHE_MAX_ENTRIES = 32
+_PDF_CACHE_MAX_BYTES = 150 * 1024 * 1024
+_pdf_bytes_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
+_pdf_cache_total_bytes = 0
+_pdf_cache_lock = threading.Lock()
+
+
+def _cache_get_pdf(cache_key: tuple[str, str, str]) -> bytes | None:
+    with _pdf_cache_lock:
+        data = _pdf_bytes_cache.get(cache_key)
+        if data is not None:
+            _pdf_bytes_cache.move_to_end(cache_key)
+        return data
+
+
+def _cache_put_pdf(cache_key: tuple[str, str, str], pdf_bytes: bytes) -> None:
+    global _pdf_cache_total_bytes
+    size = len(pdf_bytes)
+    if size <= 0 or size > _PDF_CACHE_MAX_BYTES:
+        return
+    with _pdf_cache_lock:
+        prev = _pdf_bytes_cache.pop(cache_key, None)
+        if prev is not None:
+            _pdf_cache_total_bytes -= len(prev)
+        while _pdf_bytes_cache and (
+            len(_pdf_bytes_cache) >= _PDF_CACHE_MAX_ENTRIES
+            or _pdf_cache_total_bytes + size > _PDF_CACHE_MAX_BYTES
+        ):
+            _, evicted = _pdf_bytes_cache.popitem(last=False)
+            _pdf_cache_total_bytes -= len(evicted)
+        _pdf_bytes_cache[cache_key] = pdf_bytes
+        _pdf_cache_total_bytes += size
 
 
 def _safe_filename(name: str) -> str:
@@ -159,6 +193,11 @@ def fetch_slot_pdf_bytes(db: Session, settings: Settings, *, session_id: str, sl
     if doc is None:
         raise AppError("No PDF found for this slot.", 404)
 
+    cache_key = (doc.storage_bucket or "", doc.object_key or "", doc.sha256 or "")
+    cached = _cache_get_pdf(cache_key)
+    if cached is not None:
+        return cached, doc.original_filename
+
     storage = SupabaseStorage(settings, bucket=doc.storage_bucket)
     try:
         pdf_bytes = storage.download_bytes(doc.object_key)
@@ -166,4 +205,5 @@ def fetch_slot_pdf_bytes(db: Session, settings: Settings, *, session_id: str, sl
         raise AppError("Stored PDF object could not be found in Non-Motor bucket.", 404) from exc
     except StorageError as exc:
         raise AppError(f"Could not download PDF: {exc}", 502) from exc
+    _cache_put_pdf(cache_key, pdf_bytes)
     return pdf_bytes, doc.original_filename

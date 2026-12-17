@@ -4,15 +4,18 @@ import { Sparkle } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { extractDisplayPayload } from "../columns/aligned-tracks";
 import type {
+  NonMotorComparisonSummary,
   NonMotorDocumentDetail,
   NonMotorExtractedPayload,
   NonMotorFieldDiffRow,
   NonMotorIssueSortMode,
+  NonMotorMatrixDisplayMode,
   NonMotorPdfInspectOptions,
   NonMotorSlotKey,
 } from "../types";
 import { CitationBadge, MatrixRow, MatrixSectionBar, type MatrixRowCell } from "./MatrixPrimitives";
-import { formatFriendlyFleetLabel, getFieldProvenance, isRowMaterialDiff } from "./matrix-utils";
+import { isRowAnyAttention, resolveScalarCellStatus } from "./matrix-cell-status";
+import { formatFriendlyFleetLabel, getFieldProvenance } from "./matrix-utils";
 
 const SUMMARY_KEYS = [
   { key: "insurer", label: "Insurer", get: (p: NonMotorExtractedPayload | null) => p?.policy_summary?.insurer, expectedDiff: true },
@@ -34,40 +37,124 @@ const PREMIUM_KEYS = [
   { key: "total_due", label: "Total Due", get: (p: NonMotorExtractedPayload | null) => p?.premium_breakdown?.total_payable || p?.policy_summary?.total_payable },
 ];
 
+type PairFieldEntry = NonNullable<NonNullable<NonMotorComparisonSummary["pair_views"]>["existing_vs_quote"]>["field_diffs"][number];
+
+function indexPairFields(list?: PairFieldEntry[]) {
+  const out: Record<string, PairFieldEntry> = {};
+  for (const f of list || []) {
+    if (f.key) out[f.key.toLowerCase()] = f;
+    if (f.label) out[f.label.toLowerCase()] = f;
+  }
+  return out;
+}
+
 export function MatrixSecondarySections({
-  shownSlots, gridTemplateColumns, documents, fieldDiffs, sectionCollapsed, issueSortMode, sampleMode, extractingSlot,
-  onToggleSection, onInspectPage, onTriggerExtract,
+  shownSlots,
+  gridTemplateColumns,
+  displayMode,
+  documents,
+  summary,
+  fieldDiffs,
+  sectionCollapsed,
+  issueSortMode,
+  sampleMode,
+  extractingSlot,
+  onToggleSection,
+  onInspectPage,
+  onTriggerExtract,
 }: {
-  shownSlots: NonMotorSlotKey[]; gridTemplateColumns: string;
+  shownSlots: NonMotorSlotKey[];
+  gridTemplateColumns: string;
+  displayMode: NonMotorMatrixDisplayMode;
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
-  fieldDiffs: NonMotorFieldDiffRow[]; sectionCollapsed: Record<string, boolean>;
-  issueSortMode: NonMotorIssueSortMode; sampleMode: boolean; extractingSlot: NonMotorSlotKey | null;
+  summary?: NonMotorComparisonSummary;
+  fieldDiffs: NonMotorFieldDiffRow[];
+  sectionCollapsed: Record<string, boolean>;
+  issueSortMode: NonMotorIssueSortMode;
+  sampleMode: boolean;
+  extractingSlot: NonMotorSlotKey | null;
   onToggleSection: (k: string) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
 }) {
   const payloads = Object.fromEntries(shownSlots.map((s) => [s, extractDisplayPayload(documents[s]).payload])) as Record<NonMotorSlotKey, NonMotorExtractedPayload | null>;
+  const basePayload = extractDisplayPayload(documents.existing_policy).payload;
   const fdByKey = Object.fromEntries(fieldDiffs.map((f) => [(f.key || f.label).toLowerCase(), f]));
-  const filterSpec = (spec: { key: string; label: string; expectedDiff?: boolean }) => {
-    const fd = fdByKey[spec.key] || fdByKey[spec.label.toLowerCase()];
-    return issueSortMode !== "issues_only" || isRowMaterialDiff(fd?.changed ? "changed" : "match", fd?.semantic_verdict, spec.expectedDiff || fd?.expected_to_differ);
-  };
-  const summaryRows = SUMMARY_KEYS.filter(filterSpec);
-  const premiumRows = PREMIUM_KEYS.filter(filterSpec);
+  const quoteFdByKey = indexPairFields(summary?.pair_views?.existing_vs_quote?.field_diffs);
+  const policyFdByKey = indexPairFields(summary?.pair_views?.existing_vs_policy?.field_diffs);
+
+  const buildRows = (specs: typeof SUMMARY_KEYS, forceMono?: boolean) =>
+    specs
+      .map((spec) => {
+        const fd = fdByKey[spec.key] || fdByKey[spec.label.toLowerCase()];
+        const baseVal = fd?.values?.existing_policy ?? spec.get(basePayload) ?? null;
+
+        const cells: MatrixRowCell[] = shownSlots.map((slot) => {
+          const pairFd =
+            slot === "renewal_quotation"
+              ? quoteFdByKey[spec.key] || quoteFdByKey[spec.label.toLowerCase()]
+              : slot === "renewal_policy"
+                ? policyFdByKey[spec.key] || policyFdByKey[spec.label.toLowerCase()]
+                : null;
+          const val =
+            slot === "existing_policy"
+              ? baseVal
+              : pairFd?.target_value ?? fd?.values?.[slot] ?? spec.get(payloads[slot]) ?? null;
+          const prov = getFieldProvenance(payloads[slot], spec.key);
+          const resolved = resolveScalarCellStatus({
+            slot,
+            docReady: documents[slot]?.extraction_status === "ready",
+            value: val,
+            baseValue: baseVal,
+            pairRow: pairFd || (slot !== "existing_policy" && !summary?.pair_views ? fd : null),
+            expectedToDiffer: Boolean(spec.expectedDiff || fd?.expected_to_differ),
+          });
+          return {
+            slot,
+            value: val,
+            page: prov.page,
+            query: prov.quote || val,
+            fallbackQuery: val,
+            hasDoc: Boolean(documents[slot]),
+            status: resolved.status,
+            statusReason: resolved.reason,
+          };
+        });
+
+        const attention = isRowAnyAttention(cells.map((c) => c.status));
+        return { spec, fd, cells, attention, forceMono };
+      })
+      .filter((r) => issueSortMode !== "issues_only" || r.attention);
+
+  const summaryRows = buildRows(SUMMARY_KEYS);
+  const premiumRows = buildRows(PREMIUM_KEYS, true);
+
   const totalClauses = shownSlots.reduce((acc, s) => acc + (payloads[s]?.clauses_and_warranties?.length || 0), 0);
   const totalExcesses = shownSlots.reduce((acc, s) => acc + (payloads[s]?.excesses_and_deductibles?.length || 0), 0);
-  const totalAudit = shownSlots.reduce((acc, s) => acc + (payloads[s]?.endorsements?.length || 0) + (payloads[s]?.dynamic_sections?.length || 0) + (documents[s]?.extraction_meta?.skipped_boilerplate_pages?.length || 0), 0);
+  const totalAudit = shownSlots.reduce(
+    (acc, s) =>
+      acc +
+      (payloads[s]?.endorsements?.length || 0) +
+      (payloads[s]?.dynamic_sections?.length || 0) +
+      (documents[s]?.extraction_meta?.skipped_boilerplate_pages?.length || 0),
+    0,
+  );
 
-  const renderFieldBand = (specs: typeof SUMMARY_KEYS, forceMono?: boolean) => specs.map((spec) => {
-    const fd = fdByKey[spec.key] || fdByKey[spec.label.toLowerCase()];
-    const mat = isRowMaterialDiff(fd?.changed ? "changed" : "match", fd?.semantic_verdict, spec.expectedDiff || fd?.expected_to_differ);
-    const cells: MatrixRowCell[] = shownSlots.map((slot) => {
-      const val = fd?.values?.[slot] ?? spec.get(payloads[slot]) ?? null;
-      const prov = getFieldProvenance(payloads[slot], spec.key);
-      return { slot, value: val, page: prov.page, query: prov.quote || val, fallbackQuery: val, hasDoc: Boolean(documents[slot]) };
-    });
-    return <MatrixRow key={spec.key} label={spec.label} gridTemplateColumns={gridTemplateColumns} cells={cells} isMaterial={mat} semanticVerdict={fd?.semantic_verdict} semanticReason={fd?.semantic_reason} mono={forceMono || ("mono" in spec && Boolean(spec.mono))} onInspectPage={onInspectPage} />;
-  });
+  const renderFieldBand = (rows: ReturnType<typeof buildRows>) =>
+    rows.map(({ spec, fd, cells, forceMono }) => (
+      <MatrixRow
+        key={spec.key}
+        label={spec.label}
+        gridTemplateColumns={gridTemplateColumns}
+        cells={cells}
+        displayMode={displayMode}
+        isMaterial={cells.some((c) => c.status === "mismatch")}
+        semanticVerdict={fd?.semantic_verdict}
+        semanticReason={fd?.semantic_reason}
+        mono={forceMono || ("mono" in spec && Boolean(spec.mono))}
+        onInspectPage={onInspectPage}
+      />
+    ));
 
   return (
     <div>
@@ -83,11 +170,32 @@ export function MatrixSecondarySections({
           <MatrixSectionBar sectionKey="premium" title="Premium & Tax Breakdown" count={PREMIUM_KEYS.length} open={!sectionCollapsed.premium} onToggle={onToggleSection} />
           {!sectionCollapsed.premium && (
             <>
-              {renderFieldBand(premiumRows, true)}
+              {renderFieldBand(premiumRows)}
               <MatrixRow
                 label="Decimal Math Audit"
                 gridTemplateColumns={gridTemplateColumns}
-                cells={shownSlots.map((slot) => ({ slot, value: payloads[slot]?.math_audit?.summary_note || payloads[slot]?.premium_breakdown?.math_check_note || "—", page: payloads[slot]?.premium_breakdown?.page_number, hasDoc: Boolean(documents[slot]) }))}
+                displayMode={displayMode}
+                cells={shownSlots.map((slot) => {
+                  const doc = documents[slot];
+                  const p = payloads[slot];
+                  const mathOk = doc?.extraction_meta?.math_verified;
+                  const note = p?.math_audit?.summary_note || p?.premium_breakdown?.math_check_note || "—";
+                  return {
+                    slot,
+                    value: note,
+                    page: p?.premium_breakdown?.page_number,
+                    hasDoc: Boolean(doc),
+                    status:
+                      slot === "existing_policy"
+                        ? "baseline"
+                        : doc?.extraction_status !== "ready"
+                          ? "empty"
+                          : mathOk === false
+                            ? "mismatch"
+                            : "match",
+                    statusReason: note !== "—" ? note : undefined,
+                  };
+                })}
                 onInspectPage={onInspectPage}
               />
             </>
@@ -100,46 +208,89 @@ export function MatrixSecondarySections({
           <MatrixSectionBar sectionKey="clauses" title="Standard Clauses & Warranties" count={totalClauses} open={!sectionCollapsed.clauses} onToggle={onToggleSection} />
           {!sectionCollapsed.clauses && (
             <div style={{ gridTemplateColumns }} className="grid border-b border-[var(--rl-border)] bg-white">
-              <div className="px-4 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Clauses & Warranties</div>
-              {shownSlots.map((slot) => (
-                <div key={slot} className="px-4 py-3 border-l border-[var(--rl-border)]/70 space-y-1.5 text-[12px]">
-                  {(payloads[slot]?.clauses_and_warranties || []).slice(0, 24).map((c, idx) => (
-                    <div key={idx} className="flex items-start justify-between gap-2">
-                      <span className="text-[var(--rl-text-strong)]">{c.code ? <span className="font-mono text-[10.5px] text-[var(--rl-text-muted)] mr-1">{c.code}</span> : null}{c.title}</span>
-                      <CitationBadge page={c.page_number} onClick={() => onInspectPage(slot, c.page_number || 1, { query: c.evidence_quote || c.title, fallbackQuery: c.title, label: c.title, tone: "info" })} />
+              <div className="px-3.5 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Clauses & Warranties</div>
+              {shownSlots.map((slot) => {
+                const list = payloads[slot]?.clauses_and_warranties || [];
+                if (slot !== "existing_policy" && displayMode === "check") {
+                  const first = list[0];
+                  return (
+                    <div key={slot} className="px-2 py-3 border-l border-[var(--rl-border)]/70 flex items-center justify-center">
+                      {list.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onInspectPage(slot, first?.page_number || 1, { query: first?.evidence_quote || first?.title, fallbackQuery: first?.title, label: "Clauses & Warranties", tone: "info" })}
+                          className="rounded-[4px] border border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+                          title="Inspect clauses in PDF"
+                        >
+                          {list.length} item{list.length === 1 ? "" : "s"}
+                        </button>
+                      ) : (
+                        <span className="text-[var(--rl-text-muted)]">—</span>
+                      )}
                     </div>
-                  ))}
-                  {!(payloads[slot]?.clauses_and_warranties?.length) && <span className="text-[var(--rl-text-muted)]">—</span>}
-                </div>
-              ))}
+                  );
+                }
+                return (
+                  <div key={slot} className="px-3.5 py-3 border-l border-[var(--rl-border)]/70 space-y-1.5 text-[12px]">
+                    {list.slice(0, 24).map((c, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2">
+                        <span className="text-[var(--rl-text-strong)]">{c.code ? <span className="font-mono text-[10.5px] text-[var(--rl-text-muted)] mr-1">{c.code}</span> : null}{c.title}</span>
+                        <CitationBadge page={c.page_number} onClick={() => onInspectPage(slot, c.page_number || 1, { query: c.evidence_quote || c.title, fallbackQuery: c.title, label: c.title, tone: "info" })} />
+                      </div>
+                    ))}
+                    {!list.length && <span className="text-[var(--rl-text-muted)]">—</span>}
+                  </div>
+                );
+              })}
             </div>
           )}
 
           <MatrixSectionBar sectionKey="excesses" title="Excesses & Deductibles" count={totalExcesses} open={!sectionCollapsed.excesses} onToggle={onToggleSection} />
           {!sectionCollapsed.excesses && (
             <div style={{ gridTemplateColumns }} className="grid border-b border-[var(--rl-border)] bg-white">
-              <div className="px-4 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Standalone Excesses</div>
-              {shownSlots.map((slot) => (
-                <div key={slot} className="px-4 py-3 border-l border-[var(--rl-border)]/70 space-y-1.5 text-[12px]">
-                  {(payloads[slot]?.excesses_and_deductibles || []).map((ex, idx) => (
-                    <div key={idx} className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-medium text-[var(--rl-text-strong)]">{ex.title}</div>
-                        <div className="font-mono text-[11px] text-[var(--rl-text-muted)]">{ex.amount_or_formula}</div>
-                      </div>
-                      <CitationBadge page={ex.page_number} onClick={() => onInspectPage(slot, ex.page_number || 1, { query: ex.evidence_quote || ex.amount_or_formula || ex.title, fallbackQuery: ex.title, label: ex.title, tone: "info" })} />
+              <div className="px-3.5 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Standalone Excesses</div>
+              {shownSlots.map((slot) => {
+                const list = payloads[slot]?.excesses_and_deductibles || [];
+                if (slot !== "existing_policy" && displayMode === "check") {
+                  const first = list[0];
+                  return (
+                    <div key={slot} className="px-2 py-3 border-l border-[var(--rl-border)]/70 flex items-center justify-center">
+                      {list.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onInspectPage(slot, first?.page_number || 1, { query: first?.evidence_quote || first?.title, fallbackQuery: first?.title, label: "Excesses", tone: "info" })}
+                          className="rounded-[4px] border border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+                        >
+                          {list.length} item{list.length === 1 ? "" : "s"}
+                        </button>
+                      ) : (
+                        <span className="text-[var(--rl-text-muted)]">—</span>
+                      )}
                     </div>
-                  ))}
-                  {!(payloads[slot]?.excesses_and_deductibles?.length) && <span className="text-[var(--rl-text-muted)]">None printed</span>}
-                </div>
-              ))}
+                  );
+                }
+                return (
+                  <div key={slot} className="px-3.5 py-3 border-l border-[var(--rl-border)]/70 space-y-1.5 text-[12px]">
+                    {list.map((ex, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-medium text-[var(--rl-text-strong)]">{ex.title}</div>
+                          <div className="font-mono text-[11px] text-[var(--rl-text-muted)]">{ex.amount_or_formula}</div>
+                        </div>
+                        <CitationBadge page={ex.page_number} onClick={() => onInspectPage(slot, ex.page_number || 1, { query: ex.evidence_quote || ex.amount_or_formula || ex.title, fallbackQuery: ex.title, label: ex.title, tone: "info" })} />
+                      </div>
+                    ))}
+                    {!list.length && <span className="text-[var(--rl-text-muted)]">None printed</span>}
+                  </div>
+                );
+              })}
             </div>
           )}
 
           <MatrixSectionBar sectionKey="audit" title="Endorsements, Class Details & Audit Log" count={totalAudit} open={!sectionCollapsed.audit} onToggle={onToggleSection} />
           {!sectionCollapsed.audit && (
             <div style={{ gridTemplateColumns }} className="grid border-b border-[var(--rl-border)] bg-white">
-              <div className="px-4 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Endorsements & Logs</div>
+              <div className="px-3.5 py-3 text-[12px] font-medium text-[var(--rl-text-muted)]">Endorsements & Logs</div>
               {shownSlots.map((slot) => {
                 const doc = documents[slot];
                 const p = payloads[slot];
@@ -148,18 +299,18 @@ export function MatrixSecondarySections({
                 const fleet = doc?.extraction_meta?.fleet_calls || [];
                 const canReread = !sampleMode && doc && (skipped.length > 0 || pageLogs.some((l) => l.status === "skipped") || ((doc.page_count || 0) >= 13 && !doc.extraction_meta?.triage_bypassed));
                 return (
-                  <div key={slot} className="px-4 py-3 border-l border-[var(--rl-border)]/70 space-y-2 text-[11.5px]">
+                  <div key={slot} className="px-3 py-3 border-l border-[var(--rl-border)]/70 space-y-2 text-[11.5px] min-w-0">
                     {(p?.endorsements || []).map((e, i) => (
-                      <div key={i} className="flex items-start justify-between gap-2 border-b border-[var(--rl-border)]/60 pb-1.5">
-                        <div>
-                          <div className="font-mono font-semibold text-[var(--rl-text-strong)]">{e.endorsement_no || `Endorsement #${i + 1}`}</div>
-                          <div className="text-[var(--rl-text-muted)]">{e.summary}</div>
+                      <div key={i} className="flex items-start justify-between gap-1.5 border-b border-[var(--rl-border)]/60 pb-1.5">
+                        <div className="min-w-0">
+                          <div className="font-mono font-semibold text-[var(--rl-text-strong)] truncate">{e.endorsement_no || `Endorsement #${i + 1}`}</div>
+                          <div className="text-[var(--rl-text-muted)] break-words">{e.summary}</div>
                         </div>
                         <CitationBadge page={e.page_number} onClick={() => onInspectPage(slot, e.page_number || 1, { query: e.evidence_quote || e.endorsement_no || e.summary, fallbackQuery: e.summary, label: e.endorsement_no || "Endorsement", tone: "info" })} />
                       </div>
                     ))}
                     {skipped.map((sp) => (
-                      <div key={sp.page_number} className="flex items-center justify-between gap-2 text-[var(--rl-text-muted)]">
+                      <div key={sp.page_number} className="flex items-center justify-between gap-1.5 text-[var(--rl-text-muted)]">
                         <span className="truncate">{sp.reason || sp.brief_label}</span>
                         <CitationBadge page={sp.page_number} onClick={() => onInspectPage(slot, sp.page_number)} />
                       </div>

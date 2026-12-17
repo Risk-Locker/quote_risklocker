@@ -140,6 +140,10 @@ export function useNonMotorWorkspaceController(sessionId: string) {
       fallbackQuery: opts?.fallbackQuery ?? null,
       label: opts?.label ?? null,
       tone: opts?.tone ?? "diff",
+      baselinePage: opts?.baselinePage ?? null,
+      baselineQuery: opts?.baselineQuery ?? null,
+      baselineFallbackQuery: opts?.baselineFallbackQuery ?? null,
+      counterparts: opts?.counterparts,
       nonce: prev.nonce + 1,
     }));
     if (!sampleMode && !layout.openPanes.pdf) layout.togglePane("pdf");

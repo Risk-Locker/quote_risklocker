@@ -3,25 +3,24 @@
 import Link from "next/link";
 import type { Route } from "next";
 import { CheckCircle, CircleDashed, FilePdf, SpinnerGap, Warning } from "@phosphor-icons/react";
-import { SLOT_META, SLOT_ORDER, type NonMotorCheckPair, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
-import { countPairMismatches } from "./pair-summary-utils";
+import { SLOT_META, SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
 
 interface DealProgressStepperProps {
   session: NonMotorSessionDetail;
-  activeCheckPair: NonMotorCheckPair;
   onInspectSlot: (slot: NonMotorSlotKey) => void;
-  onSelectCheckPair: (pair: NonMotorCheckPair) => void;
 }
 
 export function DealProgressStepper({
   session,
-  activeCheckPair,
   onInspectSlot,
-  onSelectCheckPair,
 }: DealProgressStepperProps) {
-  const quoteDoc = session.documents.renewal_quotation;
-  const eqIssues = countPairMismatches(session.comparison_summary, "existing_vs_quote");
-  const qpIssues = countPairMismatches(session.comparison_summary, "quote_vs_policy");
+  const eqIssues = session.comparison_summary?.pair_views?.existing_vs_quote?.material_diff_count
+    ?? session.comparison_summary?.pair_views?.existing_vs_quote?.mismatch_count
+    ?? 0;
+  const epIssues = session.comparison_summary?.pair_views?.existing_vs_policy?.material_diff_count
+    ?? session.comparison_summary?.pair_views?.existing_vs_policy?.mismatch_count
+    ?? 0;
+
   const quoteVerified =
     session.workflow_stage === "quote_verified" ||
     session.workflow_stage === "policy_uploaded" ||
@@ -39,31 +38,19 @@ export function DealProgressStepper({
           (slot === "existing_policy" && ready) ||
           (slot === "renewal_quotation" && quoteVerified) ||
           (slot === "renewal_policy" && policyVerified);
-        const targetPair: NonMotorCheckPair | null =
-          slot === "renewal_quotation" && ready && session.documents.existing_policy?.extraction_status === "ready"
-            ? "existing_vs_quote"
-            : slot === "renewal_policy" && ready && quoteDoc?.extraction_status === "ready"
-              ? "quote_vs_policy"
-              : null;
-        const stepIssues = slot === "renewal_quotation" ? eqIssues : slot === "renewal_policy" ? qpIssues : 0;
-        const isPairActive = Boolean(targetPair && activeCheckPair === targetPair);
+        const stepIssues = slot === "renewal_quotation" ? eqIssues : slot === "renewal_policy" ? epIssues : 0;
 
         return (
           <div key={slot} className="flex items-center gap-1">
             {idx > 0 && <span className="text-[var(--rl-border)] text-[11px]">→</span>}
             <button
               type="button"
-              onClick={() => {
-                if (doc) onInspectSlot(slot);
-                if (targetPair) onSelectCheckPair(isPairActive ? "all" : targetPair);
-              }}
+              onClick={() => { if (doc) onInspectSlot(slot); }}
               title={doc ? `${meta.label}: ${doc.original_filename}` : `${meta.label}: Awaiting upload`}
               className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                isPairActive
-                  ? "border-[var(--rl-black)] bg-[var(--rl-bg)] text-[var(--rl-text-strong)] font-semibold"
-                  : ready
-                    ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
-                    : "border-dashed border-[var(--rl-border)] bg-transparent text-[var(--rl-text-muted)]"
+                ready
+                  ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+                  : "border-dashed border-[var(--rl-border)] bg-transparent text-[var(--rl-text-muted)]"
               }`}
             >
               {stageDone ? (

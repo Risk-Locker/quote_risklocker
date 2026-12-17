@@ -205,19 +205,63 @@ const MOCK_SESSION_DETAIL = {
       { key: "total_due", label: "Total Due", values: { existing_policy: "RM 1,000.00", renewal_quotation: "RM 1,250.00", renewal_policy: null }, status: "mismatch", delta_text: "+RM 250.00", delta_by_slot: { renewal_quotation: "+RM 250.00", renewal_policy: null } },
       { key: "chargeable_perils", label: "Chargeable Perils", values: { existing_policy: "1 chargeable", renewal_quotation: "0 chargeable", renewal_policy: null }, status: "mismatch", delta_text: "Mismatch!" },
     ],
-    issue_counts: { material_diff_count: 5, critical_alert_count: 2, minor_wording_count: 0, structured_material_count: 5 },
+    issue_counts: { material_diff_count: 5, critical_alert_count: 2, minor_wording_count: 1, structured_material_count: 5 },
     material_diff_count: 5,
     critical_alert_count: 2,
     property_item_diffs: [],
     peril_diffs: [
       { key: "FP012B", canonical_code: "FP012B", title: "Flood / Storm & Tempest", charge_type: "chargeable", values: { existing_policy: "FP012B · Included", renewal_quotation: null, renewal_policy: null }, status: "dropped", severity: "critical" },
     ],
+    pair_views: {
+      existing_vs_quote: {
+        base_slot: "existing_policy",
+        target_slot: "renewal_quotation",
+        mismatch_count: 4,
+        material_diff_count: 4,
+        must_check_rows: [
+          { key: "policy_period", label: "Policy Period", values: { existing_policy: "01/01/2026 → 11/01/2026", renewal_quotation: "12/01/2026 → 11/01/2027", renewal_policy: null }, status: "match", delta_text: "Continuous", period_continuity_by_slot: { renewal_quotation: { text: "Continuous (+1d)", is_mismatch: false } } },
+          { key: "location_no", label: "Location No.", values: { existing_policy: "Loc 01", renewal_quotation: "Loc 02", renewal_policy: null }, status: "mismatch", delta_text: null },
+          { key: "situation_of_risk", label: "Situation of Risk", values: { existing_policy: "Lot 453, Jalan Industri, Johor Bahru", renewal_quotation: "Lot 453, Jln Industri, Johor Bahru", renewal_policy: null }, status: "match", semantic_verdict: "minor_wording", semantic_reason: "Minor abbreviation nuance", delta_text: null },
+          { key: "construction_class", label: "Construction", values: { existing_policy: "C1A", renewal_quotation: "C1A", renewal_policy: null }, status: "match", delta_text: null },
+          { key: "occupied_as", label: "Occupied As", values: { existing_policy: "Warehouse", renewal_quotation: "Warehouse", renewal_policy: null }, status: "match", delta_text: null },
+          { key: "piam_code", label: "PIAM Code", values: { existing_policy: "1204", renewal_quotation: "1204", renewal_policy: null }, status: "match", delta_text: null },
+          { key: "sum_insured_totals", label: "Total Sum Insured", values: { existing_policy: "RM 1,000,000.00", renewal_quotation: "RM 1,000,000.00", renewal_policy: null }, status: "match", delta_text: "RM 0.00" },
+          { key: "gross_premium", label: "Gross Premium", values: { existing_policy: "RM 916.67", renewal_quotation: "RM 1,148.15", renewal_policy: null }, status: "mismatch", delta_text: "+RM 231.48" },
+          { key: "total_due", label: "Total Due", values: { existing_policy: "RM 1,000.00", renewal_quotation: "RM 1,250.00", renewal_policy: null }, status: "mismatch", delta_text: "+RM 250.00" },
+        ],
+        field_diffs: [],
+        property_item_diffs: [],
+        peril_diffs: [],
+      },
+      existing_vs_policy: {
+        base_slot: "existing_policy",
+        target_slot: "renewal_policy",
+        mismatch_count: 2,
+        material_diff_count: 2,
+        must_check_rows: [
+          { key: "policy_period", label: "Policy Period", values: { existing_policy: "01/01/2026 → 11/01/2026", renewal_quotation: null, renewal_policy: "12/01/2026 → 11/01/2027" }, status: "match", delta_text: "Continuous", period_continuity_by_slot: { renewal_policy: { text: "Continuous (+1d)", is_mismatch: false } } },
+          { key: "location_no", label: "Location No.", values: { existing_policy: "Loc 01", renewal_quotation: null, renewal_policy: "Loc 01" }, status: "match", delta_text: null },
+          { key: "situation_of_risk", label: "Situation of Risk", values: { existing_policy: "Lot 453, Jalan Industri, Johor Bahru", renewal_quotation: null, renewal_policy: "Lot 453, Jalan Industri, Johor Bahru" }, status: "match", delta_text: null },
+          { key: "construction_class", label: "Construction", values: { existing_policy: "C1A", renewal_quotation: null, renewal_policy: "C1A" }, status: "match", delta_text: null },
+          { key: "occupied_as", label: "Occupied As", values: { existing_policy: "Warehouse", renewal_quotation: null, renewal_policy: "Warehouse" }, status: "match", delta_text: null },
+          { key: "piam_code", label: "PIAM Code", values: { existing_policy: "1204", renewal_quotation: null, renewal_policy: "1204" }, status: "match", delta_text: null },
+          { key: "sum_insured_totals", label: "Total Sum Insured", values: { existing_policy: "RM 1,000,000.00", renewal_quotation: null, renewal_policy: "RM 1,000,000.00" }, status: "match", delta_text: "RM 0.00" },
+          { key: "gross_premium", label: "Gross Premium", values: { existing_policy: "RM 916.67", renewal_quotation: null, renewal_policy: "RM 1,148.15" }, status: "mismatch", delta_text: "+RM 231.48" },
+          { key: "total_due", label: "Total Due", values: { existing_policy: "RM 1,000.00", renewal_quotation: null, renewal_policy: "RM 1,250.00" }, status: "mismatch", delta_text: "+RM 250.00" },
+        ],
+        field_diffs: [],
+        property_item_diffs: [],
+        peril_diffs: [],
+      },
+    },
     ai_comparison: null,
   },
 };
 
-const TINY_JPEG = Buffer.from(
-  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+const TINY_PDF = Buffer.from(
+  "JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5kb2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMS9LaWRzWzQgMCBSXT4+CmVuZG9iagoKMyAwIG9iago8PC9Gb250PDwvaGVsdiA1IDAgUj4+Pj4KZW5kb2JqCg==" +
+    "CjQgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA0MDAgNTAwXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvUGFyZW50IDIgMCBSL0NvbnRlbnRzWzYgMCBSXT4+CmVuZG9iagoKNSAwIG9iago8PC9UeXBlL0ZvbnQvU3VidHlwZS9UeXBlMS9CYXNlRm9udC9IZWx2ZXRpY2EvRW5jb2RpbmcvV2luQW5zaUVuY29kaW5nPj4KZW5kb2JqCg==" +
+    "CjYgMCBvYmoKPDwvTGVuZ3RoIDExOC9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeNocjD0KQkEQg/s5xdzA+c36QCwe2NgJ24mF6C4WWth4fkdJkZAvhN60dlKWknIKhwj3F20e4/lhNe6Tz7u4YcKhLbBUGiYxMP1a/icmLm4mKbGExr16rz6Qv42rW/Eo3urDkNhitmyO3F/6kQ6dTvQFhFofTgplbmRzdHJlYW0KZW5kb2JqCgp4cmVmCjAgNwowMDAwMDAwMDAwIDAwMDAwIGYgCjAwMDAwMDAwMTYgMDAwMDAgbiAKMDAwMDAwMDA2MiAwMDAwMCBuIAowMDAwMDAwMTE0IDAwMDAwIG4gCjAwMDAwMDAxNTUgMDAwMDAgbiAKMDAwMDAwMDI2MiAwMDAwMCBuIAowMDAwMDAwMzUxIDAwMDAwIG4gCgp0cmFpbGVyCjw8L1NpemUgNy9Sb290IDEgMCBSL0lEWzwwNjc4NjIwOUMzQTgyQTQxQzJBNjUyNkNDMkEwQzJCMz48MUIzOTIwOEQ2QUYxMDE3NUQyMzVCMjRDN0I2MTYzMTY+XT4+CnN0YXJ0eHJlZgo1MzgKJSVFT0YK",
   "base64",
 );
 
@@ -242,17 +286,17 @@ async function installNonMotorMocks(
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          page: 14,
-          total_pages: 14,
+          page: 1,
+          total_pages: 1,
           match_kind: "exact",
           query_used: "Loc 02",
-          boxes: [{ x0: 0.1, y0: 0.45, x1: 0.42, y1: 0.48 }],
-          all_matches: [{ page: 1, count: 1, first_y: 0.2 }, { page: 14, count: 1, first_y: 0.45 }],
+          boxes: [{ x0: 0.1, y0: 0.15, x1: 0.42, y1: 0.22 }],
+          all_matches: [{ page: 1, count: 1, first_y: 0.15 }],
         }),
       });
     }
-    if (url.includes("/pdf/page/")) {
-      return route.fulfill({ status: 200, contentType: "image/jpeg", body: TINY_JPEG });
+    if (url.includes("/pdf/annotated") || url.endsWith("/pdf")) {
+      return route.fulfill({ status: 200, contentType: "application/pdf", body: TINY_PDF });
     }
     if (url.includes("/api/auth/me")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_ADMIN_USER) });
     if (url.includes("/api/notifications/unread-count")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ unread_count: 1 }) });
@@ -457,9 +501,19 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     expect(tracker.notifQueries.some((u) => u.includes("portal=non_motor"))).toBe(true);
 
     await page.goto("/non-motor/sessions/sess-1");
-    await expect(page.getByText("+RM 250.00").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Issues Triage/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Brief & Export/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Quick Check/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Full Values/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Issues First/i })).toBeVisible();
     await expect(page.getByLabel("Open Non-Motor AI Copilot")).toHaveCount(0);
+
+    // Quick Check mode shows crisp symbols for Quote/Renewal and full Master Key text for Existing Policy
+    await expect(page.getByText("1204").first()).toBeVisible();
+    await expect(page.getByTestId("nm-cell-status-match").first()).toBeVisible();
+    await expect(page.getByTestId("nm-cell-status-mismatch").first()).toBeVisible();
+    await expect(page.getByTestId("nm-cell-status-review").first()).toBeVisible();
+
     const chromeHeight = await page.getByTestId("nm-top-chrome").evaluate((el) => el.getBoundingClientRect().height);
     expect(chromeHeight).toBeLessThanOrEqual(125);
     for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1107, height: 938 }]) {
@@ -469,16 +523,29 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await page.getByRole("button", { name: /Issues Triage/i }).click();
-    await expect(page.getByText("Flagged Issues & Differences (5)")).toBeVisible();
-    await expect(page.getByText("All 14 PDF pages scanned")).toBeVisible();
-    await expect(page.getByText("Found in 4 places:")).toBeVisible();
-    await page.getByRole("button", { name: "p.14", exact: true }).click();
+    // Full Values mode hides symbols and shows color-coded extracted text
+    await page.getByRole("button", { name: /Full Values/i }).click();
+    await expect(page.getByTestId("nm-cell-status-match")).toHaveCount(0);
+    await expect(page.getByTestId("nm-cell-value-match").first()).toBeVisible();
+    await expect(page.getByTestId("nm-cell-value-mismatch").first()).toBeVisible();
+    await expect(page.getByTestId("nm-cell-value-review").first()).toBeVisible();
+    await expect(page.getByText("+RM 250.00").first()).toBeVisible();
+
+    // Clicking a cell opens Dual PDF Workbench (Existing Policy pinned left + clicked target right) with selectable PDF.js text layer
+    await page.getByTestId("nm-cell-value-mismatch").first().click();
+    await expect(page.getByTestId("pdf-pane-existing_policy")).toBeVisible();
+    await expect(page.getByTestId("pdf-pane-renewal_quotation")).toBeVisible();
     await expect.poll(() => tracker.locateQueries?.length ?? 0).toBeGreaterThan(0);
     await expect(page.locator("iframe")).toHaveCount(0);
     await expect(page.getByTestId("pdf-highlight-box").first()).toBeVisible();
-    await expect(page.getByRole("button", { name: /Copy Issues \(Notepad\)/i }).first()).toBeVisible();
-    await expect(page.getByText(/Verified & Matching Items/)).toBeVisible();
+    await expect(page.locator(".rl-pdf-text-layer").first()).toBeVisible();
+    await expect(page.getByRole("link", { name: /Highlighted PDF/i }).first()).toHaveAttribute("href", /\/pdf\/annotated/);
+
+    // Toggle to Single PDF and back to Dual PDF cleanly
+    await page.getByRole("button", { name: /Single PDF/i }).click();
+    await expect(page.getByTestId("pdf-pane-existing_policy")).toHaveCount(0);
+    await page.getByRole("button", { name: /Dual PDF/i }).click();
+    await expect(page.getByTestId("pdf-pane-existing_policy")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });

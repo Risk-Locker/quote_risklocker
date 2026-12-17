@@ -49,9 +49,7 @@ export const LAYOUT_OPTIONS: Array<{
   name: string;
   tagline: string;
 }> = [
-  { key: "side_by_side", shortLabel: "Side-by-Side", name: "Aligned Side-by-Side", tagline: "Row-locked 3-column comparison with Issues-First ordering" },
-  { key: "changes", shortLabel: "Issues Triage", name: "Issues Triage & Copy List", tagline: "Flagged problems at the top with multi-page PDF finder & Notepad copy" },
-  { key: "brief", shortLabel: "Brief & Export", name: "Executive Brief", tagline: "One-page broker summary, action checklist & client update draft" },
+  { key: "side_by_side", shortLabel: "Side-by-Side", name: "Aligned Side-by-Side", tagline: "Row-locked 3-column comparison against Existing Policy" },
 ];
 
 export const WORKFLOW_STAGE_META: Record<

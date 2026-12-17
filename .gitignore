@@ -87,4 +87,5 @@ CLAUDE.md
 
 # Copied dynamically from node_modules during predev/prebuild
 /frontend/public/maplibre-gl-worker.mjs
+/frontend/public/pdf.worker.min.mjs
 

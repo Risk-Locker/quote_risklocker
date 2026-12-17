@@ -1,0 +1,403 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowSquareOut,
+  CaretLeft,
+  CaretRight,
+  Highlighter,
+  MagnifyingGlass,
+  MagnifyingGlassMinus,
+  MagnifyingGlassPlus,
+  PushPin,
+} from "@phosphor-icons/react";
+import { API_BASE, api } from "@/lib/api";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  SLOT_META,
+  type NonMotorDocumentDetail,
+  type NonMotorPdfLocateResult,
+  type NonMotorSlotKey,
+} from "../types";
+import { PdfPageStage, type PdfHighlightTone } from "./PdfPageStage";
+
+export type SlotSearchTarget = {
+  query?: string | null;
+  fallbackQuery?: string | null;
+  label?: string | null;
+  tone?: PdfHighlightTone;
+  page?: number;
+  nonce: number;
+};
+
+type PdfSlotPaneProps = {
+  sessionId: string;
+  slot: NonMotorSlotKey;
+  doc: NonMotorDocumentDetail | null;
+  pinnedMaster?: boolean;
+  switchableSlots?: NonMotorSlotKey[];
+  documents?: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
+  onSwitchSlot?: (slot: NonMotorSlotKey) => void;
+  target: SlotSearchTarget;
+  onPageChange?: (page: number) => void;
+  emptyMessage?: string;
+};
+
+export function PdfSlotPane({
+  sessionId,
+  slot,
+  doc,
+  pinnedMaster = false,
+  switchableSlots,
+  documents,
+  onSwitchSlot,
+  target,
+  onPageChange,
+  emptyMessage,
+}: PdfSlotPaneProps) {
+  const [locateResult, setLocateResult] = useState<NonMotorPdfLocateResult | null>(null);
+  const [detectedPages, setDetectedPages] = useState<number>(0);
+  const totalPages = Math.max(1, doc?.page_count || 0, detectedPages, locateResult?.total_pages || 0);
+  const [viewPage, setViewPage] = useState<number>(Math.max(1, Math.min(totalPages, target.page || 1)));
+  const [pageDraft, setPageDraft] = useState<string>(String(Math.max(1, target.page || 1)));
+  const [fitWidth, setFitWidth] = useState(true);
+  const [zoomPct, setZoomPct] = useState(110);
+  const [searchDraft, setSearchDraft] = useState("");
+  const [activeSearch, setActiveSearch] = useState<{
+    q: string;
+    fq: string;
+    label?: string | null;
+    tone: PdfHighlightTone;
+    pageHint?: number;
+    nonce: number;
+  } | null>(null);
+  const [locating, setLocating] = useState(false);
+
+  const clampPage = useCallback(
+    (p: number, maxLimit = totalPages) => Math.max(1, Math.min(Math.max(1, maxLimit), Math.round(p || 1))),
+    [totalPages],
+  );
+
+  useEffect(() => {
+    setLocateResult(null);
+    setDetectedPages(0);
+  }, [slot, doc?.id]);
+
+  useEffect(() => {
+    const q = (target.query || "").trim();
+    const fq = (target.fallbackQuery || "").trim();
+    const hasSearch = Boolean(q || fq);
+    const maxAllowed = hasSearch ? Math.max(totalPages, target.page || 1) : totalPages;
+    const clamped = clampPage(target.page || 1, maxAllowed);
+    setViewPage(clamped);
+    setPageDraft(String(clamped));
+    if (q || fq) {
+      setActiveSearch({
+        q,
+        fq,
+        label: target.label,
+        tone: target.tone || "diff",
+        pageHint: target.page && target.page > 0 ? target.page : undefined,
+        nonce: target.nonce,
+      });
+    } else {
+      setActiveSearch(null);
+      setLocateResult(null);
+    }
+  }, [target.query, target.fallbackQuery, target.label, target.tone, target.page, target.nonce, slot, totalPages, clampPage]);
+
+  useEffect(() => {
+    if (!doc || !activeSearch || (!activeSearch.q && !activeSearch.fq)) return;
+    let alive = true;
+    setLocating(true);
+    const params = new URLSearchParams();
+    if (activeSearch.q) params.set("q", activeSearch.q);
+    if (activeSearch.fq) params.set("fallback_q", activeSearch.fq);
+    if (activeSearch.pageHint) params.set("page", String(activeSearch.pageHint));
+
+    void api<NonMotorPdfLocateResult>(
+      `/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/locate?${params.toString()}`,
+    )
+      .then((res) => {
+        if (!alive) return;
+        setLocateResult(res);
+        const effTotal = Math.max(1, doc?.page_count || 0, detectedPages, res.total_pages || 0);
+        const nextP = Math.max(1, Math.min(effTotal, Math.round(res.page || 1)));
+        setViewPage(nextP);
+        setPageDraft(String(nextP));
+        onPageChange?.(nextP);
+      })
+      .catch(() => {
+        if (alive) setLocateResult(null);
+      })
+      .finally(() => {
+        if (alive) setLocating(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [doc, slot, activeSearch, sessionId, detectedPages, onPageChange]);
+
+  function goToPage(next: number) {
+    const clamped = clampPage(next);
+    setViewPage(clamped);
+    setPageDraft(String(clamped));
+    onPageChange?.(clamped);
+    if (locateResult && locateResult.page !== clamped) setLocateResult(null);
+  }
+
+  function runManualSearch() {
+    const q = searchDraft.trim();
+    if (!q) return;
+    setActiveSearch({ q, fq: "", label: q, tone: "info", nonce: Date.now() });
+  }
+
+  function stepMatch(delta: number) {
+    const allM = locateResult?.all_matches || [];
+    if (!allM.length || !activeSearch) return;
+    const curIdx = Math.max(0, allM.findIndex((m) => m.page === viewPage));
+    const nextIdx = (curIdx + delta + allM.length) % allM.length;
+    setActiveSearch({ ...activeSearch, pageHint: allM[nextIdx].page, nonce: Date.now() });
+  }
+
+  const meta = SLOT_META[slot];
+  const annotatedParams = new URLSearchParams();
+  if (activeSearch?.q) annotatedParams.set("q", activeSearch.q);
+  if (activeSearch?.fq) annotatedParams.set("fallback_q", activeSearch.fq);
+  if (activeSearch?.label) annotatedParams.set("label", activeSearch.label);
+  if (viewPage > 0) annotatedParams.set("page", String(viewPage));
+  const annotatedUrl = doc
+    ? `${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated${
+        annotatedParams.toString() ? `?${annotatedParams.toString()}` : ""
+      }#page=${viewPage}`
+    : "";
+  const rawPdfUrl = doc
+    ? `${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf#page=${viewPage}`
+    : "";
+
+  const matches = locateResult?.all_matches || [];
+  const matchIdx = Math.max(0, matches.findIndex((m) => m.page === viewPage));
+
+  return (
+    <div data-testid={`pdf-pane-${slot}`} className="flex h-full min-h-0 flex-col bg-white overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--rl-border)] bg-[#f8f9fa] px-2.5 py-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {pinnedMaster ? (
+            <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shrink-0">
+              <PushPin size={10} weight="fill" />
+              {meta.shortLabel} · Master Key
+            </span>
+          ) : switchableSlots && switchableSlots.length > 0 && onSwitchSlot ? (
+            <div className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-0.5 gap-0.5">
+              {switchableSlots.map((s) => {
+                const sDoc = documents?.[s];
+                const active = s === slot;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    disabled={!sDoc}
+                    onClick={() => onSwitchSlot(s)}
+                    className={`rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      active
+                        ? "bg-[var(--rl-black)] text-white"
+                        : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+                    }`}
+                  >
+                    {SLOT_META[s].step} {SLOT_META[s].shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-bold text-[var(--rl-text-strong)]">
+              {meta.step} {meta.shortLabel}
+            </span>
+          )}
+          {doc && (
+            <span className="truncate text-[10.5px] text-[var(--rl-text-muted)] max-w-[140px]" title={doc.original_filename}>
+              {doc.original_filename}
+            </span>
+          )}
+        </div>
+
+        {doc && (
+          <div className="flex items-center gap-1 shrink-0">
+            <a
+              href={annotatedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open real PDF with highlighted differences in a new tab"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+            >
+              <Highlighter size={11} weight="bold" className="text-[var(--rl-red)]" />
+              Highlighted PDF
+            </a>
+            <a
+              href={rawPdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open original PDF in a new tab"
+              className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-1 text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+            >
+              <ArrowSquareOut size={11} weight="bold" />
+            </a>
+          </div>
+        )}
+      </div>
+
+      {doc ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--rl-border)] bg-white px-2.5 py-1 text-[10.5px] shrink-0">
+            <div className="flex items-center gap-1 font-mono tabular-nums">
+              <button
+                type="button"
+                disabled={viewPage <= 1}
+                onClick={() => goToPage(viewPage - 1)}
+                aria-label={`Previous page (${meta.shortLabel})`}
+                className="rounded-[4px] border border-[var(--rl-border)] p-0.5 text-[var(--rl-text-strong)] disabled:opacity-40 hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                <CaretLeft size={11} weight="bold" />
+              </button>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label={`Page number (${meta.shortLabel})`}
+                value={pageDraft}
+                onChange={(e) => setPageDraft(e.target.value)}
+                onBlur={() => goToPage(Number(pageDraft))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") goToPage(Number(pageDraft));
+                }}
+                className="w-8 rounded-[4px] border border-[var(--rl-border)] px-1 py-0.2 text-center font-mono text-[10.5px] font-semibold text-[var(--rl-text-strong)]"
+              />
+              <span className="text-[var(--rl-text-muted)]">/ {totalPages}</span>
+              <button
+                type="button"
+                disabled={viewPage >= totalPages}
+                onClick={() => goToPage(viewPage + 1)}
+                aria-label={`Next page (${meta.shortLabel})`}
+                className="rounded-[4px] border border-[var(--rl-border)] p-0.5 text-[var(--rl-text-strong)] disabled:opacity-40 hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                <CaretRight size={11} weight="bold" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setFitWidth(false);
+                  setZoomPct((z) => Math.max(70, z - 15));
+                }}
+                aria-label="Zoom out"
+                className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                <MagnifyingGlassMinus size={11} weight="bold" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFitWidth((v) => !v)}
+                className="rounded-[4px] border border-[var(--rl-border)] px-1.5 py-0.2 font-mono text-[10px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                {fitWidth ? "Fit" : `${zoomPct}%`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFitWidth(false);
+                  setZoomPct((z) => Math.min(200, z + 15));
+                }}
+                aria-label="Zoom in"
+                className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                <MagnifyingGlassPlus size={11} weight="bold" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 flex-1 min-w-[95px] max-w-[160px]">
+              <input
+                type="text"
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") runManualSearch();
+                }}
+                placeholder="Find…"
+                className="w-full rounded-[4px] border border-[var(--rl-border)] px-1.5 py-0.2 text-[10.5px] text-[var(--rl-text-strong)] focus:border-[var(--rl-black)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={runManualSearch}
+                aria-label="Find in PDF"
+                className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
+              >
+                <MagnifyingGlass size={11} weight="bold" />
+              </button>
+            </div>
+          </div>
+
+          {(locating || activeSearch) && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--rl-border)] bg-[#f8f9fa] px-2.5 py-1 text-[10.5px] shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0 truncate text-[var(--rl-text-strong)]">
+                {locating && <Spinner size={11} className="shrink-0" />}
+                <span className="truncate font-medium">
+                  {locating
+                    ? `Locating "${activeSearch?.label || activeSearch?.q}"…`
+                    : locateResult?.match_kind === "page_only"
+                      ? `p.${viewPage} · no exact text match`
+                      : `${activeSearch?.label || locateResult?.query_used} (${locateResult?.match_kind || "match"})`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                {matches.length > 1 && (
+                  <>
+                    <button type="button" onClick={() => stepMatch(-1)} className="rounded-[3px] border border-[var(--rl-border)] bg-white px-1 py-0.2 hover:border-[var(--rl-black)] cursor-pointer">
+                      Prev
+                    </button>
+                    <span className="text-[var(--rl-text-muted)] tabular-nums">
+                      {matchIdx + 1}/{matches.length}
+                    </span>
+                    <button type="button" onClick={() => stepMatch(1)} className="rounded-[3px] border border-[var(--rl-border)] bg-white px-1 py-0.2 hover:border-[var(--rl-black)] cursor-pointer">
+                      Next
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSearch(null);
+                    setLocateResult(null);
+                  }}
+                  className="rounded-[3px] border border-[var(--rl-border)] bg-white px-1 py-0.2 text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          <PdfPageStage
+            sessionId={sessionId}
+            slot={slot}
+            docCacheKey={doc.sha256 || doc.id}
+            pageNumber={viewPage}
+            zoomPct={zoomPct}
+            fitWidth={fitWidth}
+            boxes={locateResult?.page === viewPage ? locateResult.boxes : []}
+            activeBoxIndex={0}
+            tone={activeSearch?.tone || "diff"}
+            highlightNonce={activeSearch?.nonce || target.nonce}
+            label={activeSearch?.label}
+            filename={doc.original_filename}
+            onTotalPages={setDetectedPages}
+          />
+        </>
+      ) : (
+        <div className="flex-1 grid place-items-center p-5 text-center text-[12px] text-[var(--rl-text-muted)]">
+          {emptyMessage || `Upload a PDF into ${meta.label} to inspect it here.`}
+        </div>
+      )}
+    </div>
+  );
+}

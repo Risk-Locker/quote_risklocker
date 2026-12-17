@@ -417,29 +417,61 @@ STANDARD_ROAD_TAX_RULES = [
 ]
 
 # ── 6. Electric Vehicles (ZEV - Official JPJ 2026 Schedule) ───────────────────
+_EV_CAR_CANONICAL_SLABS: tuple[tuple[int, int | None, float, str | None], ...] = (
+    (1, 50000, 20.00, None),
+    (50001, 100000, 20.00, "20 + (ceil((cc - 50000) / 10000) * 10)"),
+    (100001, 210000, 80.00, "80 + ((ceil((cc - 100000) / 10000) - 1) * 20)"),
+    (210001, 310000, 305.00, "305 + ((ceil((cc - 210000) / 10000) - 1) * 30)"),
+    (310001, 410000, 615.00, "615 + ((ceil((cc - 310000) / 10000) - 1) * 50)"),
+    (410001, 510000, 1140.00, "1140 + ((ceil((cc - 410000) / 10000) - 1) * 100)"),
+    (510001, 610000, 2165.00, "2165 + ((ceil((cc - 510000) / 10000) - 1) * 150)"),
+    (610001, None, 3695.00, "3695 + ((ceil((cc - 610000) / 10000) - 1) * 200)"),
+)
+
+_EV_MOTO_CANONICAL_SLABS: tuple[tuple[int, int | None, float], ...] = (
+    (1, 7500, 2.00),
+    (7501, 10000, 9.00),
+    (10001, 12500, 12.00),
+    (12501, 25000, 30.00),
+    (25001, 40000, 40.00),
+    (40001, None, 42.00),
+)
+
 _EV_RULES_TEMPLATE: list[dict[str, Any]] = []
 for _jur in ("West Malaysia", "Sabah", "Sarawak", "Labuan"):
     for _owner in ("Individual", "Company"):
         for _vtype in ("EVSaloonCar", "EVNonSaloonCar"):
-            _EV_RULES_TEMPLATE.extend([
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 1, "max_cc": 50000, "base_rate": 20.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 50001, "max_cc": 100000, "base_rate": 20.00, "formula": "20 + (ceil((cc - 50000) / 10000) * 10)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 100001, "max_cc": 210000, "base_rate": 80.00, "formula": "80 + ((ceil((cc - 100000) / 10000) - 1) * 20)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 210001, "max_cc": 310000, "base_rate": 305.00, "formula": "305 + ((ceil((cc - 210000) / 10000) - 1) * 30)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 310001, "max_cc": 410000, "base_rate": 615.00, "formula": "615 + ((ceil((cc - 310000) / 10000) - 1) * 50)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 410001, "max_cc": 510000, "base_rate": 1140.00, "formula": "1140 + ((ceil((cc - 410000) / 10000) - 1) * 100)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 510001, "max_cc": 610000, "base_rate": 2165.00, "formula": "2165 + ((ceil((cc - 510000) / 10000) - 1) * 150)", "source": "Official JPJ 2026 ZEV Structure"},
-                {"vehicle_type": _vtype, "owner_type": _owner, "jurisdiction": _jur, "min_cc": 610001, "max_cc": None, "base_rate": 3695.00, "formula": "3695 + ((ceil((cc - 610000) / 10000) - 1) * 200)", "source": "Official JPJ 2026 ZEV Structure"},
-            ])
+            for _min_w, _max_w, _base, _formula in _EV_CAR_CANONICAL_SLABS:
+                _apply_half = (_jur in ("Sabah", "Sarawak")) or (_jur == "Labuan" and _min_w > 100000)
+                _eff_base = round(_base * 0.5, 2) if _apply_half else _base
+                _eff_formula = f"({_formula}) * 0.5" if (_apply_half and _formula) else _formula
+                _EV_RULES_TEMPLATE.append(
+                    {
+                        "vehicle_type": _vtype,
+                        "owner_type": _owner,
+                        "jurisdiction": _jur,
+                        "min_cc": _min_w,
+                        "max_cc": _max_w,
+                        "base_rate": _eff_base,
+                        "formula": _eff_formula,
+                        "source": "Official JPJ 2026 ZEV Structure",
+                    }
+                )
         # Electric Motorcycle
-        _EV_RULES_TEMPLATE.extend([
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 1, "max_cc": 7500, "base_rate": 2.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 7501, "max_cc": 10000, "base_rate": 9.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 10001, "max_cc": 12500, "base_rate": 12.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 12501, "max_cc": 25000, "base_rate": 30.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 25001, "max_cc": 40000, "base_rate": 40.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-            {"vehicle_type": "EVMotorcycle", "owner_type": _owner, "jurisdiction": _jur, "min_cc": 40001, "max_cc": None, "base_rate": 42.00, "formula": None, "source": "Official JPJ 2026 ZEV Structure"},
-        ])
+        for _min_w, _max_w, _base in _EV_MOTO_CANONICAL_SLABS:
+            _eff_moto_base = max(2.00, round(_base * 0.5, 2)) if _jur in ("Sabah", "Sarawak", "Labuan") else _base
+            _EV_RULES_TEMPLATE.append(
+                {
+                    "vehicle_type": "EVMotorcycle",
+                    "owner_type": _owner,
+                    "jurisdiction": _jur,
+                    "min_cc": _min_w,
+                    "max_cc": _max_w,
+                    "base_rate": _eff_moto_base,
+                    "formula": None,
+                    "source": "Official JPJ 2026 ZEV Structure",
+                }
+            )
 
 STANDARD_ROAD_TAX_RULES = STANDARD_ROAD_TAX_RULES + _EV_RULES_TEMPLATE
 
@@ -487,6 +519,20 @@ def seed_standard_road_tax_rules(db: Session) -> dict[str, int]:
             )
             db.add(rule)
             created += 1
+
+    # Deactivate stale/overlapping pre-2026 EV rows whose min_cc is outside canonical 2026 ZEV slabs
+    canonical_ev_car_mins = {s[0] for s in _EV_CAR_CANONICAL_SLABS}
+    canonical_ev_moto_mins = {s[0] for s in _EV_MOTO_CANONICAL_SLABS}
+    stale_ev_rules = db.scalars(
+        select(RoadTaxRule).where(
+            RoadTaxRule.vehicle_type.in_(["EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"]),
+            RoadTaxRule.status == "active",
+        )
+    ).all()
+    for r in stale_ev_rules:
+        valid_mins = canonical_ev_moto_mins if r.vehicle_type == "EVMotorcycle" else canonical_ev_car_mins
+        if r.min_cc not in valid_mins:
+            r.status = "inactive"
 
     db.commit()
     return {"created": created, "updated": updated, "total": len(STANDARD_ROAD_TAX_RULES)}

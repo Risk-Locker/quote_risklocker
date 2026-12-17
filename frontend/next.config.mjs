@@ -2,6 +2,14 @@
 const nextConfig = {
   output: "standalone",
   typedRoutes: true,
+  webpack: (config) => {
+    config.resolve = config.resolve || {};
+    config.resolve.alias = {
+      ...(config.resolve.alias || {}),
+      canvas: false,
+    };
+    return config;
+  },
   async headers() {
     const authFrameHeaders = [
       { key: "X-Frame-Options", value: "DENY" },

@@ -1,8 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { CaretDown, CaretRight, Info } from "@phosphor-icons/react";
-import type { NonMotorPdfInspectOptions, NonMotorSlotKey } from "../types";
+import { CaretDown, CaretRight, Check, Info, Warning, X } from "@phosphor-icons/react";
+import type {
+  NonMotorMatrixDisplayMode,
+  NonMotorPdfInspectOptions,
+  NonMotorSlotKey,
+} from "../types";
+import type { MatrixCellStatus } from "./matrix-cell-status";
 
 export function CitationBadge({
   page,
@@ -84,13 +89,82 @@ export type MatrixRowCell = {
   query?: string | null;
   fallbackQuery?: string | null;
   hasDoc: boolean;
+  status: MatrixCellStatus;
+  statusReason?: string | null;
 };
+
+function renderQuickSymbol(status: MatrixCellStatus) {
+  if (status === "match") {
+    return (
+      <span
+        data-testid="nm-cell-status-match"
+        aria-label="Matched"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#a7f3d0] bg-[#ecfdf5] text-[#15803d]"
+      >
+        <Check size={14} weight="bold" />
+      </span>
+    );
+  }
+  if (status === "mismatch") {
+    return (
+      <span
+        data-testid="nm-cell-status-mismatch"
+        aria-label="Mismatch"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#fecaca] bg-[#fef2f2] text-[#dc2626]"
+      >
+        <X size={14} weight="bold" />
+      </span>
+    );
+  }
+  if (status === "review") {
+    return (
+      <span
+        data-testid="nm-cell-status-review"
+        aria-label="Needs Review"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+      >
+        <Warning size={14} weight="bold" />
+      </span>
+    );
+  }
+  return <span className="text-[12px] text-[var(--rl-text-muted)]">—</span>;
+}
+
+function getValueCellStyle(status: MatrixCellStatus) {
+  if (status === "match") {
+    return {
+      cellBg: "bg-[#ecfdf5]/75 hover:bg-[#d1fae5]/75",
+      textClass: "text-[#166534]",
+      testId: "nm-cell-value-match",
+    };
+  }
+  if (status === "mismatch") {
+    return {
+      cellBg: "bg-[#fef2f2]/85 hover:bg-[#fee2e2]/85",
+      textClass: "text-[#b91c1c] font-semibold",
+      testId: "nm-cell-value-mismatch",
+    };
+  }
+  if (status === "review") {
+    return {
+      cellBg: "bg-[#fffbeb]/85 hover:bg-[#fef3c7]/85",
+      textClass: "text-[#92400e]",
+      testId: "nm-cell-value-review",
+    };
+  }
+  return {
+    cellBg: "bg-white hover:bg-[#f5f5f7]/70",
+    textClass: "text-[var(--rl-text-strong)]",
+    testId: undefined,
+  };
+}
 
 export function MatrixRow({
   label,
   subLabel,
   gridTemplateColumns,
   cells,
+  displayMode = "check",
   isMaterial = false,
   semanticVerdict,
   semanticReason,
@@ -102,6 +176,7 @@ export function MatrixRow({
   subLabel?: string | null;
   gridTemplateColumns: string;
   cells: MatrixRowCell[];
+  displayMode?: NonMotorMatrixDisplayMode;
   isMaterial?: boolean;
   semanticVerdict?: string | null;
   semanticReason?: string | null;
@@ -109,8 +184,39 @@ export function MatrixRow({
   highlighted?: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
-  const isMinor = semanticVerdict === "minor_wording";
-  const edgeClass = isMaterial ? "border-l-2 border-l-[var(--rl-red)]" : "border-l-2 border-l-transparent";
+  const hasMismatch = isMaterial || cells.some((c) => c.status === "mismatch");
+  const hasReview = !hasMismatch && (semanticVerdict === "minor_wording" || cells.some((c) => c.status === "review"));
+  const edgeClass = hasMismatch
+    ? "border-l-2 border-l-[var(--rl-red)]"
+    : hasReview
+      ? "border-l-2 border-l-amber-500"
+      : "border-l-2 border-l-transparent";
+
+  const baseCell = cells.find((c) => c.slot === "existing_policy") || cells[0];
+  const counterparts = Object.fromEntries(
+    cells.map((c) => [
+      c.slot,
+      {
+        page: c.page ?? null,
+        query: c.query || c.fallbackQuery || null,
+        fallbackQuery: c.fallbackQuery || null,
+        tone: (c.status === "mismatch" ? "diff" : c.status === "review" ? "review" : c.status === "match" ? "match" : "info") as NonMotorPdfInspectOptions["tone"],
+      },
+    ]),
+  );
+
+  const inspectCell = (cell: MatrixRowCell) => {
+    onInspectPage(cell.slot, cell.page || 1, {
+      query: cell.query || cell.fallbackQuery || null,
+      fallbackQuery: cell.fallbackQuery || null,
+      label,
+      tone: cell.status === "mismatch" ? "diff" : cell.status === "review" ? "review" : cell.status === "match" ? "match" : "info",
+      baselinePage: baseCell?.page ?? null,
+      baselineQuery: baseCell?.query || baseCell?.fallbackQuery || null,
+      baselineFallbackQuery: baseCell?.fallbackQuery || null,
+      counterparts,
+    });
+  };
 
   return (
     <div
@@ -119,63 +225,67 @@ export function MatrixRow({
         highlighted ? "bg-[#f4f5f7]" : "bg-white hover:bg-[#fafafa]"
       } transition-colors`}
     >
-      <div className="px-4 py-2.5 flex items-start justify-between gap-2 min-w-0">
+      <div className="px-3.5 py-2.5 flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--rl-text-muted)] leading-snug">
-            {isMaterial && <span className="h-1.5 w-1.5 bg-[var(--rl-red)] shrink-0" aria-hidden="true" />}
-            <span className={isMaterial ? "text-[var(--rl-text-strong)] font-semibold" : ""}>{label}</span>
+            {hasMismatch && <span className="h-1.5 w-1.5 bg-[var(--rl-red)] shrink-0" aria-hidden="true" />}
+            {!hasMismatch && hasReview && <span className="h-1.5 w-1.5 bg-amber-500 shrink-0" aria-hidden="true" />}
+            <span className={hasMismatch || hasReview ? "text-[var(--rl-text-strong)] font-semibold" : ""}>{label}</span>
           </div>
           {subLabel && (
             <div className="mt-0.5 font-mono text-[10px] text-[var(--rl-text-muted)] truncate">{subLabel}</div>
           )}
         </div>
-        {isMinor && (
-          <span title={semanticReason || "Minor wording nuance — equivalent coverage"} className="text-[var(--rl-text-muted)] shrink-0 mt-0.5">
+        {hasReview && (
+          <span title={semanticReason || "Minor wording nuance — review recommended"} className="text-amber-600 shrink-0 mt-0.5">
             <Info size={13} weight="regular" />
           </span>
         )}
       </div>
 
       {cells.map((cell) => {
-        const clickable = cell.hasDoc && (Boolean(cell.page) || Boolean(cell.query || cell.fallbackQuery));
+        const clickable = cell.hasDoc && (Boolean(cell.page) || Boolean(cell.query || cell.fallbackQuery) || cell.slot !== "existing_policy");
+        const isBaseline = cell.slot === "existing_policy" || cell.status === "baseline";
+
+        if (!isBaseline && displayMode === "check") {
+          const tip = [cell.statusReason, clickable ? "Click to compare in PDF" : null].filter(Boolean).join(" · ");
+          return (
+            <div
+              key={cell.slot}
+              onClick={clickable ? () => inspectCell(cell) : undefined}
+              title={tip || undefined}
+              className={`px-2 py-2 border-l border-[var(--rl-border)]/70 flex items-center justify-center min-w-0 ${
+                clickable ? "cursor-pointer hover:bg-[#f5f5f7]" : ""
+              }`}
+            >
+              {renderQuickSymbol(cell.status)}
+            </div>
+          );
+        }
+
+        const valStyle = isBaseline
+          ? { cellBg: "bg-white hover:bg-[#f5f5f7]/70", textClass: "text-[var(--rl-text-strong)]", testId: undefined }
+          : getValueCellStyle(cell.status);
+
         return (
           <div
             key={cell.slot}
-            onClick={
-              clickable
-                ? () =>
-                    onInspectPage(cell.slot, cell.page || 1, {
-                      query: cell.query || cell.fallbackQuery || null,
-                      fallbackQuery: cell.fallbackQuery || null,
-                      label,
-                      tone: isMaterial ? "diff" : "match",
-                    })
-                : undefined
-            }
-            title={clickable ? `Inspect ${label} in PDF` : undefined}
-            className={`px-4 py-2.5 border-l border-[var(--rl-border)]/70 min-w-0 ${
-              clickable ? "cursor-pointer hover:bg-[#f5f5f7]/70" : ""
+            data-testid={valStyle.testId}
+            onClick={clickable ? () => inspectCell(cell) : undefined}
+            title={clickable ? [cell.statusReason, `Inspect ${label} in PDF`].filter(Boolean).join(" · ") : undefined}
+            className={`px-3.5 py-2.5 border-l border-[var(--rl-border)]/70 min-w-0 transition-colors ${valStyle.cellBg} ${
+              clickable ? "cursor-pointer" : ""
             }`}
           >
             <div className="flex items-start justify-between gap-2">
               <div
-                className={`min-w-0 text-[13px] leading-[1.45] text-[var(--rl-text-strong)] break-words ${
-                  mono ? "font-mono font-medium tabular-nums" : ""
+                className={`min-w-0 text-[13px] leading-[1.45] break-words ${valStyle.textClass} ${
+                  mono ? "font-mono tabular-nums" : ""
                 }`}
               >
                 {cell.value || <span className="text-[var(--rl-text-muted)]">—</span>}
               </div>
-              <CitationBadge
-                page={cell.page}
-                onClick={() =>
-                  onInspectPage(cell.slot, cell.page || 1, {
-                    query: cell.query || cell.fallbackQuery || null,
-                    fallbackQuery: cell.fallbackQuery || null,
-                    label,
-                    tone: isMaterial ? "diff" : "match",
-                  })
-                }
-              />
+              <CitationBadge page={cell.page} onClick={() => inspectCell(cell)} />
             </div>
             {cell.subText && (
               <div

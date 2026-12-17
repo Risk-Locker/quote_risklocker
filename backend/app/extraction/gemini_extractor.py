@@ -199,7 +199,7 @@ GEMINI_EXTRACTION_SCHEMA = {
         },
         "engine_cc": {
             "type": "string",
-            "description": "Engine capacity, electric motor power, or commercial laden weight with unit preserved. Combustion cars/motorcycles: CC (e.g. '1495 CC'). EVs: kW or W (e.g. '150 kW' or '70000 W' — NEVER '70000 CC'). Commercial trucks/lorries: KG or TON (e.g. '12000 KG' or '11 TON' — NEVER '12000 CC' or '11 kW'). Never copy chassis, serial, or policy ID numbers here.",
+            "description": "Engine capacity, electric motor power, or commercial laden weight with unit preserved. Combustion cars/motorcycles: CC (e.g. '1495 CC'). EVs: kW or W (e.g. '150 kW' or '70000 W' — NEVER '70000 CC', and strictly ignore legacy insurer 'Cubic Capacity' / 'Capacity CC' dummy placeholders like '9400' or '9999' when the vehicle is an EV; return '' if no Watt/kW is printed). Commercial trucks/lorries: KG or TON (e.g. '12000 KG' or '11 TON' — NEVER '12000 CC' or '11 kW'). Never copy chassis, serial, or policy ID numbers here.",
         },
         "chassis_no": {
             "type": "string",
@@ -554,7 +554,7 @@ Extract accurate, grounded JSON data matching the provided schema from the quota
 14. **ENGINE CAPACITY, WEIGHT (KG/TON) & EV MOTOR OUTPUT (PRESERVE EXACT UNIT)**:
    - Set `capacity_unit` strictly to `'CC'`, `'kW'`, `'W'`, `'KG'`, or `'TON'` matching the real physical quantity in `engine_cc`.
    - **Commercial Trucks / Lorries**: ALWAYS preserve weight units (`KG` or `TON`, e.g. `'12000 KG'`, `'5 TON'`). NEVER rewrite `12000 KG` as `12000 CC`, NEVER report `15000 TON` (that is `15000 KG`), and NEVER coerce commercial tonnage (`2 TON`, `11 TON`) into EV `kW`!
-   - **Electric Vehicles (EV)**: ALWAYS output motor power in `kW` or `W` matching what is printed (e.g. `'70 kW'`, `'70000 W'`, `'150 kW'`). NEVER classify `70000 W` as `'70000 CC'`.
+   - **Electric Vehicles (EV)**: ALWAYS output motor power in `kW` or `W` matching what is printed (e.g. `'70 kW'`, `'70000 W'`, `'150 kW'`, `'461000 W'`). NEVER classify `70000 W` as `'70000 CC'`. On EVs (Tesla, BYD, Xpeng, Ora, Zeekr, etc.), **strictly ignore** legacy insurer `Cubic Capacity` / `Capacity CC` placeholder numbers (e.g. `9400`, `9999`, `0`). Extract **only** the `Watt (W)` or `kW` motor output; if a quotation only prints a dummy `Capacity CC` with no `Watt`/`kW` line, return empty string `""`.
    - **Combustion Passenger Cars**: Typical engine displacement is `600 CC` to `7000 CC`. NEVER copy chassis numbers, policy numbers, or account IDs into `engine_cc`.
    - **Blank / Missing Capacity Guard (CRITICAL)**: If no engine capacity, BDM/BTM weight, tonnage, or EV kW/W is printed on the quotation, return empty string `""`. NEVER copy adjacent column labels such as `'Tempat Duduk Termasuk Pemandu'`, `'Seating Capacity'`, `'Keupayaan Enjin'`, seat counts, or policy numbers into `engine_cc`.
 15. **CLOSED-LOOP PRICING & HANDWRITING / FOOTNOTE PRECISION (CRITICAL)**:

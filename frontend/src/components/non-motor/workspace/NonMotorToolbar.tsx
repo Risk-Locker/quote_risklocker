@@ -1,22 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowCounterClockwise, FilePdf, LockOpen, Robot, ShieldCheck, Sparkle } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Checks, FilePdf, LockOpen, Robot, ShieldCheck, Sparkle, TextAa } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import {
-  LAYOUT_OPTIONS,
   SLOT_META,
   SLOT_ORDER,
-  type NonMotorCheckPair,
   type NonMotorIssueSortMode,
-  type NonMotorLayoutVariant,
+  type NonMotorMatrixDisplayMode,
   type NonMotorSessionDetail,
   type NonMotorSlotKey,
   type NonMotorWorkflowStage,
 } from "../types";
 import { ApprovePolicyDialog } from "./ApprovePolicyDialog";
 import { DealProgressStepper } from "./DealProgressStepper";
-import { countPairMismatches, resolveActiveCheckPair } from "./pair-summary-utils";
 import { ToolbarIdentityGroup } from "./ToolbarIdentityGroup";
 import { ToolbarOverflowMenu } from "./ToolbarOverflowMenu";
 import type { NonMotorDockPaneId } from "./useNonMotorWorkspaceLayout";
@@ -24,22 +21,39 @@ import type { NonMotorDockPaneId } from "./useNonMotorWorkspaceLayout";
 export type { NonMotorDockPaneId };
 
 type NonMotorToolbarProps = {
-  session: NonMotorSessionDetail; sampleMode: boolean; viewMode: NonMotorLayoutVariant;
-  checkPair: NonMotorCheckPair; issueSortMode: NonMotorIssueSortMode;
-  openPanes: Record<NonMotorDockPaneId, boolean>; visibleSlots: NonMotorSlotKey[];
-  allCollapsed: boolean; editingTitle: boolean; titleDraft: string;
-  savingTitle: boolean; runningCompare: boolean; verifyingStage?: boolean;
-  notesOpen: boolean; hasNotes: boolean; deletingSession?: boolean;
-  onTitleDraftChange: (v: string) => void; onStartEditTitle: () => void;
-  onCancelEditTitle: () => void; onSaveTitle: () => void;
-  onToggleSample: () => void; onRunCompare: () => void; onToggleNotes: () => void;
-  onSelectView: (v: NonMotorLayoutVariant) => void; onSelectCheckPair: (p: NonMotorCheckPair) => void;
-  onSelectIssueSortMode: (m: NonMotorIssueSortMode) => void; onTogglePane: (id: NonMotorDockPaneId) => void;
+  session: NonMotorSessionDetail;
+  sampleMode: boolean;
+  matrixDisplayMode: NonMotorMatrixDisplayMode;
+  issueSortMode: NonMotorIssueSortMode;
+  openPanes: Record<NonMotorDockPaneId, boolean>;
+  visibleSlots: NonMotorSlotKey[];
+  allCollapsed: boolean;
+  editingTitle: boolean;
+  titleDraft: string;
+  savingTitle: boolean;
+  runningCompare: boolean;
+  verifyingStage?: boolean;
+  notesOpen: boolean;
+  hasNotes: boolean;
+  deletingSession?: boolean;
+  onTitleDraftChange: (v: string) => void;
+  onStartEditTitle: () => void;
+  onCancelEditTitle: () => void;
+  onSaveTitle: () => void;
+  onToggleSample: () => void;
+  onRunCompare: () => void;
+  onToggleNotes: () => void;
+  onSelectMatrixDisplayMode: (m: NonMotorMatrixDisplayMode) => void;
+  onSelectIssueSortMode: (m: NonMotorIssueSortMode) => void;
+  onTogglePane: (id: NonMotorDockPaneId) => void;
   onInspectSlot: (slot: NonMotorSlotKey) => void;
   onVerifyStage?: (stage: NonMotorWorkflowStage | "reactivate", options?: { autoChainNextRenewal?: boolean }) => void;
-  onOpenCopilot: () => void; onResetLayout: () => void;
-  onCopyQuoteSheet?: () => void; onDeleteSession?: () => void;
-  onToggleSlot: (slot: NonMotorSlotKey) => void; onToggleAllSections: () => void;
+  onOpenCopilot: () => void;
+  onResetLayout: () => void;
+  onCopyQuoteSheet?: () => void;
+  onDeleteSession?: () => void;
+  onToggleSlot: (slot: NonMotorSlotKey) => void;
+  onToggleAllSections: () => void;
 };
 
 function PrimaryStageAction({
@@ -83,8 +97,6 @@ function PrimaryStageAction({
 
 export function NonMotorToolbar(props: NonMotorToolbarProps) {
   const [approveOpen, setApproveOpen] = useState(false);
-  const activePair = resolveActiveCheckPair(props.session, props.checkPair);
-  const mismatchCount = countPairMismatches(props.session.comparison_summary, activePair);
 
   return (
     <header data-testid="nm-top-chrome" className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white px-3.5 py-2 shrink-0">
@@ -131,41 +143,65 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rl-border)]/70 pt-1.5 mt-1.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-0.5 gap-0.5">
-            {LAYOUT_OPTIONS.map((opt) => (
-              <button key={opt.key} type="button" onClick={() => props.onSelectView(opt.key)} title={opt.tagline} className={`rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${props.viewMode === opt.key ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"}`}>
-                {opt.key === "changes" && mismatchCount > 0 ? `${opt.shortLabel} (${mismatchCount})` : opt.shortLabel}
+          <div
+            role="group"
+            aria-label="Side-by-Side display mode"
+            className="inline-flex rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-0.5 gap-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => props.onSelectMatrixDisplayMode("check")}
+              title="Show Master Key values + crisp ✓ / ✕ / ⚠ status symbols"
+              className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                props.matrixDisplayMode === "check"
+                  ? "bg-[var(--rl-black)] text-white"
+                  : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+              }`}
+            >
+              <Checks size={12} weight="bold" />
+              Quick Check
+            </button>
+            <button
+              type="button"
+              onClick={() => props.onSelectMatrixDisplayMode("values")}
+              title="Show exact extracted values color-coded green / red / yellow"
+              className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                props.matrixDisplayMode === "values"
+                  ? "bg-[var(--rl-black)] text-white"
+                  : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
+              }`}
+            >
+              <TextAa size={12} weight="bold" />
+              Full Values
+            </button>
+          </div>
+
+          <DealProgressStepper session={props.session} onInspectSlot={props.onInspectSlot} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-0.5 gap-0.5 text-[11px]">
+            {([
+              { key: "issues_first", label: "Issues First" },
+              { key: "issues_only", label: "Issues Only" },
+              { key: "all_order", label: "Standard" },
+            ] as const).map((m) => (
+              <button key={m.key} type="button" onClick={() => props.onSelectIssueSortMode(m.key)} className={`rounded-[4px] px-2 py-0.5 font-semibold cursor-pointer ${props.issueSortMode === m.key ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"}`}>
+                {m.label}
               </button>
             ))}
           </div>
-          <DealProgressStepper session={props.session} activeCheckPair={activePair} onInspectSlot={props.onInspectSlot} onSelectCheckPair={props.onSelectCheckPair} />
-        </div>
-
-        {props.viewMode === "side_by_side" && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-0.5 gap-0.5 text-[11px]">
-              {([
-                { key: "issues_first", label: "Issues First" },
-                { key: "issues_only", label: "Issues Only" },
-                { key: "all_order", label: "Standard" },
-              ] as const).map((m) => (
-                <button key={m.key} type="button" onClick={() => props.onSelectIssueSortMode(m.key)} className={`rounded-[4px] px-2 py-0.5 font-semibold cursor-pointer ${props.issueSortMode === m.key ? "bg-[var(--rl-black)] text-white" : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"}`}>
-                  {m.label}
+          <div className="inline-flex items-center gap-1">
+            {SLOT_ORDER.map((slot) => {
+              const shown = props.visibleSlots.includes(slot);
+              return (
+                <button key={slot} type="button" onClick={() => props.onToggleSlot(slot)} title={shown ? `Hide ${SLOT_META[slot].label}` : `Show ${SLOT_META[slot].label}`} className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold cursor-pointer ${shown ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)]" : "border-dashed border-[var(--rl-border)] text-[var(--rl-text-muted)] opacity-60"}`}>
+                  {SLOT_META[slot].step}
                 </button>
-              ))}
-            </div>
-            <div className="inline-flex items-center gap-1">
-              {SLOT_ORDER.map((slot) => {
-                const shown = props.visibleSlots.includes(slot);
-                return (
-                  <button key={slot} type="button" onClick={() => props.onToggleSlot(slot)} title={shown ? `Hide ${SLOT_META[slot].label}` : `Show ${SLOT_META[slot].label}`} className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold cursor-pointer ${shown ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)]" : "border-dashed border-[var(--rl-border)] text-[var(--rl-text-muted)] opacity-60"}`}>
-                    {SLOT_META[slot].step}
-                  </button>
-                );
-              })}
-            </div>
+              );
+            })}
           </div>
-        )}
+        </div>
       </div>
 
       <ApprovePolicyDialog
