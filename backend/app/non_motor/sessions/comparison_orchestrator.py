@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.comparison.ai_semantic_review import run_ai_semantic_comparison
 from app.non_motor.db import get_nonmotor_engine
+from app.non_motor.ledger.benchmarks import load_clause_rules
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSession, utcnow
 from app.non_motor.sessions.serializers import _active_docs_by_slot, serialize_session_detail
@@ -68,17 +69,15 @@ def _persist_comparison_failure(factory: sessionmaker, session_id: str, exc: Exc
         logger.exception("Could not persist failed AI comparison state for session %s", session_id)
 
 
-def _fetch_ready_pdfs(settings: Settings, ready_docs: dict[str, Any]) -> dict[str, bytes]:
-    pdfs: dict[str, bytes] = {}
-    for slot, doc in ready_docs.items():
-        if not getattr(doc, "object_key", None):
-            continue
-        try:
-            storage = SupabaseStorage(settings, bucket=doc.storage_bucket)
-            pdfs[slot] = storage.download_bytes(doc.object_key)
-        except Exception:
-            logger.debug("Skipping PDF attachment for compare slot=%s", slot, exc_info=True)
-    return pdfs
+def _fetch_single_pdf(settings: Settings, ref: tuple[str, str] | None, slot: str) -> bytes | None:
+    if not ref or not ref[1]:
+        return None
+    try:
+        storage = SupabaseStorage(settings, bucket=ref[0])
+        return storage.download_bytes(ref[1])
+    except Exception:
+        logger.debug("Skipping lazy PDF fetch for compare slot=%s", slot, exc_info=True)
+        return None
 
 
 def _run_background_ai_comparison(
@@ -108,14 +107,18 @@ def _run_background_ai_comparison(
                 return
             slot_payloads = {s: doc.extracted_payload for s, doc in ready_docs.items()}
             slot_metas = {s: (doc.extraction_meta or {}) for s, doc in ready_docs.items()}
+            doc_storage_refs = {s: (doc.storage_bucket, doc.object_key) for s, doc in ready_docs.items() if getattr(doc, "object_key", None)}
+            clause_rules = load_clause_rules(bg_db)
             session_title = sess.title
 
         sig_params = inspect.signature(run_ai_semantic_comparison).parameters
         extra_kwargs: dict[str, Any] = {}
-        if "slot_pdf_bytes" in sig_params:
-            extra_kwargs["slot_pdf_bytes"] = _fetch_ready_pdfs(settings, ready_docs) or None
         if "slot_metas" in sig_params:
             extra_kwargs["slot_metas"] = slot_metas or None
+        if "clause_rules" in sig_params:
+            extra_kwargs["clause_rules"] = clause_rules
+        if "fetch_pdf_fn" in sig_params:
+            extra_kwargs["fetch_pdf_fn"] = lambda slot: _fetch_single_pdf(settings, doc_storage_refs.get(slot), slot)
         comp_payload, comp_meta = run_ai_semantic_comparison(
             slot_payloads,
             session_title=session_title,
@@ -145,8 +148,8 @@ def start_session_ai_comparison(
     now = utcnow()
     comp_meta = dict(session_obj.comparison_meta or {}) if isinstance(session_obj.comparison_meta, dict) else {}
     comp_meta["progress"] = {
-        "stage": "comparing", "stage_label": "Comparing native PDFs & auditing differences...",
-        "progress_pct": 25, "started_at": now.isoformat(), "estimated_total_seconds": 24,
+        "stage": "comparing", "stage_label": "Running two-stage semantic comparison...",
+        "progress_pct": 25, "started_at": now.isoformat(), "estimated_total_seconds": 16,
     }
     session_obj.comparison_status = "running"
     session_obj.comparison_error = None

@@ -1,4 +1,4 @@
-"""Zero-regex Native-PDF Gemini extraction package for Non-Motor (`rl_nonmotor`)."""
+"""Zero-regex hybrid Vision + layout-text Gemini extraction package for Non-Motor (`rl_nonmotor`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from app.non_motor.extraction.batch_merger import (
     merge_coverages_and_premiums,
     merge_extraction_batches,
     merge_policy_summary_and_locations,
-    parse_decimal_amount,
 )
 from app.non_motor.extraction.clause_classifier import (
     DEFAULT_CHARGEABLE_RULES,
@@ -18,9 +17,13 @@ from app.non_motor.extraction.clause_classifier import (
     normalize_clause_category,
     normalize_clause_code,
 )
+from app.non_motor.extraction.math_auditor import parse_decimal_amount, run_decimal_math_audit
+from app.non_motor.extraction.page_grounder import ground_extracted_payload
 from app.non_motor.extraction.page_telemetry import (
     build_sub_pdf,
     count_pdf_pages,
+    extract_page_texts_and_tables,
+    render_page_images_for_extraction,
     render_page_thumbnails,
 )
 from app.non_motor.extraction.page_triage import (
@@ -84,7 +87,9 @@ __all__ = [
     "extract_clause_family_prefix",
     "extract_non_motor_pdf_with_vision",
     "extract_non_thought_text",
+    "extract_page_texts_and_tables",
     "get_non_motor_ai_status",
+    "ground_extracted_payload",
     "merge_clauses_and_perils",
     "merge_coverages_and_premiums",
     "merge_extraction_batches",
@@ -92,6 +97,8 @@ __all__ = [
     "normalize_clause_category",
     "normalize_clause_code",
     "parse_decimal_amount",
+    "render_page_images_for_extraction",
     "render_page_thumbnails",
+    "run_decimal_math_audit",
     "triage_operative_pages",
 ]

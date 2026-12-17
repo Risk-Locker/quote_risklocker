@@ -5,9 +5,11 @@ import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 import { useNonMotorCopilot } from "../copilot/NonMotorCopilotProvider";
 import { buildSamplePreviewSession } from "../sample-preview-data";
-import { SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
+import { SLOT_ORDER, type NonMotorPdfInspectOptions, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
 import { useNonMotorWorkspaceLayout } from "./useNonMotorWorkspaceLayout";
 import { useNonMotorWorkspaceMutations } from "./useNonMotorWorkspaceMutations";
+
+export type PdfInspectTarget = NonMotorPdfInspectOptions & { nonce: number };
 
 export function useNonMotorWorkspaceController(sessionId: string) {
   const { toast } = useToast();
@@ -27,6 +29,7 @@ export function useNonMotorWorkspaceController(sessionId: string) {
 
   const [inspectedSlot, setInspectedSlot] = useState<NonMotorSlotKey>("existing_policy");
   const [inspectedPage, setInspectedPage] = useState<number>(1);
+  const [inspectTarget, setInspectTarget] = useState<PdfInspectTarget>({ nonce: 0 });
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
 
   const layout = useNonMotorWorkspaceLayout(sampleMode, toast);
@@ -129,10 +132,23 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     }
   }
 
-  function handleInspectPage(slot: NonMotorSlotKey, page = 1) {
+  function handleInspectPage(slot: NonMotorSlotKey, page = 1, opts?: NonMotorPdfInspectOptions) {
     setInspectedSlot(slot);
     setInspectedPage(Math.max(1, page));
+    setInspectTarget((prev) => ({
+      query: opts?.query ?? null,
+      fallbackQuery: opts?.fallbackQuery ?? null,
+      label: opts?.label ?? null,
+      tone: opts?.tone ?? "diff",
+      nonce: prev.nonce + 1,
+    }));
     if (!sampleMode && !layout.openPanes.pdf) layout.togglePane("pdf");
+  }
+
+  function clearInspectTargetAndSelectSlot(slot: NonMotorSlotKey) {
+    setInspectedSlot(slot);
+    setInspectedPage(1);
+    setInspectTarget((prev) => ({ nonce: prev.nonce + 1 }));
   }
 
   function handleOpenCopilot() {
@@ -149,7 +165,8 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     session, activeSession, loading, loadError, sampleMode, setSampleMode,
     editingTitle, setEditingTitle, titleDraft, setTitleDraft, savingTitle,
     notesOpen, setNotesOpen, notesDraft, setNotesDraft, savingNotes,
-    inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage, focusedLabel, setFocusedLabel,
+    inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage,
+    inspectTarget, clearInspectTargetAndSelectSlot, focusedLabel, setFocusedLabel,
     handleSaveTitle, handleSaveNotes, handleInspectPage, handleOpenCopilot,
   };
 }

@@ -39,6 +39,7 @@ export function resolvePairSlice(
       perilDiffs: pv.peril_diffs,
       propertyItemDiffs: pv.property_item_diffs,
       fieldDiffs: pv.field_diffs.map((f) => ({
+        key: f.key,
         section: f.section as NonMotorFieldDiffRow["section"],
         label: f.label,
         values: {
@@ -47,11 +48,19 @@ export function resolvePairSlice(
           renewal_policy: pv.target_slot === "renewal_policy" ? f.target_value : null,
         },
         changed: f.changed,
+        expected_to_differ: f.expected_to_differ,
+        is_material: f.is_material,
+        semantic_verdict: f.semantic_verdict,
+        semantic_reason: f.semantic_reason,
       })),
     };
   }
+  const baseSlot: NonMotorSlotKey =
+    summary?.ready_slots?.includes("existing_policy") || !summary?.ready_slots?.length
+      ? "existing_policy"
+      : summary.ready_slots[0];
   return {
-    baseSlot: "existing_policy",
+    baseSlot,
     targetSlot: null,
     mustCheckRows: summary?.must_check_rows || [],
     perilDiffs: summary?.peril_diffs || [],
@@ -71,6 +80,18 @@ export function collectMismatchedMustCheckKeys(rows: NonMotorMustCheckRow[]): Se
 }
 
 export function countPairMismatches(summary: NonMotorComparisonSummary | NonMotorSessionDetail["comparison_summary"] | undefined, pair: NonMotorCheckPair): number {
+  if (pair === "all") {
+    if (typeof summary?.issue_counts?.material_diff_count === "number") {
+      return summary.issue_counts.material_diff_count;
+    }
+    if (typeof summary?.material_diff_count === "number") {
+      return summary.material_diff_count;
+    }
+  } else {
+    const pv = summary?.pair_views?.[pair];
+    if (typeof pv?.material_diff_count === "number") return pv.material_diff_count;
+    if (typeof pv?.mismatch_count === "number") return pv.mismatch_count;
+  }
   const rows = resolvePairSlice(summary, pair).mustCheckRows;
   return collectMismatchedMustCheckKeys(rows).size;
 }

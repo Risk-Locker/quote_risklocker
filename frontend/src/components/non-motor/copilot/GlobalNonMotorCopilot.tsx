@@ -45,24 +45,21 @@ export function GlobalNonMotorCopilot() {
     return null;
   }
 
+  const hideSessionFab = pathname.startsWith("/non-motor/sessions/");
   const effectiveWidth = activeArtifact || drawerMode === "wide" ? Math.max(drawerWidth, 920) : drawerWidth;
 
   return (
     <>
-      {!isOpen && (
+      {!isOpen && !hideSessionFab && (
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          className="group fixed bottom-6 right-6 z-40 flex items-center h-14 w-14 hover:w-44 rounded-full bg-[var(--rl-red)] text-white shadow-2xl transition-all duration-300 ease-out border border-white/15 overflow-hidden cursor-pointer justify-center hover:justify-start hover:px-3.5"
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 h-11 px-3.5 rounded-[var(--rl-radius)] bg-[var(--rl-red)] text-white shadow-[var(--rl-shadow-lift)] hover:bg-[var(--rl-red-hover)] transition-colors border border-white/15 cursor-pointer"
           aria-label="Open Non-Motor AI Copilot"
           title="Open Non-Motor AI Copilot"
         >
-          <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
-            <Robot size={20} weight="fill" />
-          </div>
-          <span className="max-w-0 overflow-hidden group-hover:max-w-xs transition-all duration-300 whitespace-nowrap text-xs font-bold pl-0 group-hover:pl-2.5 opacity-0 group-hover:opacity-100">
-            Non-Motor AI
-          </span>
+          <Robot size={18} weight="fill" />
+          <span className="text-xs font-bold whitespace-nowrap">Non-Motor AI</span>
         </button>
       )}
 

@@ -64,7 +64,7 @@ export function SlotEmptyOrPendingBody({
               : "border-[var(--rl-border)] bg-[var(--rl-surface)] hover:border-[var(--rl-black)] hover:shadow-sm"
           }`}
         >
-          <div className="mx-auto grid size-10 place-items-center rounded-full bg-[var(--rl-bg)] border border-[var(--rl-border)] text-[var(--rl-text-strong)]">
+          <div className="mx-auto grid size-10 place-items-center rounded-[var(--rl-radius-sm)] bg-[var(--rl-bg)] border border-[var(--rl-border)] text-[var(--rl-text-strong)]">
             <CloudArrowUp size={20} weight="bold" />
           </div>
           <div className="mt-2.5 text-[13px] font-bold text-[var(--rl-text-strong)]">Upload {meta.label} PDF</div>

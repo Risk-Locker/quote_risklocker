@@ -49,10 +49,10 @@ function WarningBannerCard({
   return (
     <div
       role="alert"
-      className={`rounded-[var(--rl-radius)] border px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-3 ${
+      className={`rounded-[var(--rl-radius)] border bg-white px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-3 ${
         isCrit
-          ? "border-[var(--rl-red)]/50 bg-[var(--rl-red-light)]/75 text-[var(--rl-text-strong)]"
-          : "border-amber-300 bg-amber-50/80 text-[var(--rl-text-strong)]"
+          ? "border-[var(--rl-red)]/55 text-[var(--rl-text-strong)]"
+          : "border-[var(--rl-border)] text-[var(--rl-text-strong)]"
       }`}
     >
       <div className="flex items-start gap-2.5 min-w-0 flex-1">

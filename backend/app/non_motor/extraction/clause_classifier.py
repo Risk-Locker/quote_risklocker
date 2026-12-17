@@ -9,13 +9,15 @@ _VALID_CATEGORIES = frozenset(
 )
 
 DEFAULT_CHARGEABLE_RULES: list[dict[str, Any]] = [
-    {"code": "FP003", "normalized_code": "FP003", "aliases": ["P003"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Storm / Tempest Peril"},
-    {"code": "FP005A", "normalized_code": "FP005A", "aliases": ["P05C"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Riot / Explosion Peril"},
+    {"code": "FP003", "normalized_code": "FP003", "aliases": ["P003"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Storm, Tempest"},
+    {"code": "FP004", "normalized_code": "FP004", "aliases": ["P004", "FPO04"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Flood"},
+    {"code": "FP005A", "normalized_code": "FP005A", "aliases": ["P05C"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Explosion"},
     {"code": "FP006B", "normalized_code": "FP006B", "aliases": ["P06B"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Impact Damage"},
-    {"code": "FP008V", "normalized_code": "FP008V", "aliases": ["P07B"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Bursting or Overflowing of Water Tanks"},
+    {"code": "FP007B", "normalized_code": "FP007B", "aliases": ["P07B"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Bursting or Overflowing of Water Tanks, Apparatus or Pipes"},
+    {"code": "FP008V", "normalized_code": "FP008V", "aliases": [], "charge_type": "chargeable", "match_base_prefix": False, "title": "Water Tanks / Apparatus Peril (Variant)"},
     {"code": "FP008B", "normalized_code": "FP008B", "aliases": [], "charge_type": "chargeable", "match_base_prefix": False, "title": "Water Tanks / Apparatus Extension"},
-    {"code": "FP012B", "normalized_code": "FP012B", "aliases": ["FPO12B", "P12B"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Riot Strike & Malicious Damage / Flood"},
-    {"code": "FP013", "normalized_code": "FP013", "aliases": ["P009", "P004"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Bush / Lalang Fire / Flood Peril"},
+    {"code": "FP012B", "normalized_code": "FP012B", "aliases": ["FPO12B", "P12B"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Riot, Strike and Malicious Damage (RSMD)"},
+    {"code": "FP013", "normalized_code": "FP013", "aliases": ["P009"], "charge_type": "chargeable", "match_base_prefix": False, "title": "Bush / Lalang Fire"},
     {"code": "FEA01", "normalized_code": "FEA01", "aliases": [], "charge_type": "chargeable", "match_base_prefix": False, "title": "Fire Extra / Extension Benefit"},
 ]
 

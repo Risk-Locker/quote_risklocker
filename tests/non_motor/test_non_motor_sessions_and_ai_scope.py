@@ -700,11 +700,12 @@ def test_unified_baseline_diff_ten_must_checks_and_critical_perils():
         DEFAULT_CHARGEABLE_RULES,
     )
     rows = bundle["must_check_rows"]
-    assert len(rows) == 10
+    assert len(rows) == 11
     assert [r["key"] for r in rows] == [
         "policy_period",
         "location_no",
         "situation_of_risk",
+        "construction_class",
         "occupied_as",
         "piam_code",
         "property_insured_items",
@@ -714,6 +715,7 @@ def test_unified_baseline_diff_ten_must_checks_and_critical_perils():
         "chargeable_perils",
     ]
     mc_map = {r["key"]: r for r in rows}
+    assert mc_map["policy_period"]["status"] == "match"
     assert mc_map["location_no"]["status"] == "mismatch"
     assert mc_map["situation_of_risk"]["status"] == "mismatch"
     assert bundle["financial_totals"]["deltas"]["gross_premium"]["primary_delta"] == Decimal("150.00")
@@ -1421,15 +1423,22 @@ def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
     pdf_doc = fitz.open()
     for pno in range(1, 15):
         page = pdf_doc.new_page()
-        page.insert_text((72, 72), f"Page {pno}")
+        lines = [f"Page {pno}"]
+        if pno == 1:
+            lines.append("Situation of Risk: LOT 999 OLD WRONG ROAD, 79250 JOHOR")
+        elif pno in (3, 14):
+            lines.append("LOT 999 OLD WRONG ROAD, 79250 JOHOR")
+        elif pno == 8:
+            lines.append("Situation of Risk endorsed: LOT 999 OLD WRONG ROAD, 79250 JOHOR")
+        page.insert_text((72, 72), "\n".join(lines))
     pdf_bytes = pdf_doc.tobytes()
     pdf_doc.close()
 
-    # AI-citation lookup resolves exact pages without regex or PyMuPDF get_text()
+    # Real PDF text search resolves exact physical pages and NEVER leaks fake fallback_pages
     scan = find_value_occurrences_in_pdf(
         pdf_bytes,
-        ["Situation of Risk"],
-        fallback_pages=[1],
+        ["Situation of Risk", "ABSENT_FIELD_VALUE"],
+        fallback_pages=[1, 2, 3],
         page_logs=[
             {"page_number": 1, "status": "read", "page_role": "policy_schedule", "detected_summary": "Situation of Risk: LOT 999"},
             {"page_number": 8, "status": "read", "page_role": "endorsement", "detected_summary": "Situation of Risk endorsed"},
@@ -1438,6 +1447,8 @@ def test_pdf_occurrence_finder_and_amendment_report_pair_isolation(monkeypatch):
     assert scan["scanned"] is True
     assert scan["total_pages"] == 14
     assert [o["page"] for o in scan["matches"]["Situation of Risk"]] == [1, 8]
+    assert all(o["exact"] is True for o in scan["matches"]["Situation of Risk"])
+    assert scan["matches"]["ABSENT_FIELD_VALUE"] == []
 
     nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     NonMotorBase.metadata.create_all(nm_engine)
@@ -1695,12 +1706,14 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
     from app.non_motor.extraction.vision_runner import extract_non_motor_pdf_with_vision
     from app.services.ai_fleet_gateway import estimate_payload_tokens
 
-    # 1. Automated AST Zero-Regex & Zero-TextDump Guard on Non-Motor Extraction + Comparison
+    # 1. Automated AST Zero-Regex & Scoped Layout-Text Guard on Non-Motor Extraction + Comparison
     repo_root = Path(__file__).resolve().parents[2]
+    allowed_get_text = {"page_telemetry.py", "page_grounder.py", "pdf_occurrence_finder.py"}
     for subpkg in ("extraction", "comparison"):
         for pyf in (repo_root / "backend" / "app" / "non_motor" / subpkg).glob("*.py"):
             src = pyf.read_text(encoding="utf-8")
-            assert ".get_text(" not in src, f"Forbidden PyMuPDF text dump in {pyf.name}"
+            if pyf.name not in allowed_get_text:
+                assert ".get_text(" not in src, f"Forbidden PyMuPDF text dump in {pyf.name}"
             tree = ast.parse(src)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -1716,7 +1729,16 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
     doc = fitz.open()
     for pno in range(1, 17):
         pg = doc.new_page(width=595, height=842)
-        pg.insert_text((50, 80), f"Commercial Policy Packet Page {pno}")
+        lines = [f"Commercial Policy Packet Page {pno}"]
+        if pno == 1:
+            lines.append("JKF000133/25-01 Endorsement *003 BCB BERHAD Plot 1 & Plot 2(B)")
+        elif pno == 4:
+            lines.append("Gross Premium RM 16,482.26 Service Tax RM 1,318.58 Stamp Duty RM 10.00 Total Payable RM 17,810.85")
+        elif pno == 5:
+            lines.append("1.01 On Building Sum Insured RM 13,400,618.47 C1A Brick")
+        elif pno == 6:
+            lines.append("P003 Storm & Tempest Rate 0.005250 Premium 703.53")
+        pg.insert_text((50, 80), "\n".join(lines))
     pdf_bytes = doc.tobytes()
     doc.close()
     assert count_pdf_pages(pdf_bytes) == 16
@@ -1729,7 +1751,7 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
             calls.append(payload)
             if telemetry_log is not None:
                 telemetry_log.append({"stage": purpose, "model": "gemini-3.5-flash-lite", "slot_id": "key1__gemini-3.5-flash-lite", "status_code": 200, "is_success": True, "total_tokens": 1200, "latency_ms": 410})
-            txt = payload["contents"][0]["parts"][0]["text"]
+            txt = "\n".join(str(p.get("text") or "") for p in payload["contents"][0]["parts"] if isinstance(p, dict) and "text" in p)
             if "visually mapping pages" in txt:
                 return {
                     "pages": [
@@ -1742,12 +1764,14 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
                         {"page_number": 16, "page_type": "premium_and_invoice", "has_deal_specific_data": True, "brief_label": "Tax Invoice"},
                     ]
                 }
+            if "INDEPENDENT AUDITOR REVIEW" in txt:
+                return {"policy_summary_patch": {}, "premium_breakdown_patch": {}, "field_evidence_patch": {}, "reviewer_notes": ["Verified"]}
             return {
                 "policy_summary": {"policy_or_quote_no": "JKF000133/25-01", "insured_name": "BCB BERHAD", "construction_class": "C1A Brick", "total_sum_insured": "RM 13,400,618.47", "total_payable": "RM 17,810.85"},
-                "endorsements": [{"endorsement_no": "JKF000133/25-01*003", "effective_date": "06/04/2026", "additional_or_refund_due": "RM 0.00", "summary": "Plot 1 & Plot 2(B) address update", "page_number": 1}],
-                "premium_breakdown": {"gross_premium": "RM 16,482.26", "service_tax_amount": "RM 1,318.58", "stamp_duty": "RM 10.00", "total_payable": "RM 17,810.85", "math_check_note": "Verified 17,810.85"},
-                "coverage_items": [{"item_no": "1.01", "title": "On Building", "sum_insured": "RM 13,400,618.47", "page_number": 5}],
-                "perils_covered": [{"code": "P003", "title": "Storm & Tempest", "rate": "0.005250", "premium": "703.53", "page_number": 6}],
+                "endorsements": [{"endorsement_no": "JKF000133/25-01*003", "effective_date": "06/04/2026", "additional_or_refund_due": "RM 0.00", "summary": "Plot 1 & Plot 2(B) address update", "evidence_quote": "Plot 1 & Plot 2(B)", "page_number": 1}],
+                "premium_breakdown": {"gross_premium": "RM 16,482.26", "service_tax_amount": "RM 1,318.58", "stamp_duty": "RM 10.00", "total_payable": "RM 17,810.85"},
+                "coverage_items": [{"item_no": "1.01", "title": "On Building", "sum_insured": "RM 13,400,618.47", "evidence_quote": "On Building", "page_number": 5}],
+                "perils_covered": [{"code": "P003", "title": "Storm & Tempest", "rate": "0.005250", "premium": "703.53", "evidence_quote": "P003 Storm & Tempest", "page_number": 6}],
                 "clauses_and_warranties": [],
                 "page_logs": [{"page_number": 1, "page_role": "endorsement", "detected_summary": "Endorsement *003", "items_found": 2}],
             }
@@ -1763,11 +1787,12 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
     assert skipped_map[12]["reason"] == "Repetitive Policy Jacket Wording"
 
     payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="liberty.pdf")
-    assert meta["schema_version"] == "nm_v4_native_pdf"
+    assert meta["schema_version"] == "nm_v5_hybrid_grounded"
     assert len(meta["page_logs"]) == 16
     assert len(meta["fleet_calls"]) >= 1
     assert payload["perils_covered"][0]["charge_type"] == "chargeable"
-    assert any(p.get("inlineData", {}).get("mimeType") == "application/pdf" for c in calls for p in c["contents"][0]["parts"])
+    assert any(p.get("inlineData", {}).get("mimeType") == "image/jpeg" for c in calls for p in c["contents"][0]["parts"])
+    assert any("=== PHYSICAL PAGE" in p.get("text", "") for c in calls for p in c["contents"][0]["parts"])
 
     # Verify RM 0.00 endorsement chunk NEVER overrides real RM 17,810.85 schedule/invoice
     reconciled, _ = merge_extraction_batches([
@@ -1778,16 +1803,792 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
     assert reconciled["premium_breakdown"]["total_payable"] == "RM 17,810.85"
     assert reconciled["policy_summary"]["total_payable"] == "RM 17,810.85"
 
-    # <= 12 pages goes directly as native PDF without visual scout calls; skip_triage=True bypasses all skipping
+    # skip_triage=True bypasses all visual scout calls and reads operative pages directly
     calls.clear()
     _p2, m2 = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="liberty.pdf", skip_triage=True)
     assert m2["triage_bypassed"] is True
+    assert not any("visually mapping pages" in str(p.get("text") or "") for c in calls for p in c["contents"][0]["parts"])
+
+
+def test_nonmotor_decimal_math_auditor_malaysian_tax_and_anomalies():
+    from app.non_motor.extraction.math_auditor import run_decimal_math_audit
+
+    # Valid Malaysian invoice: Stamp Duty RM 10.00 is NOT taxed (13,135.47 * 8% = 1,050.84)
+    ok_res = run_decimal_math_audit({
+        "policy_summary": {"total_sum_insured": "RM 10,538,448.93", "total_payable": "RM 14,196.30"},
+        "premium_breakdown": {
+            "basic_premium": "11,921.52",
+            "extensions_total": "2,673.45",
+            "discount_or_loading": "-1,459.50",
+            "gross_premium": "13,135.47",
+            "service_tax_pct": "8.00%",
+            "service_tax_amount": "1,050.84",
+            "stamp_duty": "10.00",
+            "adjustment_amount": "-0.01",
+            "total_payable": "14,196.30",
+        },
+        "coverage_items": [{"item_no": "1.01", "title": "Building", "sum_insured": "10,538,448.93", "premium": "11,921.52"}],
+    })
+    assert ok_res["verified"] is True
+    assert ok_res["issues"] == []
+    assert ok_res["anomalies"] == []
+
+    # Invalid tax (taxing Stamp Duty -> 1,051.64 instead of 1,050.84) must fail
+    bad_tax = run_decimal_math_audit({
+        "policy_summary": {"total_payable": "14,196.30"},
+        "premium_breakdown": {"gross_premium": "13,135.47", "service_tax_pct": "8%", "service_tax_amount": "1,051.64", "stamp_duty": "10.00", "total_payable": "14,196.30"},
+    })
+    assert bad_tax["verified"] is False
+    assert any("Service Tax mismatch" in i for i in bad_tax["issues"])
+
+    # Missing 10% rebate anomaly (Basic + Ext = 18,313.62 > Gross 16,482.26)
+    missing_rebate = run_decimal_math_audit({
+        "policy_summary": {"total_payable": "17,810.85"},
+        "premium_breakdown": {"basic_premium": "15,159.32", "extensions_total": "3,154.30", "gross_premium": "16,482.26", "service_tax_amount": "1,318.58", "stamp_duty": "10.00", "adjustment_amount": "0.01", "total_payable": "17,810.85"},
+    })
+    assert missing_rebate["verified"] is False
+    assert any("missing_discount_or_rebate" in a for a in missing_rebate["anomalies"])
+
+    # Basic == Gross collapsed anomaly when item premiums sum < Basic
+    collapsed_basic = run_decimal_math_audit({
+        "policy_summary": {"total_sum_insured": "10,538,448.93", "total_payable": "14,196.30"},
+        "premium_breakdown": {"basic_premium": "13,135.47", "gross_premium": "13,135.47", "service_tax_amount": "1,050.84", "stamp_duty": "10.00", "adjustment_amount": "-0.01", "total_payable": "14,196.30"},
+        "coverage_items": [{"item_no": "1.01", "title": "Building", "sum_insured": "10,538,448.93", "premium": "11,921.52"}],
+    })
+    assert collapsed_basic["verified"] is False
+    assert any("basic_equals_gross_anomaly" in a for a in collapsed_basic["anomalies"])
+
+    # TSI sum mismatch anomaly
+    bad_tsi = run_decimal_math_audit({
+        "policy_summary": {"total_sum_insured": "1,000,000.00", "total_payable": "690.40"},
+        "premium_breakdown": {"gross_premium": "630.00", "service_tax_amount": "50.40", "stamp_duty": "10.00", "total_payable": "690.40"},
+        "coverage_items": [{"item_no": "1.01", "title": "Building", "sum_insured": "800,000.00"}],
+    })
+    assert bad_tsi["verified"] is False
+    assert any("sum_insured_mismatch" in a for a in bad_tsi["anomalies"])
+
+
+def test_nonmotor_page_grounder_and_occurrence_finder_exact_physical_pages():
+    import fitz
+    from app.non_motor.comparison.pdf_occurrence_finder import find_value_occurrences_in_pdf
+    from app.non_motor.extraction.page_grounder import ground_extracted_payload
+    from app.non_motor.extraction.page_telemetry import extract_page_texts_and_tables
+
+    doc = fitz.open()
+    for pno in range(1, 6):
+        pg = doc.new_page(width=595, height=842)
+        if pno == 2:
+            pg.insert_text((50, 80), "Policy No: JKF000133/26-02\nSituation of Risk: NO. 2, JALAN PENJAJA, 83000 BATU PAHAT")
+        elif pno == 4:
+            pg.insert_text((50, 80), "Tax Invoice\nGross Premium: RM 13,135.47\nTotal Payable: RM 14,196.30")
+        else:
+            pg.insert_text((50, 80), f"Standard Policy Jacket Wording Page {pno}")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    page_texts = extract_page_texts_and_tables(pdf_bytes, [1, 2, 4], include_tables=False)
+    payload = {
+        "policy_summary": {"policy_or_quote_no": "JKF000133/26-02", "risk_location": "NO. 2, JALAN PENJAJA, 83000 BATU PAHAT", "total_payable": "RM 14,196.30"},
+        "premium_breakdown": {"gross_premium": "RM 13,135.47", "total_payable": "RM 14,196.30", "page_number": 1},
+        "endorsements": [{"endorsement_no": "NONEXISTENT-999", "summary": "Hallucinated endorsement", "page_number": 3}],
+        "_summary_field_evidence": {"policy_or_quote_no": {"page_number": 1, "evidence_quote": "JKF000133/26-02"}},
+        "_premium_field_evidence": {"gross_premium": {"page_number": 1, "evidence_quote": "Gross Premium: RM 13,135.47"}},
+    }
+    ground_extracted_payload(payload, page_texts=page_texts, operative_pages=[1, 2, 4], total_pages=5)
+    # AI guessed page 1, grounder corrects to exact physical pages 2 and 4
+    assert payload["policy_summary_provenance"]["policy_or_quote_no"]["page_number"] == 2
+    assert payload["policy_summary_provenance"]["policy_or_quote_no"]["verification"] == "text_verified"
+    assert payload["premium_breakdown_provenance"]["gross_premium"]["page_number"] == 4
+    assert payload["premium_breakdown"]["page_number"] == 4
+    # Skipped/hallucinated page 3 must be rejected
+    assert payload["endorsements"][0]["page_number"] is None
+    assert payload["endorsements"][0]["verified"] == "unverified"
+
+    occ = find_value_occurrences_in_pdf(pdf_bytes, ["RM 14,196.30", "MISSING_TEXT_XYZ"], fallback_pages=[1, 5])
+    assert [m["page"] for m in occ["matches"]["RM 14,196.30"]] == [4]
+    assert occ["matches"]["RM 14,196.30"][0]["exact"] is True
+    assert occ["matches"]["MISSING_TEXT_XYZ"] == []
+
+
+def test_nonmotor_page_logs_strict_partition_and_40p_cap():
+    from app.non_motor.extraction.page_triage import MAX_OPERATIVE_PAGES
+    from app.non_motor.extraction.vision_runner import _assemble_full_page_logs
+
+    assert MAX_OPERATIVE_PAGES == 40
+    operative = [1, 2, 3, 20]
+    skipped = [{"page_number": p, "page_type": "boilerplate_wording", "reason": "Repetitive Policy Jacket Wording"} for p in range(4, 20)]
+    # AI hallucinates skipped page 13 in extracted_logs and duplicates page 2
+    ai_logs = [
+        {"page_number": 1, "page_role": "endorsement", "detected_summary": "Endorsement *001", "items_found": 1},
+        {"page_number": 13, "page_role": "endorsement", "detected_summary": "Hallucinated p.13", "items_found": 3},
+    ]
+    full = _assemble_full_page_logs(operative, skipped, ai_logs)
+    assert len(full) == 20
+    read_pages = {r["page_number"] for r in full if r["status"] == "read"}
+    skip_pages = {r["page_number"] for r in full if r["status"] == "skipped"}
+    assert read_pages == {1, 2, 3, 20}
+    assert skip_pages == set(range(4, 20))
+    assert read_pages.isdisjoint(skip_pages)
+
+
+def test_nonmotor_reviewer_pass_runs_with_excluded_slot_and_fallback(monkeypatch):
+    import fitz
+    from app.non_motor.extraction.vision_runner import extract_non_motor_pdf_with_vision
+
+    doc = fitz.open()
+    pg = doc.new_page(width=595, height=842)
+    pg.insert_text((50, 80), "Gross Premium RM 13,135.47\nService Tax 8% RM 1,050.84\nStamp Duty RM 10.00\nTotal Payable RM 14,196.30")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    exclude_history: list[set[str] | None] = []
+
+    class ReviewerGateway:
+        def execute_gemini_request(self, *, payload, purpose, exclude_slot_ids=None, telemetry_log=None, **kwargs):
+            exclude_history.append(exclude_slot_ids)
+            txt = "\n".join(str(p.get("text") or "") for p in payload["contents"][0]["parts"] if isinstance(p, dict) and "text" in p)
+            if "INDEPENDENT AUDITOR REVIEW" in txt:
+                if exclude_slot_ids:
+                    raise RuntimeError("no_eligible_keys: only 1 key in pool")
+                if telemetry_log is not None:
+                    telemetry_log.append({"stage": purpose, "model": "gemini-3.5-flash-lite", "slot_id": "key1__3.5", "status_code": 200, "is_success": True, "total_tokens": 500, "latency_ms": 120})
+                return {
+                    "policy_summary_patch": {"total_payable": "RM 14,196.30"},
+                    "premium_breakdown_patch": {"service_tax_amount": "RM 1,050.84", "stamp_duty": "RM 10.00"},
+                    "field_evidence_patch": {"service_tax_amount": {"page_number": 1, "evidence_quote": "Service Tax 8% RM 1,050.84"}},
+                    "reviewer_notes": ["Corrected Service Tax excluding Stamp Duty"],
+                }
+            if telemetry_log is not None:
+                telemetry_log.append({"stage": purpose, "model": "gemini-3.1-flash-lite", "slot_id": "key1__3.1", "status_code": 200, "is_success": True, "total_tokens": 600, "latency_ms": 150})
+            if "Pass A" in txt:
+                return {"policy_summary": {"policy_or_quote_no": "JKF000133/26-02", "period_from": "24/05/2026", "period_to": "23/05/2027", "total_payable": "RM 14,196.30"}, "page_logs": [{"page_number": 1, "page_role": "policy_schedule", "detected_summary": "Schedule", "items_found": 2}]}
+            if "Pass B" in txt:
+                # Wrong tax initially (1,051.64) -> triggers math audit failure -> triggers reviewer pass
+                return {"premium_breakdown": {"gross_premium": "RM 13,135.47", "service_tax_pct": "8%", "service_tax_amount": "RM 1,051.64", "stamp_duty": "RM 10.00", "total_payable": "RM 14,196.30"}}
+            return {"perils_covered": [], "clauses_and_warranties": []}
+
+    monkeypatch.setattr("app.non_motor.extraction.vision_runner.get_fleet_gateway", lambda: ReviewerGateway())
+    payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="renewal_policy", filename="policy.pdf")
+    assert meta["reviewer_pass_ran"] is True
+    assert any(ex == {"key1__3.1"} for ex in exclude_history)
+    assert payload["premium_breakdown"]["service_tax_amount"] == "RM 1,050.84"
+    assert meta["math_verified"] is True
+
+
+def test_nonmotor_phase2_period_continuity_and_per_slot_deltas():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.formatters import evaluate_period_continuity_by_slot
+
+    ex = {
+        "policy_summary": {
+            "insurer": "Liberty", "policy_or_quote_no": "POL-25-01",
+            "period_from": "24/05/2025", "period_to": "23/05/2026",
+            "construction_class": "C1A", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85",
+        },
+        "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"},
+    }
+    qt_wrong_year = {
+        "policy_summary": {
+            "insurer": "Liberty", "policy_or_quote_no": "QUO-26-01",
+            "period_from": "24/05/2025", "period_to": "23/05/2026",
+            "construction_class": "C1A", "total_sum_insured": "10,538,446.93", "total_payable": "14,164.29",
+        },
+        "premium_breakdown": {"gross_premium": "13,105.83", "total_payable": "14,164.29"},
+    }
+    rn_ok = {
+        "policy_summary": {
+            "insurer": "Allianz", "policy_or_quote_no": "POL-26-02",
+            "period_from": "24/05/2026", "period_to": "23/05/2027",
+            "construction_class": "C1B", "total_sum_insured": "10,538,448.93", "total_payable": "14,196.30",
+        },
+        "premium_breakdown": {"gross_premium": "13,135.47", "total_payable": "14,196.30"},
+    }
+    slots = {"existing_policy": ex, "renewal_quotation": qt_wrong_year, "renewal_policy": rn_ok}
+    by_slot = evaluate_period_continuity_by_slot(slots)
+    assert by_slot["renewal_quotation"]["is_mismatch"] is True
+    assert "Overlaps" in (by_slot["renewal_quotation"]["text"] or "")
+    assert by_slot["renewal_policy"] == {"text": "Continuous (+1d)", "is_mismatch": False}
+
+    bundle = build_baseline_comparison_bundle(slots)
+    mc = {r["key"]: r for r in bundle["must_check_rows"]}
+    assert mc["policy_period"]["status"] == "mismatch"
+    assert mc["construction_class"]["status"] == "mismatch"
+    assert mc["sum_insured_totals"]["delta_by_slot"]["renewal_quotation"] == "RM -2,862,171.54"
+    assert mc["sum_insured_totals"]["delta_by_slot"]["renewal_policy"] == "RM -2,862,169.54"
+    assert mc["gross_premium"]["delta_by_slot"]["renewal_quotation"] == "RM -3,376.43"
+    assert mc["gross_premium"]["delta_by_slot"]["renewal_policy"] == "RM -3,346.79"
+    assert mc["total_due"]["delta_by_slot"]["renewal_quotation"] == "RM -3,646.56"
+    assert mc["total_due"]["delta_by_slot"]["renewal_policy"] == "RM -3,614.55"
+
+    eq_mc = {r["key"]: r for r in bundle["comparison_summary"]["pair_views"]["existing_vs_quote"]["must_check_rows"]}
+    assert eq_mc["policy_period"]["status"] == "mismatch"
+
+    # Expected-to-differ fields must NOT inflate material_diff_count; continuous policy_period is match
+    qt_ok = {**qt_wrong_year, "policy_summary": {**qt_wrong_year["policy_summary"], "period_from": "24/05/2026", "period_to": "23/05/2027", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85"}, "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"}}
+    rn_same = {**rn_ok, "policy_summary": {**rn_ok["policy_summary"], "construction_class": "C1A", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85"}, "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"}}
+    clean = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt_ok, "renewal_policy": rn_same})
+    clean_mc = {r["key"]: r for r in clean["must_check_rows"]}
+    assert clean_mc["policy_period"]["status"] == "match"
+    assert clean["comparison_summary"]["material_diff_count"] == 0
+    fd = {r["label"]: r for r in clean["field_diffs"]}
+    assert fd["Insurer"]["expected_to_differ"] is True and fd["Insurer"]["is_material"] is False
+    assert fd["Policy / Quote No."]["expected_to_differ"] is True and fd["Policy / Quote No."]["is_material"] is False
+
+
+def test_nonmotor_phase2_semantic_matcher_peril_merge_and_text_equiv():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.formatters import values_semantically_equal
+    from app.non_motor.comparison.semantic_matcher import are_peril_titles_trivially_equivalent, find_peril_candidate_pairs
+    from app.non_motor.comparison.verdict_reconciler import normalize_verdict_value
+
+    assert values_semantically_equal("NO. 2, 2A, JALAN PENJAJA", "2, 2A, Jln Penjaja") is True
+    assert values_semantically_equal("A & B SDN. BHD.", "A and B Sdn Bhd") is True
+    assert values_semantically_equal("24/05/2026", "24.05.2026") is True
+    assert values_semantically_equal("24/05/2026", "24 May 2026") is True
+    assert values_semantically_equal("Impact damage - including own vehicle", "Impact damage - excluding own vehicle") is False
+    assert values_semantically_equal("Lot 453, Jalan Industri", "Lot 999, Jalan Industri") is False
+    assert are_peril_titles_trivially_equivalent("Riot, Strike & Malicious Damage", "Riot Strike and Malicious Damage") is True
+    assert are_peril_titles_trivially_equivalent("Public Liability Extension (Limit: RM100,000)", "Public Liability Extension") is False
+    assert are_peril_titles_trivially_equivalent("Explosion - non-industrial", "Explosion - industrial") is False
+    assert normalize_verdict_value("equivalent", forward_entails=False, backward_entails=True) == "minor_wording"
+
+    ex = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026"}, "perils_covered": [{"code": "P003", "title": "Storm & Tempest"}, {"code": "P004", "title": "Flood Endorsement", "charge_type": "chargeable"}]}
+    qt = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "perils_covered": [{"title": "Storm, Tempest"}, {"title": "Flood damage", "charge_type": "chargeable"}]}
+    rn = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "perils_covered": [{"code": "P003", "title": "Storm & Tempest"}, {"code": "FP004", "title": "Flood Endorsement", "charge_type": "chargeable"}]}
+
+    base = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt, "renewal_policy": rn})
+    # Identical normalized title P003 Storm & Tempest vs uncoded Storm, Tempest auto-merges into 1 row
+    storm_rows = [r for r in base["peril_diffs"] if "storm" in r["title"].lower()]
+    assert len(storm_rows) == 1 and storm_rows[0]["status"] == "match"
+
+    # Flood Endorsement vs Flood damage detected as Stage 1 candidate pair, then merged by Stage 2 verdict
+    cands = find_peril_candidate_pairs(base["peril_diffs"])
+    flood_cand = next(c for c in cands if "flood" in c["left_title"].lower() and "flood" in c["right_title"].lower())
+    ai_comp = {
+        "peril_pair_verdicts": [{"pair_id": flood_cand["pair_id"], "left_key": flood_cand["left_key"], "right_key": flood_cand["right_key"], "verdict": "equivalent", "forward_entails": True, "backward_entails": True, "severity": "info", "reason": "Same flood peril"}],
+        "crucial_findings": [],
+    }
+    reconciled = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt, "renewal_policy": rn}, saved_ai_comparison=ai_comp)
+    assert len(reconciled["peril_diffs"]) == 2
+    assert all(r["status"] == "match" for r in reconciled["peril_diffs"])
+    mc = {r["key"]: r for r in reconciled["must_check_rows"]}
+    assert mc["chargeable_perils"]["status"] == "match"
+    assert mc["chargeable_perils"]["values"]["renewal_quotation"] == "2 chargeable"
+    eq_perils = reconciled["comparison_summary"]["pair_views"]["existing_vs_quote"]["peril_diffs"]
+    assert len(eq_perils) == 2 and all(r["status"] == "match" for r in eq_perils)
+
+
+def test_nonmotor_phase2_clause_classifier_audit_no_cross_peril_overlap():
+    from app.non_motor.extraction.clause_classifier import classify_clause_charge_type
+
+    flood = classify_clause_charge_type("P004", "Flood")
+    bush = classify_clause_charge_type("P009", "Bush / Lalang Fire")
+    water = classify_clause_charge_type("P07B", "Bursting or Overflowing of Water Tanks")
+    rsmd = classify_clause_charge_type("P12B", "Riot Strike and Malicious Damage")
+    expl = classify_clause_charge_type("P05C", "Explosion")
+    assert flood["canonical_code"] == "FP004"
+    assert bush["canonical_code"] == "FP013"
+    assert flood["canonical_code"] != bush["canonical_code"]
+    assert water["canonical_code"] == "FP007B"
+    assert rsmd["canonical_code"] == "FP012B"
+    assert expl["canonical_code"] == "FP005A"
+    assert all(x["charge_type"] == "chargeable" for x in (flood, bush, water, rsmd, expl))
+
+
+def test_nonmotor_phase2_ai_review_no_pdf_dump_and_math_audit_guard(monkeypatch):
+    import fitz
+    from app.non_motor.comparison.ai_semantic_review import run_ai_semantic_comparison
+
+    doc = fitz.open()
+    for pno in range(1, 5):
+        doc.new_page().insert_text((50, 80), f"Page {pno} Gross Premium RM 13,135.47")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    sent_payloads: list[dict] = []
+
+    class FakeCompareGateway:
+        def execute_gemini_request(self, *, payload, purpose, telemetry_log=None, **kwargs):
+            sent_payloads.append(payload)
+            if telemetry_log is not None:
+                telemetry_log.append({"stage": purpose, "model": "gemini-3.5-flash-lite", "slot_id": "k1", "is_success": True, "total_tokens": 400, "latency_ms": 150})
+            if len(sent_payloads) == 1:
+                return {
+                    "executive_verdict": "Premium changed.",
+                    "field_verdicts": [{"key": "gross_premium", "verdict": "material_diff", "forward_entails": False, "backward_entails": False, "severity": "warning", "reason": "Gross premium rose RM 150."}],
+                    "needs_visual_check": [
+                        {"slot": "renewal_policy", "page_number": 1, "field": "gross_premium", "reason": "Verify figure"},
+                        {"slot": "renewal_policy", "page_number": 2, "field": "stamp_duty", "reason": "Verify figure"},
+                        {"slot": "renewal_policy", "page_number": 3, "field": "extra", "reason": "Must be capped at 2"},
+                    ],
+                    "crucial_findings": [
+                        {"id": "bogus-tax", "severity": "critical", "title": "Service Tax mismatch on Stamp Duty", "detail": "(13,135.47 + 10.00 Stamp Duty) * 8% = 1,051.64 vs 1,050.84", "citations": [{"slot": "renewal_policy", "page_number": 1}]},
+                        {"id": "real-prem", "severity": "warning", "title": "Gross Premium increased by RM 150.00", "detail": "Increased vs Existing Policy; Service Tax rose accordingly.", "citations": [{"slot": "renewal_policy", "page_number": 1}]},
+                    ],
+                    "whats_worse_or_risky": ["Service tax calculation error: 1,050.84 does not add up", "Gross premium increased by RM 150.00"],
+                }
+            return {"field_verdicts": [{"key": "gross_premium", "verdict": "material_diff", "forward_entails": False, "backward_entails": False, "severity": "warning", "reason": "Confirmed RM 150 increase."}]}
+
+    monkeypatch.setattr("app.non_motor.comparison.ai_semantic_review.get_fleet_gateway", lambda: FakeCompareGateway())
+    ex = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026"}, "premium_breakdown": {"gross_premium": "12,985.47", "service_tax_amount": "1,038.84", "stamp_duty": "10.00", "total_payable": "14,034.31"}, "math_audit": {"verified": True, "summary_note": "OK", "issues": [], "anomalies": []}}
+    rn = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "premium_breakdown": {"gross_premium": "13,135.47", "service_tax_amount": "1,050.84", "stamp_duty": "10.00", "total_payable": "14,196.31"}, "math_audit": {"verified": True, "summary_note": "OK", "issues": [], "anomalies": []}}
+
+    result, meta = run_ai_semantic_comparison(
+        {"existing_policy": ex, "renewal_policy": rn},
+        session_title="Math Guard Deal",
+        slot_pdf_bytes={"existing_policy": pdf_bytes, "renewal_policy": pdf_bytes},
+        slot_metas={"existing_policy": {"total_pages": 4}, "renewal_policy": {"total_pages": 4}},
+    )
+    assert meta["schema_version"] == "nm_compare_v2_nli"
+    assert not any(p.get("inlineData", {}).get("mimeType") == "application/pdf" for pl in sent_payloads for p in pl["contents"][0]["parts"])
+    assert len(meta["visual_pages_checked"]) == 2
+    assert result["math_audit_guarded"] is True
+    assert result["suppressed_math_findings_count"] == 2
+    assert [f["id"] for f in result["crucial_findings"]] == ["real-prem"]
+    assert result["whats_worse_or_risky"] == ["Gross premium increased by RM 150.00"]
+
+
+def test_nonmotor_phase2_ledger_sync_all_fields_and_unified_counts():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
+    from app.non_motor.models import NonMotorBase, NonMotorSession, NonMotorSessionDocument
+
+    eng = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(eng)
+    db = sessionmaker(bind=eng, expire_on_commit=False)()
+    try:
+        sess = NonMotorSession(title="Sync Deal", policy_class="Fire")
+        db.add(sess)
+        db.flush()
+        ex_p = {"policy_summary": {"policy_or_quote_no": "EX-1", "insured_name": "ALPHA SDN BHD (MAYBANK)", "period_from": "01/01/2026", "period_to": "31/12/2026", "total_sum_insured": "1,000,000.00", "location_no": "1", "risk_location": "Lot 1", "piam_code": "1204"}, "premium_breakdown": {"gross_premium": "1,000.00", "total_payable": "1,090.00"}, "perils_covered": [{"code": "P004", "title": "Flood Endorsement", "charge_type": "chargeable"}]}
+        qt_p = {"policy_summary": {"policy_or_quote_no": "QT-1", "insured_name": "ALPHA SDN BHD", "interested_parties": "MAYBANK", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "1,100,000.00", "location_no": "2", "risk_location": "Lot 2", "piam_code": "1204"}, "premium_breakdown": {"gross_premium": "1,100.00", "total_payable": "1,198.00"}, "perils_covered": [{"title": "Flood damage", "charge_type": "chargeable"}]}
+        rn_p = {"policy_summary": {"policy_or_quote_no": "RN-1", "insured_name": "ALPHA SDN BHD", "interested_parties": "MAYBANK", "period_from": "01/01/2027", "period_to": "31/12/2027", "total_sum_insured": "1,200,000.00", "location_no": "3", "risk_location": "Lot 3", "piam_code": "1204"}, "premium_breakdown": {"gross_premium": "1,200.00", "total_payable": "1,306.00"}, "perils_covered": [{"code": "FP004", "title": "Flood Endorsement", "charge_type": "chargeable"}]}
+        for s, pay in (("existing_policy", ex_p), ("renewal_quotation", qt_p), ("renewal_policy", rn_p)):
+            db.add(NonMotorSessionDocument(session_id=sess.id, slot=s, original_filename=f"{s}.pdf", storage_bucket="b", object_key=s, file_size_bytes=10, sha256=s[0] * 64, page_count=1, extraction_status="ready", extracted_payload=pay))
+        db.commit()
+        db.refresh(sess)
+
+        sync_session_ledger_fields(db, sess)
+        db.commit()
+        db.refresh(sess)
+        qp_warn = next(w for w in sess.warnings if w.warning_type == "policy_vs_quote_mismatch" and w.status == "open")
+        assert "(5 field(s))" in qp_warn.title
+        for lbl in ("Total Sum Insured", "Gross Premium", "Total Due", "Location No.", "Situation of Risk"):
+            assert lbl in qp_warn.detail
+
+        # Apply Phase 2 verdicts suppressing insured_name, situation_of_risk, and Flood peril pair
+        sess.comparison_payload = {
+            "field_verdicts": [
+                {"key": "insured_name", "verdict": "equivalent", "forward_entails": True, "backward_entails": True, "severity": "info", "reason": "Bank moved to interested parties"},
+                {"key": "situation_of_risk", "verdict": "equivalent", "forward_entails": True, "backward_entails": True, "severity": "info", "reason": "Same address"},
+            ],
+            "peril_pair_verdicts": [
+                {"left_key": "FP004", "right_key": "TITLE:flood damage", "verdict": "equivalent", "forward_entails": True, "backward_entails": True, "severity": "info", "reason": "Same flood peril"},
+            ],
+            "crucial_findings": [],
+        }
+        sync_session_ledger_fields(db, sess)
+        db.commit()
+        db.refresh(sess)
+        open_types = {w.warning_type for w in sess.warnings if w.status == "open"}
+        assert "insured_mismatch" not in open_types
+        assert "chargeable_peril_missing" not in open_types
+        qp_after = next(w for w in sess.warnings if w.warning_type == "policy_vs_quote_mismatch" and w.status == "open")
+        assert "(4 field(s))" in qp_after.title
+        assert "Situation of Risk" not in qp_after.detail
+
+        slot_map = {d.slot: d for d in sess.documents}
+        comp = build_baseline_comparison_bundle(slot_map, saved_ai_comparison=sess.comparison_payload)
+        assert sess.mismatch_count == comp["comparison_summary"]["material_diff_count"]
+    finally:
+        db.close()
+        eng.dispose()
+
+
+def test_nonmotor_phase2_edge_cases_three_way_merge_two_slot_and_guards(monkeypatch):
+    from app.non_motor.comparison.ai_semantic_review import run_ai_semantic_comparison
+    from app.non_motor.comparison.amendment_report_builder import _collect_pair_issues
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.formatters import values_semantically_equal
+    from app.non_motor.comparison.semantic_matcher import _field_evidence, find_peril_candidate_pairs
+    from app.non_motor.comparison.verdict_reconciler import apply_math_audit_guard, normalize_verdict_value
+    from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
+    from app.non_motor.models import NonMotorBase, NonMotorSession, NonMotorSessionDocument
+
+    # 1. Standalone S/B token alias (without corrupting AS/BC)
+    assert values_semantically_equal("ABC S/B", "ABC SDN BHD") is True
+    assert values_semantically_equal("ABC (S/B),", "ABC Sdn. Bhd.") is True
+    assert values_semantically_equal("ABC AS/BC", "ABC SDN BHD") is False
+
+    # 2. 3-way peril candidate pairing & transitive closure merge (3-slot + quote_vs_policy)
+    cands = find_peril_candidate_pairs([
+        {"key": "A", "title": "Flood Endorsement", "status": "dropped", "values": {"existing_policy": "Inc"}},
+        {"key": "B", "title": "Flood damage", "status": "added", "values": {"renewal_quotation": "Inc"}},
+        {"key": "C", "title": "Flood", "status": "added", "values": {"renewal_policy": "Inc"}},
+    ])
+    assert len(cands) == 2
+    ex_3 = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026"}, "perils_covered": [{"title": "Flood Endorsement", "charge_type": "chargeable"}, {"title": "Storm & Tempest", "charge_type": "chargeable"}]}
+    qt_3 = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "perils_covered": [{"title": "Flood damage", "charge_type": "chargeable"}, {"code": "P003", "title": "Storm, Tempest", "charge_type": "chargeable"}]}
+    rn_3 = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "perils_covered": [{"title": "Flood", "charge_type": "chargeable"}, {"title": "Storm and Tempest Endorsement", "charge_type": "chargeable"}]}
+    ai_3 = {"peril_pair_verdicts": [
+        {"left_key": "TITLE:flood endorsement", "right_key": "TITLE:flood damage", "verdict": "equivalent", "forward_entails": True, "backward_entails": True},
+        {"left_key": "TITLE:flood damage", "right_key": "TITLE:flood", "verdict": "equivalent", "forward_entails": True, "backward_entails": True},
+        {"left_key": "FP003", "right_key": "TITLE:storm and tempest endorsement", "verdict": "equivalent", "forward_entails": True, "backward_entails": True},
+    ]}
+    b3 = build_baseline_comparison_bundle({"existing_policy": ex_3, "renewal_quotation": qt_3, "renewal_policy": rn_3}, saved_ai_comparison=ai_3)
+    assert len(b3["peril_diffs"]) == 2 and all(r["status"] == "match" for r in b3["peril_diffs"])
+    qp_perils = b3["comparison_summary"]["pair_views"]["quote_vs_policy"]["peril_diffs"]
+    assert len(qp_perils) == 2 and all(r["status"] == "match" for r in qp_perils)
+
+    # 3. 2-slot renewal_quotation + renewal_policy (no existing_policy)
+    same_p = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026", "location_no": "1", "total_sum_insured": "1,000.00", "piam_code": "1204"}, "premium_breakdown": {"gross_premium": "100.00", "total_payable": "118.00"}, "coverage_items": [{"item_no": "1", "title": "Bldg", "sum_insured": "1,000.00"}], "perils_covered": [{"code": "P004", "title": "Flood", "charge_type": "chargeable"}]}
+    b_2eq = build_baseline_comparison_bundle({"renewal_quotation": same_p, "renewal_policy": same_p})
+    assert b_2eq["comparison_summary"]["material_diff_count"] == 0
+    assert b_2eq["comparison_summary"]["critical_alert_count"] == 0
+    assert b_2eq["peril_diffs"][0]["status"] == "match"
+    assert b_2eq["property_item_diffs"][0]["status"] == "match"
+    diff_dt_p = {**same_p, "policy_summary": {**same_p["policy_summary"], "period_from": "01/06/2026", "period_to": "31/05/2027", "piam_code": "9999"}, "premium_breakdown": {"gross_premium": "150.00", "total_payable": "172.00"}}
+    b_2diff = build_baseline_comparison_bundle({"renewal_quotation": same_p, "renewal_policy": diff_dt_p})
+    mc_2diff = {r["key"]: r for r in b_2diff["must_check_rows"]}
+    assert mc_2diff["policy_period"]["status"] == "mismatch"
+    assert mc_2diff["gross_premium"]["delta_by_slot"]["renewal_policy"] == "+RM 50.00"
+
+    # 4. 3-slot 1yr quote vs 6mo policy (both +1d) + partial peril merge (rn missing Flood)
+    ex_p = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026"}, "premium_breakdown": {"gross_premium": "1000.00"}, "perils_covered": [{"code": "P004", "title": "Flood Endorsement", "charge_type": "chargeable"}]}
+    qt_p = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "premium_breakdown": {"gross_premium": "1000.00"}, "perils_covered": [{"title": "Flood damage", "charge_type": "chargeable"}]}
+    rn_p = {"policy_summary": {"period_from": "01/01/2027", "period_to": "30/06/2027"}, "premium_breakdown": {"gross_premium": "1200.00"}, "perils_covered": []}
+    ai_part = {
+        "field_verdicts": [{"key": "gross_premium", "verdict": "material_diff", "severity": "warning", "pair": None}],
+        "peril_pair_verdicts": [{"left_key": "FP004", "right_key": "TITLE:flood damage", "verdict": "equivalent", "forward_entails": True, "backward_entails": True}],
+    }
+    b_part = build_baseline_comparison_bundle({"existing_policy": ex_p, "renewal_quotation": qt_p, "renewal_policy": rn_p}, saved_ai_comparison=ai_part)
+    assert next(r for r in b_part["must_check_rows"] if r["key"] == "policy_period")["status"] == "mismatch"
+    # Global material_diff must NOT flip already-matched existing_vs_quote (1000 vs 1000)
+    eq_gp = next(r for r in b_part["comparison_summary"]["pair_views"]["existing_vs_quote"]["must_check_rows"] if r["key"] == "gross_premium")
+    assert eq_gp["status"] == "match"
+    # Partial peril merge still dropped and NOT marked equivalent
+    assert b_part["peril_diffs"][0]["status"] == "dropped"
+    assert b_part["peril_diffs"][0].get("semantic_verdict") is None
+
+    eng = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(eng)
+    db = sessionmaker(bind=eng, expire_on_commit=False)()
+    try:
+        sess = NonMotorSession(title="Partial Deal", policy_class="Fire", comparison_payload=ai_part)
+        db.add(sess)
+        db.flush()
+        for s, pay in (("existing_policy", ex_p), ("renewal_quotation", qt_p), ("renewal_policy", rn_p)):
+            db.add(NonMotorSessionDocument(session_id=sess.id, slot=s, original_filename=f"{s}.pdf", storage_bucket="b", object_key=s, file_size_bytes=10, sha256=s[0] * 64, page_count=1, extraction_status="ready", extracted_payload=pay))
+        db.commit()
+        db.refresh(sess)
+        sync_session_ledger_fields(db, sess)
+        db.commit()
+        db.refresh(sess)
+        open_types = {w.warning_type for w in sess.warnings if w.status == "open"}
+        assert "chargeable_peril_missing" in open_types
+        assert "period_gap_or_overlap" in open_types
+    finally:
+        db.close()
+        eng.dispose()
+
+    # 5. Math audit guard preserves legitimate cross-slot findings & stamp duty changes
+    ma = {"existing_policy": {"verified": True}, "renewal_policy": {"verified": True}}
+    guarded, sup = apply_math_audit_guard({
+        "crucial_findings": [
+            {"id": "keep-1", "title": "Total Payable mismatch between Renewal Quote and Renewal Policy", "detail": "RM 1,090.00 vs RM 1,200.00"},
+            {"id": "keep-2", "title": "Stamp Duty changed", "detail": "Gross RM 1,000 + Service Tax RM 80 + Stamp Duty RM 10 = RM 1,090 vs Quote RM 1,080 (Stamp Duty waived)"},
+            {"id": "keep-3", "title": "Service Tax mismatch", "detail": "Quote charges 8% (RM 80) vs Existing 6% (RM 60)"},
+            {"id": "drop-1", "title": "Service Tax mismatch on Stamp Duty", "detail": "(13,135.47 + 10.00 Stamp Duty) * 8% = 1,051.64 vs 1,050.84"},
+            {"id": "drop-2", "title": "Service tax should be RM 80.00", "detail": "Incorrect tax on verified slot", "citations": [{"slot": "renewal_policy", "page_number": 1}]},
+        ],
+        "whats_worse_or_risky": ["Service tax calculation error: 1,050.84 does not add up"],
+    }, ma)
+    assert [f["id"] for f in guarded["crucial_findings"]] == ["keep-1", "keep-2", "keep-3"]
+    assert sup == 3
+
+    # 6. Bidirectional entailment coercion & severity downgrade
+    assert normalize_verdict_value("equivalent", forward_entails="false", backward_entails="true", severity="warning") == "material_diff"
+    assert normalize_verdict_value("equivalent", forward_entails=False, backward_entails=False, severity="info") == "material_diff"
+
+    # 7. Evidence fallback to policy_summary_provenance for total_due
+    assert _field_evidence({"policy_summary_provenance": {"total_payable": {"page_number": 3, "evidence_quote": "RM 100"}}}, "total_due") == {"page_number": 3, "evidence_quote": "RM 100"}
+
+    # 8. Amendment report deduplicates piam_code & total_due by key (not just label)
+    dummy_sess = NonMotorSession(title="Dup", policy_class="Fire", comparison_payload={})
+    issues, _, _ = _collect_pair_issues(dummy_sess, b_2diff["comparison_summary"]["pair_views"]["quote_vs_policy"], "renewal_quotation", "renewal_policy")
+    issue_fields = [i["field"] for i in issues]
+    assert "PIAM Code" in issue_fields and "PIAM / Trade Code" not in issue_fields
+    assert "Total Due" in issue_fields and "Total Payable" not in issue_fields
+
+    # 9. AI review robustness (bool page_number, non-int matched_count, corrupt PDF, pair-scoped patch merge)
+    calls = []
+
+    class EdgeGateway:
+        def execute_gemini_request(self, *, payload, purpose, telemetry_log=None, **kwargs):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {
+                    "field_verdicts": [
+                        {"key": "gross_premium", "pair": "existing_vs_quote", "verdict": "equivalent", "forward_entails": True, "backward_entails": True},
+                        {"key": "gross_premium", "pair": "quote_vs_policy", "verdict": "material_diff", "forward_entails": False, "backward_entails": False},
+                    ],
+                    "clause_and_peril_diff": {"matched_count": "five"},
+                    "crucial_findings": [{"id": "c1", "severity": "info", "title": "Note", "citations": [{"slot": "renewal_policy", "page_number": True}]}],
+                    "needs_visual_check": [
+                        {"slot": "renewal_policy", "page_number": True, "field": "x"},
+                        {"slot": "renewal_policy", "page_number": 99, "field": "oob"},
+                        {"slot": "renewal_policy", "page_number": 1, "field": "bad_pdf"},
+                    ],
+                }
+            return {}
+
+    monkeypatch.setattr("app.non_motor.comparison.ai_semantic_review.get_fleet_gateway", lambda: EdgeGateway())
+    res, meta = run_ai_semantic_comparison(
+        {"existing_policy": same_p, "renewal_policy": diff_dt_p},
+        session_title="Edge Deal",
+        slot_pdf_bytes={"renewal_policy": b"not-a-valid-pdf"},
+        slot_metas={"renewal_policy": {"total_pages": 2}},
+    )
+    assert res["clause_and_peril_diff"]["matched_count"] == 0
+    assert res["crucial_findings"][0]["citations"] == []
+    assert len(res["field_verdicts"]) == 2
+    assert meta["visual_pages_checked"] == []
     assert len(calls) == 1
 
+    # 10. Visual check deduplicates (slot, pno) and preserves distinct pair-scoped field_verdicts
+    import fitz
+    pdoc = fitz.open()
+    pdoc.new_page().insert_text((50, 50), "Page 1")
+    ok_pdf = pdoc.tobytes()
+    pdoc.close()
+    calls.clear()
+
+    class PatchGateway:
+        def execute_gemini_request(self, *, payload, purpose, telemetry_log=None, **kwargs):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {
+                    "field_verdicts": [
+                        {"key": "gross_premium", "pair": "existing_vs_quote", "verdict": "equivalent"},
+                        {"key": "gross_premium", "pair": "quote_vs_policy", "verdict": "material_diff"},
+                    ],
+                    "needs_visual_check": [
+                        {"slot": "renewal_policy", "page_number": 1, "field": "a"},
+                        {"slot": "renewal_policy", "page_number": 1, "field": "b_dup"},
+                    ],
+                }
+            return {"field_verdicts": [{"key": "gross_premium", "pair": "quote_vs_policy", "verdict": "minor_wording", "reason": "Confirmed minor"}]}
+
+    monkeypatch.setattr("app.non_motor.comparison.ai_semantic_review.get_fleet_gateway", lambda: PatchGateway())
+    res2, meta2 = run_ai_semantic_comparison(
+        {"existing_policy": same_p, "renewal_policy": diff_dt_p},
+        session_title="Patch Deal",
+        slot_pdf_bytes={"renewal_policy": ok_pdf},
+        slot_metas={"renewal_policy": {"total_pages": 1}},
+    )
+    assert len(meta2["visual_pages_checked"]) == 1
+    assert len(res2["field_verdicts"]) == 2
+    by_pair = {v["pair"]: v["verdict"] for v in res2["field_verdicts"]}
+    assert by_pair == {"existing_vs_quote": "equivalent", "quote_vs_policy": "minor_wording"}
 
 
+def test_nonmotor_phase2_negation_no_prefix_and_property_verdict_guard():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.formatters import values_semantically_equal
+    from app.non_motor.comparison.semantic_matcher import normalize_compare_tokens
+    from app.non_motor.comparison.verdict_reconciler import reconcile_comparison_verdicts
+
+    # Dotted "no." prefix before a digit is dropped; bare "no" negation is preserved
+    assert values_semantically_equal("NO. 2, 2A, JALAN PENJAJA", "2, 2A, Jln Penjaja") is True
+    assert values_semantically_equal("No.2, 2A", "2, 2A") is True
+    assert values_semantically_equal("(No. 2A)", "2A") is True
+    assert values_semantically_equal("No 24 hour guard", "24 hour guard") is False
+    assert values_semantically_equal("No 3rd party cover", "3rd party cover") is False
+    assert values_semantically_equal("No, 2 items", "2 items") is False
+    assert "no" in normalize_compare_tokens("Covered: no.")
+    assert "no" in normalize_compare_tokens("No. of items: 2")
+    assert normalize_compare_tokens("No 24 hour guard") == ["no", "24", "hour", "guard"]
+
+    # Global property_item_verdicts material_diff must not stamp match/baseline/pending rows
+    ex = {"policy_summary": {"period_from": "01/01/2026", "period_to": "31/12/2026"}, "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "100,000.00"}]}
+    qt = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "100,000.00"}]}
+    rn = {"policy_summary": {"period_from": "01/01/2027", "period_to": "31/12/2027"}, "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "200,000.00"}]}
+    ai = {"property_item_verdicts": [{"key": "NO:1", "verdict": "material_diff", "reason": "SI doubled in renewal"}]}
+    bundle = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt, "renewal_policy": rn}, saved_ai_comparison=ai)
+    assert bundle["property_item_diffs"][0]["status"] == "changed"
+    assert bundle["property_item_diffs"][0]["semantic_verdict"] == "material_diff"
+    eq_prop = bundle["comparison_summary"]["pair_views"]["existing_vs_quote"]["property_item_diffs"][0]
+    assert eq_prop["status"] == "match"
+    assert "semantic_verdict" not in eq_prop
+    qp_prop = bundle["comparison_summary"]["pair_views"]["quote_vs_policy"]["property_item_diffs"][0]
+    assert qp_prop["status"] == "changed"
+    assert qp_prop["semantic_verdict"] == "material_diff"
+
+    rows = [
+        {"key": "NO:1", "status": "baseline"},
+        {"key": "NO:2", "status": "pending"},
+        {"key": "NO:3", "status": "changed"},
+        {"key": "NO:4", "status": "changed"},
+    ]
+    reconcile_comparison_verdicts(
+        [], [], rows, [],
+        {"property_item_verdicts": [
+            {"key": "NO:1", "verdict": "material_diff", "reason": "skip baseline"},
+            {"key": "NO:2", "verdict": "material_diff", "reason": "skip pending"},
+            {"key": "NO:3", "verdict": "equivalent", "reason": "same item"},
+            {"key": "NO:4", "verdict": "material_diff", "reason": "real change"},
+        ]},
+        active_slots=["existing_policy", "renewal_policy"],
+    )
+    assert "semantic_verdict" not in rows[0] and rows[0]["status"] == "baseline"
+    assert "semantic_verdict" not in rows[1] and rows[1]["status"] == "pending"
+    assert rows[2]["status"] == "match" and rows[2]["semantic_verdict"] == "equivalent"
+    assert rows[3]["status"] == "changed" and rows[3]["semantic_verdict"] == "material_diff"
 
 
+def test_nonmotor_phase2_peril_alias_verdict_merge_and_property_scoping():
+    from app.non_motor.comparison.ai_semantic_review import _normalize_ai_comparison
+    from app.non_motor.comparison.amendment_report_builder import _collect_pair_issues
+    from app.non_motor.comparison.verdict_reconciler import _merge_equivalent_perils, reconcile_comparison_verdicts
+    from app.non_motor.models import NonMotorSession
+
+    # 1. Multi-hop alias union preserves minor_wording and its reason across two existing edge_info roots
+    alias_rows = [
+        {"key": "A", "title": "Flood A", "charge_type": "chargeable", "merged_keys": ["A", "C"], "values": {"existing_policy": "Inc"}},
+        {"key": "B", "title": "Flood B", "charge_type": "chargeable", "values": {"renewal_quotation": "Inc"}},
+        {"key": "D", "title": "Flood D", "charge_type": "chargeable", "values": {"renewal_policy": "Inc"}},
+    ]
+    ai_alias = {
+        "peril_pair_verdicts": [
+            {"left_key": "A", "right_key": "B", "verdict": "equivalent", "reason": "same"},
+            {"left_key": "C", "right_key": "D", "verdict": "minor_wording", "reason": "expanded wording"},
+        ]
+    }
+    merged = _merge_equivalent_perils(alias_rows, ai_alias, ["existing_policy", "renewal_quotation", "renewal_policy"], "existing_policy")
+    assert len(merged) == 1
+    assert merged[0]["semantic_verdict"] == "minor_wording"
+    assert merged[0]["semantic_reason"] == "expanded wording"
+
+    # 2. Duplicate edge between already-connected nodes still upgrades equivalent -> minor_wording
+    dup_rows = [
+        {"key": "X", "title": "Storm X", "charge_type": "chargeable", "values": {"existing_policy": "Inc"}},
+        {"key": "Y", "title": "Storm Y", "charge_type": "chargeable", "values": {"renewal_policy": "Inc"}},
+    ]
+    ai_dup = {
+        "peril_pair_verdicts": [
+            {"left_key": "X", "right_key": "Y", "verdict": "equivalent", "reason": "same"},
+            {"left_key": "Y", "right_key": "X", "verdict": "minor_wording", "reason": "subtle wording"},
+        ]
+    }
+    merged_dup = _merge_equivalent_perils(dup_rows, ai_dup, ["existing_policy", "renewal_policy"], "existing_policy")
+    assert merged_dup[0]["semantic_verdict"] == "minor_wording"
+    assert merged_dup[0]["semantic_reason"] == "subtle wording"
+
+    # 3. Raw property_item_verdicts honors bidirectional entailment downgrade & optional pair scoping
+    norm_ai = _normalize_ai_comparison({
+        "property_item_verdicts": [
+            {"key": "NO:1", "verdict": "equivalent", "pair": "existing_vs_quote", "reason": "eq only"},
+        ]
+    })
+    assert norm_ai["property_item_verdicts"][0]["pair"] == "existing_vs_quote"
+
+    prows_eq = [{"key": "NO:1", "status": "changed"}]
+    prows_qp = [{"key": "NO:1", "status": "changed"}]
+    reconcile_comparison_verdicts([], [], prows_eq, [], norm_ai, active_slots=["existing_policy", "renewal_quotation"], pair_key="existing_vs_quote")
+    reconcile_comparison_verdicts([], [], prows_qp, [], norm_ai, active_slots=["renewal_quotation", "renewal_policy"], pair_key="quote_vs_policy")
+    assert prows_eq[0]["status"] == "match" and prows_eq[0]["semantic_verdict"] == "equivalent"
+    assert prows_qp[0]["status"] == "changed" and "semantic_verdict" not in prows_qp[0]
+
+    raw_ent = [{"key": "NO:1", "status": "changed"}]
+    reconcile_comparison_verdicts(
+        [], [], raw_ent, [],
+        {"property_item_verdicts": [{"key": "NO:1", "verdict": "equivalent", "forward_entails": False, "backward_entails": False, "reason": "contradicted"}]},
+        active_slots=["existing_policy", "renewal_policy"],
+    )
+    assert raw_ent[0]["status"] == "changed" and raw_ent[0]["semantic_verdict"] == "material_diff"
+
+    # 4. Baseline/pending rows stay untouched under equivalent/minor_wording verdicts
+    bp_props = [{"key": "NO:1", "status": "baseline"}, {"key": "NO:2", "status": "pending"}]
+    bp_mc = [{"key": "occupied_as", "label": "Occupied As", "status": "baseline"}]
+    reconcile_comparison_verdicts(
+        bp_mc, [], bp_props, [],
+        {
+            "field_verdicts": [{"key": "occupied_as", "verdict": "equivalent", "reason": "ignore baseline"}],
+            "property_item_verdicts": [{"key": "NO:1", "verdict": "equivalent"}, {"key": "NO:2", "verdict": "minor_wording"}],
+        },
+        active_slots=["existing_policy"],
+    )
+    assert bp_mc[0]["status"] == "baseline" and "semantic_verdict" not in bp_mc[0]
+    assert bp_props[0]["status"] == "baseline" and "semantic_verdict" not in bp_props[0]
+    assert bp_props[1]["status"] == "pending" and "semantic_verdict" not in bp_props[1]
+
+    # 5. Amendment report excludes critical/changed rows from matched count & rejects bool page_number
+    sess = NonMotorSession(
+        title="Crit Deal", policy_class="Fire",
+        comparison_payload={"crucial_findings": [{"id": "f1", "severity": "critical", "title": "Drop", "citations": [{"slot": "renewal_policy", "page_number": True}]}]},
+    )
+    pair_view = {
+        "must_check_rows": [{"key": "a", "status": "match"}, {"key": "b", "status": "critical"}, {"key": "c", "status": "changed"}, {"key": "d", "status": "mismatch"}],
+        "field_diffs": [], "peril_diffs": [], "property_item_diffs": [],
+    }
+    ai_issues, matched, cits = _collect_pair_issues(sess, pair_view, "existing_policy", "renewal_policy")
+    assert len(ai_issues) == 1
+    assert matched == 1
+    assert cits["f1"] == []
 
 
+def test_nonmotor_phase3_pdf_page_render_and_bbox_locator():
+    import fitz
+    import pytest
+    from app.non_motor.comparison.pdf_occurrence_finder import locate_text_boxes_in_pdf
+    from app.non_motor.extraction.page_telemetry import render_pdf_page_jpeg
+
+    doc = fitz.open()
+    for pno in range(1, 5):
+        pg = doc.new_page(width=595, height=842)
+        if pno == 1:
+            pg.insert_text((60, 120), "Policy Schedule Page 1\nGross Premium: RM 13,135.47")
+        elif pno == 3:
+            pg.insert_text((60, 420), "Renewal Invoice Page 3\nGross Premium: RM 13,135.47\nTotal Payable: RM 14,196.30")
+        elif pno == 4:
+            pg.insert_text((60, 260), "Peril P004 Flood Endorsement Included")
+        else:
+            pg.insert_text((60, 100), "Standard Policy Jacket Boilerplate")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    jpeg, total_pages, w, h = render_pdf_page_jpeg(pdf_bytes, 3, scale=1.5)
+    assert total_pages == 4
+    assert w > 500 and h > 800
+    assert jpeg[:2] == b"\xff\xd8"
+    with pytest.raises(ValueError):
+        render_pdf_page_jpeg(pdf_bytes, 9)
+
+    # Exact match on preferred page returns normalized [0..1] boxes + cross-page all_matches
+    res_exact = locate_text_boxes_in_pdf(pdf_bytes, "RM 13,135.47", preferred_page=3)
+    assert res_exact["page"] == 3
+    assert res_exact["match_kind"] == "exact"
+    assert len(res_exact["boxes"]) == 1
+    b = res_exact["boxes"][0]
+    assert 0.0 <= b["x0"] < b["x1"] <= 1.0
+    assert 0.45 <= b["y0"] < b["y1"] <= 0.60
+    assert [m["page"] for m in res_exact["all_matches"]] == [1, 3]
+
+    # Fallback numeric match when query carries RM prefix against bare number
+    res_fb = locate_text_boxes_in_pdf(pdf_bytes, "Total Payable missing phrase", fallback_query="RM 14,196.30", preferred_page=3)
+    assert res_fb["page"] == 3
+    assert res_fb["match_kind"] == "fallback"
+    assert len(res_fb["boxes"]) == 1
+
+    # Cross-page jump when preferred page does not contain query
+    res_jump = locate_text_boxes_in_pdf(pdf_bytes, "Flood Endorsement", preferred_page=2)
+    assert res_jump["page"] == 4
+    assert res_jump["match_kind"] == "exact"
+    assert len(res_jump["boxes"]) == 1
+
+    # Scanned / missing text falls back cleanly to page_only with empty boxes
+    res_none = locate_text_boxes_in_pdf(pdf_bytes, "Nonexistent Clause XYZ", preferred_page=2)
+    assert res_none["page"] == 2
+    assert res_none["match_kind"] == "page_only"
+    assert res_none["boxes"] == []
 

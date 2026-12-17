@@ -63,8 +63,13 @@ export function ViewChangesOnly({
   const badMc = pairSlice.mustCheckRows.filter((r) => r.status === "mismatch" || r.status === "changed" || r.status === "critical");
   const okMc = pairSlice.mustCheckRows.filter((r) => r.status === "match" || r.status === "baseline");
   const mcLabels = new Set(pairSlice.mustCheckRows.map((r) => r.label));
-  const badFields = pairSlice.fieldDiffs.filter((f) => f.changed && !mcLabels.has(f.label));
-  const okFields = pairSlice.fieldDiffs.filter((f) => !f.changed);
+  const mcKeys = new Set(pairSlice.mustCheckRows.map((r) => r.key));
+  const isFieldMat = (f: typeof pairSlice.fieldDiffs[number]) =>
+    typeof f.is_material === "boolean" ? f.is_material : Boolean(f.changed && !f.expected_to_differ);
+  const badFields = pairSlice.fieldDiffs.filter(
+    (f) => isFieldMat(f) && !mcLabels.has(f.label) && !(f.key && mcKeys.has(f.key)),
+  );
+  const okFields = pairSlice.fieldDiffs.filter((f) => !isFieldMat(f));
   const badPerils = pairSlice.perilDiffs.filter((p) => p.status !== "match" && p.status !== "baseline");
   const badProps = pairSlice.propertyItemDiffs.filter((p) => p.status === "changed");
 
@@ -148,7 +153,7 @@ export function ViewChangesOnly({
                 {aiFindings.length > 0 ? "AI Underwriter Audit Findings" : "Flagged Issues & Differences"} ({flaggedCards.length})
               </h2>
               {report?.pdf_scanned && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#f4f5f7] border border-[#d8dae0] px-2 py-0.5 text-[10.5px] font-semibold text-[#111318]">
+                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[#f8f9fa] border border-[var(--rl-border)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)]">
                   <FileMagnifyingGlass size={12} weight="bold" />
                   All {report.total_pages} PDF pages scanned
                 </span>
@@ -198,11 +203,11 @@ export function ViewChangesOnly({
 
       {/* TOP PRIORITY: FLAGGED ISSUES */}
       {visibleCards.length === 0 ? (
-        <div className="rounded-[var(--rl-radius)] border border-emerald-200 bg-emerald-50/60 p-6 text-center space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 text-[14px] font-bold text-emerald-900">
-            <CheckCircle size={18} weight="fill" /> All Checked Fields Match Cleanly!
+        <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white p-6 text-center space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-[14px] font-bold text-[var(--rl-text-strong)]">
+            <CheckCircle size={18} weight="fill" className="text-[var(--rl-success)]" /> All Checked Fields Match Cleanly!
           </div>
-          <p className="text-[12px] text-emerald-800">Zero discrepancies in this filter between {SLOT_META[baseSlot].label} and {SLOT_META[targetSlot].label}.</p>
+          <p className="text-[12px] text-[var(--rl-text-muted)]">Zero discrepancies in this filter between {SLOT_META[baseSlot].label} and {SLOT_META[targetSlot].label}.</p>
         </div>
       ) : (
         <div className="space-y-2.5">

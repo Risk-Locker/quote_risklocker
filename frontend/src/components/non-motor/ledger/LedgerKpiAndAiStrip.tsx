@@ -52,11 +52,11 @@ export function LedgerKpiAndAiStrip({
               <Link
                 href={"/settings/ai-engine" as Route}
                 title="Open AI Fleet & Key Allocation"
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#d8dae0] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#111318] hover:border-[#111318] transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#d8dae0] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#111318] hover:border-[#111318] transition-colors"
               >
                 <span
-                  className={`size-1.5 rounded-full ${
-                    aiMode === "dedicated" ? "bg-emerald-600" : aiMode === "shared_fallback" ? "bg-amber-500" : "bg-[#ed1c24]"
+                  className={`size-1.5 rounded-[2px] ${
+                    aiMode === "dedicated" ? "bg-[var(--rl-success)]" : aiMode === "shared_fallback" ? "bg-[var(--rl-warning)]" : "bg-[#ed1c24]"
                   }`}
                 />
                 <Cpu size={12} weight="bold" className="text-[#64748b]" />
@@ -131,13 +131,13 @@ export function LedgerKpiAndAiStrip({
               >
                 <span>{view.label}</span>
                 <span
-                  className={`rounded-full px-1.5 py-0.2 font-mono text-[10.5px] font-bold tabular-nums transition-colors ${
+                  className={`rounded-[4px] px-1.5 py-0.2 font-mono text-[10.5px] font-bold tabular-nums transition-colors ${
                     active
                       ? isCriticalCount
                         ? "bg-[#ed1c24] text-white"
                         : "bg-[#111318] text-white"
                       : isCriticalCount
-                        ? "bg-rose-50 text-[#ed1c24] border border-rose-200"
+                        ? "bg-white text-[#ed1c24] border border-[#ed1c24]/45"
                         : "bg-[#f4f5f7] text-[#475569] border border-[#e2e4ea]"
                   }`}
                 >

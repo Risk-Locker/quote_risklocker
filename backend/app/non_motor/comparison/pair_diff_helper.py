@@ -5,11 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from app.non_motor.comparison.formatters import (
+    EXPECTED_TO_DIFFER_LABELS,
     FIELD_DIFF_SPECS,
+    FIELD_KEY_BY_LABEL,
     format_policy_period,
     slot_location_no,
     values_semantically_equal,
 )
+from app.non_motor.comparison.semantic_matcher import are_peril_titles_trivially_equivalent
+from app.non_motor.comparison.verdict_reconciler import compute_unified_issue_counts, reconcile_comparison_verdicts
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
 from app.non_motor.models import VALID_SLOTS
@@ -28,6 +32,20 @@ def _diff_pair_perils(base_p: dict[str, Any], target_p: dict[str, Any], rules: l
             info = classify_clause_charge_type(entry.get("code"), title, category=cat, rules=rules, ai_charge_type=entry.get("charge_type"))
             canon = info["canonical_code"] or info["normalized_code"]
             key = canon or f"TITLE:{' '.join(title.lower().split())}"
+            if key not in peril_map:
+                for ex_key, ex_row in list(peril_map.items()):
+                    if slot_key in ex_row["values"]:
+                        continue
+                    if (not canon or not ex_row.get("canonical_code")) and are_peril_titles_trivially_equivalent(ex_row["title"], title):
+                        ex_row["merged_keys"] = sorted({*ex_row.get("merged_keys", [ex_key]), key})
+                        if canon and not ex_row.get("canonical_code"):
+                            ex_row["canonical_code"] = canon
+                            if canon not in peril_map:
+                                peril_map[canon] = peril_map.pop(ex_key)
+                                peril_map[canon]["key"] = canon
+                                ex_key = canon
+                        key = ex_key
+                        break
             row = peril_map.setdefault(
                 key,
                 {"key": key, "canonical_code": canon or None, "title": title, "charge_type": info["charge_type"], "values": {}},
@@ -91,10 +109,14 @@ def _build_pair_must_checks(
 
     has_prop = any(r["status"] == "changed" for r in prop_diffs)
     has_peril = any(r["charge_type"] == "chargeable" and r["status"] in ("dropped", "added") for r in peril_diffs)
+    p_bv = format_policy_period(base_p.get("policy_summary") or {})
+    p_tv = format_policy_period(target_p.get("policy_summary") or {})
+    period_vals = {s: (p_bv if s == base_slot else (p_tv if s == target_slot else None)) for s in VALID_SLOTS}
     return [
-        _row("policy_period", "Policy Period", lambda p: format_policy_period(p.get("policy_summary") or {}), delta=period_delta, force_bad=period_mismatch),
+        {"key": "policy_period", "label": "Policy Period", "values": period_vals, "status": "mismatch" if period_mismatch else "match", "delta_text": period_delta},
         _row("location_no", "Location No.", slot_location_no),
         _row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location")),
+        _row("construction_class", "Construction", lambda p: (p.get("policy_summary") or {}).get("construction_class")),
         _row("occupied_as", "Occupied As", lambda p: (p.get("policy_summary") or {}).get("occupied_as")),
         _row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group"))),
         {"key": "property_insured_items", "label": "Property Insured Items", "values": {s: (f"{len((base_p if s == base_slot else target_p).get('coverage_items') or [])} item(s)" if s in (base_slot, target_slot) else None) for s in VALID_SLOTS}, "status": "mismatch" if has_prop else "match", "delta_text": f"{len(prop_diffs)} item(s)"},
@@ -113,28 +135,49 @@ def build_focused_pair_view(
     target_slot: str,
     period_delta: str | None,
     period_mismatch: bool,
+    ai_comparison: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Build an isolated pair diff between `base_slot` and `target_slot` with zero regex."""
     base_p, target_p = slot_payloads.get(base_slot), slot_payloads.get(target_slot)
     if not base_p or not target_p:
         return None
     rules = clause_rules if clause_rules is not None else DEFAULT_CHARGEABLE_RULES
-    peril_diffs = _diff_pair_perils(base_p, target_p, rules)
-    prop_diffs = _diff_pair_props(base_p, target_p)
-    must_check = _build_pair_must_checks(base_slot, target_slot, base_p, target_p, prop_diffs, peril_diffs, period_delta, period_mismatch)
+    raw_perils = _diff_pair_perils(base_p, target_p, rules)
+    raw_props = _diff_pair_props(base_p, target_p)
+    must_check = _build_pair_must_checks(base_slot, target_slot, base_p, target_p, raw_props, raw_perils, period_delta, period_mismatch)
     field_diffs = []
     for section, label, getter in FIELD_DIFF_SPECS:
         bv, tv = getter(base_p), getter(target_p)
         bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
-        if bv_s or tv_s:
-            field_diffs.append({"section": section, "label": label, "base_value": bv_s, "target_value": tv_s, "changed": not values_semantically_equal(bv_s, tv_s)})
+        if not (bv_s or tv_s):
+            continue
+        expected_diff = label in EXPECTED_TO_DIFFER_LABELS
+        changed = not values_semantically_equal(bv_s, tv_s)
+        is_mat = (period_mismatch if label == "Policy Period" else (False if expected_diff else changed))
+        field_diffs.append({
+            "key": FIELD_KEY_BY_LABEL.get(label, label.lower().replace(" ", "_")),
+            "section": section, "label": label, "base_value": bv_s, "target_value": tv_s,
+            "changed": changed, "expected_to_differ": expected_diff, "is_material": is_mat,
+            "semantic_verdict": "expected_diff" if expected_diff else ("material_diff" if is_mat else "equivalent"),
+        })
+    peril_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in raw_perils]
+    prop_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in raw_props]
+    pair_key = "quote_vs_policy" if (base_slot == "renewal_quotation" and target_slot == "renewal_policy") else (
+        "existing_vs_quote" if (base_slot == "existing_policy" and target_slot == "renewal_quotation") else "existing_vs_policy"
+    )
+    peril_diffs = reconcile_comparison_verdicts(
+        must_check, field_diffs, prop_diffs, peril_diffs, ai_comparison,
+        active_slots=[base_slot, target_slot], base_slot=base_slot, pair_key=pair_key, period_mismatch=period_mismatch,
+    )
+    counts = compute_unified_issue_counts(must_check, field_diffs, prop_diffs, peril_diffs, ai_comparison)
     return {
         "base_slot": base_slot,
         "target_slot": target_slot,
-        "mismatch_count": sum(1 for r in must_check if r["status"] == "mismatch"),
+        "mismatch_count": sum(1 for r in must_check if r["status"] in ("mismatch", "changed", "critical")),
+        "material_diff_count": counts["structured_material_count"],
         "must_check_rows": must_check,
         "field_diffs": field_diffs,
-        "property_item_diffs": [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in prop_diffs],
-        "peril_diffs": [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in peril_diffs],
+        "property_item_diffs": prop_diffs,
+        "peril_diffs": peril_diffs,
     }

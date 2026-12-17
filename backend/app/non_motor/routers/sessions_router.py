@@ -19,9 +19,12 @@ from app.api.deps import (
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import resolve_user_portal_roles
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.non_motor.comparison import build_amendment_report
+from app.non_motor.comparison.pdf_occurrence_finder import locate_text_boxes_in_pdf
 from app.non_motor.db import get_nonmotor_db
 from app.non_motor.extraction import get_non_motor_ai_status
+from app.non_motor.extraction.page_telemetry import render_pdf_page_jpeg
 from app.non_motor.models import NonMotorPortalMeta
 from app.non_motor.sessions import (
     create_session,
@@ -153,6 +156,43 @@ def non_motor_stream_document_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{safe_disp}"', "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
     )
+
+
+@sessions_router.get("/sessions/{session_id}/documents/{slot}/pdf/page/{page_number}")
+def non_motor_render_document_pdf_page(
+    session_id: str,
+    slot: str,
+    page_number: int,
+    scale: float = Query(default=2.0, ge=1.0, le=2.8),
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> Response:
+    pdf_bytes, _filename = fetch_slot_pdf_bytes(db, settings, session_id=session_id, slot=slot)
+    try:
+        jpeg_bytes, total_pages, _w, _h = render_pdf_page_jpeg(pdf_bytes, page_number, scale=scale)
+    except ValueError as exc:
+        raise AppError(str(exc), 400) from exc
+    return Response(
+        content=jpeg_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff", "X-PDF-Total-Pages": str(total_pages)},
+    )
+
+
+@sessions_router.get("/sessions/{session_id}/documents/{slot}/pdf/locate")
+def non_motor_locate_document_pdf_text(
+    session_id: str,
+    slot: str,
+    q: str = Query(default="", max_length=400),
+    fallback_q: str = Query(default="", max_length=200),
+    page: int | None = Query(default=None, ge=1),
+    _auth: AuthContext = Depends(current_auth),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    pdf_bytes, _filename = fetch_slot_pdf_bytes(db, settings, session_id=session_id, slot=slot)
+    return locate_text_boxes_in_pdf(pdf_bytes, q, fallback_query=fallback_q, preferred_page=page)
 
 
 @sessions_router.post("/sessions/{session_id}/documents/{slot}/extract")

@@ -83,7 +83,7 @@ export function SlotProgressCard({ document }: { document: NonMotorDocumentDetai
         <span className="font-mono text-[12px] font-bold text-[var(--rl-text-strong)] shrink-0">{pct}%</span>
       </div>
       <PageTelemetryStrip prog={prog} totalPages={totalPages} />
-      <div className="h-2 w-full rounded-full bg-[var(--rl-bg)] overflow-hidden border border-[var(--rl-border)]">
+      <div className="h-2 w-full rounded-[4px] bg-[var(--rl-bg)] overflow-hidden border border-[var(--rl-border)]">
         <div className="h-full bg-[var(--rl-red)] transition-all duration-500" style={{ width: `${pct}%` }} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--rl-text-muted)]">

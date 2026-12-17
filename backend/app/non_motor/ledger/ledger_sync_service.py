@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
-from app.non_motor.comparison.formatters import values_semantically_equal
+from app.non_motor.comparison.formatters import evaluate_quote_policy_period, values_semantically_equal
 from app.non_motor.domain.flexible_dates import parse_flexible_policy_date
 from app.non_motor.domain.policy_identifiers import extract_primary_policy_identifier, normalize_policy_no
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
@@ -16,7 +16,6 @@ from app.non_motor.ledger.benchmarks import load_clause_rules
 from app.non_motor.ledger.cycle_and_stage_helper import (
     find_cycle_policy_conflict,
     reconcile_workflow_stage,
-    reset_stale_slot_signoffs,
 )
 from app.non_motor.ledger.warnings_service import close_auto_warning, upsert_auto_warning
 from app.non_motor.models import (
@@ -25,7 +24,6 @@ from app.non_motor.models import (
     NonMotorSessionDocument,
     NonMotorVerificationWarning,
 )
-from app.shared.text_utils import normalize_whitespace
 
 
 def _sync_policy_identity_and_dup_check(
@@ -113,6 +111,21 @@ def _sync_typed_metadata_and_amounts(
             session_obj.title = " · ".join(parts)[:200]
 
 
+def _semantic_field_is_suppressed(comp: dict[str, Any], field_key: str, *, pair_key: str | None = None) -> bool:
+    summary = comp.get("comparison_summary") or {}
+    if pair_key:
+        pv = (summary.get("pair_views") or {}).get(pair_key)
+        if isinstance(pv, dict):
+            for row in (*(pv.get("must_check_rows") or []), *(pv.get("field_diffs") or [])):
+                if row.get("key") == field_key and row.get("semantic_verdict") in ("equivalent", "minor_wording"):
+                    return True
+            return False
+    for row in (*(summary.get("must_check_rows") or []), *(summary.get("field_diffs") or [])):
+        if row.get("key") == field_key and row.get("semantic_verdict") in ("equivalent", "minor_wording"):
+            return True
+    return False
+
+
 def _evaluate_slot_warnings(
     db: Session,
     session_obj: NonMotorSession,
@@ -123,35 +136,47 @@ def _evaluate_slot_warnings(
     ex_doc, qt_doc, rn_doc = ready_docs.get("existing_policy"), ready_docs.get("renewal_quotation"), ready_docs.get("renewal_policy")
     target_doc = rn_doc or qt_doc
 
-    if session_obj.existing_period_to and session_obj.renewal_period_from:
-        gap = (session_obj.renewal_period_from - session_obj.existing_period_to).days
-        if gap != 1:
-            kind = f"{gap - 1}-day coverage gap" if gap > 1 else f"{abs(gap - 1)}-day overlap"
-            upsert_auto_warning(db, session_id=sid, document_id=str(target_doc.id) if target_doc else None, warning_type="period_gap_or_overlap", severity="critical", title=f"Policy Period Continuity Warning ({kind})", detail=f"Existing Policy ends {session_obj.existing_period_to.isoformat()}, while Renewal starts {session_obj.renewal_period_from.isoformat()}.")
-        else:
-            close_auto_warning(db, sid, "period_gap_or_overlap")
+    period_by_slot = (comp.get("comparison_summary") or {}).get("period_continuity_by_slot") or {}
+    slot_labels = {"renewal_quotation": "Renewal Quote", "renewal_policy": "Renewal Policy"}
+    period_issues = [
+        f"{slot_labels[s]}: {period_by_slot[s]['text']}"
+        for s in ("renewal_quotation", "renewal_policy")
+        if s in ready_docs and (period_by_slot.get(s) or {}).get("is_mismatch") and period_by_slot[s].get("text")
+    ]
+    if not period_issues and qt_doc and rn_doc:
+        qp_res = evaluate_quote_policy_period({"renewal_quotation": qt_doc.extracted_payload, "renewal_policy": rn_doc.extracted_payload})
+        if qp_res.get("is_mismatch") and qp_res.get("text"):
+            period_issues.append(f"Quote vs Policy: {qp_res['text']}")
+    if period_issues:
+        upsert_auto_warning(
+            db, session_id=sid, document_id=str(target_doc.id) if target_doc else None,
+            warning_type="period_gap_or_overlap", severity="critical",
+            title=f"Policy Period Continuity Warning ({len(period_issues)} slot(s))",
+            detail=" | ".join(period_issues),
+        )
     else:
         close_auto_warning(db, sid, "period_gap_or_overlap")
 
     missing_perils = [
         p for p in comp["peril_diffs"]
-        if p["charge_type"] == "chargeable" and p["values"].get("existing_policy") and (
+        if p["charge_type"] == "chargeable" and p.get("status") == "dropped"
+        and p["values"].get("existing_policy") and (
             ("renewal_quotation" in ready_docs and not p["values"].get("renewal_quotation"))
             or ("renewal_policy" in ready_docs and not p["values"].get("renewal_policy"))
         )
     ]
     if missing_perils:
-        codes = ", ".join(p.get("canonical_code") or p["title"] for p in missing_perils[:6])
+        all_codes = [p.get("canonical_code") or p["title"] for p in missing_perils]
         upsert_auto_warning(
             db, session_id=sid, document_id=str(target_doc.id) if target_doc else None,
             warning_type="chargeable_peril_missing", severity="critical",
-            title=f"Missing Chargeable Peril(s) vs Existing Policy: {codes}",
-            detail="One or more chargeable perils present in Existing Policy were not detected in the renewal document.",
-            payload={"codes": [p.get("canonical_code") or p["title"] for p in missing_perils]},
+            title=f"Missing Chargeable Peril(s) vs Existing Policy: {', '.join(all_codes[:6])}",
+            detail=f"Missing in renewal document: {', '.join(all_codes)}.",
+            payload={"codes": all_codes},
         )
     else:
         close_auto_warning(db, sid, "chargeable_peril_missing")
-    _evaluate_identity_and_quote_warnings(db, sid, ex_doc, qt_doc, rn_doc)
+    _evaluate_identity_and_quote_warnings(db, sid, ex_doc, qt_doc, rn_doc, comp)
 
 
 def _evaluate_identity_and_quote_warnings(
@@ -160,13 +185,15 @@ def _evaluate_identity_and_quote_warnings(
     ex_doc: NonMotorSessionDocument | None,
     qt_doc: NonMotorSessionDocument | None,
     rn_doc: NonMotorSessionDocument | None,
+    comp: dict[str, Any],
 ) -> None:
     ex_ps = (ex_doc.extracted_payload.get("policy_summary") or {}) if ex_doc else {}
     qt_ps, qt_pb = ((qt_doc.extracted_payload.get("policy_summary") or {}), (qt_doc.extracted_payload.get("premium_breakdown") or {})) if qt_doc else ({}, {})
     rn_ps, rn_pb = ((rn_doc.extracted_payload.get("policy_summary") or {}), (rn_doc.extracted_payload.get("premium_breakdown") or {})) if rn_doc else ({}, {})
     ex_name = ex_ps.get("insured_name")
     other_names = [(d.extracted_payload.get("policy_summary") or {}).get("insured_name") for d in (qt_doc, rn_doc) if d]
-    if ex_doc and (qt_doc or rn_doc) and ex_name and any(n and not values_semantically_equal(n, ex_name) for n in other_names):
+    insured_differs = bool(ex_doc and (qt_doc or rn_doc) and ex_name and any(n and not values_semantically_equal(n, ex_name) for n in other_names))
+    if insured_differs and not _semantic_field_is_suppressed(comp, "insured_name"):
         upsert_auto_warning(
             db, session_id=sid, document_id=str((rn_doc or qt_doc).id), warning_type="insured_mismatch", severity="warning",
             title="Insured Name Differs From Existing Policy", detail=f"Existing: '{ex_ps.get('insured_name')}' vs Renewal: '{(rn_ps if rn_doc else qt_ps).get('insured_name')}'",
@@ -176,20 +203,21 @@ def _evaluate_identity_and_quote_warnings(
 
     diffs_qp: list[str] = []
     if qt_doc and rn_doc:
-        for lbl, a_val, b_val in (
-            ("Total Sum Insured", qt_ps.get("total_sum_insured"), rn_ps.get("total_sum_insured")),
-            ("Gross Premium", qt_pb.get("gross_premium"), rn_pb.get("gross_premium")),
-            ("Total Due", qt_pb.get("total_payable") or qt_ps.get("total_payable"), rn_pb.get("total_payable") or rn_ps.get("total_payable")),
-            ("Location No.", qt_ps.get("location_no"), rn_ps.get("location_no")),
-            ("Situation of Risk", qt_ps.get("risk_location"), rn_ps.get("risk_location")),
-            ("PIAM Code", qt_ps.get("piam_code"), rn_ps.get("piam_code")),
+        for fkey, lbl, a_val, b_val in (
+            ("sum_insured_totals", "Total Sum Insured", qt_ps.get("total_sum_insured"), rn_ps.get("total_sum_insured")),
+            ("gross_premium", "Gross Premium", qt_pb.get("gross_premium"), rn_pb.get("gross_premium")),
+            ("total_due", "Total Due", qt_pb.get("total_payable") or qt_ps.get("total_payable"), rn_pb.get("total_payable") or rn_ps.get("total_payable")),
+            ("location_no", "Location No.", qt_ps.get("location_no"), rn_ps.get("location_no")),
+            ("situation_of_risk", "Situation of Risk", qt_ps.get("risk_location"), rn_ps.get("risk_location")),
+            ("piam_code", "PIAM Code", qt_ps.get("piam_code"), rn_ps.get("piam_code")),
         ):
             if a_val and b_val and not values_semantically_equal(a_val, b_val):
-                diffs_qp.append(f"{lbl}: Quote '{a_val}' vs Policy '{b_val}'")
+                if not _semantic_field_is_suppressed(comp, fkey, pair_key="quote_vs_policy"):
+                    diffs_qp.append(f"{lbl}: Quote '{a_val}' vs Policy '{b_val}'")
     if diffs_qp:
         upsert_auto_warning(
             db, session_id=sid, document_id=str(rn_doc.id), warning_type="policy_vs_quote_mismatch", severity="critical",
-            title=f"Renewal Policy Differs From Renewal Quote ({len(diffs_qp)} field(s))", detail=" | ".join(diffs_qp[:4]),
+            title=f"Renewal Policy Differs From Renewal Quote ({len(diffs_qp)} field(s))", detail=" | ".join(diffs_qp),
         )
     else:
         close_auto_warning(db, sid, "policy_vs_quote_mismatch")
@@ -215,9 +243,7 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
     db.flush()
 
     open_warnings = db.scalars(select(NonMotorVerificationWarning).where(NonMotorVerificationWarning.session_id == session_obj.id, NonMotorVerificationWarning.status == "open")).all()
-    ai_findings = ((session_obj.comparison_payload or {}).get("crucial_findings") or []) if isinstance(session_obj.comparison_payload, dict) else []
-    ai_crit = sum(1 for f in ai_findings if isinstance(f, dict) and str(f.get("severity") or "").lower() == "critical")
-    ai_warn = sum(1 for f in ai_findings if isinstance(f, dict) and str(f.get("severity") or "").lower() in ("critical", "warning"))
-    session_obj.critical_alert_count = max(sum(1 for w in open_warnings if w.severity == "critical"), ai_crit)
-    session_obj.mismatch_count = ai_warn if ai_findings else sum(1 for r in comp["must_check_rows"] if r["status"] in ("mismatch", "changed", "critical"))
+    counts = (comp.get("comparison_summary") or {}).get("issue_counts") or {}
+    session_obj.critical_alert_count = max(sum(1 for w in open_warnings if w.severity == "critical"), int(counts.get("critical_alert_count") or 0))
+    session_obj.mismatch_count = int(counts.get("material_diff_count") or 0)
     reconcile_workflow_stage(session_obj, slot_map, ready_docs)

@@ -12,7 +12,7 @@ export function NonMotorSessionsView() {
   const st = useNonMotorLedgerState();
 
   return (
-    <section className="mx-auto max-w-[1440px] space-y-3.5">
+    <section className="w-full max-w-full min-w-0 space-y-3.5 pb-16">
       <LedgerKpiAndAiStrip
         health={st.health}
         counts={st.counts}

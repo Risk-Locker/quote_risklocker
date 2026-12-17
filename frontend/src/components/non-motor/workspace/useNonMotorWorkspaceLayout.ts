@@ -12,7 +12,11 @@ export type NonMotorDockPaneId = "review" | "pdf";
 const VIEW_STORAGE_KEY = "rl_nm_view_v3";
 const SORT_STORAGE_KEY = "rl_nm_issue_sort_v1";
 const PANES_STORAGE_KEY = "rl_nm_open_panes_v3";
-const PANEL_SIZES_KEY = "rl_nm_pane_layouts_v3";
+const PANEL_SIZES_KEY = "rl_nm_pane_layouts_v4";
+
+const DEFAULT_SECTION_COLLAPSED: Record<string, boolean> = {
+  summary: true, premium: true, clauses: true, excesses: true, audit: true,
+};
 
 function normalizeViewKey(raw: string | null): NonMotorLayoutVariant {
   if (raw === "side_by_side" || raw === "changes" || raw === "brief") return raw;
@@ -32,7 +36,7 @@ function buildDefaultPanelLayout(dockPanes: Array<{ id: "workspace" | NonMotorDo
   let sumPct = 0;
   dockPanes.forEach((p, idx) => {
     if (idx === dockPanes.length - 1) {
-      out[p.id] = Number(Math.max(15, 100 - sumPct).toFixed(2));
+      out[p.id] = Number(Math.max(20, 100 - sumPct).toFixed(2));
     } else {
       const pct = Number(((p.defaultWeight / totalWeight) * 100).toFixed(2));
       out[p.id] = pct;
@@ -47,41 +51,40 @@ export function useNonMotorWorkspaceLayout(
   toast: (msg: string, type?: "success" | "error" | "info") => void,
 ) {
   const [isDesktopLg, setIsDesktopLg] = useState(true);
+  const [isDesktopXl, setIsDesktopXl] = useState(true);
   const [viewMode, setViewMode] = useState<NonMotorLayoutVariant>("side_by_side");
   const [checkPair, setCheckPair] = useState<NonMotorCheckPair>("all");
   const [issueSortMode, setIssueSortMode] = useState<NonMotorIssueSortMode>("issues_first");
   const [openPanes, setOpenPanes] = useState<Record<NonMotorDockPaneId, boolean>>({ review: false, pdf: false });
   const [visibleSlots, setVisibleSlots] = useState<NonMotorSlotKey[]>([...SLOT_ORDER]);
-  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>({});
+  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(() => ({ ...DEFAULT_SECTION_COLLAPSED }));
   const [savedLayouts, setSavedLayouts] = useState<Record<string, Layout>>({});
   const [layoutBump, setLayoutBump] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const sync = () => setIsDesktopLg(mq.matches);
+    const mqLg = window.matchMedia("(min-width: 1024px)");
+    const mqXl = window.matchMedia("(min-width: 1440px)");
+    const sync = () => { setIsDesktopLg(mqLg.matches); setIsDesktopXl(mqXl.matches); };
     sync();
-    mq.addEventListener("change", sync);
+    mqLg.addEventListener("change", sync);
+    mqXl.addEventListener("change", sync);
     try {
       setViewMode(normalizeViewKey(window.localStorage.getItem(VIEW_STORAGE_KEY)));
       setIssueSortMode(normalizeSortKey(window.localStorage.getItem(SORT_STORAGE_KEY)));
       const rawPanes = window.localStorage.getItem(PANES_STORAGE_KEY);
-      if (rawPanes) {
-        const parsed = JSON.parse(rawPanes);
-        if (parsed && typeof parsed === "object") {
-          setOpenPanes({ review: Boolean(parsed.review), pdf: Boolean(parsed.pdf) });
-        }
+      const parsedPanes = rawPanes ? JSON.parse(rawPanes) : null;
+      if (parsedPanes && typeof parsedPanes === "object") {
+        setOpenPanes({ review: Boolean(parsedPanes.review), pdf: Boolean(parsedPanes.pdf) });
       }
       const rawSizes = window.localStorage.getItem(PANEL_SIZES_KEY);
-      if (rawSizes) {
-        const parsedSizes = JSON.parse(rawSizes);
-        if (parsedSizes && typeof parsedSizes === "object") setSavedLayouts(parsedSizes);
-      }
+      const parsedSizes = rawSizes ? JSON.parse(rawSizes) : null;
+      if (parsedSizes && typeof parsedSizes === "object") setSavedLayouts(parsedSizes);
     } catch {
       // Ignore malformed localStorage layout cache safely.
     }
-    return () => mq.removeEventListener("change", sync);
+    return () => { mqLg.removeEventListener("change", sync); mqXl.removeEventListener("change", sync); };
   }, []);
 
   useEffect(() => {
@@ -89,10 +92,7 @@ export function useNonMotorWorkspaceLayout(
     const stopDrag = () => setIsDragging(false);
     window.addEventListener("pointerup", stopDrag);
     window.addEventListener("pointercancel", stopDrag);
-    return () => {
-      window.removeEventListener("pointerup", stopDrag);
-      window.removeEventListener("pointercancel", stopDrag);
-    };
+    return () => { window.removeEventListener("pointerup", stopDrag); window.removeEventListener("pointercancel", stopDrag); };
   }, [isDragging]);
 
   const allCollapsed = useMemo(
@@ -100,20 +100,26 @@ export function useNonMotorWorkspaceLayout(
     [sectionCollapsed],
   );
 
-  const dockPanes = useMemo<Array<{ id: "workspace" | NonMotorDockPaneId; defaultWeight: number }>>(
-    () => [
-      { id: "workspace", defaultWeight: 64 },
-      ...(openPanes.review ? [{ id: "review" as const, defaultWeight: 26 }] : []),
-      ...(!sampleMode && openPanes.pdf ? [{ id: "pdf" as const, defaultWeight: 32 }] : []),
-    ],
-    [openPanes.review, openPanes.pdf, sampleMode],
-  );
+  const dockPanes = useMemo<Array<{ id: "workspace" | NonMotorDockPaneId; defaultWeight: number }>>(() => {
+    const showReview = openPanes.review;
+    const showPdf = !sampleMode && openPanes.pdf;
+    if (showReview && showPdf) {
+      return [
+        { id: "workspace", defaultWeight: 50 },
+        { id: "review", defaultWeight: 24 },
+        { id: "pdf", defaultWeight: 26 },
+      ];
+    }
+    if (showReview) return [{ id: "workspace", defaultWeight: 61.8 }, { id: "review", defaultWeight: 38.2 }];
+    if (showPdf) return [{ id: "workspace", defaultWeight: 61.8 }, { id: "pdf", defaultWeight: 38.2 }];
+    return [{ id: "workspace", defaultWeight: 100 }];
+  }, [openPanes.review, openPanes.pdf, sampleMode]);
 
   const paneSignature = useMemo(() => dockPanes.map((p) => p.id).join("|"), [dockPanes]);
   const defaultLayout = useMemo(() => buildDefaultPanelLayout(dockPanes), [dockPanes]);
   const savedForSig = savedLayouts[paneSignature];
   const activeLayout: Layout =
-    savedForSig && dockPanes.every((p) => typeof savedForSig[p.id] === "number" && savedForSig[p.id] >= 12)
+    savedForSig && dockPanes.every((p) => typeof savedForSig[p.id] === "number" && savedForSig[p.id] >= 20)
       ? savedForSig
       : defaultLayout;
 
@@ -129,10 +135,18 @@ export function useNonMotorWorkspaceLayout(
 
   function togglePane(id: NonMotorDockPaneId) {
     setOpenPanes((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
+      const opening = !prev[id];
+      const next = !isDesktopXl && opening
+        ? { review: id === "review", pdf: id === "pdf" }
+        : { ...prev, [id]: opening };
       try { window.localStorage.setItem(PANES_STORAGE_KEY, JSON.stringify(next)); } catch {}
       return next;
     });
+  }
+
+  function closeAllDrawers() {
+    setOpenPanes({ review: false, pdf: false });
+    try { window.localStorage.setItem(PANES_STORAGE_KEY, JSON.stringify({ review: false, pdf: false })); } catch {}
   }
 
   function handleResetLayout() {
@@ -142,17 +156,14 @@ export function useNonMotorWorkspaceLayout(
     setCheckPair("all");
     selectIssueSortMode("issues_first");
     setVisibleSlots([...SLOT_ORDER]);
-    setSectionCollapsed({});
+    setSectionCollapsed({ ...DEFAULT_SECTION_COLLAPSED });
     setLayoutBump((n) => n + 1);
   }
 
   function toggleSlot(slot: NonMotorSlotKey) {
     setVisibleSlots((prev) => {
       if (prev.includes(slot)) {
-        if (prev.length <= 1) {
-          toast("Keep at least one document column visible.", "info");
-          return prev;
-        }
+        if (prev.length <= 1) { toast("Keep at least one document column visible.", "info"); return prev; }
         return prev.filter((s) => s !== slot);
       }
       return SLOT_ORDER.filter((s) => s === slot || prev.includes(s));
@@ -172,17 +183,15 @@ export function useNonMotorWorkspaceLayout(
     if (!meta.isUserInteraction) return;
     setSavedLayouts((prev) => {
       const next = { ...prev, [paneSignature]: layout };
-      try {
-        window.localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(next));
-      } catch {}
+      try { window.localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(next)); } catch {}
       return next;
     });
   }
 
   return {
-    isDesktopLg, viewMode, checkPair, setCheckPair, issueSortMode, selectIssueSortMode,
-    openPanes, visibleSlots, sectionCollapsed, layoutBump, isDragging,
-    setIsDragging, allCollapsed, dockPanes, paneSignature, activeLayout,
-    selectView, togglePane, handleResetLayout, toggleSlot, toggleSection, toggleAllSections, handleLayoutChanged,
+    isDesktopLg, isDesktopXl, viewMode, checkPair, setCheckPair, issueSortMode, selectIssueSortMode,
+    openPanes, visibleSlots, sectionCollapsed, layoutBump, isDragging, setIsDragging, allCollapsed,
+    dockPanes, paneSignature, activeLayout, selectView, togglePane, closeAllDrawers,
+    handleResetLayout, toggleSlot, toggleSection, toggleAllSections, handleLayoutChanged,
   };
 }

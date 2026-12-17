@@ -186,7 +186,7 @@ export function NonMotorTrashView() {
   const totalCount = data.sessions.length + data.documents.length;
 
   return (
-    <section className="mx-auto max-w-5xl space-y-4">
+    <section className="w-full max-w-full min-w-0 space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">Non-Motor Trash</h1>

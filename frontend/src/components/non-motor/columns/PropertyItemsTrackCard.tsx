@@ -60,7 +60,7 @@ export function PropertyItemsTrackCard({
                   <div
                     key={`${row.key}-${idx}`}
                     className={`rounded-[var(--rl-radius-sm)] border p-2 text-[11.5px] ${
-                      changed ? "border-amber-300 bg-amber-50/70" : "border-[#e2e4ea] bg-[#f8f9fb]"
+                      changed ? "border-[var(--rl-black)] bg-white" : "border-[#e2e4ea] bg-[#f8f9fb]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2 font-semibold text-[#111318]">

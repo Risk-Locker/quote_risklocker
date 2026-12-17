@@ -69,7 +69,7 @@ function TotalDueTrackRow({
           <div
             className={`flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-medium ${
               document?.extraction_meta?.math_verified
-                ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                ? "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)]"
                 : "border-[#d8dae0] bg-[#f4f5f7] text-[#475569]"
             }`}
           >
