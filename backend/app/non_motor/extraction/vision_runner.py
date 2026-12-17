@@ -1,56 +1,44 @@
-"""Zero-regex unified native-PDF Gemini AI extraction runner with per-page & fleet logs."""
+"""Hybrid multimodal Gemini Vision + layout-text extraction runner with independent verification."""
 
 from __future__ import annotations
 
-import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import threading
 import time
 from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
 from app.non_motor.extraction.batch_merger import merge_extraction_batches
-from app.non_motor.extraction.page_telemetry import build_sub_pdf
+from app.non_motor.extraction.extraction_prompts import (
+    SLOT_LABELS,
+    SYSTEM_INSTRUCTION,
+    build_core_risk_prompt,
+    build_perils_clauses_prompt,
+    build_property_financials_prompt,
+)
+from app.non_motor.extraction.page_grounder import ground_extracted_payload
+from app.non_motor.extraction.page_telemetry import (
+    extract_page_texts_and_tables,
+    render_page_images_for_extraction,
+)
 from app.non_motor.extraction.page_triage import (
     compute_rolling_batch_eta,
     emit_extraction_progress,
     triage_operative_pages,
 )
+from app.non_motor.extraction.reviewer_pass import maybe_run_reviewer_pass
 from app.services.ai_fleet_gateway import get_fleet_gateway
 from app.services.gemini_account_service import get_key_pool
 from app.shared.gemini_parts import extract_json_object
 
-OPERATIVE_BATCH_SIZE = 20
-
-SLOT_LABELS: dict[str, str] = {
-    "existing_policy": "Existing Policy",
-    "renewal_quotation": "Renewal Quotation",
-    "renewal_policy": "Renewal Policy",
+OPERATIVE_BATCH_SIZE = 4
+_PASS_BUILDERS = {
+    "core_risk": build_core_risk_prompt,
+    "property_financials": build_property_financials_prompt,
+    "perils_clauses": build_perils_clauses_prompt,
 }
-
-_EXTRACTION_SCHEMA_JSON = """{
-  "policy_summary": {
-    "insurer": string|null, "policy_or_quote_no": string|null, "document_type": string|null,
-    "date_of_issue": string|null, "invoice_no": string|null, "replacing_policy_no": string|null,
-    "insured_name": string|null, "interested_parties": string|null, "policy_class": string|null,
-    "scope_of_cover": string|null, "location_no": string|null, "risk_location": string|null,
-    "construction_class": string|null, "occupied_as": string|null, "piam_code": string|null,
-    "tariff_group": string|null, "period_from": string|null, "period_to": string|null,
-    "currency": string|null, "total_sum_insured": string|null, "total_payable": string|null,
-    "source_pages": [int]
-  },
-  "locations_and_risks": [{"location_no": string|null, "address_or_site": string, "occupancy_or_business": string|null, "construction_or_spec": string|null, "codes_or_rates": string|null, "page_number": int}],
-  "endorsements": [{"endorsement_no": string|null, "effective_date": string|null, "additional_or_refund_due": string|null, "summary": string, "page_number": int}],
-  "dynamic_sections": [{"section_title": string, "rows": [{"label": string, "value": string, "page_number": int}]}],
-  "coverage_items": [{"item_no": string|null, "title": string, "description": string|null, "sum_insured": string|null, "rate": string|null, "premium": string|null, "basis": string|null, "page_number": int}],
-  "perils_covered": [{"code": string|null, "title": string, "charge_type": "chargeable"|"free", "rate": string|null, "premium": string|null, "excess_note": string|null, "page_number": int}],
-  "premium_breakdown": {"basic_premium": string|null, "extensions_total": string|null, "discount_or_loading": string|null, "gross_premium": string|null, "service_tax_pct": string|null, "service_tax_amount": string|null, "stamp_duty": string|null, "adjustment_amount": string|null, "total_payable": string|null, "math_check_note": string|null, "page_number": int|null},
-  "excesses_and_deductibles": [{"title": string, "amount_or_formula": string, "applies_to": string|null, "page_number": int}],
-  "clauses_and_warranties": [{"code": string|null, "title": string, "category": "warranty"|"clause"|"endorsement"|"extension"|"exclusion"|"subjectivity"|"peril", "charge_type": "chargeable"|"free"|"warranty"|"exclusion", "sub_limit_or_note": string|null, "summary": string, "page_number": int}],
-  "uncertain_or_low_clarity": [{"item": string, "note": string, "page_number": int|null}],
-  "key_highlights": [string],
-  "page_logs": [{"page_number": int, "page_role": string, "detected_summary": string, "items_found": int}]
-}"""
 
 
 def get_non_motor_ai_status() -> dict[str, Any]:
@@ -71,112 +59,113 @@ def get_non_motor_ai_status() -> dict[str, Any]:
     }
 
 
-def build_non_motor_batch_prompt(
-    *,
-    slot: str,
-    batch_pages: list[int],
-    total_pages: int,
-    filename: str = "document.pdf",
-) -> str:
-    """Build native-PDF Underwriter & Financial Auditor prompt with exact original page mapping."""
-    slot_label = SLOT_LABELS.get(slot, slot)
-    mapping = ", ".join(f"PDF p.{i + 1} = Orig p.{orig}" for i, orig in enumerate(batch_pages))
-    return (
-        f"You are an elite Malaysian commercial insurance underwriter & financial auditor inspecting `{filename}` ({slot_label}, {total_pages} pages total).\n"
-        f"Attached is a lossless native PDF subset. Page map: [{mapping}]. ALWAYS cite the **Original page number (Orig p.N)**.\n\n"
-        f"THINK LIKE 30 SENIOR UNDERWRITERS — HANDLE ANY PDF STRUCTURE:\n"
-        f"1. **Document Hierarchy & Stacked Endorsements:** Policies often staple Endorsements (`*003`, `*001` showing `TOTAL DUE: RM 0.00`) on top of the Base Policy Schedule and trailing Tax Invoice. Reconcile ALL pages chronologically: record every endorsement in `endorsements`, reflect the **latest amended truth** (Insured, Interested Parties/Mortgagees, Plot/Risk addresses), and take the **true Policy Gross Premium, Service Tax, Stamp Duty, and Total Due** from the Base Schedule / Invoice — NEVER let a RM 0.00 endorsement hide the real policy premium!\n"
-        f"2. **Spatial & Multi-Column Vision:** Read multi-column headers, split tables, indented blocks, and checkbox grids accurately row-by-row.\n"
-        f"3. **Focused Core + Universal Class Adaptation:** Lock accurately onto Policy Period, Total Sum Insured, Gross Premium, Total Due, Location No., Situation of Risk, Construction Class, Occupied As, PIAM Code, EVERY numbered Property/Coverage item (`1.01`, `1.02`, ..., `10.02`, etc.), and ALL attached perils/clauses (e.g., `FP003`, `P003`, `F-PL1`, `FW26`, `LMA5410`). Set `charge_type: 'chargeable'` on any peril/extension carrying a rate or premium. For non-Fire classes (Liability, CAR, GPA, Marine, Cyber, etc.), leave inapplicable Fire fields `null` and populate `dynamic_sections` with the class-specific limits, deductibles, and schedules.\n"
-        f"4. **Financial Math Audit:** Verify whether Basic/Property + Extensions - Discount = Gross Premium, and Gross + Service Tax + Stamp Duty + Rounding = Total Payable, writing a clear note in `premium_breakdown.math_check_note`.\n"
-        f"5. **Per-Page Detection Log:** Output one `page_logs` entry for EVERY Original page in this subset explaining what was on that page (`detected_summary`) and how many items were extracted.\n\n"
-        f"Return a single strict JSON object:\n{_EXTRACTION_SCHEMA_JSON}"
-    )
+def build_non_motor_batch_prompt(*, slot: str, batch_pages: list[int], total_pages: int, filename: str = "document.pdf") -> str:
+    """Backwards-compatible prompt helper delegating to Pass A core prompt."""
+    return build_core_risk_prompt(slot=slot, batch_pages=batch_pages, total_pages=total_pages, filename=filename)
 
 
-def _run_native_pdf_call(
-    page_subset: list[int],
-    *,
-    pdf_bytes: bytes,
-    slot: str,
-    total_pages: int,
-    filename: str,
-    actor_user_id: str | None,
-    telemetry: list[dict[str, Any]],
+def _build_chunk_media_parts(page_subset: list[int], total_pages: int, page_texts: dict[int, dict[str, Any]], page_images: dict[int, str]) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+    for pno in page_subset:
+        txt = str((page_texts.get(pno) or {}).get("text") or "").strip()
+        header = f"=== PHYSICAL PAGE {pno} OF {total_pages} ==="
+        parts.append({"text": f"{header}\n{txt}" if txt else f"{header}\n[Scanned / Image Page]"})
+        b64 = page_images.get(pno)
+        if b64:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+    return parts
+
+
+def _call_gemini_json(
+    media_parts: list[dict[str, Any]], prompt: str, *, stage: str, filename: str, actor_user_id: str | None,
+    telemetry: list[dict[str, Any]], telemetry_lock: threading.Lock, exclude_slot_ids: set[str] | None = None, max_tokens: int = 8192,
 ) -> dict[str, Any] | None:
-    sub_pdf = build_sub_pdf(pdf_bytes, page_subset)
-    b64_pdf = base64.b64encode(sub_pdf).decode("ascii")
-    prompt = build_non_motor_batch_prompt(slot=slot, batch_pages=page_subset, total_pages=total_pages, filename=filename)
-    parts: list[dict[str, Any]] = [{"text": prompt}, {"inlineData": {"mimeType": "application/pdf", "data": b64_pdf}}]
-    return get_fleet_gateway().execute_gemini_request(
-        payload={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}},
-        purpose="non_motor_extraction",
-        filename=filename,
-        actor_user_id=actor_user_id,
-        timeout_seconds=95.0,
-        max_attempts=4,
-        max_wait_seconds=150.0,
-        telemetry_log=telemetry,
-        parse_fn=lambda d: extract_json_object(d) or None,
-    )
+    payload = {
+        "system_instruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
+        "contents": [{"role": "user", "parts": [*media_parts, {"text": prompt}]}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": max_tokens, "responseMimeType": "application/json"},
+    }
+    local_tel: list[dict[str, Any]] = []
+    gw = get_fleet_gateway()
+    try:
+        try:
+            res = gw.execute_gemini_request(
+                payload=payload, purpose="non_motor_extraction", filename=filename, actor_user_id=actor_user_id,
+                exclude_slot_ids=exclude_slot_ids, timeout_seconds=95.0, max_attempts=4, max_wait_seconds=150.0,
+                telemetry_log=local_tel, parse_fn=lambda d: extract_json_object(d) or None,
+            )
+        except Exception as exc:
+            if exclude_slot_ids and "no_eligible_keys" in str(exc).lower():
+                res = gw.execute_gemini_request(
+                    payload=payload, purpose="non_motor_extraction", filename=filename, actor_user_id=actor_user_id,
+                    exclude_slot_ids=None, timeout_seconds=95.0, max_attempts=4, max_wait_seconds=150.0,
+                    telemetry_log=local_tel, parse_fn=lambda d: extract_json_object(d) or None,
+                )
+            else:
+                raise
+    finally:
+        with telemetry_lock:
+            for t in local_tel:
+                telemetry.append({**t, "stage": stage})
+    return res if isinstance(res, dict) else None
+
+
+def _passes_for_chunk(chunk_idx: int, total_chunks: int, chunk_pages: list[int], triage: dict[str, Any]) -> list[str]:
+    if not triage.get("needs_triage"):
+        return ["core_risk", "property_financials", "perils_clauses"]
+    roles = {str((triage.get("page_roles") or {}).get(p) or "unknown").lower() for p in chunk_pages}
+    passes: list[str] = []
+    if chunk_idx == 0 or roles & {"endorsement", "policy_schedule", "operative_schedule", "risk_and_items", "cover_letter_or_signature", "unknown"}:
+        passes.append("core_risk")
+    if chunk_idx in (0, total_chunks - 1) or roles & {"policy_schedule", "operative_schedule", "risk_and_items", "premium_and_invoice", "endorsement", "unknown"}:
+        passes.append("property_financials")
+    if roles & {"perils_and_clauses_list", "clauses_and_warranties", "policy_schedule", "operative_schedule", "endorsement", "unknown"}:
+        passes.append("perils_clauses")
+    return passes or ["core_risk"]
 
 
 def _assemble_full_page_logs(operative_pages: list[int], skipped: list[dict[str, Any]], extracted_logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    op_set = set(operative_pages)
     by_page: dict[int, dict[str, Any]] = {}
     for item in extracted_logs or []:
         pno = item.get("page_number")
-        if isinstance(pno, int) and pno > 0:
+        if isinstance(pno, int) and pno in op_set:
             by_page[pno] = {
-                "page_number": pno, "status": "read",
-                "page_role": str(item.get("page_role") or "operative_page"),
+                "page_number": pno, "status": "read", "page_role": str(item.get("page_role") or "operative_page"),
                 "detected_summary": str(item.get("detected_summary") or item.get("brief_label") or "Extracted by AI"),
                 "items_found": int(item.get("items_found") or 0),
             }
     for pno in operative_pages:
-        by_page.setdefault(pno, {"page_number": pno, "status": "read", "page_role": "operative_page", "detected_summary": "Read in native PDF pass", "items_found": 0})
+        by_page.setdefault(pno, {"page_number": pno, "status": "read", "page_role": "operative_page", "detected_summary": "Audited in hybrid pass", "items_found": 0})
     for sk in skipped or []:
         pno = sk.get("page_number")
-        if isinstance(pno, int) and pno > 0 and pno not in by_page:
+        if isinstance(pno, int) and pno not in op_set and pno not in by_page:
             by_page[pno] = {
-                "page_number": pno, "status": "skipped",
-                "page_role": str(sk.get("page_type") or "boilerplate"),
-                "detected_summary": f"Skipped: {sk.get('reason') or 'Boilerplate / Brochure'}",
-                "items_found": 0,
+                "page_number": pno, "status": "skipped", "page_role": str(sk.get("page_type") or "boilerplate"),
+                "detected_summary": f"Skipped: {sk.get('reason') or 'Boilerplate / Brochure'}", "items_found": 0,
             }
     return [by_page[k] for k in sorted(by_page)]
 
 
 def _build_vision_meta(
-    *,
-    started_mono: float,
-    final_eta: dict[str, Any],
-    total_pages: int,
-    operative_pages: list[int],
-    skipped: list[dict[str, Any]],
-    page_logs: list[dict[str, Any]],
-    triage: dict[str, Any],
-    batches_processed: int,
-    telemetry: list[dict[str, Any]],
-    math_verified: bool,
+    *, started_mono: float, final_eta: dict[str, Any], total_pages: int, operative_pages: list[int],
+    skipped: list[dict[str, Any]], page_logs: list[dict[str, Any]], triage: dict[str, Any],
+    batches_processed: int, telemetry: list[dict[str, Any]], math_audit: dict[str, Any], reviewer_pass_ran: bool,
 ) -> dict[str, Any]:
     fleet_calls = [
-        {
-            "stage": t.get("stage"), "model": t.get("model"), "lane_id": t.get("slot_id"),
-            "status_code": t.get("status_code"), "is_success": bool(t.get("is_success")),
-            "total_tokens": int(t.get("total_tokens") or 0), "latency_ms": int(t.get("latency_ms") or 0),
-            "error": t.get("error"),
-        }
+        {"stage": t.get("stage"), "model": t.get("model"), "lane_id": t.get("slot_id"), "status_code": t.get("status_code"), "is_success": bool(t.get("is_success")), "total_tokens": int(t.get("total_tokens") or 0), "latency_ms": int(t.get("latency_ms") or 0), "error": t.get("error")}
         for t in telemetry
     ]
     return {
-        "schema_version": "nm_v4_native_pdf", "extracted_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": "nm_v5_hybrid_grounded", "extracted_at": datetime.now(timezone.utc).isoformat(),
         "duration_seconds": round(time.monotonic() - started_mono, 1), "sec_per_batch": final_eta["sec_per_batch"],
         "total_pages": total_pages, "pages_scanned": len(operative_pages), "operative_pages": operative_pages,
         "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped,
         "page_logs": page_logs, "fleet_calls": fleet_calls,
         "triage_bypassed": bool(triage.get("triage_bypassed")), "batches_processed": batches_processed,
         "models_used": sorted({str(t.get("model") or "") for t in telemetry if t.get("model")}),
-        "total_tokens": sum(int(t.get("total_tokens") or 0) for t in telemetry), "math_verified": math_verified,
+        "total_tokens": sum(int(t.get("total_tokens") or 0) for t in telemetry),
+        "math_verified": bool(math_audit.get("verified")), "math_audit": math_audit, "reviewer_pass_ran": reviewer_pass_ran,
     }
 
 
@@ -187,41 +176,68 @@ def extract_non_motor_pdf_with_vision(
     historical_benchmarks: dict[str, Any] | None = None,
     clause_rules: list[dict[str, Any]] | None = None, skip_triage: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Zero-regex unified Native-PDF Gemini extraction with visual scout & per-page logs."""
-    started_mono, telemetry = time.monotonic(), []
+    """Hybrid Vision + PyMuPDF/pdfplumber parallel multi-pass extraction with grounded pages & math gate."""
+    started_mono, telemetry, tel_lock = time.monotonic(), [], threading.Lock()
     prior_sec = float((historical_benchmarks or {}).get("sec_per_operative_batch") or 5.5)
     emit_extraction_progress(on_progress, {"stage": "scanning_pages", "stage_label": "Inspecting PDF pages...", "progress_pct": 14})
     triage = triage_operative_pages(pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id, telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage)
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
+    page_texts = extract_page_texts_and_tables(pdf_bytes, operative_pages, include_tables=True)
+    scanned_set = {p for p, info in page_texts.items() if info.get("is_scanned")}
+    page_images = render_page_images_for_extraction(pdf_bytes, operative_pages, scanned_pages=scanned_set)
+
     chunks = [operative_pages[i : i + OPERATIVE_BATCH_SIZE] for i in range(0, len(operative_pages), OPERATIVE_BATCH_SIZE)]
-    init_eta = compute_rolling_batch_eta(completed_batches=0, total_batches=len(chunks), elapsed_sec=time.monotonic() - started_mono, historical_sec_per_batch=prior_sec)
+    tasks = [(ci, pn, ch) for ci, ch in enumerate(chunks) for pn in _passes_for_chunk(ci, len(chunks), ch, triage)]
+    init_eta = compute_rolling_batch_eta(completed_batches=0, total_batches=len(tasks), elapsed_sec=time.monotonic() - started_mono, historical_sec_per_batch=prior_sec)
     emit_extraction_progress(on_progress, {
-        "stage": "rendering_pages", "stage_label": f"Reading {len(operative_pages)} native PDF pages (skipped {len(skipped)} wording/promo)",
-        "progress_pct": 45, "pages_total": total_pages, "pages_selected": len(operative_pages),
-        "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped[:25], "batches_done": 0, "batches_total": len(chunks),
+        "stage": "rendering_pages", "stage_label": f"Reading {len(operative_pages)} pages across {len(tasks)} focused passes...",
+        "progress_pct": 42, "pages_total": total_pages, "pages_selected": len(operative_pages),
+        "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped[:25], "batches_done": 0, "batches_total": len(tasks),
         "estimated_total_seconds": init_eta["estimated_total_seconds"], "estimated_remaining_seconds": init_eta["eta_seconds"],
     })
-    batch_results, pages_read, extract_started = [], 0, time.monotonic()
-    for idx, page_subset in enumerate(chunks):
-        parsed = _run_native_pdf_call(page_subset, pdf_bytes=pdf_bytes, slot=slot, total_pages=total_pages, filename=filename, actor_user_id=actor_user_id, telemetry=telemetry)
-        pages_read += len(page_subset)
-        if isinstance(parsed, dict):
-            batch_results.append(parsed)
-            partial, confirmed = merge_extraction_batches(batch_results, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules)
-            partial.pop("_math_verified", None)
-            eta = compute_rolling_batch_eta(completed_batches=idx + 1, total_batches=len(chunks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
-            emit_extraction_progress(on_progress, {
-                "stage": "extracting_details", "stage_label": f"Confirmed {len(confirmed)} sections · {pages_read}/{len(operative_pages)} pages audited",
-                "progress_pct": 52 + int(40 * ((idx + 1) / max(1, len(chunks)))), "pages_total": total_pages, "pages_selected": len(operative_pages),
-                "pages_skipped_boilerplate": len(skipped), "pages_read_so_far": pages_read, "batches_done": idx + 1, "batches_total": len(chunks),
-                "estimated_remaining_seconds": eta["eta_seconds"], "confirmed_sections": confirmed, "partial_payload": partial,
-            })
-    if not batch_results:
-        raise RuntimeError("AI Native-PDF extraction returned no structured JSON payload.")
-    merged, _ = merge_extraction_batches(batch_results, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules)
-    math_verified = bool(merged.pop("_math_verified", False))
+
+    raw_results: dict[tuple[int, str], dict[str, Any]] = {}
+    extract_started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(tasks)))) as pool:
+        fut_map = {
+            pool.submit(
+                _call_gemini_json, _build_chunk_media_parts(ch, total_pages, page_texts, page_images),
+                _PASS_BUILDERS[pn](slot=slot, batch_pages=ch, total_pages=total_pages, filename=filename),
+                stage=pn, filename=filename, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+            ): (ci, pn)
+            for ci, pn, ch in tasks
+        }
+        for done_idx, fut in enumerate(as_completed(fut_map), start=1):
+            res = fut.result()
+            if isinstance(res, dict):
+                raw_results[fut_map[fut]] = res
+                partial, confirmed = merge_extraction_batches([raw_results[k] for k in sorted(raw_results)], page_count=total_pages, triage_meta=triage, clause_rules=clause_rules)
+                partial.pop("_math_verified", None)
+                eta = compute_rolling_batch_eta(completed_batches=done_idx, total_batches=len(tasks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
+                emit_extraction_progress(on_progress, {
+                    "stage": "extracting_details", "stage_label": f"Confirmed {len(confirmed)} sections · {done_idx}/{len(tasks)} passes complete",
+                    "progress_pct": 48 + int(40 * (done_idx / max(1, len(tasks)))), "pages_total": total_pages, "pages_selected": len(operative_pages),
+                    "pages_skipped_boilerplate": len(skipped), "batches_done": done_idx, "batches_total": len(tasks),
+                    "estimated_remaining_seconds": eta["eta_seconds"], "confirmed_sections": confirmed, "partial_payload": partial,
+                })
+
+    if not raw_results:
+        raise RuntimeError("AI extraction returned no structured JSON payload.")
+    ordered_outputs = [raw_results[k] for k in sorted(raw_results)]
+    merged, _ = merge_extraction_batches(ordered_outputs, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules, preserve_evidence=True)
+    ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages)
+    merged, reviewer_ran = maybe_run_reviewer_pass(
+        merged, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+        page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+        call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
+    )
+    merged.pop("_math_verified", None)
     full_logs = _assemble_full_page_logs(operative_pages, skipped, merged.get("page_logs") or [])
     merged["page_logs"] = merged["page_index"] = full_logs
-    final_eta = compute_rolling_batch_eta(completed_batches=len(chunks), total_batches=len(chunks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
-    meta = _build_vision_meta(started_mono=started_mono, final_eta=final_eta, total_pages=total_pages, operative_pages=operative_pages, skipped=skipped, page_logs=full_logs, triage=triage, batches_processed=len(batch_results), telemetry=telemetry, math_verified=math_verified)
+    final_eta = compute_rolling_batch_eta(completed_batches=len(tasks), total_batches=len(tasks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
+    meta = _build_vision_meta(
+        started_mono=started_mono, final_eta=final_eta, total_pages=total_pages, operative_pages=operative_pages,
+        skipped=skipped, page_logs=full_logs, triage=triage, batches_processed=len(raw_results), telemetry=telemetry,
+        math_audit=merged.get("math_audit") or {}, reviewer_pass_ran=reviewer_ran,
+    )
     return merged, meta

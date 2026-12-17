@@ -169,7 +169,7 @@ export function NonMotorCopilotWorkspace({ variant = "page", onCloseDrawer }: { 
 
             <div className="border-t border-[var(--rl-border)] p-3 bg-[var(--rl-surface)] flex flex-col gap-2 shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <button type="button" onClick={() => setWebResearch(!webResearch)} className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer ${webResearch ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white" : "border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)]"}`}>
+                <button type="button" onClick={() => setWebResearch(!webResearch)} className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer ${webResearch ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white" : "border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text-muted)]"}`}>
                   <Globe size={12} weight="bold" /> Web Search {webResearch ? "ON" : "OFF"}
                 </button>
                 {streaming && <Button size="sm" variant="danger" icon={<Stop size={12} weight="fill" />} onClick={() => void stopStreaming()}>Stop</Button>}

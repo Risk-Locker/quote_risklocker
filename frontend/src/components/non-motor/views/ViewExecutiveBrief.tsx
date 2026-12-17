@@ -84,17 +84,17 @@ export function ViewExecutiveBrief({
 
       {aiComp && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-[var(--rl-radius)] border border-emerald-200 bg-emerald-50/40 p-4 space-y-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-emerald-900">
-              <CheckCircle size={14} weight="fill" />
+          <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white p-4 space-y-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+              <CheckCircle size={14} weight="fill" className="text-[var(--rl-success)]" />
               What Got Better
             </div>
             {aiComp.whats_better && aiComp.whats_better.length > 0 ? (
-              <ul className="list-disc pl-4 space-y-1 text-[12.5px] text-emerald-950">
+              <ul className="list-disc pl-4 space-y-1 text-[12.5px] text-[var(--rl-text)]">
                 {aiComp.whats_better.map((x, i) => <li key={i}>{x}</li>)}
               </ul>
             ) : (
-              <p className="text-[12px] text-emerald-900">No new improvements flagged.</p>
+              <p className="text-[12px] text-[var(--rl-text-muted)]">No new improvements flagged.</p>
             )}
           </div>
 

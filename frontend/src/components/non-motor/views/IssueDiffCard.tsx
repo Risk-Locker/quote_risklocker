@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ArrowRight, Check, Copy, FilePdf, Warning } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { TokenDiffText } from "../columns/TokenDiffText";
-import type { NonMotorPdfOccurrence, NonMotorSlotKey } from "../types";
+import type { NonMotorPdfInspectOptions, NonMotorPdfOccurrence, NonMotorSlotKey } from "../types";
 
 export interface IssueDiffCardProps {
   title: string;
@@ -17,7 +17,7 @@ export interface IssueDiffCardProps {
   deltaText?: string | null;
   targetSlot: NonMotorSlotKey;
   occurrences?: NonMotorPdfOccurrence[];
-  onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }
 
 export function IssueDiffCard({
@@ -49,7 +49,7 @@ export function IssueDiffCard({
   return (
     <div
       className={`rounded-[var(--rl-radius)] border bg-white p-3.5 transition-colors space-y-2.5 ${
-        isCritical ? "border-rose-300" : "border-[#d8dae0]"
+        isCritical ? "border-[var(--rl-red)]/55" : "border-[var(--rl-border)]"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -57,7 +57,7 @@ export function IssueDiffCard({
           {isCritical && <Warning size={14} weight="fill" className="text-[var(--rl-red)] shrink-0" />}
           <span className="text-[13px] font-bold text-[var(--rl-text-strong)]">{title}</span>
           <Badge variant={isCritical ? "danger" : "warning"}>{category}</Badge>
-          {deltaText && <span className="rounded bg-white border border-[var(--rl-border)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--rl-red)]">{deltaText}</span>}
+          {deltaText && <span className="rounded-[4px] bg-white border border-[var(--rl-border)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--rl-red)]">{deltaText}</span>}
         </div>
         <button
           type="button"
@@ -71,8 +71,8 @@ export function IssueDiffCard({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2 text-[12px]">
-        <div className="rounded-[var(--rl-radius-sm)] border border-emerald-200 bg-white px-3 py-2">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">{expectedLabel} (Should Be)</div>
+        <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] px-3 py-2">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">{expectedLabel} (Should Be)</div>
           <div className="mt-1 font-medium text-[var(--rl-text-strong)] break-words">
             {expectedValue || <span className="text-[var(--rl-text-muted)] italic">Not present in baseline</span>}
           </div>
@@ -103,8 +103,15 @@ export function IssueDiffCard({
               key={occ.page}
               type="button"
               title={occ.snippet}
-              onClick={() => onInspectPage(targetSlot, occ.page)}
-              className="rounded border border-[var(--rl-border)] bg-white px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] hover:bg-[var(--rl-bg)] transition-colors cursor-pointer"
+              onClick={() =>
+                onInspectPage(targetSlot, occ.page, {
+                  query: foundValue || occ.snippet,
+                  fallbackQuery: occ.snippet || title,
+                  label: title,
+                  tone: "diff",
+                })
+              }
+              className="rounded-[4px] border border-[var(--rl-border)] bg-white px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] hover:bg-[var(--rl-bg)] transition-colors cursor-pointer"
             >
               p.{occ.page}
             </button>

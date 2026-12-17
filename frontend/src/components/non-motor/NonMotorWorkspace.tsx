@@ -1,9 +1,8 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, useEffect } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { PageLoading } from "@/components/ui/page-loading";
-import { DealProgressStepper } from "./workspace/DealProgressStepper";
 import { NonMotorProgressBanner } from "./workspace/NonMotorProgressBanner";
 import { NonMotorToolbar } from "./workspace/NonMotorToolbar";
 import { useNonMotorWorkspaceController } from "./workspace/useNonMotorWorkspaceController";
@@ -12,6 +11,16 @@ import type { WorkspaceLayoutProps } from "./types";
 
 export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const ctrl = useNonMotorWorkspaceController(sessionId);
+  const sheetPane = !ctrl.isDesktopXl
+    ? (!ctrl.sampleMode && ctrl.openPanes.pdf ? "pdf" : ctrl.openPanes.review ? "review" : null)
+    : null;
+
+  useEffect(() => {
+    if (!sheetPane) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") ctrl.closeAllDrawers(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sheetPane, ctrl]);
 
   if (ctrl.loading) return <PageLoading />;
   if (ctrl.loadError || !ctrl.activeSession || !ctrl.session) {
@@ -63,20 +72,18 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       runningCompare={ctrl.runningCompare}
       inspectedSlot={ctrl.inspectedSlot}
       inspectedPage={ctrl.inspectedPage}
-      isDragging={ctrl.isDragging}
+      inspectTarget={ctrl.inspectTarget}
       onRunCompare={ctrl.handleRunCompare}
       onFocusLabel={ctrl.setFocusedLabel}
       onInspectPage={ctrl.handleInspectPage}
-      onSelectPdfSlot={(s) => {
-        ctrl.setInspectedSlot(s);
-        ctrl.setInspectedPage(1);
-      }}
+      onSelectPdfSlot={ctrl.clearInspectTargetAndSelectSlot}
+      onPageChange={ctrl.setInspectedPage}
       onClosePane={ctrl.togglePane}
     />
   );
 
   return (
-    <section className="flex flex-col gap-2.5 lg:h-[calc(100vh-84px)] lg:min-h-[600px]">
+    <section className="flex flex-col gap-2 lg:h-[calc(100vh-76px)] lg:min-h-[600px]">
       <NonMotorToolbar
         session={activeSession}
         sampleMode={ctrl.sampleMode}
@@ -90,18 +97,13 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         titleDraft={ctrl.titleDraft}
         savingTitle={ctrl.savingTitle}
         runningCompare={ctrl.runningCompare}
+        verifyingStage={ctrl.verifyingStage}
         notesOpen={ctrl.notesOpen}
         hasNotes={Boolean(session.notes?.trim())}
         deletingSession={ctrl.deletingSession}
         onTitleDraftChange={ctrl.setTitleDraft}
-        onStartEditTitle={() => {
-          ctrl.setTitleDraft(session.title);
-          ctrl.setEditingTitle(true);
-        }}
-        onCancelEditTitle={() => {
-          ctrl.setTitleDraft(session.title);
-          ctrl.setEditingTitle(false);
-        }}
+        onStartEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(true); }}
+        onCancelEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(false); }}
         onSaveTitle={ctrl.handleSaveTitle}
         onToggleSample={() => ctrl.setSampleMode((v) => !v)}
         onRunCompare={ctrl.handleRunCompare}
@@ -113,23 +115,14 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onSelectCheckPair={ctrl.setCheckPair}
         onSelectIssueSortMode={ctrl.selectIssueSortMode}
         onTogglePane={ctrl.togglePane}
+        onInspectSlot={(slot) => ctrl.handleInspectPage(slot, 1)}
+        onVerifyStage={(st, opts) => void ctrl.handleVerifyStage(st, opts)}
         onOpenCopilot={ctrl.handleOpenCopilot}
         onResetLayout={ctrl.handleResetLayout}
         onCopyQuoteSheet={ctrl.handleCopyQuoteInputSheet}
-        onToggleNotRenewing={() => void ctrl.handleVerifyStage(activeSession.workflow_stage === "not_renewing" ? "reactivate" : "not_renewing")}
         onDeleteSession={() => void ctrl.handleDeleteCurrentSession()}
         onToggleSlot={ctrl.toggleSlot}
         onToggleAllSections={ctrl.toggleAllSections}
-      />
-
-      <DealProgressStepper
-        session={activeSession}
-        sampleMode={ctrl.sampleMode}
-        verifyingStage={ctrl.verifyingStage}
-        activeCheckPair={ctrl.checkPair}
-        onInspectSlot={(slot) => ctrl.handleInspectPage(slot, 1)}
-        onVerifyStage={(st, opts) => void ctrl.handleVerifyStage(st, opts)}
-        onSelectCheckPair={ctrl.setCheckPair}
       />
 
       {ctrl.notesOpen && !ctrl.sampleMode && (
@@ -144,7 +137,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
 
       {!ctrl.sampleMode && <NonMotorProgressBanner session={activeSession} />}
 
-      {ctrl.isDesktopLg ? (
+      {ctrl.isDesktopXl ? (
         <div className="flex-1 min-h-0">
           <Group
             key={`${ctrl.paneSignature}-${ctrl.layoutBump}`}
@@ -159,13 +152,17 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
                   <Separator
                     onPointerDown={() => ctrl.setIsDragging(true)}
                     title="Drag to resize panes"
-                    className="relative w-2.5 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
+                    className="relative w-2 mx-0.5 self-stretch flex items-center justify-center group cursor-col-resize select-none"
                   >
-                    <div className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] transition-colors ${ctrl.isDragging ? "bg-black" : "bg-[#52525b] group-hover:bg-black"}`} />
-                    <div className={`relative z-10 w-1.5 h-16 rounded-full transition-colors ${ctrl.isDragging ? "bg-black" : "bg-[#3f3f46] group-hover:bg-black"}`} />
+                    <div className={`pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${ctrl.isDragging ? "bg-[var(--rl-black)]" : "bg-[var(--rl-border)] group-hover:bg-[var(--rl-black)]"}`} />
                   </Separator>
                 )}
-                <Panel id={pane.id} defaultSize={`${ctrl.activeLayout[pane.id]}%`} minSize="15%" className="min-w-0 h-full">
+                <Panel
+                  id={pane.id}
+                  defaultSize={`${ctrl.activeLayout[pane.id]}%`}
+                  minSize={pane.id === "workspace" ? "50%" : "24%"}
+                  className="min-w-0 h-full"
+                >
                   {renderPane(pane.id)}
                 </Panel>
               </Fragment>
@@ -173,13 +170,16 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
           </Group>
         </div>
       ) : (
-        <div className="space-y-3">
-          {ctrl.dockPanes.map((pane) => (
-            <div key={pane.id} className={pane.id === "workspace" ? "" : "h-[520px]"}>
-              {renderPane(pane.id)}
-            </div>
-          ))}
-        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto">{renderPane("workspace")}</div>
+      )}
+
+      {sheetPane && (
+        <>
+          <div className="fixed inset-0 z-30 bg-black/20" onClick={ctrl.closeAllDrawers} />
+          <div className="fixed inset-y-0 right-0 z-40 w-[min(94vw,540px)] bg-white border-l border-[var(--rl-border)] shadow-[var(--rl-shadow-lift)] p-2">
+            {renderPane(sheetPane)}
+          </div>
+        </>
       )}
     </section>
   );

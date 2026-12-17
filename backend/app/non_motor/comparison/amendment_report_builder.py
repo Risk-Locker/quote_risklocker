@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.non_motor.comparison.formatters import evaluate_period_continuity, parse_policy_date
+from app.non_motor.comparison.formatters import evaluate_period_continuity_by_slot, evaluate_quote_policy_period
 from app.non_motor.comparison.pair_diff_helper import build_focused_pair_view
 from app.non_motor.comparison.pdf_occurrence_finder import find_value_occurrences_in_pdf
 from app.non_motor.ledger.benchmarks import load_clause_rules
@@ -37,11 +37,8 @@ def _resolve_pair_slots(session_obj: NonMotorSession, pair: str) -> tuple[str, s
 
 
 def _check_quote_policy_period(slot_payloads: dict[str, dict[str, Any]]) -> tuple[str | None, bool]:
-    qp, pp = (slot_payloads.get("renewal_quotation") or {}).get("policy_summary") or {}, (slot_payloads.get("renewal_policy") or {}).get("policy_summary") or {}
-    qf, qt, pf, pt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to")), parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
-    if qf and qt and pf and pt:
-        return ("Aligned" if qf == pf and qt == pt else "Dates Differ vs Quote!"), (qf != pf or qt != pt)
-    return None, False
+    res = evaluate_quote_policy_period(slot_payloads)
+    return res["text"], bool(res["is_mismatch"])
 
 
 def _collect_ai_findings_and_citations(
@@ -59,9 +56,9 @@ def _collect_ai_findings_and_citations(
         if sev not in ("critical", "warning"):
             continue
         cits = [
-            {"page": int(c["page_number"]), "snippet": str(c.get("label") or f["title"]), "exact": True}
+            {"page": int(c["page_number"]), "snippet": str(c.get("label") or f["title"]), "exact": False}
             for c in (f.get("citations") or [])
-            if isinstance(c, dict) and isinstance(c.get("page_number"), int) and c["page_number"] > 0 and (c.get("slot") in (None, target_slot))
+            if isinstance(c, dict) and isinstance(c.get("page_number"), int) and not isinstance(c.get("page_number"), bool) and c["page_number"] > 0 and (c.get("slot") in (None, target_slot))
         ]
         qid = str(f.get("id") or f["title"])
         citations_map[qid] = cits
@@ -75,6 +72,44 @@ def _collect_ai_findings_and_citations(
     return issues, citations_map
 
 
+def _collect_must_check_issues(
+    rows: list[dict[str, Any]],
+    base_slot: str,
+    target_slot: str,
+) -> tuple[list[dict[str, Any]], set[str], set[str], int]:
+    issues: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    seen_keys: set[str] = set()
+    matched = 0
+    for r in rows:
+        seen_labels.add(r["label"])
+        if r.get("key"):
+            seen_keys.add(str(r["key"]))
+        if r["status"] not in ("mismatch", "changed", "critical"):
+            matched += 1
+            continue
+        bv, tv = r["values"].get(base_slot) or "Missing", r["values"].get(target_slot) or "Missing"
+        sev = "critical" if r["key"] in ("chargeable_perils", "policy_period", "situation_of_risk", "sum_insured_totals") else "warning"
+        issues.append({"id": f"mc:{r['key']}", "category": "Must-Check", "severity": sev, "field": r["label"], "found": tv, "expected": bv, "delta": r.get("delta_text"), "search_query": tv if tv != "Missing" else ""})
+    return issues, seen_labels, seen_keys, matched
+
+
+def _collect_field_diff_issues(
+    rows: list[dict[str, Any]],
+    seen_labels: set[str],
+    seen_keys: set[str],
+) -> tuple[list[dict[str, Any]], int]:
+    issues: list[dict[str, Any]] = []
+    matched = 0
+    for f in rows:
+        is_mat = f.get("is_material", f.get("changed"))
+        if f["label"] in _IGNORED_REF_LABELS or f["label"] in seen_labels or (f.get("key") and str(f["key"]) in seen_keys) or not is_mat:
+            matched += 0 if is_mat else 1
+            continue
+        issues.append({"id": f"fd:{f['label']}", "category": "Field Diff", "severity": "warning", "field": f["label"], "found": f["target_value"] or "Missing", "expected": f["base_value"] or "Missing", "delta": None, "search_query": f["target_value"] or ""})
+    return issues, matched
+
+
 def _collect_pair_issues(
     session_obj: NonMotorSession,
     pair_view: dict[str, Any],
@@ -83,22 +118,13 @@ def _collect_pair_issues(
 ) -> tuple[list[dict[str, Any]], int, dict[str, list[dict[str, Any]]]]:
     ai_issues, citations_map = _collect_ai_findings_and_citations(session_obj, target_slot)
     if ai_issues:
-        matched = sum(1 for r in pair_view["must_check_rows"] if r["status"] != "mismatch")
+        matched = sum(1 for r in pair_view["must_check_rows"] if r["status"] not in ("mismatch", "changed", "critical"))
         return ai_issues, matched, citations_map
 
-    issues, seen_labels, matched = [], set(), 0
-    for r in pair_view["must_check_rows"]:
-        if r["status"] != "mismatch":
-            matched += 1
-            continue
-        seen_labels.add(r["label"])
-        bv, tv = r["values"].get(base_slot) or "Missing", r["values"].get(target_slot) or "Missing"
-        issues.append({"id": f"mc:{r['key']}", "category": "Must-Check", "severity": "critical" if r["key"] in ("chargeable_perils", "policy_period", "situation_of_risk", "sum_insured_totals") else "warning", "field": r["label"], "found": tv, "expected": bv, "delta": r.get("delta_text"), "search_query": tv if tv != "Missing" else ""})
-    for f in pair_view["field_diffs"]:
-        if f["label"] in _IGNORED_REF_LABELS or f["label"] in seen_labels or not f["changed"]:
-            matched += 0 if f["changed"] else 1
-            continue
-        issues.append({"id": f"fd:{f['label']}", "category": "Field Diff", "severity": "warning", "field": f["label"], "found": f["target_value"] or "Missing", "expected": f["base_value"] or "Missing", "delta": None, "search_query": f["target_value"] or ""})
+    issues, seen_labels, seen_keys, matched = _collect_must_check_issues(pair_view["must_check_rows"], base_slot, target_slot)
+    fd_issues, fd_matched = _collect_field_diff_issues(pair_view["field_diffs"], seen_labels, seen_keys)
+    issues.extend(fd_issues)
+    matched += fd_matched
     for p in pair_view["peril_diffs"]:
         if p["status"] == "match":
             matched += 1
@@ -156,8 +182,13 @@ def build_amendment_report(
     pair_key, base_slot, target_slot = _resolve_pair_slots(session_obj, pair)
     slot_docs = {d.slot: d for d in (session_obj.documents or []) if d.deleted_at is None}
     payloads = {s: d.extracted_payload for s, d in slot_docs.items() if d.extraction_status == "ready" and isinstance(d.extracted_payload, dict)}
-    p_delta, p_bad = _check_quote_policy_period(payloads) if pair_key == "quote_vs_policy" else evaluate_period_continuity(payloads)
-    pair_view = build_focused_pair_view(payloads, load_clause_rules(db), base_slot=base_slot, target_slot=target_slot, period_delta=p_delta, period_mismatch=p_bad)
+    if pair_key == "quote_vs_policy":
+        p_delta, p_bad = _check_quote_policy_period(payloads)
+    else:
+        slot_p = (evaluate_period_continuity_by_slot(payloads).get(target_slot) or {})
+        p_delta, p_bad = slot_p.get("text"), bool(slot_p.get("is_mismatch"))
+    saved_ai = session_obj.comparison_payload if isinstance(session_obj.comparison_payload, dict) else None
+    pair_view = build_focused_pair_view(payloads, load_clause_rules(db), base_slot=base_slot, target_slot=target_slot, period_delta=p_delta, period_mismatch=p_bad, ai_comparison=saved_ai)
     if not pair_view:
         texts = _format_report_texts(session_obj, pair_key, "N/A", [])
         return {"session_id": str(session_obj.id), "pair": pair_key, "base_slot": base_slot, "target_slot": target_slot, "pdf_scanned": False, "issue_count": 0, "matched_count": 0, "issues": [], **texts}

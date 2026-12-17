@@ -29,9 +29,9 @@ export function TokenDiffText({
         if (/^\s+$/.test(tok)) return <Fragment key={i}>{tok}</Fragment>;
         const isChanged = !baseWords.has(tok.toLowerCase());
         return isChanged ? (
-          <mark key={i} className="rounded bg-amber-200/80 px-0.5 text-[var(--rl-text-strong)] font-semibold">
+          <span key={i} className="underline decoration-[var(--rl-red)]/65 underline-offset-2 text-[var(--rl-text-strong)] font-semibold">
             {tok}
-          </mark>
+          </span>
         ) : (
           <Fragment key={i}>{tok}</Fragment>
         );

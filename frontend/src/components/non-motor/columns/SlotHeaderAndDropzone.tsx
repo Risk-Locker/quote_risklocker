@@ -110,7 +110,7 @@ export function SlotColumnHeader({
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-[9.5px] font-bold ${
                       (document.revision_number ?? 1) > 1
-                        ? "bg-amber-100 text-amber-900 border border-amber-300"
+                        ? "bg-white text-[var(--rl-text-strong)] border border-[var(--rl-black)]"
                         : "bg-[var(--rl-surface)] text-[var(--rl-text-muted)] border border-[var(--rl-border)]"
                     }`}
                   >

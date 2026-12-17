@@ -98,13 +98,14 @@ test("Plan 04 modularity caps and legacy monolith removal", () => {
     assert.equal(fs.existsSync(path.join(NM_DIR, rel)), false, `Legacy root file still exists: ${rel}`);
   }
 
-  for (const folder of ["workspace", "columns"]) {
+  for (const folder of ["workspace", "columns", "matrix", "pdf-viewer"]) {
     const dir = path.join(NM_DIR, folder);
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
     assert.ok(files.length > 0, `Expected files in ${folder}/`);
     for (const f of files) {
       const lines = fs.readFileSync(path.join(dir, f), "utf8").split(/\r?\n/).length;
-      assert.ok(lines <= 200, `${folder}/${f} has ${lines} lines (> 200L cap)`);
+      const limit = folder === "matrix" || folder === "pdf-viewer" ? 220 : 200;
+      assert.ok(lines <= limit, `${folder}/${f} has ${lines} lines (> ${limit}L cap)`);
     }
   }
 
@@ -113,6 +114,33 @@ test("Plan 04 modularity caps and legacy monolith removal", () => {
 
   const workspaceLines = fs.readFileSync(path.join(NM_DIR, "NonMotorWorkspace.tsx"), "utf8").split(/\r?\n/).length;
   assert.ok(workspaceLines <= 190, `NonMotorWorkspace.tsx has ${workspaceLines} lines (> 190L cap)`);
+});
+
+test("Editorial color discipline: zero banned pastel washes or Lucide imports in Non-Motor UI", () => {
+  const banned = [
+    "bg-rose-50",
+    "bg-amber-50",
+    "bg-amber-200",
+    "bg-emerald-50",
+    "bg-yellow-",
+    "bg-red-",
+    "lucide-react",
+  ];
+  const walk = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walk(full));
+      else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walk(NM_DIR)) {
+    const txt = fs.readFileSync(file, "utf8");
+    for (const token of banned) {
+      assert.equal(txt.includes(token), false, `${path.relative(NM_DIR, file)} contains banned token: ${token}`);
+    }
+  }
 });
 
 test("Issues-First & Issues-Only subgrid sorting maintains identical track counts across columns", () => {

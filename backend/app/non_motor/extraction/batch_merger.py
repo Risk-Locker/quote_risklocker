@@ -1,8 +1,7 @@
-"""Zero-regex extraction merger with non-zero financial priority and per-page logs."""
+"""Zero-regex extraction merger with non-zero financial priority, evidence capture & Decimal math gate."""
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.non_motor.extraction.clause_classifier import (
@@ -11,6 +10,7 @@ from app.non_motor.extraction.clause_classifier import (
     normalize_clause_category,
     normalize_clause_code,
 )
+from app.non_motor.extraction.math_auditor import parse_decimal_amount, run_decimal_math_audit
 
 SUMMARY_KEYS: tuple[str, ...] = (
     "insurer", "policy_or_quote_no", "document_type", "date_of_issue", "account_code", "product_code",
@@ -26,27 +26,11 @@ PREMIUM_KEYS: tuple[str, ...] = (
 )
 
 
-def parse_decimal_amount(val: Any) -> Decimal | None:
-    """Parse any currency string or number into a pure Decimal or None without regex."""
-    if val is None or isinstance(val, bool):
-        return None
-    if isinstance(val, (int, float, Decimal)):
-        try:
-            return Decimal(str(val))
-        except InvalidOperation:
-            return None
-    cleaned = "".join(ch for ch in str(val).strip().replace(",", "") if ch in "0123456789.-")
-    try:
-        return Decimal(cleaned) if cleaned and cleaned not in {"-", ".", "-."} else None
-    except InvalidOperation:
-        return None
-
-
 def _is_empty_or_zero(val: Any) -> bool:
     if val in (None, "", "null"):
         return True
     dec = parse_decimal_amount(val)
-    return dec is not None and dec == Decimal("0")
+    return dec is not None and dec == 0
 
 
 def _prefer_money_or_value(current: Any, incoming: Any, *, prefer_nonzero: bool = False) -> Any:
@@ -59,18 +43,33 @@ def _prefer_money_or_value(current: Any, incoming: Any, *, prefer_nonzero: bool 
     return current
 
 
+def _record_field_evidence(ev_store: dict[str, Any], key: str, raw_ev: Any, *, replace: bool) -> None:
+    if not isinstance(raw_ev, dict):
+        return
+    if key in ev_store and not replace:
+        return
+    quote = str(raw_ev.get("evidence_quote") or "").strip()
+    pno = raw_ev.get("page_number")
+    if quote or isinstance(pno, int):
+        ev_store[key] = {"page_number": pno if isinstance(pno, int) else None, "evidence_quote": quote or None}
+
+
 def merge_policy_summary_and_locations(target: dict[str, Any], incoming: dict[str, Any]) -> None:
-    """Merge policy_summary, locations_and_risks, endorsements, dynamic_sections, and page_logs."""
+    """Merge policy_summary, field_evidence, locations_and_risks, endorsements, dynamic_sections, and page_logs."""
     summary = target.setdefault("policy_summary", {k: None for k in SUMMARY_KEYS})
+    sum_ev = target.setdefault("_summary_field_evidence", {})
+    raw_fe = incoming.get("field_evidence") if isinstance(incoming.get("field_evidence"), dict) else {}
     source_pages: set[int] = target.setdefault("_source_pages", set())
     ps = incoming.get("policy_summary") if isinstance(incoming.get("policy_summary"), dict) else {}
     for key in SUMMARY_KEYS:
-        val = ps.get(key)
+        val, prev = ps.get(key), summary.get(key)
         is_money = key in ("total_sum_insured", "total_payable")
         if ps.get("invoice_no") and key in ("total_payable", "invoice_no") and not _is_empty_or_zero(val):
             summary[key] = val
         else:
-            summary[key] = _prefer_money_or_value(summary.get(key), val, prefer_nonzero=is_money)
+            summary[key] = _prefer_money_or_value(prev, val, prefer_nonzero=is_money)
+        if summary[key] != prev or key not in sum_ev:
+            _record_field_evidence(sum_ev, key, raw_fe.get(key), replace=(summary[key] != prev))
     source_pages.update(p for p in (ps.get("source_pages") or []) if isinstance(p, int))
 
     seen_locs: set[tuple[str, str]] = target.setdefault("_seen_locs", set())
@@ -127,10 +126,15 @@ def _merge_dynamic_and_audit(target: dict[str, Any], incoming: dict[str, Any]) -
 def merge_coverages_and_premiums(target: dict[str, Any], incoming: dict[str, Any]) -> None:
     """Merge premium_breakdown (never letting RM 0.00 override real premium), coverage_items, and excesses."""
     premium = target.setdefault("premium_breakdown", {k: None for k in PREMIUM_KEYS})
+    prem_ev = target.setdefault("_premium_field_evidence", {})
+    raw_fe = incoming.get("field_evidence") if isinstance(incoming.get("field_evidence"), dict) else {}
     pb = incoming.get("premium_breakdown") if isinstance(incoming.get("premium_breakdown"), dict) else {}
     for key in PREMIUM_KEYS:
         prefer_nz = key in ("basic_premium", "gross_premium", "total_payable", "service_tax_amount")
-        premium[key] = _prefer_money_or_value(premium.get(key), pb.get(key), prefer_nonzero=prefer_nz)
+        prev = premium.get(key)
+        premium[key] = _prefer_money_or_value(prev, pb.get(key), prefer_nonzero=prefer_nz)
+        if premium[key] != prev or key not in prem_ev:
+            _record_field_evidence(prem_ev, key, raw_fe.get(key), replace=(premium[key] != prev))
 
     seen_cov, seen_exc = target.setdefault("_seen_cov", set()), target.setdefault("_seen_exc", set())
     for item in incoming.get("coverage_items") or []:
@@ -147,7 +151,10 @@ def merge_coverages_and_premiums(target: dict[str, Any], incoming: dict[str, Any
                 target.setdefault("excesses_and_deductibles", []).append(exc)
 
 
-def _add_peril_row(target: dict[str, Any], *, code: str | None, raw_code: str | None, title: str, info: dict[str, Any], note: Any, page: Any, rate: Any = None, premium: Any = None) -> None:
+def _add_peril_row(
+    target: dict[str, Any], *, code: str | None, raw_code: str | None, title: str,
+    info: dict[str, Any], note: Any, page: Any, rate: Any = None, premium: Any = None, evidence_quote: Any = None,
+) -> None:
     seen_perils: set[tuple[str, str]] = target.setdefault("_seen_perils", set())
     pk = (code or "", title.lower())
     if pk in seen_perils:
@@ -156,15 +163,12 @@ def _add_peril_row(target: dict[str, Any], *, code: str | None, raw_code: str | 
     target.setdefault("perils_covered", []).append({
         "code": code or None, "raw_code": raw_code, "canonical_code": info["canonical_code"] or code or None,
         "charge_type": info["charge_type"], "rule_matched": info["rule_matched"],
-        "title": title, "rate": rate, "premium": premium, "excess_note": note, "page_number": page,
+        "title": title, "rate": rate, "premium": premium, "excess_note": note,
+        "evidence_quote": evidence_quote, "page_number": page,
     })
 
 
-def merge_clauses_and_perils(
-    target: dict[str, Any],
-    incoming: dict[str, Any],
-    clause_rules: list[dict[str, Any]],
-) -> None:
+def merge_clauses_and_perils(target: dict[str, Any], incoming: dict[str, Any], clause_rules: list[dict[str, Any]]) -> None:
     """Classify perils & clauses respecting AI chargeability (e.g. printed premium/rate) and DB rules."""
     seen_clauses: set[tuple[str, str, str]] = target.setdefault("_seen_clauses", set())
     for peril in incoming.get("perils_covered") or []:
@@ -173,9 +177,9 @@ def merge_clauses_and_perils(
         raw_code = str(peril.get("code") or "").strip().upper() or None
         p_code, p_title = normalize_clause_code(raw_code), str(peril["title"]).strip()
         has_fee = not _is_empty_or_zero(peril.get("premium")) or not _is_empty_or_zero(peril.get("rate"))
-        ai_ct = "chargeable" if has_fee else (peril.get("charge_type") or "chargeable")
+        ai_ct = "chargeable" if has_fee else (peril.get("charge_type") or None)
         info = classify_clause_charge_type(p_code, p_title, category="peril", rules=clause_rules, ai_charge_type=ai_ct)
-        _add_peril_row(target, code=p_code, raw_code=raw_code, title=p_title, info=info, note=peril.get("excess_note"), page=peril.get("page_number"), rate=peril.get("rate"), premium=peril.get("premium"))
+        _add_peril_row(target, code=p_code, raw_code=raw_code, title=p_title, info=info, note=peril.get("excess_note"), page=peril.get("page_number"), rate=peril.get("rate"), premium=peril.get("premium"), evidence_quote=peril.get("evidence_quote"))
 
     for cl in incoming.get("clauses_and_warranties") or []:
         if not isinstance(cl, dict) or not cl.get("title"):
@@ -185,7 +189,7 @@ def merge_clauses_and_perils(
         norm_cat = normalize_clause_category(cl.get("category"), title=c_title)
         info = classify_clause_charge_type(c_code, c_title, category=norm_cat, rules=clause_rules, ai_charge_type=cl.get("charge_type"))
         if norm_cat == "peril" or info["charge_type"] == "chargeable":
-            _add_peril_row(target, code=c_code, raw_code=raw_code, title=c_title, info=info, note=cl.get("sub_limit_or_note"), page=cl.get("page_number"))
+            _add_peril_row(target, code=c_code, raw_code=raw_code, title=c_title, info=info, note=cl.get("sub_limit_or_note"), page=cl.get("page_number"), evidence_quote=cl.get("evidence_quote"))
             if norm_cat == "peril":
                 continue
         ck = ((c_code or "").lower(), c_title.lower(), norm_cat)
@@ -194,36 +198,36 @@ def merge_clauses_and_perils(
             target.setdefault("clauses_and_warranties", []).append({
                 "code": c_code, "raw_code": raw_code, "canonical_code": info["canonical_code"] or c_code,
                 "charge_type": info["charge_type"], "rule_matched": info["rule_matched"], "title": c_title,
-                "category": norm_cat, "sub_limit_or_note": cl.get("sub_limit_or_note"), "summary": cl.get("summary"), "page_number": cl.get("page_number"),
+                "category": norm_cat, "sub_limit_or_note": cl.get("sub_limit_or_note"), "summary": cl.get("summary"),
+                "evidence_quote": cl.get("evidence_quote"), "page_number": cl.get("page_number"),
             })
 
 
-def _finalize_merged_payload(target: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def _finalize_merged_payload(target: dict[str, Any], *, preserve_evidence: bool = False) -> tuple[dict[str, Any], list[str]]:
     summary, premium, locations = target["policy_summary"], target["premium_breakdown"], target["locations_and_risks"]
     summary["source_pages"] = sorted(target.pop("_source_pages", set()))
     summary["total_payable"] = _prefer_money_or_value(summary.get("total_payable"), premium.get("total_payable"), prefer_nonzero=True)
     if not summary.get("location_no") and locations and locations[0].get("location_no"):
         summary["location_no"] = locations[0]["location_no"]
-    if not premium.get("math_check_note"):
-        premium["math_check_note"] = "AI audited schedule & invoice totals" if premium.get("total_payable") else "No standalone premium summary printed"
     dyn_map = target.pop("_dynamic_map", {})
-    for key in [k for k in target if k.startswith("_")]:
+    keep_private = {"_summary_field_evidence", "_premium_field_evidence"} if preserve_evidence else set()
+    for key in [k for k in target if k.startswith("_") and k not in keep_private]:
         target.pop(key, None)
     target["dynamic_sections"] = [{"section_title": t, "rows": rows} for t, rows in dyn_map.items() if rows]
     target["page_logs"].sort(key=lambda x: int(x.get("page_number") or 0))
     target["page_index"] = target["page_logs"]
-    confirmed = [n for n, ok in (
-        ("summary", any(summary.get(k) for k in ("policy_or_quote_no", "insured_name", "insurer", "period_from", "period_to"))),
-        ("risk", any(summary.get(k) for k in ("location_no", "risk_location", "construction_class", "occupied_as", "piam_code", "scope_of_cover"))),
-        ("premium", any(premium.get(k) for k in ("gross_premium", "total_payable", "service_tax_amount"))),
-        ("coverage", bool(target["coverage_items"])), ("perils", bool(target["perils_covered"])),
-        ("excesses", bool(target["excesses_and_deductibles"])), ("clauses", bool(target["clauses_and_warranties"])),
-    ) if ok]
-    target["_math_verified"] = bool(premium.get("total_payable"))
+    audit = run_decimal_math_audit(target)
+    target["math_audit"] = audit
+    premium["math_check_note"] = audit["summary_note"]
+    target["_math_verified"] = bool(audit["verified"])
+    confirmed = [n for n, ok in (("summary", any(summary.get(k) for k in ("policy_or_quote_no", "insured_name", "insurer", "period_from", "period_to"))), ("risk", any(summary.get(k) for k in ("location_no", "risk_location", "construction_class", "occupied_as", "piam_code", "scope_of_cover"))), ("premium", any(premium.get(k) for k in ("gross_premium", "total_payable", "service_tax_amount"))), ("coverage", bool(target["coverage_items"])), ("perils", bool(target["perils_covered"])), ("excesses", bool(target["excesses_and_deductibles"])), ("clauses", bool(target["clauses_and_warranties"]))) if ok]
     return target, confirmed
 
 
-def merge_extraction_batches(batch_outputs: list[dict[str, Any]], *, page_count: int = 0, triage_meta: dict[str, Any] | None = None, clause_rules: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], list[str]]:
+def merge_extraction_batches(
+    batch_outputs: list[dict[str, Any]], *, page_count: int = 0, triage_meta: dict[str, Any] | None = None,
+    clause_rules: list[dict[str, Any]] | None = None, preserve_evidence: bool = False,
+) -> tuple[dict[str, Any], list[str]]:
     """Merge unified or multi-chunk AI outputs cleanly without synthetic noise."""
     rules = clause_rules if clause_rules is not None else DEFAULT_CHARGEABLE_RULES
     target: dict[str, Any] = {
@@ -238,4 +242,4 @@ def merge_extraction_batches(batch_outputs: list[dict[str, Any]], *, page_count:
             merge_policy_summary_and_locations(target, batch)
             merge_coverages_and_premiums(target, batch)
             merge_clauses_and_perils(target, batch, rules)
-    return _finalize_merged_payload(target)
+    return _finalize_merged_payload(target, preserve_evidence=preserve_evidence)

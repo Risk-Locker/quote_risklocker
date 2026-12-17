@@ -1,22 +1,26 @@
-"""Visual AI Page Map & scenario-proof operative page selection (zero regex, zero text dump)."""
+"""Hybrid visual + text AI Page Map & strict partition operative page selection (zero regex)."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Callable
 
-from app.non_motor.extraction.page_telemetry import count_pdf_pages, render_page_thumbnails
+from app.non_motor.extraction.page_telemetry import (
+    count_pdf_pages,
+    extract_page_texts_and_tables,
+    render_page_thumbnails,
+)
 from app.services.ai_fleet_gateway import get_fleet_gateway
 from app.shared.gemini_parts import extract_json_object
 
 logger = logging.getLogger(__name__)
 
-DIRECT_NATIVE_PAGE_LIMIT = 12
-MIN_TRIAGE_PAGES = 13
-TRIAGE_BATCH_SIZE = 16
+DIRECT_NATIVE_PAGE_LIMIT = 8
+MIN_TRIAGE_PAGES = 9
+TRIAGE_BATCH_SIZE = 10
 MAX_TRIAGE_PAGES = 100
-MAX_OPERATIVE_PAGES = 20
-MAX_DIRECT_PAGES = 40
+MAX_OPERATIVE_PAGES = 40
+MAX_DIRECT_PAGES = 60
 
 SKIPPABLE_PAGE_TYPES = frozenset({
     "boilerplate_wording",
@@ -33,21 +37,14 @@ SKIP_REASON_LABELS: dict[str, str] = {
     "boilerplate_wording": "Repetitive Policy Jacket Wording",
     "generic_boilerplate_wording": "Repetitive Policy Jacket Wording",
 }
-
 _PRIORITY_ROLES = {
-    "endorsement": 0,
-    "policy_schedule": 0,
-    "operative_schedule": 0,
-    "premium_and_invoice": 1,
-    "risk_and_items": 1,
-    "perils_and_clauses_list": 2,
-    "clauses_and_warranties": 2,
-    "cover_letter_or_signature": 3,
+    "endorsement": 0, "policy_schedule": 0, "operative_schedule": 0, "premium_and_invoice": 1,
+    "risk_and_items": 1, "perils_and_clauses_list": 2, "clauses_and_warranties": 2, "cover_letter_or_signature": 3,
 }
 
 _TRIAGE_PROMPT_TEMPLATE = (
     "You are an experienced Malaysian commercial insurance underwriter visually mapping pages {p_start}-{p_end} of a {total_pages}-page PDF ({filename}, {slot}).\n"
-    "Look carefully at EACH page image (ignore nothing visually, including stacked endorsements, multi-column tables, or trailing invoices) and classify EVERY page:\n"
+    "Look carefully at EACH page image and its text snippet above (ignore nothing visually, including stacked endorsements, multi-column tables, or trailing invoices) and classify EVERY page:\n"
     "- `endorsement`: endorsement schedule/memorandum amending insured, plots, addresses, limits, or premium\n"
     "- `policy_schedule`: main policy/quotation schedule header, insured, period, sums insured, rates, limits\n"
     "- `risk_and_items`: risk locations, property/asset/employee/project item schedules (`1.01`, `1.02`, plots, blocks)\n"
@@ -63,10 +60,7 @@ _TRIAGE_PROMPT_TEMPLATE = (
 )
 
 
-def emit_extraction_progress(
-    callback: Callable[[dict[str, Any]], None] | None,
-    payload: dict[str, Any],
-) -> None:
+def emit_extraction_progress(callback: Callable[[dict[str, Any]], None] | None, payload: dict[str, Any]) -> None:
     """Safely invoke progress callback without interrupting extraction on callback failures."""
     if not callable(callback):
         return
@@ -97,24 +91,25 @@ def compute_rolling_batch_eta(
 
 
 def _classify_visual_triage_chunk(
-    chunk: list[tuple[int, str]],
-    *,
-    filename: str,
-    slot: str,
-    total_pages: int,
-    actor_user_id: str | None,
-    telemetry: list[dict[str, Any]],
+    chunk: list[tuple[int, str]], *, page_texts: dict[int, dict[str, Any]], filename: str, slot: str,
+    total_pages: int, actor_user_id: str | None, telemetry: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+    for page_num, b64_img in chunk:
+        snippet = str((page_texts.get(page_num) or {}).get("text") or "").strip()[:400]
+        header = f"[PHYSICAL PAGE {page_num} OF {total_pages}]" + (f"\nText snippet:\n{snippet}" if snippet else "\n[Scanned/Image Page]")
+        parts.append({"text": header})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_img}})
     prompt = _TRIAGE_PROMPT_TEMPLATE.format(
         p_start=chunk[0][0], p_end=chunk[-1][0], total_pages=total_pages, filename=filename, slot=slot,
     )
-    parts: list[dict[str, Any]] = [{"text": prompt}]
-    for page_num, b64_img in chunk:
-        parts.append({"text": f"[Page {page_num} of {total_pages}]"})
-        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_img}})
+    parts.append({"text": prompt})
     try:
         res = get_fleet_gateway().execute_gemini_request(
-            payload={"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}},
+            payload={
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"temperature": 0.0, "maxOutputTokens": 4096, "responseMimeType": "application/json"},
+            },
             purpose="non_motor_extraction",
             filename=filename,
             actor_user_id=actor_user_id,
@@ -157,8 +152,32 @@ def _prioritize_operative(candidates: list[tuple[int, dict[str, Any]]], limit: i
     return sorted(p for p, _ in scored[:limit])
 
 
+def _enforce_partition(
+    total_pages: int,
+    operative_pages: list[int],
+    skipped: list[dict[str, Any]],
+    *,
+    beyond_reason: str = "Beyond 100-page triage scan limit",
+) -> tuple[list[int], list[dict[str, Any]]]:
+    op_clean = sorted({int(p) for p in operative_pages if 1 <= int(p) <= total_pages})
+    op_set = set(op_clean)
+    skip_map: dict[int, dict[str, Any]] = {}
+    for item in skipped:
+        pno = item.get("page_number")
+        if isinstance(pno, int) and 1 <= pno <= total_pages and pno not in op_set and pno not in skip_map:
+            skip_map[pno] = item
+    for pno in range(1, total_pages + 1):
+        if pno not in op_set and pno not in skip_map:
+            skip_map[pno] = {
+                "page_number": pno, "page_type": "unscanned_tail", "reason": beyond_reason,
+                "brief_label": beyond_reason, "has_deal_specific_data": False,
+            }
+    return op_clean, [skip_map[p] for p in sorted(skip_map)]
+
+
 def _partition_triaged_pages(
     scan_limit: int,
+    total_pages: int,
     classified: dict[int, dict[str, Any]],
 ) -> tuple[list[int], list[dict[str, Any]]]:
     candidates: list[tuple[int, dict[str, Any]]] = []
@@ -175,41 +194,37 @@ def _partition_triaged_pages(
                 "page_number": p_num, "page_type": page_type, "reason": reason,
                 "brief_label": str(info.get("brief_label") or reason), "has_deal_specific_data": False,
             })
-    operative = _prioritize_operative(candidates, MAX_OPERATIVE_PAGES)
+    operative = _prioritize_operative(candidates, MAX_OPERATIVE_PAGES) or list(range(1, min(scan_limit, 10) + 1))
     kept_set = set(operative)
     for p_num, info in candidates:
         if p_num not in kept_set:
             skipped.append({
                 "page_number": p_num, "page_type": str(info.get("page_type") or "secondary_page"),
-                "reason": "Deferred Secondary Page (>20p limit)",
+                "reason": f"Deferred Secondary Page (>{MAX_OPERATIVE_PAGES}p limit)",
                 "brief_label": str(info.get("brief_label") or "Secondary page"), "has_deal_specific_data": bool(info.get("has_deal_specific_data")),
             })
-    skipped.sort(key=lambda item: item["page_number"])
-    return operative or list(range(1, min(scan_limit, 10) + 1)), skipped
+    return _enforce_partition(total_pages, operative, skipped)
 
 
 def triage_operative_pages(
-    pdf_bytes: bytes,
-    *,
-    filename: str = "document.pdf",
-    slot: str = "existing_policy",
-    actor_user_id: str | None = None,
-    telemetry: list[dict[str, Any]] | None = None,
-    on_progress: Callable[[dict[str, Any]], None] | None = None,
-    skip_triage: bool = False,
+    pdf_bytes: bytes, *, filename: str = "document.pdf", slot: str = "existing_policy",
+    actor_user_id: str | None = None, telemetry: list[dict[str, Any]] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None, skip_triage: bool = False,
 ) -> dict[str, Any]:
-    """Visually scout large PDFs (> 12p) while reading all pages <= 12p directly as native PDF."""
+    """Visually + textually scout large PDFs (> 8p) while reading <= 8p directly."""
     total_pages = count_pdf_pages(pdf_bytes)
     if total_pages < 1:
         raise ValueError("PDF contains zero readable pages for AI extraction.")
     if skip_triage or total_pages <= DIRECT_NATIVE_PAGE_LIMIT:
         cap = min(total_pages, MAX_DIRECT_PAGES if skip_triage else total_pages)
+        op, sk = _enforce_partition(total_pages, list(range(1, cap + 1)), [], beyond_reason=f"Beyond {MAX_DIRECT_PAGES}-page direct read cap")
         return {
-            "total_pages": total_pages, "operative_pages": list(range(1, cap + 1)),
-            "skipped_boilerplate": [], "needs_triage": False, "triage_bypassed": bool(skip_triage),
+            "total_pages": total_pages, "operative_pages": op, "skipped_boilerplate": sk,
+            "page_roles": {p: "unknown" for p in op}, "needs_triage": False, "triage_bypassed": bool(skip_triage),
         }
 
     scan_limit = min(total_pages, MAX_TRIAGE_PAGES)
+    page_texts = extract_page_texts_and_tables(pdf_bytes, list(range(1, scan_limit + 1)), include_tables=False, max_chars_per_page=600)
     thumbs = render_page_thumbnails(pdf_bytes, scan_limit)
     classified: dict[int, dict[str, Any]] = {}
     chunks = [thumbs[i : i + TRIAGE_BATCH_SIZE] for i in range(0, len(thumbs), TRIAGE_BATCH_SIZE)]
@@ -220,11 +235,15 @@ def triage_operative_pages(
             "stage_label": f"Visual page scout {chunk[0][0]}–{chunk[-1][0]} of {total_pages}...",
             "progress_pct": 18 + int(22 * (idx / max(1, len(chunks)))), "pages_total": total_pages,
         })
-        for entry in _classify_visual_triage_chunk(chunk, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=tel_log):
+        for entry in _classify_visual_triage_chunk(
+            chunk, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=tel_log,
+        ):
             classified[entry["page_number"]] = entry
 
     if not classified:
-        fallback_pages = sorted(set(list(range(1, min(total_pages, 10) + 1)) + [max(1, total_pages - 1), total_pages]))
-        return {"total_pages": total_pages, "operative_pages": fallback_pages, "skipped_boilerplate": [], "needs_triage": True, "triage_bypassed": False}
-    operative, skipped = _partition_triaged_pages(scan_limit, classified)
-    return {"total_pages": total_pages, "operative_pages": operative, "skipped_boilerplate": skipped, "needs_triage": True, "triage_bypassed": False}
+        fb_pages = sorted(set(list(range(1, min(total_pages, 10) + 1)) + [max(1, total_pages - 1), total_pages]))
+        op, sk = _enforce_partition(total_pages, fb_pages, [], beyond_reason="Fallback skipped page")
+        return {"total_pages": total_pages, "operative_pages": op, "skipped_boilerplate": sk, "page_roles": {p: "unknown" for p in op}, "needs_triage": True, "triage_bypassed": False}
+    operative, skipped = _partition_triaged_pages(scan_limit, total_pages, classified)
+    page_roles = {p: str((classified.get(p) or {}).get("page_type") or "unknown").strip().lower() for p in operative}
+    return {"total_pages": total_pages, "operative_pages": operative, "skipped_boilerplate": skipped, "page_roles": page_roles, "needs_triage": True, "triage_bypassed": False}

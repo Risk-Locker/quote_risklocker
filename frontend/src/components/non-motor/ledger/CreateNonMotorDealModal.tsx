@@ -82,7 +82,7 @@ export function CreateNonMotorDealModal({
                   key={preset}
                   type="button"
                   onClick={() => onNewClassChange(newClass === preset ? "" : preset)}
-                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  className={`rounded-[var(--rl-radius-sm)] border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
                     newClass === preset
                       ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white"
                       : "border-[var(--rl-border)] bg-[var(--rl-bg)] text-[var(--rl-text)]"

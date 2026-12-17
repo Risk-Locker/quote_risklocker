@@ -6,6 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.non_motor.comparison.semantic_matcher import are_texts_trivially_equivalent
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 
 _DATE_FORMATS: tuple[str, ...] = (
@@ -56,23 +57,55 @@ def format_policy_period(ps: dict[str, Any]) -> str | None:
     return f"{base} ({dur})" if dur else base
 
 
-def evaluate_period_continuity(slot_payloads: dict[str, dict[str, Any]]) -> tuple[str | None, bool]:
-    """Return (delta_text, is_mismatch) checking Existing -> Renewal date continuity."""
+def evaluate_period_continuity_by_slot(slot_payloads: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Evaluate Existing -> target date continuity independently for each renewal slot."""
     ex_ps = (slot_payloads.get("existing_policy") or {}).get("policy_summary") or {}
     ex_to = parse_policy_date(ex_ps.get("period_to"))
-    if not ex_to:
-        return None, False
-    for target in ("renewal_policy", "renewal_quotation"):
-        if target not in slot_payloads:
+    result: dict[str, dict[str, Any]] = {}
+    for target in ("renewal_quotation", "renewal_policy"):
+        if not ex_to or target not in slot_payloads:
+            result[target] = {"text": None, "is_mismatch": False}
             continue
         rn_ps = (slot_payloads[target] or {}).get("policy_summary") or {}
         rn_from = parse_policy_date(rn_ps.get("period_from"))
         if not rn_from:
-            return None, False
+            result[target] = {"text": None, "is_mismatch": False}
+            continue
         gap = (rn_from - ex_to).days
         if gap == 1:
-            return "Continuous (+1d)", False
-        return (f"Gap of {gap - 1}d!" if gap > 1 else f"Overlaps by {abs(gap - 1)}d!"), True
+            result[target] = {"text": "Continuous (+1d)", "is_mismatch": False}
+        elif gap > 1:
+            result[target] = {"text": f"Gap of {gap - 1}d!", "is_mismatch": True}
+        else:
+            result[target] = {"text": f"Overlaps by {abs(gap - 1)}d!", "is_mismatch": True}
+    return result
+
+
+def evaluate_quote_policy_period(slot_payloads: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Verify exact start/end date parity between Renewal Quotation and Renewal Policy."""
+    qp = (slot_payloads.get("renewal_quotation") or {}).get("policy_summary") or {}
+    pp = (slot_payloads.get("renewal_policy") or {}).get("policy_summary") or {}
+    qf, qt = parse_policy_date(qp.get("period_from")), parse_policy_date(qp.get("period_to"))
+    pf, pt = parse_policy_date(pp.get("period_from")), parse_policy_date(pp.get("period_to"))
+    if qf and qt and pf and pt:
+        bad = qf != pf or qt != pt
+        return {"text": "Dates Differ vs Quote!" if bad else "Aligned", "is_mismatch": bad}
+    return {"text": None, "is_mismatch": False}
+
+
+def evaluate_period_continuity(
+    slot_payloads: dict[str, dict[str, Any]],
+    target_slot: str | None = None,
+) -> tuple[str | None, bool]:
+    """Legacy wrapper returning (delta_text, is_mismatch) for renewal continuity."""
+    by_slot = evaluate_period_continuity_by_slot(slot_payloads)
+    if target_slot:
+        entry = by_slot.get(target_slot) or {"text": None, "is_mismatch": False}
+        return entry["text"], bool(entry["is_mismatch"])
+    for target in ("renewal_policy", "renewal_quotation"):
+        if target in slot_payloads:
+            entry = by_slot[target]
+            return entry["text"], bool(entry["is_mismatch"])
     return None, False
 
 
@@ -94,7 +127,13 @@ def values_semantically_equal(left: Any, right: Any) -> bool:
         alpha_r = any(ch.isalpha() for ch in s_right.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", ""))
         if not alpha_l and not alpha_r:
             return abs(dec_l - dec_r) <= Decimal("0.01")
-    return _clean_tokens_for_compare(s_left) == _clean_tokens_for_compare(s_right)
+    if "→" not in s_left and "→" not in s_right:
+        dt_l, dt_r = parse_policy_date(s_left), parse_policy_date(s_right)
+        if dt_l is not None and dt_r is not None:
+            return dt_l == dt_r
+    if _clean_tokens_for_compare(s_left) == _clean_tokens_for_compare(s_right):
+        return True
+    return are_texts_trivially_equivalent(s_left, s_right)
 
 
 def slot_location_no(payload: dict[str, Any]) -> str | None:
@@ -115,6 +154,28 @@ def _piam_display(ps: dict[str, Any]) -> str | None:
         return f"{code} ({tariff})"
     return code or tariff
 
+
+EXPECTED_TO_DIFFER_LABELS = frozenset({"Insurer", "Policy / Quote No."})
+
+FIELD_KEY_BY_LABEL: dict[str, str] = {
+    "Insurer": "insurer",
+    "Policy / Quote No.": "policy_or_quote_no",
+    "Policy Period": "policy_period",
+    "Insured Name": "insured_name",
+    "Interested Parties / Chargee": "interested_parties",
+    "Product / Class": "policy_class",
+    "Scope of Cover": "scope_of_cover",
+    "Location No.": "location_no",
+    "Situation of Risk": "situation_of_risk",
+    "Construction": "construction_class",
+    "Occupied As": "occupied_as",
+    "PIAM / Trade Code": "piam_code",
+    "Total Sum Insured": "sum_insured_totals",
+    "Gross Premium": "gross_premium",
+    "Service Tax": "service_tax_amount",
+    "Stamp Duty": "stamp_duty",
+    "Total Payable": "total_due",
+}
 
 FIELD_DIFF_SPECS: tuple[tuple[str, str, Any], ...] = (
     ("overview", "Insurer", lambda p: (p.get("policy_summary") or {}).get("insurer")),
@@ -174,9 +235,13 @@ def build_quote_input_sheet(
 
 
 __all__ = [
+    "EXPECTED_TO_DIFFER_LABELS",
     "FIELD_DIFF_SPECS",
+    "FIELD_KEY_BY_LABEL",
     "build_quote_input_sheet",
     "evaluate_period_continuity",
+    "evaluate_period_continuity_by_slot",
+    "evaluate_quote_policy_period",
     "format_policy_period",
     "parse_decimal_amount",
     "parse_policy_date",

@@ -85,9 +85,17 @@ const MOCK_SESSION_DETAIL = {
           total_payable: "RM 1,000.00",
         },
         premium_breakdown: { gross_premium: "RM 916.67", total_payable: "RM 1,000.00" },
-        coverage_items: [{ item_no: "1", title: "Building", sum_insured: "RM 1,000,000.00" }],
+        coverage_items: [{ item_no: "1", title: "Building", sum_insured: "RM 1,000,000.00", page_number: 1 }],
         perils_covered: [{ code: "FP012B", title: "Flood / Storm & Tempest" }],
         clauses_and_warranties: [],
+        policy_summary_provenance: {
+          location_no: { page_number: 1, evidence_quote: "Loc 01", status: "text_verified" },
+          total_sum_insured: { page_number: 1, evidence_quote: "RM 1,000,000.00", status: "text_verified" },
+        },
+        premium_breakdown_provenance: {
+          gross_premium: { page_number: 2, evidence_quote: "RM 916.67", status: "text_verified" },
+          total_payable: { page_number: 2, evidence_quote: "RM 1,000.00", status: "text_verified" },
+        },
       },
       extraction_meta: { pages_scanned: 2, total_pages: 2 },
       uploaded_by_email: "nm.admin@risklocker.test",
@@ -161,9 +169,17 @@ const MOCK_SESSION_DETAIL = {
           total_payable: "RM 1,250.00",
         },
         premium_breakdown: { gross_premium: "RM 1,148.15", total_payable: "RM 1,250.00" },
-        coverage_items: [{ item_no: "1", title: "Building", sum_insured: "RM 1,000,000.00" }],
+        coverage_items: [{ item_no: "1", title: "Building", sum_insured: "RM 1,000,000.00", page_number: 1 }],
         perils_covered: [{ code: "FP012B", title: "Flood / Storm & Tempest" }],
         clauses_and_warranties: [],
+        policy_summary_provenance: {
+          location_no: { page_number: 1, evidence_quote: "Loc 01", status: "text_verified" },
+          total_sum_insured: { page_number: 1, evidence_quote: "RM 1,000,000.00", status: "text_verified" },
+        },
+        premium_breakdown_provenance: {
+          gross_premium: { page_number: 2, evidence_quote: "RM 916.67", status: "text_verified" },
+          total_payable: { page_number: 2, evidence_quote: "RM 1,000.00", status: "text_verified" },
+        },
       },
       extraction_meta: { pages_scanned: 4, total_pages: 4 },
       uploaded_by_email: "nm.admin@risklocker.test",
@@ -177,17 +193,21 @@ const MOCK_SESSION_DETAIL = {
     metrics: [{ label: "Total Payable", pair: "Existing → Quote", left_formatted: "RM 1,000.00", right_formatted: "RM 1,250.00", delta_formatted: "+RM 250.00", delta_pct: 25, direction: "up" }],
     field_diffs: [],
     must_check_rows: [
-      { key: "policy_period", label: "Policy Period", values: { existing_policy: "01/01/2026 → 11/01/2026", renewal_quotation: "12/01/2026 → 11/01/2027", renewal_policy: null }, status: "match", delta_text: "Continuous" },
+      { key: "policy_period", label: "Policy Period", values: { existing_policy: "01/01/2026 → 11/01/2026", renewal_quotation: "12/01/2026 → 11/01/2027", renewal_policy: null }, status: "match", delta_text: "Continuous", period_continuity_by_slot: { renewal_quotation: { text: "Continuous (+1d)", is_mismatch: false }, renewal_policy: { text: null, is_mismatch: false } } },
       { key: "location_no", label: "Location No.", values: { existing_policy: "Loc 01", renewal_quotation: "Loc 02", renewal_policy: null }, status: "mismatch", delta_text: null },
       { key: "situation_of_risk", label: "Situation of Risk", values: { existing_policy: "Lot 453", renewal_quotation: "Lot 453", renewal_policy: null }, status: "match", delta_text: null },
+      { key: "construction_class", label: "Construction", values: { existing_policy: "C1A", renewal_quotation: "C1A", renewal_policy: null }, status: "match", delta_text: null },
       { key: "occupied_as", label: "Occupied As", values: { existing_policy: "Warehouse", renewal_quotation: "Warehouse", renewal_policy: null }, status: "match", delta_text: null },
       { key: "piam_code", label: "PIAM Code", values: { existing_policy: "1204", renewal_quotation: "1204", renewal_policy: null }, status: "match", delta_text: null },
       { key: "property_insured_items", label: "Property Insured Items", values: { existing_policy: "1 item(s)", renewal_quotation: "1 item(s)", renewal_policy: null }, status: "match", delta_text: "1 item(s)" },
-      { key: "sum_insured_totals", label: "Total Sum Insured", values: { existing_policy: "RM 1,000,000.00", renewal_quotation: "RM 1,000,000.00", renewal_policy: null }, status: "match", delta_text: "RM 0.00" },
-      { key: "gross_premium", label: "Gross Premium", values: { existing_policy: "RM 916.67", renewal_quotation: "RM 1,148.15", renewal_policy: null }, status: "mismatch", delta_text: "+RM 231.48" },
-      { key: "total_due", label: "Total Due", values: { existing_policy: "RM 1,000.00", renewal_quotation: "RM 1,250.00", renewal_policy: null }, status: "mismatch", delta_text: "+RM 250.00" },
+      { key: "sum_insured_totals", label: "Total Sum Insured", values: { existing_policy: "RM 1,000,000.00", renewal_quotation: "RM 1,000,000.00", renewal_policy: null }, status: "match", delta_text: "RM 0.00", delta_by_slot: { renewal_quotation: "RM 0.00", renewal_policy: null } },
+      { key: "gross_premium", label: "Gross Premium", values: { existing_policy: "RM 916.67", renewal_quotation: "RM 1,148.15", renewal_policy: null }, status: "mismatch", delta_text: "+RM 231.48", delta_by_slot: { renewal_quotation: "+RM 231.48", renewal_policy: null } },
+      { key: "total_due", label: "Total Due", values: { existing_policy: "RM 1,000.00", renewal_quotation: "RM 1,250.00", renewal_policy: null }, status: "mismatch", delta_text: "+RM 250.00", delta_by_slot: { renewal_quotation: "+RM 250.00", renewal_policy: null } },
       { key: "chargeable_perils", label: "Chargeable Perils", values: { existing_policy: "1 chargeable", renewal_quotation: "0 chargeable", renewal_policy: null }, status: "mismatch", delta_text: "Mismatch!" },
     ],
+    issue_counts: { material_diff_count: 5, critical_alert_count: 2, minor_wording_count: 0, structured_material_count: 5 },
+    material_diff_count: 5,
+    critical_alert_count: 2,
     property_item_diffs: [],
     peril_diffs: [
       { key: "FP012B", canonical_code: "FP012B", title: "Flood / Storm & Tempest", charge_type: "chargeable", values: { existing_policy: "FP012B · Included", renewal_quotation: null, renewal_policy: null }, status: "dropped", severity: "critical" },
@@ -195,6 +215,11 @@ const MOCK_SESSION_DETAIL = {
     ai_comparison: null,
   },
 };
+
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
 
 async function installNonMotorMocks(
   page: Page,
@@ -204,12 +229,31 @@ async function installNonMotorMocks(
     notifQueries: string[];
     verifyBodies?: Array<Record<string, unknown>>;
     extractUrls?: string[];
+    locateQueries?: string[];
   },
 ) {
   let currentRule = { ...MOCK_RULE };
   await page.route("**/api/**", (route) => {
     const url = route.request().url();
     const method = route.request().method();
+    if (url.includes("/pdf/locate")) {
+      tracker.locateQueries?.push(url);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          page: 14,
+          total_pages: 14,
+          match_kind: "exact",
+          query_used: "Loc 02",
+          boxes: [{ x0: 0.1, y0: 0.45, x1: 0.42, y1: 0.48 }],
+          all_matches: [{ page: 1, count: 1, first_y: 0.2 }, { page: 14, count: 1, first_y: 0.45 }],
+        }),
+      });
+    }
+    if (url.includes("/pdf/page/")) {
+      return route.fulfill({ status: 200, contentType: "image/jpeg", body: TINY_JPEG });
+    }
     if (url.includes("/api/auth/me")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_ADMIN_USER) });
     if (url.includes("/api/notifications/unread-count")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ unread_count: 1 }) });
     if (url.includes("/api/notifications")) {
@@ -313,6 +357,12 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByText("Expiry Timeline")).toBeVisible();
     await expect(page.getByLabel("Filter by insurer")).toBeVisible();
     await expect(page.getByText("NON-MOTOR OPERATIONS")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open" }).first()).toBeInViewport();
+    const tableOverflow = await page.evaluate(() => {
+      const wrap = document.querySelector("table")?.parentElement;
+      return wrap ? wrap.scrollWidth - wrap.clientWidth : 0;
+    });
+    expect(tableOverflow).toBeLessThanOrEqual(2);
 
     await page.goto("/non-motor/settings");
     await expect(page.getByRole("heading", { name: "Non-Motor Settings" })).toBeVisible();
@@ -363,6 +413,7 @@ test.describe("Non-Motor Portal E2E Verification", () => {
 
     await page.goto("/non-motor/sessions/sess-1");
     await expect(page.getByText("Rev 2").first()).toBeVisible();
+    await page.getByRole("button", { name: /Endorsements, Class Details & Audit Log/i }).click();
     await expect(page.getByText("Promotional / Marketing Brochure")).toBeVisible();
     await page.getByRole("button", { name: "Re-Read All Pages (No Skip)" }).first().click();
     await expect.poll(() => tracker.extractUrls.some((u) => u.includes("skip_triage=true"))).toBe(true);
@@ -387,12 +438,13 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
     await context.addCookies([{ name: "risklocker_session", value: "mock-nm", domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }]);
-    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[]; verifyBodies?: Array<Record<string, unknown>>; extractUrls?: string[] } = {
+    const tracker: { rulePutBodies: Array<Record<string, unknown>>; deleteForeverCalled: boolean; notifQueries: string[]; verifyBodies?: Array<Record<string, unknown>>; extractUrls?: string[]; locateQueries?: string[] } = {
       rulePutBodies: [],
       deleteForeverCalled: false,
       notifQueries: [],
       verifyBodies: [],
       extractUrls: [],
+      locateQueries: [],
     };
     await installNonMotorMocks(page, tracker);
 
@@ -407,11 +459,24 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await page.goto("/non-motor/sessions/sess-1");
     await expect(page.getByText("+RM 250.00").first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Issues First/i })).toBeVisible();
+    await expect(page.getByLabel("Open Non-Motor AI Copilot")).toHaveCount(0);
+    const chromeHeight = await page.getByTestId("nm-top-chrome").evaluate((el) => el.getBoundingClientRect().height);
+    expect(chromeHeight).toBeLessThanOrEqual(125);
+    for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1107, height: 938 }]) {
+      await page.setViewportSize(vp);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow).toBeLessThanOrEqual(2);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     await page.getByRole("button", { name: /Issues Triage/i }).click();
     await expect(page.getByText("Flagged Issues & Differences (5)")).toBeVisible();
     await expect(page.getByText("All 14 PDF pages scanned")).toBeVisible();
     await expect(page.getByText("Found in 4 places:")).toBeVisible();
-    await expect(page.getByRole("button", { name: "p.14", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "p.14", exact: true }).click();
+    await expect.poll(() => tracker.locateQueries?.length ?? 0).toBeGreaterThan(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByTestId("pdf-highlight-box").first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Copy Issues \(Notepad\)/i }).first()).toBeVisible();
     await expect(page.getByText(/Verified & Matching Items/)).toBeVisible();
     expect(pageErrors).toEqual([]);

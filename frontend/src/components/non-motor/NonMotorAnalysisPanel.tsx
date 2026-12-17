@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { formatClock, useElapsedSeconds } from "./workspace/progress-primitives";
 import {
   SLOT_META,
+  type NonMotorPdfInspectOptions,
   type NonMotorSessionDetail,
   type NonMotorSlotKey,
 } from "./types";
@@ -28,7 +29,7 @@ type NonMotorAnalysisPanelProps = {
   runningCompare: boolean;
   onRunCompare: () => void;
   onFocusLabel: (label: string | null) => void;
-  onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
   onClose?: () => void;
 };
 
@@ -146,12 +147,12 @@ export function NonMotorAnalysisPanel({
             )}
 
             {aiComp && Array.isArray(aiComp.whats_better) && aiComp.whats_better.length > 0 && (
-              <div className="rounded-[var(--rl-radius-sm)] border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                  <CheckCircle size={13} weight="fill" />
+              <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+                  <CheckCircle size={13} weight="fill" className="text-[var(--rl-success)]" />
                   What Got Better ({aiComp.whats_better.length})
                 </div>
-                <ul className="space-y-1 text-[12px] text-emerald-950 list-disc pl-4">
+                <ul className="space-y-1 text-[12px] text-[var(--rl-text)] list-disc pl-4">
                   {aiComp.whats_better.map((item, idx) => (
                     <li key={idx} className="leading-snug">{item}</li>
                   ))}
@@ -160,12 +161,12 @@ export function NonMotorAnalysisPanel({
             )}
 
             {aiComp && Array.isArray(aiComp.whats_worse_or_risky) && aiComp.whats_worse_or_risky.length > 0 && (
-              <div className="rounded-[var(--rl-radius-sm)] border border-amber-200 bg-amber-50/60 p-3 space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-900">
-                  <WarningCircle size={13} weight="fill" />
+              <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-strong)]">
+                  <WarningCircle size={13} weight="fill" className="text-[var(--rl-warning)]" />
                   Watch Out / Narrowed ({aiComp.whats_worse_or_risky.length})
                 </div>
-                <ul className="space-y-1 text-[12px] text-amber-950 list-disc pl-4">
+                <ul className="space-y-1 text-[12px] text-[var(--rl-text)] list-disc pl-4">
                   {aiComp.whats_worse_or_risky.map((item, idx) => (
                     <li key={idx} className="leading-snug">{item}</li>
                   ))}
@@ -181,13 +182,22 @@ export function NonMotorAnalysisPanel({
                 {aiComp.crucial_findings.map((f) => (
                   <div
                     key={f.id}
-                    onClick={() => onFocusLabel(f.target_label || null)}
-                    className={`rounded-[var(--rl-radius-sm)] border p-3 space-y-1.5 transition-colors cursor-pointer ${
+                    onClick={() => {
+                      onFocusLabel(f.target_label || null);
+                      const firstCit = f.citations?.[0];
+                      if (!sampleMode && firstCit && firstCit.page_number > 0) {
+                        onInspectPage(firstCit.slot, firstCit.page_number, {
+                          query: f.found_in_target || firstCit.label || f.title,
+                          fallbackQuery: firstCit.label || f.title,
+                          label: f.title,
+                          tone: f.severity === "info" ? "info" : "diff",
+                        });
+                      }
+                    }}
+                    className={`rounded-[var(--rl-radius-sm)] border bg-white p-3 space-y-1.5 transition-colors cursor-pointer ${
                       f.severity === "critical"
-                        ? "border-[var(--rl-red)]/40 bg-[var(--rl-red-light)]/70 hover:border-[var(--rl-red)]"
-                        : f.severity === "warning"
-                          ? "border-amber-300 bg-amber-50/70 hover:border-amber-500"
-                          : "border-[var(--rl-border)] bg-[var(--rl-surface)] hover:border-[var(--rl-black)]"
+                        ? "border-[var(--rl-red)]/55 hover:border-[var(--rl-red)]"
+                        : "border-[var(--rl-border)] hover:border-[var(--rl-black)]"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -202,9 +212,16 @@ export function NonMotorAnalysisPanel({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (!sampleMode) onInspectPage(cit.slot, cit.page_number);
+                                if (!sampleMode) {
+                                  onInspectPage(cit.slot, cit.page_number, {
+                                    query: f.found_in_target || cit.label || f.title,
+                                    fallbackQuery: cit.label || f.title,
+                                    label: f.title,
+                                    tone: f.severity === "info" ? "info" : "diff",
+                                  });
+                                }
                               }}
-                              className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+                              className="rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
                             >
                               {cit.label || `${SLOT_META[cit.slot]?.shortLabel || cit.slot} p.${cit.page_number}`}
                             </button>

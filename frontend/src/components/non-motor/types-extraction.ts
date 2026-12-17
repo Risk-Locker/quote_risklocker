@@ -71,6 +71,8 @@ export interface NonMotorCoverageItem {
   premium?: string | null;
   basis?: string | null;
   page_number?: number | null;
+  evidence_quote?: string | null;
+  verified?: boolean;
 }
 
 export interface NonMotorPerilItem {
@@ -82,6 +84,8 @@ export interface NonMotorPerilItem {
   title: string;
   excess_note?: string | null;
   page_number?: number | null;
+  evidence_quote?: string | null;
+  verified?: boolean;
 }
 
 export interface NonMotorPremiumBreakdown {
@@ -103,6 +107,8 @@ export interface NonMotorExcessItem {
   amount_or_formula: string;
   applies_to?: string | null;
   page_number?: number | null;
+  evidence_quote?: string | null;
+  verified?: boolean;
 }
 
 export interface NonMotorClauseItem {
@@ -116,6 +122,8 @@ export interface NonMotorClauseItem {
   sub_limit_or_note?: string | null;
   summary?: string | null;
   page_number?: number | null;
+  evidence_quote?: string | null;
+  verified?: boolean;
 }
 
 export interface NonMotorMissingAuditItem {
@@ -135,6 +143,17 @@ export interface NonMotorEndorsementItem {
   additional_or_refund_due?: string | null;
   summary: string;
   page_number?: number | null;
+  evidence_quote?: string | null;
+  verified?: boolean;
+}
+
+export interface NonMotorFieldProvenance {
+  page_number?: number | null;
+  evidence_quote?: string | null;
+  quote?: string | null;
+  status?: "text_verified" | "visual" | "unverified" | string;
+  verification?: string;
+  verified?: boolean;
 }
 
 export interface NonMotorPageLogEntry {
@@ -158,12 +177,20 @@ export interface NonMotorFleetCallLog {
 
 export interface NonMotorExtractedPayload {
   policy_summary?: NonMotorPolicySummary;
+  policy_summary_provenance?: Record<string, NonMotorFieldProvenance>;
   locations_and_risks?: NonMotorLocationRisk[];
   endorsements?: NonMotorEndorsementItem[];
   dynamic_sections?: NonMotorDynamicSection[];
   coverage_items?: NonMotorCoverageItem[];
   perils_covered?: NonMotorPerilItem[];
   premium_breakdown?: NonMotorPremiumBreakdown;
+  premium_breakdown_provenance?: Record<string, NonMotorFieldProvenance>;
+  math_audit?: {
+    verified?: boolean;
+    summary_note?: string;
+    issues?: string[];
+    anomalies?: string[];
+  };
   excesses_and_deductibles?: NonMotorExcessItem[];
   clauses_and_warranties?: NonMotorClauseItem[];
   not_found_or_missing?: NonMotorMissingAuditItem[];

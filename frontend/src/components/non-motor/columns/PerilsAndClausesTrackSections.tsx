@@ -45,9 +45,9 @@ function ChargeablePerilsCard({
                 const missing = slot !== "existing_policy" && inBase && !val;
                 const added = slot !== "existing_policy" && !inBase && Boolean(val);
                 const toneClass = missing
-                  ? "border-rose-300 bg-rose-50/70"
+                  ? "border-[var(--rl-red)] bg-white"
                   : added
-                    ? "border-amber-300 bg-amber-50/70"
+                    ? "border-[var(--rl-black)] bg-[#f8f9fb]"
                     : val
                       ? "border-[#e2e4ea] bg-[#f8f9fb]"
                       : "border-dashed border-[#cbd5e1] opacity-60";

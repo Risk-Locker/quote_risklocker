@@ -10,7 +10,14 @@ import { NonMotorPdfDrawer } from "../NonMotorPdfDrawer";
 import { ViewChangesOnly } from "../views/ViewChangesOnly";
 import { ViewExecutiveBrief } from "../views/ViewExecutiveBrief";
 import { ViewSideBySide } from "../views/ViewSideBySide";
-import type { NonMotorLayoutVariant, NonMotorSessionDetail, NonMotorSlotKey, WorkspaceLayoutProps } from "../types";
+import type {
+  NonMotorLayoutVariant,
+  NonMotorPdfInspectOptions,
+  NonMotorSessionDetail,
+  NonMotorSlotKey,
+  WorkspaceLayoutProps,
+} from "../types";
+import type { PdfInspectTarget } from "./useNonMotorWorkspaceController";
 import type { NonMotorDockPaneId } from "./useNonMotorWorkspaceLayout";
 
 export function UnavailableSessionState({ loadError }: { loadError: string }) {
@@ -58,11 +65,12 @@ export function WorkspaceDockPaneContent({
   runningCompare,
   inspectedSlot,
   inspectedPage,
-  isDragging,
+  inspectTarget,
   onRunCompare,
   onFocusLabel,
   onInspectPage,
   onSelectPdfSlot,
+  onPageChange,
   onClosePane,
 }: {
   paneId: "workspace" | NonMotorDockPaneId;
@@ -73,11 +81,12 @@ export function WorkspaceDockPaneContent({
   runningCompare: boolean;
   inspectedSlot: NonMotorSlotKey;
   inspectedPage: number;
-  isDragging: boolean;
+  inspectTarget?: PdfInspectTarget;
   onRunCompare: () => void;
   onFocusLabel: (l: string | null) => void;
-  onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
   onSelectPdfSlot: (slot: NonMotorSlotKey) => void;
+  onPageChange?: (page: number) => void;
   onClosePane: (id: NonMotorDockPaneId) => void;
 }) {
   if (paneId === "workspace") {
@@ -95,7 +104,7 @@ export function WorkspaceDockPaneContent({
   }
   if (paneId === "review") {
     return (
-      <div className="h-full rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-hidden">
+      <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white overflow-hidden">
         <NonMotorAnalysisPanel
           session={currentSession}
           sampleMode={sampleMode}
@@ -109,14 +118,19 @@ export function WorkspaceDockPaneContent({
     );
   }
   return (
-    <div className="h-full rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-hidden">
+    <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white overflow-hidden">
       <NonMotorPdfDrawer
         sessionId={currentSession.id}
         documents={currentSession.documents}
         activeSlot={inspectedSlot}
         pageNumber={inspectedPage}
-        isResizing={isDragging}
+        inspectQuery={inspectTarget?.query}
+        inspectFallbackQuery={inspectTarget?.fallbackQuery}
+        inspectLabel={inspectTarget?.label}
+        inspectTone={inspectTarget?.tone}
+        inspectNonce={inspectTarget?.nonce}
         onSelectSlot={onSelectPdfSlot}
+        onPageChange={onPageChange}
         onClose={() => onClosePane("pdf")}
       />
     </div>

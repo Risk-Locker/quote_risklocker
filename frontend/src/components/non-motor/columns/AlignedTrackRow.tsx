@@ -37,9 +37,9 @@ export function AlignedTrackRow({
   const bgClass = isHl
     ? "bg-[#eef1f6]"
     : isCrit
-      ? "bg-rose-50/75"
+      ? "bg-[#f8f9fa]"
       : diff
-        ? "bg-amber-50/65"
+        ? "bg-[#fafafa]"
         : "bg-white";
 
   return (
@@ -54,8 +54,8 @@ export function AlignedTrackRow({
         <span>{label}</span>
         {diff && (
           <span
-            className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase ${
-              isCrit ? "bg-[#ed1c24] text-white" : "bg-amber-200/80 text-amber-950"
+            className={`rounded-[4px] px-1 py-0.2 text-[9px] font-bold uppercase ${
+              isCrit ? "bg-[#ed1c24] text-white" : "border border-[#d8dae0] bg-white text-[#111318]"
             }`}
           >
             {isCrit ? "Check" : "Diff"}
@@ -118,7 +118,7 @@ export function AlignedSectionHeader({
           </span>
         )}
         {typeof count === "number" && (
-          <span className="rounded-full bg-white border border-[#d8dae0] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#475569]">
+          <span className="rounded-[4px] bg-white border border-[#d8dae0] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#475569]">
             {count}
           </span>
         )}

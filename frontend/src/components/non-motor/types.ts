@@ -14,6 +14,29 @@ import type {
   NonMotorWorkflowStage,
 } from "./types-extraction";
 
+export interface NonMotorPdfInspectOptions {
+  query?: string | null;
+  fallbackQuery?: string | null;
+  label?: string | null;
+  tone?: "diff" | "match" | "info";
+}
+
+export interface NonMotorPdfLocateBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface NonMotorPdfLocateResult {
+  page: number;
+  total_pages: number;
+  match_kind: "exact" | "fallback" | "partial" | "page_only";
+  query_used: string;
+  boxes: NonMotorPdfLocateBox[];
+  all_matches: Array<{ page: number; count: number; first_y: number }>;
+}
+
 export interface NonMotorPdfOccurrence {
   page: number;
   snippet: string;
@@ -51,8 +74,20 @@ export interface NonMotorPairViewSummary {
   base_slot: NonMotorSlotKey;
   target_slot: NonMotorSlotKey;
   mismatch_count: number;
+  material_diff_count?: number;
   must_check_rows: NonMotorMustCheckRow[];
-  field_diffs: Array<{ section: string; label: string; base_value: string | null; target_value: string | null; changed: boolean }>;
+  field_diffs: Array<{
+    key?: string;
+    section: string;
+    label: string;
+    base_value: string | null;
+    target_value: string | null;
+    changed: boolean;
+    expected_to_differ?: boolean;
+    is_material?: boolean;
+    semantic_verdict?: string;
+    semantic_reason?: string;
+  }>;
   property_item_diffs: NonMotorPropertyItemDiff[];
   peril_diffs: NonMotorPerilDiffRow[];
 }
@@ -225,10 +260,15 @@ export interface NonMotorComparisonMetric {
 }
 
 export interface NonMotorFieldDiffRow {
+  key?: string;
   section: "overview" | "risk" | "pricing";
   label: string;
   values: Record<NonMotorSlotKey, string | null>;
   changed: boolean;
+  expected_to_differ?: boolean;
+  is_material?: boolean;
+  semantic_verdict?: string;
+  semantic_reason?: string;
 }
 
 export interface NonMotorMustCheckRow {
@@ -237,6 +277,10 @@ export interface NonMotorMustCheckRow {
   values: Record<NonMotorSlotKey, string | null>;
   status: "match" | "mismatch" | "changed" | "critical" | "baseline" | "pending";
   delta_text?: string | null;
+  delta_by_slot?: Partial<Record<NonMotorSlotKey, string | null>>;
+  period_continuity_by_slot?: Partial<Record<NonMotorSlotKey, { text: string | null; is_mismatch: boolean }>>;
+  semantic_verdict?: "equivalent" | "minor_wording" | "material_diff" | "expected_diff";
+  semantic_reason?: string;
 }
 
 export interface NonMotorPropertyItemDiff {
@@ -246,6 +290,8 @@ export interface NonMotorPropertyItemDiff {
   values: Record<NonMotorSlotKey, string | null>;
   descriptions: Record<NonMotorSlotKey, string | null>;
   status: "match" | "changed" | "baseline";
+  semantic_verdict?: string;
+  semantic_reason?: string;
 }
 
 export interface NonMotorPerilDiffRow {
@@ -254,7 +300,11 @@ export interface NonMotorPerilDiffRow {
   title: string;
   charge_type: "chargeable" | "free" | "warranty" | "exclusion";
   values: Record<NonMotorSlotKey, string | null>;
-  status: "match" | "changed" | "critical" | "baseline";
+  status: "match" | "changed" | "critical" | "baseline" | "dropped" | "added";
+  severity?: string;
+  semantic_verdict?: string;
+  semantic_reason?: string;
+  merged_keys?: string[];
 }
 
 export interface NonMotorVerificationWarning {
@@ -425,6 +475,16 @@ export interface NonMotorComparisonSummary {
   peril_diffs?: NonMotorPerilDiffRow[];
   quote_input_sheet?: string;
   ai_comparison?: NonMotorAiComparison | null;
+  period_continuity_by_slot?: Partial<Record<NonMotorSlotKey, { text: string | null; is_mismatch: boolean }>>;
+  material_diff_count?: number;
+  critical_alert_count?: number;
+  minor_wording_count?: number;
+  issue_counts?: {
+    material_diff_count: number;
+    critical_alert_count: number;
+    minor_wording_count: number;
+    structured_material_count: number;
+  };
   pair_views?: Partial<Record<"existing_vs_quote" | "quote_vs_policy", NonMotorPairViewSummary>>;
 }
 
@@ -451,7 +511,7 @@ export interface WorkspaceLayoutProps {
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
-  onInspectPage: (slot: NonMotorSlotKey, page?: number) => void;
+  onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
   onVerifyStage?: (stage: NonMotorWorkflowStage | "reactivate", options?: { autoChainNextRenewal?: boolean }) => void;
   onChainNextRenewal?: () => void;
   onResolveWarning?: (warningId: string, action: "dismiss" | "keep_separate_ref" | "resolve", overridePolicyNo?: string) => void;
