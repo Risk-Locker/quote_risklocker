@@ -21,6 +21,7 @@ import type {
   QuoteStaffOption,
   QuoteInsurerOption,
   TenureQuoteTasks,
+  ManualRecommendedSumInsured,
 } from "./types";
 import { MONTH_NAMES } from "./types";
 
@@ -942,6 +943,43 @@ export function useLedgerState() {
     [toast, pendingStaffId, quoteTaskStatus, quoteTaskCompanyId, sortBy, loadTenures],
   );
 
+  const patchRecommendedSumInsured = useCallback(
+    async (
+      tenureId: string,
+      payload: {
+        single_amount?: string | null;
+        company_id?: string | null;
+        amount?: string | null;
+        by_insurer?: Record<string, string | null>;
+      },
+    ) => {
+      const res = await api<{
+        tenure_id: string;
+        manual_recommended_sum_insured: ManualRecommendedSumInsured;
+      }>(`/tenures/${tenureId}/recommended-sum-insured`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setTenures((prev) =>
+        prev.map((row) =>
+          row.id === tenureId
+            ? { ...row, manual_recommended_sum_insured: res.manual_recommended_sum_insured }
+            : row,
+        ),
+      );
+      setPinnedTenures((prev) =>
+        prev.map((row) =>
+          row.id === tenureId
+            ? { ...row, manual_recommended_sum_insured: res.manual_recommended_sum_insured }
+            : row,
+        ),
+      );
+      toast("Recommended Sum Insured updated.", "success");
+      return res.manual_recommended_sum_insured;
+    },
+    [toast],
+  );
+
   const retryAll = useCallback(() => {
     setLoadError(null);
     void loadMonths();
@@ -1351,6 +1389,7 @@ export function useLedgerState() {
     loadYoyStats,
     loadCalendarSessions,
     patchTenureField,
+    patchRecommendedSumInsured,
     density,
     setDensity,
     hiddenColumns,
