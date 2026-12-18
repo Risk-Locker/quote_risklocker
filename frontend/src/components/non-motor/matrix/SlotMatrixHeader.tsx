@@ -1,7 +1,8 @@
 "use client";
 
 import { useRef } from "react";
-import { ArrowsClockwise, EyeSlash, FilePdf, SpinnerGap, Trash, UploadSimple } from "@phosphor-icons/react";
+import { ArrowsClockwise, DownloadSimple, EyeSlash, FilePdf, SpinnerGap, Trash, UploadSimple } from "@phosphor-icons/react";
+import { API_BASE } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -19,6 +20,7 @@ function formatBytes(bytes: number): string {
 }
 
 function SlotHeaderCell({
+  sessionId,
   slot,
   isBaseline,
   compact,
@@ -35,6 +37,7 @@ function SlotHeaderCell({
   onRemoveDocument,
   onInspectPage,
 }: {
+  sessionId: string;
   slot: NonMotorSlotKey;
   isBaseline: boolean;
   compact: boolean;
@@ -156,6 +159,15 @@ function SlotHeaderCell({
                   <FilePdf size={11} weight="bold" className="text-[var(--rl-red)]" />
                   {!compact && "PDF"}
                 </button>
+                <a
+                  href={`${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated?download=1`}
+                  download={`highlighted_${document.original_filename}`}
+                  title="Download PDF with highlighted differences"
+                  aria-label={`Download highlighted ${meta.label} PDF`}
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+                >
+                  <DownloadSimple size={11} weight="bold" />
+                </a>
                 <button
                   type="button"
                   disabled={removing}
@@ -191,6 +203,7 @@ function SlotHeaderCell({
 }
 
 export function SlotMatrixHeader({
+  sessionId,
   shownSlots,
   baselineSlot,
   gridTemplateColumns,
@@ -207,6 +220,7 @@ export function SlotMatrixHeader({
   onRemoveDocument,
   onInspectPage,
 }: {
+  sessionId: string;
   shownSlots: NonMotorSlotKey[];
   baselineSlot: NonMotorSlotKey;
   gridTemplateColumns: string;
@@ -234,6 +248,7 @@ export function SlotMatrixHeader({
       {shownSlots.map((slot) => (
         <SlotHeaderCell
           key={slot}
+          sessionId={sessionId}
           slot={slot}
           isBaseline={slot === baselineSlot}
           compact={compactNonBase && slot !== baselineSlot}
