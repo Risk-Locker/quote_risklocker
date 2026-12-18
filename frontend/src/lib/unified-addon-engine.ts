@@ -17,6 +17,11 @@ export interface UnifiedAddonCard {
   is_selected: boolean;
   serial_number: string;
   cost_status?: string;
+  is_bundle?: boolean;
+  bundle_id?: string;
+  is_bundle_effect?: boolean;
+  parent_bundle_id?: string;
+  bundle_effect_order?: number;
   price?: any;
   concept_key?: string;
   asset_id?: string;
@@ -621,6 +626,7 @@ const CONCEPT_KEY_ICON_HINTS: Record<string, string> = {
   "private-car-365": "private_car_365",
   "smart-driver-pa": "smart_driver_pa",
   "motor-pa-plus": "motor_pa_plus",
+  "pa-coverage": "pa",
   "oto-360": "oto_360",
   "driver-passenger-protector": "driver_passenger_protector",
   "takaful-cash-care-pa": "driver_passenger_protector",
@@ -995,6 +1001,9 @@ export function extractFreeCoverageItems(
     if (!title) continue;
     const ckeyLow = String(raw?.concept_key || "").trim().toLowerCase();
     const titleLowChk = title.toLowerCase();
+    if ((isComm || isMoto || isNonComp) && ckeyLow === "pa-coverage") {
+      continue;
+    }
     if (
       (isComm || isMoto) &&
       (ckeyLow.includes("towing") ||
@@ -1056,6 +1065,11 @@ export function sortUnifiedAddons(
       is_selected: sel,
       serial_number: "01",
       cost_status: item.cost_status,
+      is_bundle: Boolean(item.is_bundle),
+      bundle_id: item.bundle_id,
+      is_bundle_effect: Boolean(item.is_bundle_effect),
+      parent_bundle_id: item.parent_bundle_id,
+      bundle_effect_order: Number(item.bundle_effect_order || 0),
       price: item.price,
       concept_key: item.concept_key,
       asset_id: item.asset_id,
@@ -1067,7 +1081,40 @@ export function sortUnifiedAddons(
     }
   }
 
-  const combined = [...selected, ...unselected];
+  let groupedSelected = selected;
+  const selectedBundleIds = new Set(
+    selected.filter((c) => c.is_bundle && c.bundle_id).map((c) => String(c.bundle_id))
+  );
+  if (selectedBundleIds.size > 0) {
+    const childrenByBundle = new Map<string, Array<{ order: number; idx: number; card: UnifiedAddonCard }>>();
+    selected.forEach((c, idx) => {
+      const pBid = String(c.parent_bundle_id || "");
+      if (c.is_bundle_effect && selectedBundleIds.has(pBid)) {
+        const arr = childrenByBundle.get(pBid) || [];
+        arr.push({ order: Number(c.bundle_effect_order || 0), idx, card: c });
+        childrenByBundle.set(pBid, arr);
+      }
+    });
+    const nextSelected: UnifiedAddonCard[] = [];
+    for (const c of selected) {
+      const pBid = String(c.parent_bundle_id || "");
+      if (c.is_bundle_effect && selectedBundleIds.has(pBid)) {
+        continue;
+      }
+      nextSelected.push(c);
+      if (c.is_bundle && c.bundle_id) {
+        const children = (childrenByBundle.get(String(c.bundle_id)) || []).sort(
+          (a, b) => a.order - b.order || a.idx - b.idx
+        );
+        for (const ch of children) {
+          nextSelected.push(ch.card);
+        }
+      }
+    }
+    groupedSelected = nextSelected;
+  }
+
+  const combined = [...groupedSelected, ...unselected];
   return combined.map((card, idx) => ({
     ...card,
     serial_number: String(idx + 1).padStart(2, "0"),
@@ -1216,7 +1263,11 @@ export function buildUnifiedMatrixCards(
       icon_hint: inferIconHint(item, matched),
       is_selected: sel,
       cost_status: costStatus,
+      is_bundle: Boolean(item.is_bundle),
+      bundle_id: item.bundle_id,
       is_bundle_effect: isBundleEff,
+      parent_bundle_id: item.parent_bundle_id,
+      bundle_effect_order: Number(item.bundle_effect_order || 0),
       price: isBundleEff ? undefined : (item.price ?? item.optional_price),
       concept_key: item.concept_key || catId,
       asset_id: assetId || undefined,
@@ -1338,11 +1389,23 @@ export function buildUnifiedMatrixCards(
 
   // 4. Fill remaining slots up to fillToSlots from CANONICAL_24_CATALOG and FALLBACK_ICE_PERKS_CATALOG
   if (fillToSlots > 0) {
+    const paBundleKeys = new Set([
+      "motor-pa-plus",
+      "driver-passenger-protector",
+      "takaful-cash-care-pa",
+      "pa-coverage",
+    ]);
+    const hasPaBundle = processed.some(
+      (c) => paBundleKeys.has(String(c.concept_key || "").trim().toLowerCase()) || c.id === "motor_pa_plus"
+    );
     for (const cat of [...CANONICAL_24_CATALOG, ...FALLBACK_ICE_PERKS_CATALOG]) {
       if (processed.length >= fillToSlots) {
         break;
       }
       if (excludedIds.has(cat.id)) {
+        continue;
+      }
+      if (cat.id === "pa" && hasPaBundle) {
         continue;
       }
       if ((cat.id === "towing" || cat.id === "betterment") && !canonicalOverrides[cat.id]) {
@@ -1367,8 +1430,14 @@ export function buildUnifiedMatrixCards(
   }
 
   const sortedCards = sortUnifiedAddons(processed, selSet);
+  if (maxSlots > 0 && fillToSlots > 0) {
+    return sortedCards.slice(0, Math.min(fillToSlots, maxSlots));
+  }
   if (fillToSlots > 0) {
     return sortedCards.slice(0, fillToSlots);
+  }
+  if (maxSlots > 0) {
+    return sortedCards.slice(0, maxSlots);
   }
   return sortedCards;
 }
