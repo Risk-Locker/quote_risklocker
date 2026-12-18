@@ -104,11 +104,11 @@ def _entry_token_map(
         fixed = (fact_pack or {}).get("fixed_costs_total") or ZERO
         rt_phrase = _renderer._roadtax_included_phrase(fact_pack, lang, opts)
         if fixed > ZERO and rt_phrase:
-            np_line = f"Motor Insurance (Without Add-ons / Perils): {np_motor_str} (Total {np_total_str} — {rt_phrase})"
+            np_line = f"Motor Insurance (Without Add-ons / Perils): *{np_motor_str}* (*Total {np_total_str}* — {rt_phrase})"
         elif fixed > ZERO:
-            np_line = f"Motor Insurance (Without Add-ons / Perils): {np_motor_str} (Total {np_total_str})"
+            np_line = f"Motor Insurance (Without Add-ons / Perils): *{np_motor_str}* (*Total {np_total_str}*)"
         else:
-            np_line = f"Motor Insurance (Without Add-ons / Perils): {np_motor_str}"
+            np_line = f"Motor Insurance (Without Add-ons / Perils): *{np_motor_str}*"
 
     return {
         "index": str(e["index"]),
@@ -210,7 +210,6 @@ def _expand_legacy_single_template_for_multi(
 
     span_text = "\n".join(span_lines)
     has_prefix = "{{index}}" in span_text or "{{entry_prefix}}" in span_text
-    has_np_token = "{{no_perils_line}}" in span_text or "{{no_perils_motor_premium}}" in span_text
     rendered_spans: list[str] = []
     for e in entries:
         emap = _entry_token_map(e, opts, single=False, fact_pack=fact_pack)
@@ -226,13 +225,23 @@ def _expand_legacy_single_template_for_multi(
             )
             block_lines[target_i] = f"*{e['index']}.* {block_lines[target_i].lstrip()}"
             block = "\n".join(block_lines)
-        if opts.get("include_no_perils") and not has_np_token and emap["no_perils_line"]:
-            block = f"{block}\n   • {emap['no_perils_line']}"
         rendered_spans.append(block)
 
     expanded_block = "\n\n".join(rendered_spans)
     pieces = [p for p in (header_part, expanded_block, footer_part) if p]
     return "\n\n".join(pieces)
+
+
+def _inject_separate_no_perils_section(eff_body: str, np_section: str) -> str:
+    """Insert {{no_perils_section}} cleanly as a separate block after main options, before footer/CTA."""
+    if not np_section:
+        return eff_body
+    for marker in ("{{recommended_summary}}", "{{cta_line}}"):
+        if marker in eff_body:
+            return eff_body.replace(marker, f"{{{{no_perils_section}}}}\n\n{marker}", 1)
+    if "{{entries_block}}" in eff_body:
+        return eff_body.replace("{{entries_block}}", "{{entries_block}}\n\n{{no_perils_section}}", 1)
+    return f"{eff_body.rstrip()}\n\n{{{{no_perils_section}}}}"
 
 
 def render_blueprint(
@@ -254,19 +263,16 @@ def render_blueprint(
     eff_entry_block = entry_block_body.strip()
     if eff_entry_block and single:
         eff_entry_block = _adapt_entry_block_for_single(eff_entry_block)
-    has_np_token = "{{no_perils_line}}" in eff_entry_block or "{{no_perils_motor_premium}}" in eff_entry_block
 
     for e in entries:
         emap = _entry_token_map(e, opts, single=single, fact_pack=fact_pack)
         if eff_entry_block:
-            blk = _substitute_tokens(eff_entry_block, emap)
-            if opts.get("include_no_perils") and not has_np_token and emap["no_perils_line"]:
-                blk = f"{blk}\n   • {emap['no_perils_line']}"
-            rendered_blocks.append(blk)
+            rendered_blocks.append(_substitute_tokens(eff_entry_block, emap))
         else:
             rendered_blocks.append("\n".join(_renderer._format_entry_executive(e, opts, single=single, fact_pack=fact_pack)))
 
     entries_block = "\n\n".join(b for b in rendered_blocks if b.strip())
+    no_perils_section = _renderer._build_no_perils_section(fact_pack, opts)
     cc_suffix = f" ({fact_pack['engine_cc']})" if fact_pack["engine_cc"] else ""
 
     eff_body = template_body or ""
@@ -277,16 +283,18 @@ def render_blueprint(
         if body_lines:
             body_lines[0] = _adapt_single_template_header(body_lines[0], single=True)
             eff_body = "\n".join(body_lines)
-        if opts.get("include_no_perils") and not eff_entry_block and "{{entries_block}}" not in eff_body:
-            if "{{no_perils_line}}" not in eff_body and "{{no_perils_motor_premium}}" not in eff_body:
-                emap0 = _entry_token_map(entries[0], opts, single=True, fact_pack=fact_pack)
-                if emap0["no_perils_line"]:
-                    eff_body = f"{eff_body.rstrip()}\n   • {emap0['no_perils_line']}"
     else:
         body_lines = eff_body.splitlines()
         if body_lines:
             body_lines[0] = _adapt_single_template_header(body_lines[0], single=False)
             eff_body = "\n".join(body_lines)
+
+    has_explicit_np = any(
+        tok in eff_body or tok in eff_entry_block
+        for tok in ("{{no_perils_section}}", "{{no_perils_line}}", "{{no_perils_motor_premium}}")
+    )
+    if opts.get("include_no_perils") and no_perils_section and not has_explicit_np:
+        eff_body = _inject_separate_no_perils_section(eff_body, no_perils_section)
 
     root_tokens: dict[str, str] = {
         "customer_name": fact_pack["customer_name"],
@@ -301,6 +309,7 @@ def render_blueprint(
         "runner_fee_amount": _fmt_rm(fact_pack["runner_fee"]) if fact_pack["runner_fee"] > ZERO else "",
         "roadtax_line": _renderer._build_roadtax_line(fact_pack, opts),
         "yoy_line": _renderer._build_yoy_line(fact_pack, opts),
+        "no_perils_section": no_perils_section,
         "quote_count": str(fact_pack["quote_count"]),
         "header_title": _renderer._build_header_title(fact_pack, opts),
         "entries_block": entries_block,

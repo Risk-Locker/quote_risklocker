@@ -214,9 +214,12 @@ def generate_ai_teaser(
         "5. If roadtax_mode is 'hide' or roadtax_and_runner_total_rm is null, do NOT mention roadtax or RM 0.00. "
         "When roadtax_included_in_total_label is present, clearly indicate that Total Payable includes Roadtax / Runner Fee.\n"
         "6. If discount_rm is null, do NOT mention discounts.\n"
-        "7. If include_no_perils is true and no_perils_motor_premium_rm is present on an option, include a clear line showing "
-        "their basic-only insurance cost without add-ons/perils using the exact no_perils_motor_premium_rm "
-        "(and no_perils_total_payable_rm when present). If include_no_perils is false or null, NEVER mention a no-perils price.\n"
+        "7. If include_no_perils is true and any option has no_perils_motor_premium_rm, NEVER mix no-perils figures inside "
+        "the main insurer breakdown. Instead, add a SEPARATE section after the main insurer comparison introduced naturally "
+        "in the requested tone & language (e.g. 'In case you are interested in purchasing basic motor insurance only without "
+        "add-ons/perils...'), listing each insurer's exact no_perils_motor_premium_rm (and no_perils_total_payable_rm when "
+        "present) highlighted in *bold*. Always highlight Motor Insurance and Total Payable in *bold*. If include_no_perils is "
+        "false or null, NEVER mention a no-perils price.\n"
         "8. Return ONLY the final WhatsApp message text ready to send."
     )
 

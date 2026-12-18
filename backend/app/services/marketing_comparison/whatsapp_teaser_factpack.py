@@ -133,6 +133,7 @@ ALLOWED_TEMPLATE_TOKENS: list[dict[str, str]] = [
     {"token": "no_perils_motor_premium", "scope": "entry", "label": "Motor Insurance (No Perils)"},
     {"token": "no_perils_total_payable", "scope": "entry", "label": "Total Payable (No Perils)"},
     {"token": "no_perils_line", "scope": "entry", "label": "No-Perils Costing Line (Respects Toggle)"},
+    {"token": "no_perils_section", "scope": "ledger", "label": "Basic-Only (No Perils) Section (Respects Toggle)"},
 ]
 ALLOWED_TOKEN_SET: set[str] = {item["token"] for item in ALLOWED_TEMPLATE_TOKENS}
 
@@ -424,6 +425,9 @@ def _build_entry_fact(
     eff_ncd = max(ZERO, min(_HUNDRED, eff_ncd))
 
     has_no_perils_option = False
+    np_ncd_amt: Decimal | None = None
+    np_gross_prem: Decimal | None = None
+    np_sst_amt: Decimal | None = None
     np_motor_p: Decimal | None = None
     np_motor_exact: Decimal | None = None
     np_net_motor_p: Decimal | None = None
@@ -432,6 +436,8 @@ def _build_entry_fact(
     np_net_tot_p: Decimal | None = None
     np_final_p: Decimal | None = None
     np_disc_amt: Decimal | None = None
+    np_savings_motor: Decimal | None = None
+    np_savings_total: Decimal | None = None
 
     if basic_raw > ZERO:
         ncd_amt = q2(basic_raw * eff_ncd / _HUNDRED)
@@ -452,6 +458,9 @@ def _build_entry_fact(
             net_motor_np_exact = q2(np_disc_bd.net_motor_premium)
             net_tot_np_exact = q2(np_disc_bd.net_total_payable(eff_rt, eff_rf))
 
+            np_ncd_amt = ncd_amt
+            np_gross_prem = gross_np
+            np_sst_amt = sst_np
             np_motor_exact = motor_np_exact
             np_tot_exact = tot_np_exact
             np_motor_p = _apply_precision(motor_np_exact, pricing_precision)
@@ -460,6 +469,10 @@ def _build_entry_fact(
             np_net_tot_p = _apply_precision(net_tot_np_exact, pricing_precision)
             np_disc_amt = q2(np_disc_bd.effective_discount)
             np_final_p = np_net_tot_p if np_disc_amt > ZERO else np_tot_p
+            eff_curr_motor = net_motor_p if disc > ZERO else motor_p
+            eff_np_motor = np_net_motor_p if np_disc_amt > ZERO else np_motor_p
+            np_savings_motor = max(ZERO, q2(eff_curr_motor - eff_np_motor))
+            np_savings_total = max(ZERO, q2(final_p - np_final_p))
 
     sum_insured = q2(to_decimal(entry.get("sum_insured"), ZERO))
     excess = q2(to_decimal(entry.get("excess"), ZERO))
@@ -501,6 +514,9 @@ def _build_entry_fact(
         "discount_pct_str": pct_str,
         "has_no_perils_option": has_no_perils_option,
         "no_perils_basic_premium": basic_raw if basic_raw > ZERO else None,
+        "no_perils_ncd_amount": np_ncd_amt,
+        "no_perils_gross_premium": np_gross_prem,
+        "no_perils_sst_amount": np_sst_amt,
         "no_perils_motor_premium": np_motor_p,
         "no_perils_exact_motor_premium": np_motor_exact,
         "no_perils_net_motor_premium": np_net_motor_p,
@@ -509,6 +525,8 @@ def _build_entry_fact(
         "no_perils_net_total_payable": np_net_tot_p,
         "no_perils_final_payable": np_final_p,
         "no_perils_discount_amount": np_disc_amt,
+        "no_perils_savings_motor": np_savings_motor,
+        "no_perils_savings_total": np_savings_total,
         "towing_limit": towing_limit,
         "betterment": betterment_tag,
         "waiver_betterment": bool(entry.get("waiver_betterment")),
@@ -525,6 +543,23 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
     allowed: set[Decimal] = {ZERO}
     tenure = raw_data.get("tenure") or {}
 
+    def _add_all_roundings(val: Any) -> None:
+        if val is None:
+            return
+        d = to_decimal(val, ZERO)
+        allowed.add(q2(d))
+        allowed.add(apply_bnm_cash_rounding(d))
+        allowed.add(apply_whole_ringgit_rounding(d))
+        allowed.add(_round_ringgit_half_up(d))
+
+    def _scan_text_rms(text: Any) -> None:
+        if not text:
+            return
+        for m in _RM_RE.findall(str(text)):
+            dec = _norm_rm_token(m)
+            if dec is not None:
+                _add_all_roundings(dec)
+
     for val in (
         tenure.get("fixed_costs_total"),
         tenure.get("road_tax"),
@@ -535,14 +570,11 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
         fact_pack.get("prev_total_payable"),
         fact_pack.get("yoy_savings_abs"),
     ):
-        if val is not None:
-            allowed.add(q2(to_decimal(val, ZERO)))
-            allowed.add(_round_ringgit_half_up(val))
+        _add_all_roundings(val)
 
     rt_6m = q2(to_decimal(tenure.get("road_tax"), ZERO) / Decimal("2"))
     if rt_6m > ZERO:
-        allowed.add(rt_6m)
-        allowed.add(_round_ringgit_half_up(rt_6m))
+        _add_all_roundings(rt_6m)
 
     for raw_e in fact_pack.get("_raw_selected_entries") or []:
         for key in (
@@ -552,39 +584,35 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
             "bnm_5cent_total_payable", "whole_total_payable", "exact_total_payable", "net_total_payable",
             "rounded_net_total_payable", "bnm_5cent_net_total_payable", "whole_net_total_payable",
             "effective_discount", "discount", "motor_discount_amount", "excess", "road_tax",
-            "runner_fee", "windscreen_sum_insured",
+            "runner_fee", "windscreen_sum_insured", "basic_figure_amount", "basic_premium",
         ):
-            v = raw_e.get(key)
-            if v is not None:
-                d = to_decimal(v, ZERO)
-                allowed.add(q2(d))
-                allowed.add(_round_ringgit_half_up(d))
+            _add_all_roundings(raw_e.get(key))
+        for txt_key in ("canonical_perils_formatted", "towing_limit", "ranking_explanation", "notes"):
+            _scan_text_rms(raw_e.get(txt_key))
         for p in raw_e.get("detailed_perils") or []:
-            if isinstance(p, dict) and p.get("premium_cost") is not None:
-                allowed.add(q2(to_decimal(p["premium_cost"], ZERO)))
-            if isinstance(p, dict) and p.get("coverage_limit"):
-                for m in _RM_RE.findall(str(p.get("coverage_limit"))):
-                    dec = _norm_rm_token(m)
-                    if dec is not None:
-                        allowed.add(dec)
+            if isinstance(p, dict):
+                _add_all_roundings(p.get("premium_cost"))
+                _scan_text_rms(p.get("name"))
+                _scan_text_rms(p.get("coverage_limit"))
 
     for e in fact_pack.get("entries") or []:
         for key in (
             "sum_insured", "motor_premium", "exact_motor_premium", "net_motor_premium",
             "total_payable", "exact_total_payable", "net_total_payable", "final_payable",
             "discount_amount", "excess", "windscreen_sum_insured",
-            "no_perils_basic_premium", "no_perils_motor_premium", "no_perils_exact_motor_premium",
+            "no_perils_basic_premium", "no_perils_ncd_amount", "no_perils_gross_premium",
+            "no_perils_sst_amount", "no_perils_motor_premium", "no_perils_exact_motor_premium",
             "no_perils_net_motor_premium", "no_perils_total_payable", "no_perils_exact_total_payable",
             "no_perils_net_total_payable", "no_perils_final_payable", "no_perils_discount_amount",
+            "no_perils_savings_motor", "no_perils_savings_total",
         ):
-            raw_val = e.get(key)
-            if raw_val is None:
-                continue
-            d = to_decimal(raw_val, ZERO)
-            allowed.add(q2(d))
-            allowed.add(apply_bnm_cash_rounding(d))
-            allowed.add(apply_whole_ringgit_rounding(d))
-            allowed.add(_round_ringgit_half_up(d))
+            _add_all_roundings(e.get(key))
+        if e.get("has_no_perils_option"):
+            _add_all_roundings(_STAMP_DUTY)
+        for txt_key in ("notes", "towing_limit", "perils_summary"):
+            _scan_text_rms(e.get(txt_key))
+        for peril_txt in e.get("perils") or []:
+            _scan_text_rms(peril_txt)
 
     return allowed
 

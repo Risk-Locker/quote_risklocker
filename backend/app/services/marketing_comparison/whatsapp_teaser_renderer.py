@@ -276,52 +276,218 @@ def _roadtax_included_tag(
     return f"({phrase})" if phrase else ""
 
 
-def _format_no_perils_lines_executive(
-    e: dict[str, Any],
-    fact_pack: dict[str, Any] | None,
-    opts: dict[str, Any],
-) -> list[str]:
-    """Render No-Perils motor & total payable lines for executive_points and value_pitch."""
-    if not opts.get("include_no_perils") or not e.get("has_no_perils_option"):
-        return []
+def _eff_motor_amount(e: dict[str, Any], show_disc: bool) -> Any:
+    return e["net_motor_premium"] if (e["has_discount"] and not show_disc) else e["motor_premium"]
+
+
+def _eff_no_perils_motor(e: dict[str, Any]) -> Any:
+    has_np_disc = bool(e.get("has_discount") and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
+    return e["no_perils_net_motor_premium"] if has_np_disc else e["no_perils_motor_premium"]
+
+
+def _no_perils_section_header(lang: str) -> str:
+    return {
+        "bm": "INSURANS MOTOR ASAS SAHAJA (TANPA ADD-ON / PERIL):",
+        "zh": "基础车险选项（不含附加保障 / Perils）：",
+        "en_bm": "BASIC MOTOR INSURANCE ONLY (WITHOUT ADD-ONS / PERILS):",
+    }.get(lang, "BASIC MOTOR INSURANCE ONLY (WITHOUT ADD-ONS / PERILS):")
+
+
+def _no_perils_intro(lang: str, tone: str, aud: str, single: bool) -> str:
+    if aud == "corporate":
+        return {
+            "bm": "Sekiranya pihak syarikat memilih perlindungan asas sahaja tanpa add-on atau peril, berikut ialah kadar asasnya:",
+            "zh": "如贵公司仅需基础车险（不含任何附加保障），以下为各家保费参考：",
+            "en_bm": "Should management prefer basic cover only / insurans asas tanpa add-on atau peril:",
+        }.get(lang, "Should management prefer basic motor insurance only without any add-ons or perils, here are the figures:")
+    if aud == "subagent":
+        return {
+            "bm": "Jika pelanggan mahu insurans motor asas sahaja tanpa add-on/peril:",
+            "zh": "如客户仅需基础车险（不含附加保障），以下为净价：",
+            "en_bm": "Basic motor insurance only (without add-ons / perils):",
+        }.get(lang, "In case the client prefers basic motor insurance only without add-ons or perils:")
+
+    by_tone_lang: dict[tuple[str, str], tuple[str, str]] = {
+        ("professional", "en"): (
+            "Should you prefer to purchase basic motor insurance only without any add-ons or perils, here is the breakdown:",
+            "Should you prefer to purchase basic motor insurance only without any add-ons or perils, here are the rates:",
+        ),
+        ("professional", "bm"): (
+            "Sekiranya anda memilih untuk membeli insurans motor asas sahaja tanpa sebarang add-on atau peril, berikut ialah kadarnya:",
+            "Sekiranya anda memilih untuk membeli insurans motor asas sahaja tanpa sebarang add-on atau peril, berikut ialah perbandingan kadar:",
+        ),
+        ("professional", "zh"): (
+            "如果您希望仅投保基础车险（不含任何附加保障），以下为具体保费：",
+            "如果您希望仅投保基础车险（不含任何附加保障），以下为各家保险公司的基础保费：",
+        ),
+        ("professional", "manglish"): (
+            "In case you'd like to purchase basic motor insurance only without any add-ons or perils, here is the rate:",
+            "In case you'd like to purchase basic motor insurance only without any add-ons or perils, you may refer to these rates:",
+        ),
+        ("professional", "en_bm"): (
+            "Should you prefer basic motor insurance only / insurans asas tanpa add-on atau peril:",
+            "Should you prefer basic motor insurance only / insurans asas tanpa add-on atau peril:",
+        ),
+        ("friendly", "en"): (
+            "In case you're interested in just purchasing the basic motor insurance without any add-ons or perils, here's what it comes to:",
+            "In case you're interested in just purchasing the basic motor insurance without any add-ons or perils, you can check out these options:",
+        ),
+        ("friendly", "bm"): (
+            "Kalau anda berminat untuk ambil insurans motor asas sahaja tanpa add-on atau peril, ini jumlah untuk rujukan anda:",
+            "Kalau anda berminat untuk ambil insurans motor asas sahaja tanpa add-on atau peril, anda boleh semak pilihan di bawah:",
+        ),
+        ("friendly", "zh"): (
+            "如果您只想购买基础车险、不需要任何附加保障，这里也为您附上报价参考：",
+            "如果您只想购买基础车险、不需要任何附加保障，可以参考以下几家的基础价格：",
+        ),
+        ("friendly", "manglish"): (
+            "In case you just want basic motor insurance without any add-ons or perils, this is the amount ya:",
+            "In case you just want basic motor insurance without any add-ons or perils, can check these options ya:",
+        ),
+        ("friendly", "en_bm"): (
+            "In case you want basic motor insurance only / kalau nak insurans asas tanpa add-on atau peril:",
+            "In case you want basic motor insurance only / kalau nak insurans asas tanpa add-on atau peril:",
+        ),
+        ("direct", "en"): (
+            "Basic motor insurance only (without add-ons / perils):",
+            "Basic motor insurance only (without add-ons / perils):",
+        ),
+        ("direct", "bm"): (
+            "Insurans motor asas sahaja (tanpa add-on / peril):",
+            "Insurans motor asas sahaja (tanpa add-on / peril):",
+        ),
+        ("direct", "zh"): (
+            "仅基础车险（不含附加保障）：",
+            "仅基础车险（不含附加保障）：",
+        ),
+        ("direct", "manglish"): (
+            "Basic motor insurance only (no add-ons / perils):",
+            "Basic motor insurance only (no add-ons / perils):",
+        ),
+        ("direct", "en_bm"): (
+            "Basic only / Asas sahaja (without add-ons / perils):",
+            "Basic only / Asas sahaja (without add-ons / perils):",
+        ),
+        ("casual", "en"): (
+            "If you just want to go with basic motor insurance without any add-ons or perils, it'll be:",
+            "If you just want to get basic motor insurance without any add-ons or perils, here's what each one costs:",
+        ),
+        ("casual", "bm"): (
+            "Kalau nak ambil insurans asas je tanpa apa-apa add-on atau peril, harga dia:",
+            "Kalau nak ambil insurans asas je tanpa apa-apa add-on atau peril, ni harga untuk setiap pilihan:",
+        ),
+        ("casual", "zh"): (
+            "如果只买基础车险、不加任何附加险的话，价格是：",
+            "如果只买基础车险、不加任何附加险的话，各家价格如下：",
+        ),
+        ("casual", "manglish"): (
+            "If you just wanna take basic insurance only without any add-ons or perils, the price is:",
+            "If you just wanna take basic insurance only without any add-ons or perils, here are the prices:",
+        ),
+        ("casual", "en_bm"): (
+            "If just basic only / kalau nak asas je tanpa add-on atau peril:",
+            "If just basic only / kalau nak asas je tanpa add-on atau peril:",
+        ),
+    }
+    pair = by_tone_lang.get((tone, lang)) or by_tone_lang.get((tone, "en")) or by_tone_lang[("professional", "en")]
+    return pair[0 if single else 1]
+
+
+def _build_no_perils_section(fact_pack: dict[str, Any], opts: dict[str, Any]) -> str:
+    """Build a clearly separated section for basic motor insurance (without add-ons/perils)."""
+    if not opts.get("include_no_perils"):
+        return ""
+    np_entries = [e for e in fact_pack.get("entries") or [] if e.get("has_no_perils_option")]
+    if not np_entries:
+        return ""
+
+    fmt = opts["format"]
     lang = opts["language"]
+    tone = opts["tone"]
+    aud = opts["audience"]
+    single = fact_pack["quote_mode"] == "single"
     show_disc = opts["discount_mode"] == "show_savings"
-    has_disc = bool(e.get("has_discount") and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
-    motor_gross = _fmt_rm(e["no_perils_motor_premium"])
-    motor_net = _fmt_rm(e["no_perils_net_motor_premium"])
-    final_tot = _fmt_rm(e["no_perils_final_payable"])
+    fixed = fact_pack.get("fixed_costs_total") or ZERO
+    rt_phrase = _roadtax_included_phrase(fact_pack, lang, opts)
+    rt_tag = _roadtax_included_tag(fact_pack, lang, opts)
+    rt_suffix = f" {rt_tag}" if rt_tag else ""
+    intro = _no_perils_intro(lang, tone, aud, single)
 
-    motor_no_perils_lbl = {
-        "bm": "Insurans Motor (Tanpa Add-on / Peril)",
-        "zh": "车险保费（不含附加保障）",
-        "en_bm": "Motor Insurance (Without Add-ons / Perils)",
-    }.get(lang, "Motor Insurance (Without Add-ons / Perils)")
+    motor_lbl = {"bm": "Insurans Motor", "zh": "车险保费", "en_bm": "Motor Insurance"}.get(lang, "Motor Insurance")
+    tot_lbl = (
+        {"bm": "Jumlah Bersih", "zh": "净应付总额", "en_bm": "Net Total"}.get(lang, "Net Total")
+        if show_disc
+        else {"bm": "Jumlah", "zh": "应付总额", "en_bm": "Total"}.get(lang, "Total")
+    )
 
-    lines: list[str] = []
-    if has_disc and show_disc and e.get("discount_pct", ZERO) > ZERO and e["no_perils_net_motor_premium"] < e["no_perils_motor_premium"]:
-        lines.append(f"   • {motor_no_perils_lbl}: {motor_gross} → *{motor_net}* (-{e['discount_pct_str']}%)")
-    else:
-        disp_motor = motor_net if (has_disc and not show_disc) else motor_gross
-        lines.append(f"   • {motor_no_perils_lbl}: {disp_motor}")
+    def _entry_prices(e: dict[str, Any]) -> tuple[str, str, bool]:
+        has_disc = bool(e.get("has_discount") and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
+        gross_m = _fmt_rm(e["no_perils_motor_premium"])
+        net_m = _fmt_rm(e["no_perils_net_motor_premium"])
+        if has_disc and show_disc and e.get("discount_pct", ZERO) > ZERO and e["no_perils_net_motor_premium"] < e["no_perils_motor_premium"]:
+            motor_txt = f"{gross_m} → *{net_m}* (-{e['discount_pct_str']}%)"
+        else:
+            disp_m = net_m if (has_disc and not show_disc) else gross_m
+            motor_txt = f"*{disp_m}*"
+        tot_txt = f"*{_fmt_rm(e['no_perils_final_payable'])}*"
+        return motor_txt, tot_txt, has_disc
 
-    fixed = (fact_pack or {}).get("fixed_costs_total") or ZERO
-    if fixed > ZERO:
-        rt_phrase = _roadtax_included_phrase(fact_pack, lang, opts)
-        no_perils_short = {
-            "bm": "Tanpa Add-on / Peril",
-            "zh": "不含附加保障",
-            "en_bm": "Without Add-ons / Perils",
-        }.get(lang, "Without Add-ons / Perils")
-        base_tot_lbl = (
-            {"bm": "Jumlah Bersih", "zh": "净应付总额", "en_bm": "Net Total Payable"}.get(lang, "Net Total Payable")
-            if (has_disc and show_disc)
-            else {"bm": "Jumlah Perlu Dibayar", "zh": "应付总额", "en_bm": "Total Payable"}.get(lang, "Total Payable")
-        )
-        suffix_parts = [no_perils_short]
-        if rt_phrase:
-            suffix_parts.append(rt_phrase)
-        lines.append(f"   • {base_tot_lbl} ({', '.join(suffix_parts)}): *{final_tot}*")
-    return lines
+    if fmt == "conversational":
+        if single:
+            e = np_entries[0]
+            motor_txt, tot_txt, _ = _entry_prices(e)
+            if fixed > ZERO and rt_phrase:
+                if lang == "bm":
+                    return f"{intro} Dengan *{e['display_company_name']}*, insurans motor ialah {motor_txt} dan jumlah perlu dibayar ({rt_phrase}) ialah {tot_txt}."
+                if lang == "zh":
+                    return f"{intro} *{e['display_company_name']}* 基础车险保费为 {motor_txt}，应付总额（{rt_phrase}）为 {tot_txt}。"
+                return f"{intro} With *{e['display_company_name']}*, motor insurance is {motor_txt} and total payable ({rt_phrase}) is {tot_txt}."
+            if fixed > ZERO:
+                return f"{intro} With *{e['display_company_name']}*, motor insurance is {motor_txt} and total payable is {tot_txt}."
+            return f"{intro} With *{e['display_company_name']}*, motor insurance is {motor_txt}."
+
+        lines = [intro]
+        for e in np_entries:
+            motor_txt, tot_txt, _ = _entry_prices(e)
+            tot_val = _fmt_rm(e["no_perils_final_payable"])
+            if fixed > ZERO and rt_phrase:
+                lines.append(f"• *{e['display_company_name']}*: {motor_lbl} {motor_txt} | *{tot_lbl}: {tot_val}* ({rt_phrase})")
+            elif fixed > ZERO:
+                lines.append(f"• *{e['display_company_name']}*: {motor_lbl} {motor_txt} | *{tot_lbl}: {tot_val}*")
+            else:
+                lines.append(f"• *{e['display_company_name']}*: {motor_lbl} {motor_txt}")
+        return "\n".join(lines)
+
+    if fmt == "short_ping":
+        e_pin = _emoji(opts, "📌", "📌✨")
+        lines = [f"{e_pin}*{intro}*"] if tone == "direct" else [f"{e_pin}*{_no_perils_section_header(lang)}*", f"_{intro}_"]
+        for e in np_entries:
+            motor_txt, tot_txt, _ = _entry_prices(e)
+            tot_val = _fmt_rm(e["no_perils_final_payable"])
+            if fixed > ZERO:
+                lines.append(f"• *{e['display_company_name']}* — {motor_lbl} {motor_txt} | *{tot_lbl}: {tot_val}*{rt_suffix}")
+            else:
+                lines.append(f"• *{e['display_company_name']}* — {motor_lbl} {motor_txt}")
+        return "\n".join(lines)
+
+    # executive_points & value_pitch
+    e_pin = _emoji(opts, "📌", "📌✨")
+    lines = [f"{e_pin}*{_no_perils_section_header(lang)}*"]
+    if tone != "direct" or aud != "client":
+        lines.append(f"_{intro}_")
+    for e in np_entries:
+        motor_txt, tot_txt, has_disc = _entry_prices(e)
+        tot_val = _fmt_rm(e["no_perils_final_payable"])
+        if fixed > ZERO:
+            eff_tot_lbl = (
+                {"bm": "Jumlah Bersih", "zh": "净应付总额", "en_bm": "Net Total Payable"}.get(lang, "Net Total Payable")
+                if (has_disc and show_disc)
+                else {"bm": "Jumlah Perlu Dibayar", "zh": "应付总额", "en_bm": "Total Payable"}.get(lang, "Total Payable")
+            )
+            lines.append(f"• *{e['display_company_name']}* — {motor_lbl}: {motor_txt} | *{eff_tot_lbl}{rt_suffix}: {tot_val}*")
+        else:
+            lines.append(f"• *{e['display_company_name']}* — {motor_lbl}: {motor_txt}")
+    return "\n".join(lines)
 
 
 def _entry_sum_insured_text(e: dict[str, Any]) -> str:
@@ -352,17 +518,15 @@ def _format_entry_executive(
         if e["discount_pct"] > ZERO and e["net_motor_premium"] < e["motor_premium"]:
             lines.append(f"   • {motor_lbl}: {_fmt_rm(e['motor_premium'])} → *{_fmt_rm(e['net_motor_premium'])}* (-{e['discount_pct_str']}%)")
         else:
-            lines.append(f"   • {motor_lbl}: {_fmt_rm(e['motor_premium'])}")
-        lines.append(f"   • {tot_lbl}{rt_suffix}: {_fmt_rm(e['total_payable'])}")
+            lines.append(f"   • {motor_lbl}: *{_fmt_rm(e['motor_premium'])}*")
+        lines.append(f"   • {tot_lbl}{rt_suffix}: *{_fmt_rm(e['total_payable'])}*")
         lines.append(f"   • {disc_lbl}{pct_lbl}: - {_fmt_rm(e['discount_amount'])}")
         lines.append(f"   • *{net_lbl}{rt_suffix}: {_fmt_rm(e['net_total_payable'])}*")
     else:
         motor_amt = _fmt_rm(e["net_motor_premium"]) if (e["has_discount"] and not show_disc) else _fmt_rm(e["motor_premium"])
         final_amt = _fmt_rm(e["net_total_payable"]) if (e["has_discount"] and not show_disc) else _fmt_rm(e["total_payable"])
-        lines.append(f"   • {motor_lbl}: {motor_amt}")
+        lines.append(f"   • {motor_lbl}: *{motor_amt}*")
         lines.append(f"   • *{tot_lbl.upper() if lang in {'en', 'manglish'} else tot_lbl}{rt_suffix}: {final_amt}*")
-
-    lines.extend(_format_no_perils_lines_executive(e, fact_pack, opts))
 
     if opts.get("include_perils") and e["perils"]:
         lines.append(f"   • {peril_lbl}: {', '.join(e['perils'])}")
@@ -372,99 +536,21 @@ def _format_entry_executive(
     return lines
 
 
-def _format_no_perils_line_short(e: dict[str, Any], fact_pack: dict[str, Any], opts: dict[str, Any]) -> str:
-    if not opts.get("include_no_perils") or not e.get("has_no_perils_option"):
-        return ""
-    lang = opts["language"]
-    show_disc = opts["discount_mode"] == "show_savings"
-    has_disc = bool(e.get("has_discount") and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
-    np_motor = _fmt_rm(e["no_perils_net_motor_premium"] if has_disc else e["no_perils_motor_premium"])
-    np_total = _fmt_rm(e["no_perils_final_payable"])
-    fixed = fact_pack.get("fixed_costs_total") or ZERO
-    rt_phrase = _roadtax_included_phrase(fact_pack, lang, opts)
-
-    if fixed > ZERO and rt_phrase:
-        return {
-            "bm": f"  • Tanpa add-on/peril: {np_motor} (Jumlah {np_total} — {rt_phrase})",
-            "zh": f"  • 不含附加保障: {np_motor}（总额 {np_total} — {rt_phrase}）",
-            "en_bm": f"  • Without add-ons/perils: {np_motor} (Total {np_total} — {rt_phrase})",
-        }.get(lang, f"  • Without add-ons/perils: {np_motor} (Total {np_total} — {rt_phrase})")
-    if fixed > ZERO:
-        return {
-            "bm": f"  • Tanpa add-on/peril: {np_motor} (Jumlah {np_total})",
-            "zh": f"  • 不含附加保障: {np_motor}（总额 {np_total}）",
-            "en_bm": f"  • Without add-ons/perils: {np_motor} (Total {np_total})",
-        }.get(lang, f"  • Without add-ons/perils: {np_motor} (Total {np_total})")
-    return {
-        "bm": f"  • Tanpa add-on/peril: {np_motor}",
-        "zh": f"  • 不含附加保障: {np_motor}",
-        "en_bm": f"  • Without add-ons/perils: {np_motor}",
-    }.get(lang, f"  • Without add-ons/perils: {np_motor}")
-
-
-def _format_no_perils_line_conversational(
-    e: dict[str, Any],
+def _render_short_ping(
     fact_pack: dict[str, Any],
     opts: dict[str, Any],
-    *,
-    single: bool,
+    vehicle_line: str,
+    ncd_part: str,
+    rt_line: str,
+    yoy_line: str,
+    no_perils_section: str,
+    rec_footer: str,
+    cta_line: str,
 ) -> str:
-    if not opts.get("include_no_perils") or not e.get("has_no_perils_option"):
-        return ""
-    lang = opts["language"]
-    has_disc = bool(e.get("has_discount") and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
-    np_motor = _fmt_rm(e["no_perils_net_motor_premium"] if has_disc else e["no_perils_motor_premium"])
-    np_total = _fmt_rm(e["no_perils_final_payable"])
-    fixed = fact_pack.get("fixed_costs_total") or ZERO
-    rt_phrase = _roadtax_included_phrase(fact_pack, lang, opts)
-
-    if single:
-        if fixed > ZERO and rt_phrase:
-            return {
-                "bm": f"Jika anda mahu insurans asas sahaja tanpa sebarang add-on atau peril, insurans motor ialah {np_motor} (jumlah {np_total} — {rt_phrase}).",
-                "zh": f"如果您只需基础车险（不含任何附加保障），车险保费为 {np_motor}（应付总额 {np_total}，{rt_phrase}）。",
-                "manglish": f"If you just want basic insurance without any add-ons or perils, motor insurance is {np_motor} (total {np_total}, {rt_phrase}).",
-                "en_bm": f"If you prefer basic insurance only / insurans asas tanpa add-on atau peril: {np_motor} (Total {np_total}, {rt_phrase}).",
-            }.get(lang, f"If you prefer basic insurance only without any add-ons or perils, motor insurance is {np_motor} (total {np_total}, {rt_phrase}).")
-        if fixed > ZERO:
-            return {
-                "bm": f"Jika anda mahu insurans asas sahaja tanpa sebarang add-on atau peril, insurans motor ialah {np_motor} (jumlah {np_total}).",
-                "zh": f"如果您只需基础车险（不含任何附加保障），车险保费为 {np_motor}（应付总额 {np_total}）。",
-                "manglish": f"If you just want basic insurance without any add-ons or perils, motor insurance is {np_motor} (total {np_total}).",
-                "en_bm": f"If you prefer basic insurance only / insurans asas tanpa add-on atau peril: {np_motor} (Total {np_total}).",
-            }.get(lang, f"If you prefer basic insurance only without any add-ons or perils, motor insurance is {np_motor} (total {np_total}).")
-        return {
-            "bm": f"Jika anda mahu insurans asas sahaja tanpa sebarang add-on atau peril, kosnya ialah {np_motor}.",
-            "zh": f"如果您只需基础车险（不含任何附加保障），保费为 {np_motor}。",
-            "manglish": f"If you just want basic insurance without any add-ons or perils, it's {np_motor}.",
-            "en_bm": f"If you prefer basic insurance only / insurans asas tanpa add-on atau peril: {np_motor}.",
-        }.get(lang, f"If you prefer basic insurance only without any add-ons or perils, the motor insurance is {np_motor}.")
-
-    if fixed > ZERO and rt_phrase:
-        return {
-            "bm": f"  Tanpa add-on/peril (insurans asas sahaja): {np_motor} — jumlah {np_total} ({rt_phrase})",
-            "zh": f"  不含附加保障（仅基础车险）：{np_motor} — 总额 {np_total}（{rt_phrase}）",
-            "manglish": f"  Basic only without add-ons/perils: {np_motor} — total {np_total} ({rt_phrase})",
-            "en_bm": f"  Without add-ons/perils (basic only): {np_motor} — total {np_total} ({rt_phrase})",
-        }.get(lang, f"  Without add-ons/perils (basic insurance only): {np_motor} — total {np_total} ({rt_phrase})")
-    if fixed > ZERO:
-        return {
-            "bm": f"  Tanpa add-on/peril (insurans asas sahaja): {np_motor} — jumlah {np_total}",
-            "zh": f"  不含附加保障（仅基础车险）：{np_motor} — 总额 {np_total}",
-            "manglish": f"  Basic only without add-ons/perils: {np_motor} — total {np_total}",
-            "en_bm": f"  Without add-ons/perils (basic only): {np_motor} — total {np_total}",
-        }.get(lang, f"  Without add-ons/perils (basic insurance only): {np_motor} — total {np_total}")
-    return {
-        "bm": f"  Tanpa add-on/peril (insurans asas sahaja): {np_motor}",
-        "zh": f"  不含附加保障（仅基础车险）：{np_motor}",
-        "manglish": f"  Basic only without add-ons/perils: {np_motor}",
-        "en_bm": f"  Without add-ons/perils (basic only): {np_motor}",
-    }.get(lang, f"  Without add-ons/perils (basic insurance only): {np_motor}")
-
-
-def _render_short_ping(fact_pack: dict[str, Any], opts: dict[str, Any], vehicle_line: str, ncd_part: str, rt_line: str, yoy_line: str, rec_footer: str, cta_line: str) -> str:
     single = fact_pack["quote_mode"] == "single"
     plate, customer, period, lang, aud, tone = fact_pack["plate"], fact_pack["customer_name"], fact_pack["period"], opts["language"], opts["audience"], opts["tone"]
+    show_disc = opts["discount_mode"] == "show_savings"
+    fixed = fact_pack.get("fixed_costs_total") or ZERO
     e_car = _emoji(opts, "🚗", "🚗💨")
     rt_tag = _roadtax_included_tag(fact_pack, lang, opts)
     rt_phrase = _roadtax_included_phrase(fact_pack, lang, opts)
@@ -492,30 +578,50 @@ def _render_short_ping(fact_pack: dict[str, Any], opts: dict[str, Any], vehicle_
     for e in fact_pack["entries"]:
         star = " ★" if (e["is_recommended"] and not single) else ""
         si_txt = f"SI {_fmt_rm(e['sum_insured'])} {e['valuation_type']}" if e["sum_insured"] > ZERO else e["coverage_type"]
-        amt_txt = f"*{_fmt_rm(e['final_payable'])}*" + (f" (after {_fmt_rm(e['discount_amount'])} disc)" if (e["has_discount"] and opts["discount_mode"] == "show_savings") else "")
+        eff_motor = _fmt_rm(_eff_motor_amount(e, show_disc))
+        disc_sfx = f" (after {_fmt_rm(e['discount_amount'])} disc)" if (e["has_discount"] and show_disc) else ""
+        amt_txt = f"*{_fmt_rm(e['final_payable'])}*{disc_sfx}"
         if single:
             tot_lbl = "Net Total Payable" if e["has_discount"] else "Total Payable"
             rt_suffix = f" {rt_tag}" if rt_tag else ""
-            lines.extend([f"• Insurer: *{e['display_company_name']}*", f"• {si_txt}", f"• {tot_lbl}{rt_suffix}: {amt_txt}"])
+            lines.extend([f"• Insurer: *{e['display_company_name']}*", f"• {si_txt}"])
+            if fixed > ZERO:
+                lines.append(f"• Motor Insurance: *{eff_motor}*")
+            lines.append(f"• *{tot_lbl}{rt_suffix}*: {amt_txt}")
         else:
             meta_txt = f"{si_txt} | {rt_phrase}" if rt_phrase else si_txt
-            lines.append(f"• *{e['display_company_name']}{star}* — {amt_txt} ({meta_txt})")
-        np_line = _format_no_perils_line_short(e, fact_pack, opts)
-        if np_line:
-            lines.append(np_line)
+            if fixed > ZERO:
+                lines.append(f"• *{e['display_company_name']}{star}* — Motor *{eff_motor}* | *Total: {_fmt_rm(e['final_payable'])}*{disc_sfx} ({meta_txt})")
+            else:
+                lines.append(f"• *{e['display_company_name']}{star}* — {amt_txt} ({si_txt})")
         if opts.get("include_perils") and e["perils"]:
             lines.append(f"  + {', '.join(e['perils'])}")
         if opts.get("include_specs"):
             lines.append(f"  • Towing: {e['towing_limit']} | Betterment: {e['betterment']} | Excess: {_fmt_rm(e['excess'])}")
-    lines.extend([x for x in (rt_line, yoy_line, rec_footer) if x])
+    lines.extend([x for x in (rt_line, yoy_line) if x])
+    if no_perils_section:
+        lines.extend(["", no_perils_section])
+    if rec_footer:
+        lines.extend(["", rec_footer] if no_perils_section else [rec_footer])
     if cta_line:
         lines.extend(["", cta_line])
     return "\n".join(lines).strip()
 
 
-def _render_conversational(fact_pack: dict[str, Any], opts: dict[str, Any], vehicle_line: str, rt_line: str, yoy_line: str, rec_footer: str, cta_line: str) -> str:
+def _render_conversational(
+    fact_pack: dict[str, Any],
+    opts: dict[str, Any],
+    vehicle_line: str,
+    rt_line: str,
+    yoy_line: str,
+    no_perils_section: str,
+    rec_footer: str,
+    cta_line: str,
+) -> str:
     single = fact_pack["quote_mode"] == "single"
     plate, customer, period, lang, aud, tone = fact_pack["plate"], fact_pack["customer_name"], fact_pack["period"], opts["language"], opts["audience"], opts["tone"]
+    show_disc = opts["discount_mode"] == "show_savings"
+    fixed = fact_pack.get("fixed_costs_total") or ZERO
     e_wave = _emoji(opts, "", "👋✨")
     rt_tag = _roadtax_included_tag(fact_pack, lang, opts)
     rt_tag_sp = f" {rt_tag}" if rt_tag else ""
@@ -542,13 +648,13 @@ def _render_conversational(fact_pack: dict[str, Any], opts: dict[str, Any], vehi
     if single:
         e = fact_pack["entries"][0]
         si_part = f"Sum Insured {_fmt_rm(e['sum_insured'])} ({e['valuation_type']})" if e["sum_insured"] > ZERO else e["coverage_type"]
-        if e["has_discount"] and opts["discount_mode"] == "show_savings":
-            lines.append(f"With *{e['display_company_name']}*, {si_part}, the motor premium is {_fmt_rm(e['motor_premium'])} and after your {_fmt_rm(e['discount_amount'])} discount the net total payable{rt_tag_sp} is *{_fmt_rm(e['final_payable'])}*.")
+        eff_motor = _fmt_rm(_eff_motor_amount(e, show_disc))
+        if e["has_discount"] and show_disc:
+            lines.append(f"With *{e['display_company_name']}*, {si_part}, the motor premium is *{_fmt_rm(e['motor_premium'])}* and after your {_fmt_rm(e['discount_amount'])} discount the net total payable{rt_tag_sp} is *{_fmt_rm(e['final_payable'])}*.")
+        elif fixed > ZERO:
+            lines.append(f"With *{e['display_company_name']}*, {si_part}, the motor insurance is *{eff_motor}* and the total payable{rt_tag_sp} is *{_fmt_rm(e['final_payable'])}*.")
         else:
-            lines.append(f"With *{e['display_company_name']}*, {si_part}, the total payable{rt_tag_sp} is *{_fmt_rm(e['final_payable'])}*.")
-        np_conv = _format_no_perils_line_conversational(e, fact_pack, opts, single=True)
-        if np_conv:
-            lines.append(np_conv)
+            lines.append(f"With *{e['display_company_name']}*, {si_part}, the total payable is *{_fmt_rm(e['final_payable'])}*.")
         if opts.get("include_perils") and e["perils"]:
             lines.append(f"Included benefits: {', '.join(e['perils'])}.")
         if opts.get("include_specs"):
@@ -557,18 +663,22 @@ def _render_conversational(fact_pack: dict[str, Any], opts: dict[str, Any], vehi
         for e in fact_pack["entries"]:
             rec_note = " — Recommended" if e["is_recommended"] else ""
             si_part = f"{_fmt_rm(e['sum_insured'])} {e['valuation_type']}" if e["sum_insured"] > ZERO else e["coverage_type"]
-            disc_note = f" (saved {_fmt_rm(e['discount_amount'])})" if (e["has_discount"] and opts["discount_mode"] == "show_savings") else ""
-            lines.append(f"• *{e['display_company_name']}*{rec_note}: *{_fmt_rm(e['final_payable'])}*{rt_tag_sp}{disc_note} for {si_part}")
-            np_conv = _format_no_perils_line_conversational(e, fact_pack, opts, single=False)
-            if np_conv:
-                lines.append(np_conv)
+            eff_motor = _fmt_rm(_eff_motor_amount(e, show_disc))
+            disc_note = f" (saved {_fmt_rm(e['discount_amount'])})" if (e["has_discount"] and show_disc) else ""
+            if fixed > ZERO:
+                lines.append(f"• *{e['display_company_name']}*{rec_note}: Motor *{eff_motor}* | *Total: {_fmt_rm(e['final_payable'])}*{rt_tag_sp}{disc_note} for {si_part}")
+            else:
+                lines.append(f"• *{e['display_company_name']}*{rec_note}: *{_fmt_rm(e['final_payable'])}*{disc_note} for {si_part}")
             if opts.get("include_perils") and e["perils"]:
                 lines.append(f"  Includes {', '.join(e['perils'])}")
             if opts.get("include_specs"):
                 lines.append(f"  Towing: {e['towing_limit']} | Betterment: {e['betterment']} | Excess: {_fmt_rm(e['excess'])}")
 
-    if rt_line or yoy_line:
-        lines.extend([x for x in ("", rt_line, yoy_line) if x is not None and x != "" or x == ""])
+    extra_lines = [x for x in (rt_line, yoy_line) if x]
+    if extra_lines:
+        lines.extend(["", *extra_lines])
+    if no_perils_section:
+        lines.extend(["", no_perils_section])
     if rec_footer:
         lines.extend(["", rec_footer])
     if cta_line:
@@ -592,12 +702,13 @@ def render_builtin_teaser(
     vehicle_line = f"{fact_pack['vehicle_model']}{cc_suffix}"
     ncd_part = f" | NCD: {fact_pack['ncd_str']}" if fact_pack["ncd_str"] else ""
     rt_line, yoy_line = _build_roadtax_line(fact_pack, opts), _build_yoy_line(fact_pack, opts)
+    no_perils_section = _build_no_perils_section(fact_pack, opts)
     cta_line, rec_footer, opener_line = _build_cta_line(fact_pack, opts), _build_recommended_footer(fact_pack, opts), _build_opener_line(fact_pack, opts)
 
     if fmt == "short_ping":
-        return _render_short_ping(fact_pack, opts, vehicle_line, ncd_part, rt_line, yoy_line, rec_footer, cta_line)
+        return _render_short_ping(fact_pack, opts, vehicle_line, ncd_part, rt_line, yoy_line, no_perils_section, rec_footer, cta_line)
     if fmt == "conversational":
-        return _render_conversational(fact_pack, opts, vehicle_line, rt_line, yoy_line, rec_footer, cta_line)
+        return _render_conversational(fact_pack, opts, vehicle_line, rt_line, yoy_line, no_perils_section, rec_footer, cta_line)
 
     if fmt == "value_pitch":
         e_car, e_shield = _emoji(opts, "🚗", "🚗🔥"), _emoji(opts, "🛡️", "🛡️✨")
@@ -611,6 +722,8 @@ def render_builtin_teaser(
                 lines.append(f"   {e_shield}_{e['notes']}_")
             lines.append("")
         lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+        if no_perils_section:
+            lines.extend(["", no_perils_section, ""])
         lines.extend([x for x in (rec_footer, cta_line) if x])
         return "\n".join(lines).strip()
 
@@ -640,6 +753,8 @@ def render_builtin_teaser(
         lines.extend(_format_entry_executive(e, opts, single=single, fact_pack=fact_pack))
         lines.append("")
     lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+    if no_perils_section:
+        lines.extend(["", no_perils_section, ""])
     if rec_footer:
         lines.extend([rec_footer, ""])
     if cta_line:
