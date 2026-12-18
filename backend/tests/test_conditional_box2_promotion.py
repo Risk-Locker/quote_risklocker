@@ -1201,6 +1201,316 @@ def test_stmb_show_unchecked_in_box2_preview_and_bidirectional_toggle():
         assert not any(c["concept_key"] == "towing" for c in resolved_no_pa["available_addons"])
 
 
+def test_stmb_free_pa_coverage_and_dual_motor_pa_plus_upgrade():
+    """STMB without Motor PA Plus keeps Towing (50 km) + PA Coverage (RM15,000 in desc) in Box 1;
+    with Motor PA Plus Plan 1-4, removes both from Box 1 and renders Motor PA Plus -> Towing -> PA Coverage consecutively in Box 2.
+    """
+    from types import SimpleNamespace
+    from app.services.bundle_plan_matcher import match_tier_from_text
+
+    c_towing = _make_concept("c-towing", "towing", "Towing", "Standard towing")
+    c_pa_cov = _make_concept(
+        "c-pa-cov",
+        "pa-coverage",
+        "PA Coverage",
+        "Complimentary RM15,000 PA cover per person for driver & passengers (death or disablement).",
+    )
+    c_pa_bundle = _make_concept("c-pa-bundle", "motor-pa-plus", "Motor PA Plus", "Driver & passenger PA")
+
+    o_towing = _make_offering("o-towing", "c-towing", "stmb-towing", "base", "included", "50 km", "24/7 towing up to 50 km.", 10)
+    o_pa_cov = _make_offering(
+        "o-pa-cov",
+        "c-pa-cov",
+        "stmb-pa-coverage",
+        "base",
+        "included",
+        "",
+        "Complimentary RM15,000 PA cover per person for driver & passengers (death or disablement).",
+        15,
+    )
+    o_pa_bundle = _make_offering("o-pa-bundle", "c-pa-bundle", "stmb-motor-pa", "optional", "addon_option", "1-4", "Motor PA Plus Plans 1-4.", 20)
+
+    tier_specs = [
+        ("t1", "plan_1", "Plan 1", ["plan 1", "p1", "100 km", "100km"], True, 10, "Towing Assistance (100 km)", "100 km", "towing", "Upgraded RM20,000 PA cover per person for driver & passengers (death or disablement)."),
+        ("t2", "plan_2", "Plan 2", ["plan 2", "p2", "200 km", "200km"], False, 20, "Towing Assistance (200 km)", "200 km", "towing", "Upgraded RM30,000 PA cover per person for driver & passengers (death or disablement)."),
+        ("t3", "plan_3", "Plan 3", ["plan 3", "p3", "300 km", "300km"], False, 30, "Towing Assistance (300 km)", "300 km", "towing", "Upgraded RM40,000 PA cover per person for driver & passengers (death or disablement)."),
+        ("t4", "plan_4", "Plan 4", ["plan 4", "p4", "unlimited", "unlimited towing"], False, 40, "Unlimited Towing Assistance", "Unlimited", "unlimited_towing", "Upgraded RM85,000 PA cover per person for driver & passengers (death or disablement)."),
+    ]
+    tiers = []
+    for tid, tkey, tlbl, mtoks, is_def, s_ord, tow_title, tow_cv, tow_icon, pa_desc in tier_specs:
+        tiers.append(
+            SimpleNamespace(
+                id=tid,
+                tier_key=tkey,
+                label=tlbl,
+                display_title=None,
+                display_description=None,
+                match_tokens=mtoks,
+                is_default_fallback=is_def,
+                sort_order=s_ord,
+                effects=[
+                    SimpleNamespace(
+                        id=f"eff-tow-{tid}",
+                        target_concept_id="c-towing",
+                        effect_type="upgrade_to_box2",
+                        display_title=tow_title,
+                        display_value="",
+                        display_description=f"24/7 towing ({tlbl}).",
+                        icon_hint=tow_icon,
+                        comparison_value=tow_cv,
+                        show_unchecked_in_box2=(tkey == "plan_4"),
+                        sort_order=10,
+                    ),
+                    SimpleNamespace(
+                        id=f"eff-pa-{tid}",
+                        target_concept_id="c-pa-cov",
+                        effect_type="upgrade_to_box2",
+                        display_title="PA Coverage",
+                        display_value="",
+                        display_description=pa_desc,
+                        icon_hint="pa",
+                        comparison_value="",
+                        show_unchecked_in_box2=False,
+                        sort_order=20,
+                    ),
+                ],
+            )
+        )
+
+    bundle = SimpleNamespace(
+        id="b-stmb-pa",
+        bundle_key="stmb-motor-pa-plus",
+        name="Motor PA Plus",
+        primary_concept_id="c-pa-bundle",
+        trigger_concept_ids=["c-pa-bundle"],
+        match_aliases=["motor pa plus", "motor pa"],
+        catalog_scope=None,
+        force_box2=True,
+        has_plan_tiers=True,
+        is_active=True,
+        sort_order=10,
+        tiers=tiers,
+    )
+
+    # Ensure Pass 3 tier matcher still matches towing distances cleanly and ignores PA effect
+    matched_t3, unc_t3 = match_tier_from_text(bundle, "Motor PA Plus 300 km")
+    assert matched_t3.tier_key == "plan_3" and unc_t3 is False
+
+    sel_towing = _make_selection("s-towing", "c-towing", "o-towing", "current", "included")
+    sel_pa_cov = _make_selection("s-pa-cov", "c-pa-cov", "o-pa-cov", "current", "included")
+
+    # 1. Standard STMB (Motor PA Plus unselected) -> Box 1 has Towing 50km & PA Coverage (RM15,000 in desc); Box 2 has NO PA Coverage
+    res_std = resolve_benefit_cards(
+        selections=[sel_towing, sel_pa_cov],
+        offerings=[o_towing, o_pa_cov, o_pa_bundle],
+        concepts=[c_towing, c_pa_cov, c_pa_bundle],
+        relations=[],
+        facets=[],
+        company_bundles=[bundle],
+    )
+    free_std = extract_free_coverage_items(res_std["current_benefits"], insurer_name="Takaful Malaysia")
+    assert any("50 km" in fi["title"] for fi in free_std)
+    pa_free = next(fi for fi in free_std if fi["title"] == "PA Coverage")
+    assert "RM15,000" in pa_free["description"]
+    assert "RM15,000" not in pa_free["title"]
+
+    matrix_std = build_unified_matrix_cards(
+        res_std["current_benefits"],
+        res_std["available_addons"],
+        fill_to_slots=8,
+        insurer_name="Takaful Malaysia",
+    )
+    assert not any(c["concept_key"] == "pa-coverage" for c in matrix_std)
+
+    # 2. Motor PA Plus Plan 1-4 selected -> Box 1 hides BOTH Towing and PA Coverage; Box 2 groups Motor PA Plus -> Towing -> PA Coverage
+    for tier_id, expected_tow_title, expected_rm in [
+        ("t1", "Towing Assistance (100 km)", "RM20,000"),
+        ("t2", "Towing Assistance (200 km)", "RM30,000"),
+        ("t3", "Towing Assistance (300 km)", "RM40,000"),
+        ("t4", "Unlimited Towing Assistance", "RM85,000"),
+    ]:
+        sel_bundle = _make_selection(
+            "s-bundle",
+            "c-pa-bundle",
+            "o-pa-bundle",
+            "current",
+            "paid",
+            price={"amount": "75.00", "currency": "MYR"},
+        )
+        sel_bundle.bundle_tier_id = tier_id
+        res_up = resolve_benefit_cards(
+            selections=[sel_towing, sel_pa_cov, sel_bundle],
+            offerings=[o_towing, o_pa_cov, o_pa_bundle],
+            concepts=[c_towing, c_pa_cov, c_pa_bundle],
+            relations=[],
+            facets=[],
+            company_bundles=[bundle],
+        )
+        free_up = extract_free_coverage_items(res_up["current_benefits"], insurer_name="Takaful Malaysia")
+        assert not any("towing" in fi["title"].lower() for fi in free_up)
+        assert not any("pa coverage" in fi["title"].lower() for fi in free_up)
+
+        matrix_up = build_unified_matrix_cards(
+            res_up["current_benefits"],
+            res_up["available_addons"],
+            fill_to_slots=8,
+            insurer_name="Takaful Malaysia",
+        )
+        idx_parent = next(i for i, c in enumerate(matrix_up) if c["concept_key"] == "motor-pa-plus")
+        idx_tow = next(i for i, c in enumerate(matrix_up) if c["concept_key"] == "towing")
+        idx_pa = next(i for i, c in enumerate(matrix_up) if c["concept_key"] == "pa-coverage")
+
+        assert idx_tow == idx_parent + 1
+        assert idx_pa == idx_parent + 2
+        assert matrix_up[idx_tow]["title"] == expected_tow_title
+        assert matrix_up[idx_pa]["title"] == "PA Coverage"
+        assert matrix_up[idx_pa]["value"] == ""
+        assert expected_rm in matrix_up[idx_pa]["description"]
+        assert matrix_up[idx_pa]["cost_status"] == "bundle_included"
+        assert matrix_up[idx_pa]["price"] is None
+
+    # 3. Pre-migration draft with legacy `accidental-death` in current:
+    #    - With PA Coverage active and Motor PA Plus OFF -> Box 1 deduplicates legacy accidental-death
+    #    - With Motor PA Plus ON + hide_from_box1 effect on accidental-death -> Box 1 hides both PA cards
+    c_ad = _make_concept("c-ad", "accidental-death", "Personal Accident Cover", "Legacy RM15,000 cover.")
+    o_ad = _make_offering("o-ad", "c-ad", "taka-def-personal-accident", "base", "included", "", "Legacy RM15,000 cover.", 16)
+    sel_ad = _make_selection("s-ad", "c-ad", "o-ad", "current", "included")
+    for tier_obj in tiers:
+        tier_obj.effects.append(
+            SimpleNamespace(
+                id=f"eff-hide-ad-{tier_obj.id}",
+                target_concept_id="c-ad",
+                effect_type="hide_from_box1",
+                display_title="",
+                display_value="",
+                display_description="",
+                icon_hint="pa",
+                comparison_value="",
+                show_unchecked_in_box2=False,
+                sort_order=30,
+            )
+        )
+
+    res_legacy_std = resolve_benefit_cards(
+        selections=[sel_towing, sel_pa_cov, sel_ad],
+        offerings=[o_towing, o_pa_cov, o_ad, o_pa_bundle],
+        concepts=[c_towing, c_pa_cov, c_ad, c_pa_bundle],
+        relations=[],
+        facets=[],
+        company_bundles=[bundle],
+    )
+    free_legacy_std = extract_free_coverage_items(res_legacy_std["current_benefits"], insurer_name="Takaful Malaysia")
+    pa_titles_std = [fi["title"] for fi in free_legacy_std if "pa" in fi["title"].lower() or "accident" in fi["title"].lower()]
+    assert pa_titles_std == ["PA Coverage"]
+
+    sel_bundle_p4 = _make_selection("s-bundle-p4", "c-pa-bundle", "o-pa-bundle", "current", "paid", price={"amount": "75.00", "currency": "MYR"})
+    sel_bundle_p4.bundle_tier_id = "t4"
+    res_legacy_up = resolve_benefit_cards(
+        selections=[sel_towing, sel_pa_cov, sel_ad, sel_bundle_p4],
+        offerings=[o_towing, o_pa_cov, o_ad, o_pa_bundle],
+        concepts=[c_towing, c_pa_cov, c_ad, c_pa_bundle],
+        relations=[],
+        facets=[],
+        company_bundles=[bundle],
+    )
+    free_legacy_up = extract_free_coverage_items(res_legacy_up["current_benefits"], insurer_name="Takaful Malaysia")
+    assert not any("accident" in fi["title"].lower() or "pa coverage" in fi["title"].lower() or "towing" in fi["title"].lower() for fi in free_legacy_up)
+    matrix_legacy_up = build_unified_matrix_cards(
+        res_legacy_up["current_benefits"],
+        res_legacy_up["available_addons"],
+        fill_to_slots=8,
+        insurer_name="Takaful Malaysia",
+    )
+    idx_p = next(i for i, c in enumerate(matrix_legacy_up) if c["concept_key"] == "motor-pa-plus")
+    assert matrix_legacy_up[idx_p + 1]["concept_key"] == "towing"
+    assert matrix_legacy_up[idx_p + 2]["concept_key"] == "pa-coverage"
+    assert "RM85,000" in matrix_legacy_up[idx_p + 2]["description"]
+
+
+def test_stmb_pa_coverage_excluded_for_commercial_motorcycle_and_tpo():
+    """PA Coverage in Box 1 is excluded for Commercial/Lorry, Motorcycle, and Third Party Only."""
+    benefits = [
+        {"concept_key": "pa-coverage", "title": "PA Coverage", "description": "Complimentary RM15,000 personal accident cover.", "cost_status": "included"},
+        {"concept_key": "all-drivers", "title": "All Drivers", "description": "All authorized drivers covered.", "cost_status": "included"},
+    ]
+    car_items = extract_free_coverage_items(benefits, insurer_name="STMB", vehicle_type="Car", fields={"coverage_type": {"value": "Comprehensive"}})
+    assert any(i["title"] == "PA Coverage" for i in car_items)
+
+    for vt, cov in [("Lorry", "Comprehensive"), ("Motorcycle", "Comprehensive"), ("Car", "Third Party Only")]:
+        items = extract_free_coverage_items(benefits, insurer_name="STMB", vehicle_type=vt, fields={"coverage_type": {"value": cov}})
+        assert not any(i["title"] == "PA Coverage" for i in items), f"PA Coverage should be hidden for {vt} / {cov}"
+
+
+def test_design2_free8_variants_and_existing_templates_untouched():
+    """New 8-Free Design 2 template configs render 8 free items + 16/20/0 add-ons with right-rail checkboxes,
+    while all 4 existing Design 2 templates keep their exact untouched configs and 6/24 bottom-checkbox rendering.
+    """
+    from app.rendering.template_renderer_design2 import render_design2_html
+    from app.services.master_template_service import (
+        motor_modern_design_2_config,
+        motor_modern_design_2_en_config,
+        motor_modern_design_2_free8_addon16_config,
+        motor_modern_design_2_free8_addon16_en_config,
+        motor_modern_design_2_free8_addon20_config,
+        motor_modern_design_2_free8_tpo_config,
+        motor_modern_design_2_tpo_compact_config,
+        motor_modern_design_2_tpo_compact_en_config,
+    )
+
+    # 1. Existing 4 templates remain untouched (no max_free_items / max_addon_slots / checkbox_layout keys)
+    for fn in (
+        motor_modern_design_2_config,
+        motor_modern_design_2_en_config,
+        motor_modern_design_2_tpo_compact_config,
+        motor_modern_design_2_tpo_compact_en_config,
+    ):
+        cfg = fn()
+        assert "max_free_items" not in cfg
+        assert "max_addon_slots" not in cfg
+        assert "checkbox_layout" not in cfg
+
+    current_benefits = [
+        {"concept_key": f"free-{i}", "title": f"Free Perk {i}", "description": f"Complimentary perk description {i}.", "cost_status": "included"}
+        for i in range(1, 9)
+    ]
+    ctx = {"current_benefits": current_benefits, "available_addons": [], "fill_to_slots": 24, "is_sample": True}
+
+    html_default = render_design2_html({}, template_config=motor_modern_design_2_config(), render_context=ctx)
+    assert "Free Perk 6" in html_default
+    assert "Free Perk 7" not in html_default
+    assert "min-height: 68px;" in html_default
+    assert ">24</div>" in html_default
+
+    # 2. New 4 templates render exact capacities and right-rail cards
+    cfg_16 = motor_modern_design_2_free8_addon16_config()
+    html_16 = render_design2_html({}, template_config=cfg_16, render_context=ctx)
+    assert "Free Perk 8" in html_16
+    assert "min-height: 54px;" in html_16
+    assert ">16</div>" in html_16
+    assert ">17</div>" not in html_16
+    assert "车辆资料" in html_16
+
+    cfg_16_en = motor_modern_design_2_free8_addon16_en_config()
+    html_16_en = render_design2_html({}, template_config=cfg_16_en, render_context=ctx)
+    assert "Free Perk 8" in html_16_en
+    assert ">16</div>" in html_16_en
+    assert ">17</div>" not in html_16_en
+    assert "车辆资料" not in html_16_en
+
+    cfg_20 = motor_modern_design_2_free8_addon20_config()
+    html_20 = render_design2_html({}, template_config=cfg_20, render_context=ctx)
+    assert "Free Perk 8" in html_20
+    assert ">20</div>" in html_20
+    assert ">21</div>" not in html_20
+
+    cfg_tpo = motor_modern_design_2_free8_tpo_config()
+    html_tpo = render_design2_html({}, template_config=cfg_tpo, render_context=ctx)
+    assert "Free Perk 8" in html_tpo
+    assert "height: 640px;" in html_tpo
+    assert "Add-On" not in html_tpo
+
+
+
 
 
 
