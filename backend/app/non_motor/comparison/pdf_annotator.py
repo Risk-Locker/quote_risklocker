@@ -8,9 +8,9 @@ import fitz
 
 from app.non_motor.comparison.pdf_occurrence_finder import _build_locate_candidates
 
-_COLOR_DIFF = (0.93, 0.11, 0.14)
-_COLOR_REVIEW = (0.92, 0.62, 0.05)
-_COLOR_FOCUS = (0.15, 0.45, 0.90)
+_COLOR_DIFF = (0.98, 0.28, 0.28)
+_COLOR_REVIEW = (0.98, 0.78, 0.12)
+_COLOR_FOCUS = (0.20, 0.50, 0.95)
 
 _PROV_SPEC_MAP: dict[str, list[tuple[str, str]]] = {
     "policy_period": [("policy_summary_provenance", "period_from"), ("policy_summary_provenance", "period_to")],
@@ -163,29 +163,41 @@ def _collect_pair_highlight_targets(
     return targets
 
 
-def _find_best_page_rects(
+def _find_all_page_rects(
     doc: fitz.Document,
     query: str,
     fallback_query: str,
     preferred_page: int | None,
-) -> tuple[int | None, list[fitz.Rect]]:
+    *,
+    max_pages_hit: int = 6,
+) -> list[tuple[int, list[fitz.Rect]]]:
     total_pages = int(doc.page_count)
     cands = _build_locate_candidates(query, fallback_query)
     if not cands or total_pages <= 0:
-        return None, []
+        return []
     flags = getattr(fitz, "TEXT_DEHYPHENATE", 0)
-    page_order = []
+    page_order: list[int] = []
     if preferred_page and 1 <= preferred_page <= total_pages:
         page_order.append(preferred_page - 1)
-    page_order.extend(idx for idx in range(min(total_pages, 120)) if idx != (preferred_page - 1 if preferred_page else -1))
+    page_order.extend(
+        idx for idx in range(min(total_pages, 100)) if idx != (preferred_page - 1 if preferred_page else -1)
+    )
 
+    hits: list[tuple[int, list[fitz.Rect]]] = []
+    matched_terms: list[tuple[str, str]] | None = None
     for idx in page_order:
         page = doc[idx]
-        for term, _kind in cands[:5]:
+        search_terms = matched_terms if matched_terms is not None else cands[:5]
+        for term, kind in search_terms:
             rects = page.search_for(term, flags=flags)
             if rects:
-                return idx, rects[:10]
-    return None, []
+                hits.append((idx, rects[:10]))
+                if matched_terms is None:
+                    matched_terms = [(term, kind)]
+                break
+        if len(hits) >= max_pages_hit:
+            break
+    return hits
 
 
 def build_annotated_diff_pdf(
@@ -216,6 +228,21 @@ def build_annotated_diff_pdf(
             if isinstance(pv, dict):
                 raw_targets.extend(_collect_pair_highlight_targets(pv, slot=slot, payload=payload))
 
+    if not raw_targets and isinstance(summary, dict) and summary.get("available"):
+        raw_targets.extend(
+            _collect_pair_highlight_targets(
+                {
+                    "base_slot": "existing_policy",
+                    "must_check_rows": summary.get("must_check_rows") or [],
+                    "field_diffs": summary.get("field_diffs") or [],
+                    "property_item_diffs": summary.get("property_item_diffs") or [],
+                    "peril_diffs": summary.get("peril_diffs") or [],
+                },
+                slot=slot,
+                payload=payload,
+            )
+        )
+
     if focus_query.strip() or focus_fallback_query.strip():
         raw_targets.insert(0, {
             "label": focus_label.strip() or "Selected Field",
@@ -236,33 +263,32 @@ def build_annotated_diff_pdf(
             if lbl_key in seen_labels:
                 continue
             seen_labels.add(lbl_key)
-            page_idx, rects = _find_best_page_rects(
+            page_hits = _find_all_page_rects(
                 doc,
                 target["query"],
                 target.get("fallback") or "",
                 target.get("page"),
             )
-            if page_idx is None or not rects:
-                continue
-            fresh_rects = [
-                r for r in rects
-                if (page_idx, round(float(r.x0), 1), round(float(r.y0), 1)) not in seen_boxes
-            ]
-            if not fresh_rects:
-                continue
-            for r in fresh_rects:
-                seen_boxes.add((page_idx, round(float(r.x0), 1), round(float(r.y0), 1)))
-            page = doc[page_idx]
-            annot = page.add_highlight_annot(fresh_rects)
-            tone = target.get("tone")
-            color = _COLOR_FOCUS if tone == "focus" else (_COLOR_REVIEW if tone == "review" else _COLOR_DIFF)
-            annot.set_colors(stroke=color)
-            annot.set_opacity(0.38 if tone == "focus" else 0.32)
-            base_v = target.get("base_val") or "—"
-            slot_v = target.get("slot_val") or "—"
-            content = f"Master Key: {base_v}\nThis PDF: {slot_v}" if target.get("base_val") else f"Highlighted: {slot_v}"
-            annot.set_info(title=f"RiskLocker · {target['label']}", content=content)
-            annot.update()
+            for page_idx, rects in page_hits:
+                fresh_rects = [
+                    r for r in rects
+                    if (page_idx, round(float(r.x0), 1), round(float(r.y0), 1)) not in seen_boxes
+                ]
+                if not fresh_rects:
+                    continue
+                for r in fresh_rects:
+                    seen_boxes.add((page_idx, round(float(r.x0), 1), round(float(r.y0), 1)))
+                page = doc[page_idx]
+                annot = page.add_highlight_annot(fresh_rects)
+                tone = target.get("tone")
+                color = _COLOR_FOCUS if tone == "focus" else (_COLOR_REVIEW if tone == "review" else _COLOR_DIFF)
+                annot.set_colors(stroke=color)
+                annot.set_opacity(0.42 if tone == "focus" else (0.45 if tone == "review" else 0.40))
+                base_v = target.get("base_val") or "—"
+                slot_v = target.get("slot_val") or "—"
+                content = f"Master Key: {base_v}\nThis PDF: {slot_v}" if target.get("base_val") else f"Highlighted: {slot_v}"
+                annot.set_info(title=f"RiskLocker · {target['label']}", content=content)
+                annot.update()
         return doc.tobytes(deflate=True)
     finally:
         doc.close()
