@@ -114,6 +114,7 @@ export function WorkspaceDockPaneContent({
     <div className="h-full rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white overflow-hidden">
       <NonMotorPdfDrawer
         sessionId={currentSession.id}
+        session={currentSession}
         documents={currentSession.documents}
         activeSlot={inspectedSlot}
         pageNumber={inspectedPage}
