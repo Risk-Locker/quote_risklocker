@@ -1002,14 +1002,15 @@ def test_no_perils_decimal_math_55pct_and_0pct_ncd() -> None:
 def test_roadtax_included_label_and_no_perils_across_all_styles() -> None:
     fp = build_teaser_fact_pack(_no_perils_sample_data(), pricing_precision="exact")
 
-    # Default include_no_perils=False hides no-perils lines while clarifying Roadtax & Runner Fee Included
+    # Default include_no_perils=False hides no-perils section while clarifying Roadtax & Runner Fee Included & bolding prices
     default_msg = render_builtin_teaser(fp, {"format": "executive_points"})
-    assert "TOTAL PAYABLE (Roadtax & Runner Fee Included): RM 738.00" in default_msg
-    assert "Without Add-ons / Perils" not in default_msg
+    assert "• Motor Insurance: *RM 598.00*" in default_msg
+    assert "*TOTAL PAYABLE (Roadtax & Runner Fee Included): RM 738.00*" in default_msg
+    assert "BASIC MOTOR INSURANCE ONLY" not in default_msg
     assert "377.95" not in default_msg
     assert verify_teaser_numbers(default_msg, fp)["math_verified"] is True
 
-    # Roadtax only / Runner only / Hidden roadtax mode
+    # Roadtax only / Runner only
     rt_only_msg = render_builtin_teaser(
         build_teaser_fact_pack(_no_perils_sample_data(runner_fee=0.0, inc_rf=False)),
         {"format": "executive_points"},
@@ -1021,24 +1022,57 @@ def test_roadtax_included_label_and_no_perils_across_all_styles() -> None:
     )
     assert "(Runner Fee Included)" in rf_only_msg
 
-    # Checkbox checked renders tailored no-perils across all 4 styles & verifies numbers
+    # Checkbox checked renders a SEPARATE no-perils section AFTER the main comparison across all 4 styles
     for style in ("executive_points", "value_pitch", "short_ping", "conversational"):
-        msg = render_builtin_teaser(fp, {"format": style, "include_no_perils": True})
-        assert "377.95" in msg
-        assert "517.95" in msg
+        msg = render_builtin_teaser(fp, {"format": style, "include_no_perils": True, "tone": "friendly"})
+        assert "*RM 377.95*" in msg
+        assert "RM 517.95*" in msg
+        assert "* *" not in msg
+        assert "\n\n\n" not in msg
         assert "Roadtax & Runner Fee Included" in msg or "Roadtax & Runner Fee included" in msg
+        if style in {"executive_points", "value_pitch"}:
+            main_part, np_part = msg.split("BASIC MOTOR INSURANCE ONLY", 1)
+            assert "377.95" not in main_part
+            assert "517.95" not in main_part
+            assert "━━━━━━━━━━━━━━━━━━━━━━" in main_part
+            assert "*RM 377.95*" in np_part
+            assert "*Total Payable (Roadtax & Runner Fee Included): RM 517.95*" in np_part
         assert verify_teaser_numbers(msg, fp)["math_verified"] is True
 
-    # Blueprint without explicit {{no_perils_line}} still appends no-perils when checked
+    # All 4 tones produce distinct phrasing for the separate no-perils section
+    tone_msgs = {
+        t: render_builtin_teaser(fp, {"format": "executive_points", "include_no_perils": True, "tone": t})
+        for t in ("professional", "friendly", "direct", "casual")
+    }
+    assert len(set(tone_msgs.values())) == 4
+    assert "In case you're interested" in tone_msgs["friendly"]
+    assert "Should you prefer" in tone_msgs["professional"]
+
+    # Value Highlight + notes with comparative RM deltas + RM towing/perils verify with 0 warnings
+    rich_data = _no_perils_sample_data()
+    rich_data["entries"][0]["towing_limit"] = "RM 300"
+    rich_data["entries"][0]["ranking_explanation"] = "RM 83.30 cheaper than Takaful Malaysia"
+    rich_data["entries"][0]["detailed_perils"] = [{"name": "PA Coverage", "coverage_limit": "RM 15,000"}]
+    fp_rich = build_teaser_fact_pack(rich_data, pricing_precision="exact")
+    rich_msg = render_builtin_teaser(
+        fp_rich,
+        {"format": "value_pitch", "include_no_perils": True, "include_perils": True, "include_specs": True},
+    )
+    rich_ver = verify_teaser_numbers(rich_msg, fp_rich)
+    assert rich_ver["math_verified"] is True
+    assert rich_ver["math_warnings"] == []
+
+    # Blueprint without explicit {{no_perils_section}} places the separate no-perils section after entries_block
     bp_msg = render_blueprint(
         "{{header_title}}\n{{entries_block}}",
         "*{{display_company_name}}*\n   • Motor: {{motor_premium}}\n   • Total {{roadtax_included_tag}}: {{final_payable}}",
         fp,
         {"include_no_perils": True},
     )
-    assert "377.95" in bp_msg
-    assert "517.95" in bp_msg
-    assert "(Roadtax & Runner Fee Included)" in bp_msg
+    assert "BASIC MOTOR INSURANCE ONLY" in bp_msg
+    assert bp_msg.index("RM 738.00") < bp_msg.index("BASIC MOTOR INSURANCE ONLY")
+    assert "*RM 377.95*" in bp_msg
+    assert "*Total Payable (Roadtax & Runner Fee Included): RM 517.95*" in bp_msg
     assert verify_teaser_numbers(bp_msg, fp)["math_verified"] is True
 
 
