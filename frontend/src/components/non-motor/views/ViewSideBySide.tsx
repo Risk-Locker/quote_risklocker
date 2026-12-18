@@ -78,6 +78,7 @@ export function ViewSideBySide({
       <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white overflow-x-auto">
         <div style={{ minWidth: `${tableMinWidth}px` }}>
           <SlotMatrixHeader
+            sessionId={session.id}
             shownSlots={shownSlots}
             baselineSlot="existing_policy"
             gridTemplateColumns={gridTemplateColumns}
