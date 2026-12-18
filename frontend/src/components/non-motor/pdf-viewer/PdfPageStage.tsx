@@ -1,18 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { NonMotorPdfLocateBox, NonMotorSlotKey } from "../types";
-import { getCachedPdfDocument, loadPdfJs } from "./pdfDocumentCache";
+import type { AutoHighlightTarget } from "./pdfClientSearch";
+import { PdfContinuousPage, type PdfHighlightTone } from "./PdfContinuousPage";
+import { getCachedPdfDocument } from "./pdfDocumentCache";
 
-export type PdfHighlightTone = "diff" | "review" | "match" | "info";
+export type { PdfHighlightTone };
 
 type PdfPageStageProps = {
   sessionId: string;
   slot: NonMotorSlotKey;
   docCacheKey: string;
-  pageNumber: number;
+  focusPage: number;
+  scrollNonce: number;
   zoomPct: number;
   fitWidth: boolean;
   boxes: NonMotorPdfLocateBox[];
@@ -21,39 +25,18 @@ type PdfPageStageProps = {
   highlightNonce: number;
   label?: string | null;
   filename: string;
+  autoTargets?: AutoHighlightTarget[];
   onTotalPages?: (total: number) => void;
+  onVisiblePageChange?: (page: number) => void;
+  onPdfLoaded?: (pdfDoc: PDFDocumentProxy) => void;
 };
-
-function getHighlightClasses(tone: PdfHighlightTone, isPrimary: boolean) {
-  if (tone === "diff") {
-    return {
-      ring: isPrimary ? "ring-2 ring-[var(--rl-red)]" : "ring-1 ring-[var(--rl-red)]",
-      bg: isPrimary ? "rgba(237, 28, 36, 0.20)" : "rgba(237, 28, 36, 0.10)",
-    };
-  }
-  if (tone === "review") {
-    return {
-      ring: isPrimary ? "ring-2 ring-amber-500" : "ring-1 ring-amber-500",
-      bg: isPrimary ? "rgba(245, 158, 11, 0.24)" : "rgba(245, 158, 11, 0.12)",
-    };
-  }
-  if (tone === "match") {
-    return {
-      ring: isPrimary ? "ring-2 ring-emerald-600" : "ring-1 ring-emerald-600",
-      bg: isPrimary ? "rgba(16, 185, 129, 0.20)" : "rgba(16, 185, 129, 0.10)",
-    };
-  }
-  return {
-    ring: isPrimary ? "ring-2 ring-[var(--rl-black)]" : "ring-1 ring-[var(--rl-black)]",
-    bg: isPrimary ? "rgba(27, 23, 23, 0.14)" : "rgba(27, 23, 23, 0.07)",
-  };
-}
 
 export function PdfPageStage({
   sessionId,
   slot,
   docCacheKey,
-  pageNumber,
+  focusPage,
+  scrollNonce,
   zoomPct,
   fitWidth,
   boxes,
@@ -61,22 +44,21 @@ export function PdfPageStage({
   tone,
   highlightNonce,
   label,
-  filename,
+  autoTargets = [],
   onTotalPages,
+  onVisiblePageChange,
+  onPdfLoaded,
 }: PdfPageStageProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const activeBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const [renderState, setRenderState] = useState<"loading" | "loaded" | "error">("loading");
-  const [pageSize, setPageSize] = useState<{ width: number; height: number; scale: number }>({
-    width: 620,
-    height: 840,
-    scale: 1,
-  });
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [loadState, setLoadState] = useState<"loading" | "loaded" | "error">("loading");
+  const [aspectRatio, setAspectRatio] = useState<number>(1.414);
   const [containerWidth, setContainerWidth] = useState<number>(620);
   const [retryTick, setRetryTick] = useState(0);
+  const [renderedTick, setRenderedTick] = useState(0);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -92,169 +74,144 @@ export function PdfPageStage({
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
-    let textLayerTask: { cancel: () => void } | null = null;
+    let alive = true;
+    setLoadState("loading");
+    setPdfDoc(null);
+    pageRefs.current.clear();
 
-    setRenderState("loading");
-
-    (async () => {
-      try {
-        const [pdfjs, pdfDoc] = await Promise.all([
-          loadPdfJs(),
-          getCachedPdfDocument(sessionId, slot, docCacheKey, retryTick),
-        ]);
-        if (cancelled) return;
-        onTotalPages?.(pdfDoc.numPages);
-
-        const safePage = Math.max(1, Math.min(pdfDoc.numPages, Math.round(pageNumber || 1)));
-        const page = await pdfDoc.getPage(safePage);
-        if (cancelled) return;
-
-        const baseViewport = page.getViewport({ scale: 1 });
-        const targetCssWidth = fitWidth
-          ? Math.max(240, containerWidth - 28)
-          : Math.max(240, Math.round((zoomPct / 100) * 680));
-        const scale = targetCssWidth / Math.max(1, baseViewport.width);
-        const viewport = page.getViewport({ scale });
-
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
-        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
-        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-
-        setPageSize({ width: viewport.width, height: viewport.height, scale: viewport.scale });
-
-        const task = page.render({
-          canvas,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        });
-        renderTask = task;
-        await task.promise;
-        if (cancelled) return;
-
-        const textHost = textLayerRef.current;
-        if (textHost) {
-          textHost.innerHTML = "";
-          textHost.style.setProperty("--total-scale-factor", String(viewport.scale));
-          const textContent = await page.getTextContent();
-          if (cancelled) return;
-          const tl = new pdfjs.TextLayer({
-            textContentSource: textContent,
-            container: textHost,
-            viewport,
-          });
-          textLayerTask = tl;
-          await tl.render();
+    void getCachedPdfDocument(sessionId, slot, docCacheKey, retryTick)
+      .then(async (doc) => {
+        if (!alive) return;
+        onTotalPages?.(doc.numPages);
+        onPdfLoaded?.(doc);
+        try {
+          const p1 = await doc.getPage(1);
+          const vp = p1.getViewport({ scale: 1 });
+          if (alive && vp.width > 0) setAspectRatio(vp.height / vp.width);
+        } catch {}
+        if (alive) {
+          setPdfDoc(doc);
+          setLoadState("loaded");
         }
-
-        if (!cancelled) setRenderState("loaded");
-      } catch (err) {
-        if (cancelled) return;
-        const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
-        if (name === "RenderingCancelledException" || name === "AbortException") return;
-        setRenderState("error");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      try { renderTask?.cancel(); } catch {}
-      try { textLayerTask?.cancel(); } catch {}
-    };
-  }, [sessionId, slot, docCacheKey, pageNumber, zoomPct, fitWidth, containerWidth, retryTick, onTotalPages]);
-
-  useEffect(() => {
-    if (renderState !== "loaded") return;
-    if (boxes.length > 0 && activeBoxRef.current) {
-      const raf = requestAnimationFrame(() => {
-        activeBoxRef.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      })
+      .catch(() => {
+        if (alive) setLoadState("error");
       });
-      return () => cancelAnimationFrame(raf);
+    return () => {
+      alive = false;
+    };
+  }, [sessionId, slot, docCacheKey, retryTick, onTotalPages, onPdfLoaded]);
+
+  // Track visible page while scrolling normally
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || !pdfDoc || typeof IntersectionObserver === "undefined") return;
+    const ratios = new Map<number, number>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const p = Number(e.target.getAttribute("data-page-number") || 0);
+          if (p > 0) ratios.set(p, e.intersectionRatio);
+        }
+        let bestPage = 0;
+        let bestRatio = 0;
+        ratios.forEach((r, p) => {
+          if (r > bestRatio) {
+            bestRatio = r;
+            bestPage = p;
+          }
+        });
+        if (bestPage > 0 && bestRatio > 0.15) onVisiblePageChange?.(bestPage);
+      },
+      { root, threshold: [0.15, 0.4, 0.7] },
+    );
+    pageRefs.current.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [pdfDoc, onVisiblePageChange]);
+
+  // Immediate scroll to target page on click/page navigation
+  useEffect(() => {
+    if (loadState !== "loaded" || !pdfDoc) return;
+    const pageEl = pageRefs.current.get(Math.max(1, Math.min(pdfDoc.numPages, focusPage)));
+    if (pageEl) {
+      pageEl.scrollIntoView({ behavior: "auto", block: "start" });
     }
-    if (boxes.length === 0 && scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-  }, [renderState, boxes, activeBoxIndex, highlightNonce, pageNumber]);
+  }, [loadState, pdfDoc, focusPage, scrollNonce]);
+
+  // Smooth-center the exact highlight box once available
+  useEffect(() => {
+    if (loadState !== "loaded" || !boxes.length || !activeBoxRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      activeBoxRef.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [loadState, boxes, activeBoxIndex, highlightNonce, renderedTick]);
+
+  const registerPageRef = useCallback((pno: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(pno, el);
+    else pageRefs.current.delete(pno);
+  }, []);
+
+  const registerActiveBoxRef = useCallback((el: HTMLDivElement | null) => {
+    activeBoxRef.current = el;
+  }, []);
+
+  const handleRenderedPage = useCallback((pno: number) => {
+    if (pno === focusPage) setRenderedTick((n) => n + 1);
+  }, [focusPage]);
+
+  const targetCssWidth = fitWidth
+    ? Math.max(240, containerWidth - 28)
+    : Math.max(240, Math.round((zoomPct / 100) * 680));
+
+  const pageNumbers = pdfDoc ? Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1) : [];
 
   return (
     <div
       ref={scrollContainerRef}
-      className="flex-1 min-h-0 overflow-auto bg-[#f0f1f4] p-3 flex justify-center items-start"
+      className="flex-1 min-h-0 overflow-auto bg-[#f0f1f4] p-3 flex flex-col items-center gap-3"
     >
-      <div
-        aria-label={`${filename} page ${pageNumber}`}
-        className="relative bg-white border border-[var(--rl-border)] shadow-[var(--rl-shadow)] shrink-0"
-        style={{
-          width: `${pageSize.width}px`,
-          minHeight: renderState === "error" ? "260px" : `${pageSize.height}px`,
-          ["--scale-round-x" as string]: "1px",
-          ["--scale-round-y" as string]: "1px",
-        }}
-      >
-        {renderState === "loading" && (
-          <div className="absolute inset-0 z-10 bg-[#f8f9fa]/85 flex items-center justify-center text-[11.5px] font-mono text-[var(--rl-text-muted)]">
-            Rendering page {pageNumber}…
-          </div>
-        )}
+      {loadState === "loading" && (
+        <div className="min-h-[360px] w-full flex items-center justify-center text-[11.5px] font-mono text-[var(--rl-text-muted)]">
+          Loading PDF…
+        </div>
+      )}
 
-        {renderState === "error" ? (
-          <div className="min-h-[260px] w-full flex flex-col items-center justify-center gap-2.5 p-6 text-center">
-            <div className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">
-              Could not load PDF page {pageNumber}
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              icon={<ArrowCounterClockwise size={13} weight="bold" />}
-              onClick={() => setRetryTick((n) => n + 1)}
-            >
-              Retry PDF
-            </Button>
-          </div>
-        ) : (
-          <>
-            <canvas ref={canvasRef} className="block" />
-            <div
-              ref={textLayerRef}
-              className="rl-pdf-text-layer"
-              style={{ ["--total-scale-factor" as string]: String(pageSize.scale) }}
-            />
-          </>
-        )}
+      {loadState === "error" && (
+        <div className="min-h-[260px] w-full flex flex-col items-center justify-center gap-2.5 p-6 text-center bg-white border border-[var(--rl-border)]">
+          <div className="text-[12.5px] font-semibold text-[var(--rl-text-strong)]">Could not load PDF document</div>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            icon={<ArrowCounterClockwise size={13} weight="bold" />}
+            onClick={() => setRetryTick((n) => n + 1)}
+          >
+            Retry PDF
+          </Button>
+        </div>
+      )}
 
-        {renderState !== "error" &&
-          boxes.map((box, idx) => {
-            const isPrimary = idx === activeBoxIndex || (activeBoxIndex >= boxes.length && idx === 0);
-            const styles = getHighlightClasses(tone, isPrimary);
-            return (
-              <div
-                key={`${box.x0}-${box.y0}-${idx}`}
-                ref={isPrimary ? activeBoxRef : undefined}
-                data-testid="pdf-highlight-box"
-                style={{
-                  left: `${box.x0 * 100}%`,
-                  top: `${box.y0 * 100}%`,
-                  width: `${Math.max(0.6, (box.x1 - box.x0) * 100)}%`,
-                  height: `${Math.max(1.0, (box.y1 - box.y0) * 100)}%`,
-                  backgroundColor: styles.bg,
-                }}
-                className={`absolute z-10 pointer-events-none rounded-[2px] transition-all duration-150 ${styles.ring}`}
-              >
-                {isPrimary && label && (
-                  <span className="absolute -top-5 left-0 max-w-[210px] truncate rounded-[3px] bg-[var(--rl-black)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-sm">
-                    {label}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-      </div>
+      {loadState === "loaded" &&
+        pdfDoc &&
+        pageNumbers.map((pno) => (
+          <PdfContinuousPage
+            key={`${docCacheKey}-p${pno}`}
+            pdfDoc={pdfDoc}
+            docKey={`${sessionId}:${slot}:${docCacheKey}`}
+            pageNumber={pno}
+            targetCssWidth={targetCssWidth}
+            aspectRatio={aspectRatio}
+            focusBoxes={pno === focusPage ? boxes : []}
+            activeBoxIndex={activeBoxIndex}
+            tone={tone}
+            label={label}
+            autoTargets={autoTargets}
+            registerPageRef={registerPageRef}
+            registerActiveBoxRef={registerActiveBoxRef}
+            onRenderedPage={handleRenderedPage}
+          />
+        ))}
     </div>
   );
 }
