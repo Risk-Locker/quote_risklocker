@@ -21,6 +21,7 @@ from app.services.marketing_comparison.whatsapp_teaser_factpack import (
     ALLOWED_TEMPLATE_TOKENS,
     BUILTIN_TEASER_STYLES,
     build_teaser_fact_pack,
+    normalize_pricing_precision,
     normalize_teaser_options,
     verify_teaser_numbers,
 )
@@ -73,7 +74,12 @@ def get_confirmed_tenure_teaser(
     if not row:
         return None
     sel_ids = [str(x) for x in (row.selected_entry_ids or []) if x]
-    fp_pack = build_teaser_fact_pack(comparison_data, selected_entry_ids=sel_ids or None)
+    snap_precision = normalize_pricing_precision((row.options_snapshot or {}).get("pricing_precision"))
+    fp_pack = build_teaser_fact_pack(
+        comparison_data,
+        selected_entry_ids=sel_ids or None,
+        pricing_precision=snap_precision,
+    )
     return _serialize_confirmed_teaser(row, fp_pack, db)
 
 
@@ -94,7 +100,12 @@ def confirm_tenure_whatsapp_teaser(
         raise ValueError("Teaser text cannot be empty.")
 
     sel_ids = [str(x) for x in (payload.get("selected_entry_ids") or []) if x]
-    fact_pack = build_teaser_fact_pack(comparison_data, selected_entry_ids=sel_ids or None)
+    norm_opts = normalize_teaser_options(payload.get("options"))
+    fact_pack = build_teaser_fact_pack(
+        comparison_data,
+        selected_entry_ids=sel_ids or None,
+        pricing_precision=norm_opts["pricing_precision"],
+    )
     resolved_ids = [e["id"] for e in fact_pack["entries"]]
     quote_mode = fact_pack["quote_mode"]
 
@@ -190,8 +201,10 @@ def get_whatsapp_teaser_studio_state(
     get_comparison_fn: Callable[[Session, str], dict[str, Any]],
     *,
     initial_session_id: str | None = None,
+    pricing_precision: str | None = None,
 ) -> dict[str, Any]:
     """Pure read-only bootstrap payload for the WhatsApp Teaser Studio."""
+    norm_precision = normalize_pricing_precision(pricing_precision)
     data = get_comparison_fn(db, tenure_id)
     tenure = data.get("tenure") or {}
     all_entries = list(data.get("entries") or [])
@@ -215,24 +228,44 @@ def get_whatsapp_teaser_studio_state(
     target_ids = initial_selected_ids or (
         confirmed["selected_entry_ids"] if (confirmed and not initial_session_id and confirmed.get("selected_entry_ids")) else None
     )
-    fact_pack = build_teaser_fact_pack(data, selected_entry_ids=target_ids)
+    active_precision = (
+        normalize_pricing_precision((confirmed.get("options_snapshot") or {}).get("pricing_precision"))
+        if (confirmed and not initial_session_id and not pricing_precision)
+        else norm_precision
+    )
+    fact_pack = build_teaser_fact_pack(
+        data,
+        selected_entry_ids=target_ids,
+        pricing_precision=active_precision,
+    )
     default_tpl = resolve_default_template(db, user, fact_pack["quote_mode"])
 
     if confirmed and not initial_session_id:
+        conf_opts = normalize_teaser_options(confirmed.get("options_snapshot"))
+        conf_fp_pack = build_teaser_fact_pack(
+            data,
+            selected_entry_ids=target_ids,
+            pricing_precision=conf_opts["pricing_precision"],
+        )
         initial_render = {
             "teaser_text": confirmed["teaser_text"],
             "quote_mode": confirmed["quote_mode"],
             "selected_entry_ids": confirmed["selected_entry_ids"],
             "template_id": confirmed["template_id"],
             "builtin_style_id": confirmed["builtin_style_id"],
-            "options": normalize_teaser_options(confirmed.get("options_snapshot")),
+            "options": conf_opts,
             "pricing_fingerprint": confirmed["pricing_fingerprint"],
             "source_mode": confirmed["source_mode"],
             "ai_used": confirmed["source_mode"] == "ai",
             "ai_fallback_reason": None,
-            **verify_teaser_numbers(confirmed["teaser_text"], fact_pack),
+            **verify_teaser_numbers(confirmed["teaser_text"], conf_fp_pack),
         }
     else:
+        init_opts_override: dict[str, Any] = {"pricing_precision": norm_precision}
+        if initial_session_id:
+            init_opts_override["cta_mode"] = "pdf_attached"
+        if default_tpl and default_tpl.style_config:
+            init_opts_override = {**dict(default_tpl.style_config), **init_opts_override}
         initial_render = render_teaser_for_comparison(
             db,
             user,
@@ -240,7 +273,7 @@ def get_whatsapp_teaser_studio_state(
             selected_entry_ids=target_ids,
             template_id=default_tpl.id if default_tpl else None,
             builtin_style_id=None if default_tpl else "executive_points",
-            options={"cta_mode": "pdf_attached"} if initial_session_id else None,
+            options=init_opts_override,
             use_ai=False,
         )
 
@@ -328,9 +361,12 @@ def get_whatsapp_teaser_studio_state(
                 "final_payable": q2(e["final_payable"]),
                 "has_discount": e["has_discount"],
                 "discount_amount": q2(e["discount_amount"]),
+                "has_no_perils_option": e["has_no_perils_option"],
+                "no_perils_motor_premium": q2(e["no_perils_motor_premium"]) if e["no_perils_motor_premium"] is not None else None,
+                "no_perils_final_payable": q2(e["no_perils_final_payable"]) if e["no_perils_final_payable"] is not None else None,
                 "perils": e["perils"],
             }
-            for e in build_teaser_fact_pack(data, selected_entry_ids=None)["entries"]
+            for e in build_teaser_fact_pack(data, selected_entry_ids=None, pricing_precision=norm_precision)["entries"]
         ],
         "all_entries_count": len(all_entries),
         "hidden_entries_count": sum(1 for e in all_entries if e.get("is_hidden")),
@@ -349,6 +385,7 @@ def get_quick_whatsapp_teaser(
     tenure_id: str,
     get_comparison_fn: Callable[[Session, str], dict[str, Any]],
     user: User | None = None,
+    pricing_precision: str | None = None,
 ) -> dict[str, Any]:
     """Read-only endpoint payload: returns confirmed teaser if locked, else default template render."""
     data = get_comparison_fn(db, tenure_id)
@@ -364,18 +401,20 @@ def get_quick_whatsapp_teaser(
             "template_id": confirmed["template_id"],
         }
 
-    fact_pack = build_teaser_fact_pack(data)
+    norm_precision = normalize_pricing_precision(pricing_precision)
+    fact_pack = build_teaser_fact_pack(data, pricing_precision=norm_precision)
     default_tpl = resolve_default_template(db, user, fact_pack["quote_mode"])
     if default_tpl:
+        tpl_opts = {**(default_tpl.style_config or {}), "pricing_precision": norm_precision}
         text = render_blueprint(
             default_tpl.template_body,
             default_tpl.entry_block_body or "",
             fact_pack,
-            default_tpl.style_config,
+            tpl_opts,
         )
         tpl_id = default_tpl.id
     else:
-        text = render_builtin_teaser(fact_pack, {"format": "executive_points"})
+        text = render_builtin_teaser(fact_pack, {"format": "executive_points", "pricing_precision": norm_precision})
         tpl_id = None
 
     return {
