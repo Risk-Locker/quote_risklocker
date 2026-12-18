@@ -457,17 +457,30 @@ export function Design2CanvasView({
     return false;
   }, [covType, fields]);
 
-  const addonCards = useMemo(() => {
-    return buildUnifiedMatrixCards(currentBenefits, availableAddons, selSet, 0, 24, insurer, vehicleType, carModel, fields, excludeBetterment);
-  }, [currentBenefits, availableAddons, selSet, insurer, vehicleType, carModel, fields, excludeBetterment]);
-
-  const freeItems = useMemo(() => {
-    return extractFreeCoverageItems(currentBenefits, insurer, 6, vehicleType, carModel, fields);
-  }, [currentBenefits, insurer, vehicleType, carModel, fields]);
-
   const langMode = String(config?.language_mode || fields?.language_mode?.value || fields?.language_mode || "bilingual").trim().toLowerCase();
   const isEnglishOnly = langMode === "en" || langMode === "english" || langMode === "english_only";
   const hideAddonUpgrades = Boolean(config?.hide_addon_upgrades);
+  const maxFreeItems = Number(config?.max_free_items || 6);
+  const maxAddonSlots = hideAddonUpgrades ? 0 : Number(config?.max_addon_slots || 24);
+  const checkboxLayout = String(config?.checkbox_layout || "bottom").trim().toLowerCase();
+  const isRightRail = checkboxLayout === "right_rail";
+  const isFree8Compact = maxFreeItems >= 8;
+  const cardMinH = isRightRail ? 54 : 68;
+  const gridGap = isRightRail ? "4.5px 6px" : "5px 6.5px";
+  const iconSize = isRightRail ? 34 : 38;
+  const freeGridPad = isFree8Compact ? "10px 14px 8px 14px" : "12px 14px 10px 14px";
+  const freeGridGap = isFree8Compact ? "8px 10px" : "11px 10px";
+  const bankPad = isFree8Compact ? "6px 14px 9px 14px" : "8px 14px 12px 14px";
+  const midDividerMargin = isFree8Compact ? "8px 0 7px 0" : "12px 0 9px 0";
+
+  const addonCards = useMemo(() => {
+    return buildUnifiedMatrixCards(currentBenefits, availableAddons, selSet, 0, maxAddonSlots, insurer, vehicleType, carModel, fields, excludeBetterment);
+  }, [currentBenefits, availableAddons, selSet, maxAddonSlots, insurer, vehicleType, carModel, fields, excludeBetterment]);
+
+  const freeItems = useMemo(() => {
+    return extractFreeCoverageItems(currentBenefits, insurer, maxFreeItems, vehicleType, carModel, fields);
+  }, [currentBenefits, insurer, maxFreeItems, vehicleType, carModel, fields]);
+
   const rawPageH = config?.page_profile?.height ?? config?.canvas?.height;
   const effectiveHeight = hideAddonUpgrades ? Number(rawPageH || 580) : height;
 
@@ -488,8 +501,8 @@ export function Design2CanvasView({
   const rtVis = vis("roadtax");
   const rfVis = vis("runner_fee");
   const totVis = vis("total_amount");
-  const page1Cards = addonCards.slice(0, 24);
-  const overflowCards = addonCards.slice(24);
+  const page1Cards = addonCards.slice(0, maxAddonSlots);
+  const overflowCards = addonCards.slice(maxAddonSlots);
   // Strictly single-page quotation: Sheet 2 disabled so document is 1 page only
   const showPage2 = false;
   const selectedScheduleRows = useMemo(() => {
@@ -773,7 +786,7 @@ export function Design2CanvasView({
                     <FreeCoverageGiftSvg width={28} height={24} />
                     <span>{insurer ? <><span style={{ textTransform: "uppercase" }}>{insurer.split(" ")[0]}</span>{" "}</> : null}Free Added Coverage</span>
                   </div>
-                  <div style={{ padding: "12px 14px 10px 14px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "11px 10px", alignContent: "start" }}>
+                  <div style={{ padding: freeGridPad, display: "grid", gridTemplateColumns: "1fr 1fr", gap: freeGridGap, alignContent: "start" }}>
                     {freeItems.length > 0 ? (
                       freeItems.map((fi, idx) => (
                         <div key={idx} style={{ display: "flex", alignItems: "flex-start", gap: "6px" }}>
@@ -810,7 +823,7 @@ export function Design2CanvasView({
                   </div>
                 </div>
 
-                <div style={{ padding: "8px 14px 12px 14px", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "6px" }}>
+                <div style={{ padding: bankPad, display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "6px" }}>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontSize: "11.4px", fontWeight: 800, color: "#E52320", marginBottom: "4px", lineHeight: 1.2, whiteSpace: "nowrap" }}>
                       Company Bank Details{!isEnglishOnly && <>{" "}<span style={{ fontSize: "10.2px", fontWeight: 700, color: "#544F4E" }}>公司银行戶口</span></>}
@@ -864,7 +877,7 @@ export function Design2CanvasView({
           {!hideAddonUpgrades && (
             <>
               {/* Structural Hairline 3: Mid-Page Horizontal Divider */}
-              <div style={{ height: "1px", background: "#64748B", margin: "12px 0 9px 0", flexShrink: 0 }} />
+              <div style={{ height: "1px", background: "#64748B", margin: midDividerMargin, flexShrink: 0 }} />
 
               {/* Lower Section: Add-On Upgrades ++ */}
               <div style={{ flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -879,42 +892,37 @@ export function Design2CanvasView({
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridAutoRows: "minmax(68px, auto)", gap: "5px 6.5px" }}>
-                  {page1Cards.map((card: UnifiedAddonCard) => (
-                    <div
-                      key={card.id}
-                      style={{
-                        borderRadius: "6px",
-                        background: "#F8F9FC",
-                        boxShadow: "0 1px 2px rgba(15, 23, 42, 0.045)",
-                        display: "flex",
-                        alignItems: "stretch",
-                        minHeight: "68px",
-                        height: "auto",
-                        boxSizing: "border-box",
-                      }}
-                    >
-                      <div style={{ flex: "0 0 36px", display: "flex", alignItems: "center", justifyContent: "center", paddingLeft: "2px" }}>
-                        <Design2CardIconMedia assetId={card.asset_id} iconHint={card.icon_hint} size={38} />
-                      </div>
-                      <div style={{ flex: 1, minWidth: 0, padding: "3.5px 4px 3px 1.5px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
-                        <div style={{ minHeight: 0 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "2px" }}>
-                            <div
-                              style={{
-                                fontSize: "11.8px",
-                                fontWeight: 700,
-                                color: "#0F172A",
-                                lineHeight: 1.15,
-                                wordBreak: "break-word",
-                                whiteSpace: "pre-line",
-                              }}
-                            >
-                              {card.title}
-                            </div>
-                            <div style={{ fontSize: "9.4px", fontWeight: 700, color: "#475569", flexShrink: 0, lineHeight: 1, paddingTop: "1px" }}>
-                              {card.serial_number}
-                            </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridAutoRows: `minmax(${cardMinH}px, auto)`, gap: gridGap }}>
+                  {page1Cards.map((card: UnifiedAddonCard) =>
+                    isRightRail ? (
+                      <div
+                        key={card.id}
+                        style={{
+                          borderRadius: "6px",
+                          background: "#F8F9FC",
+                          boxShadow: "0 1px 2px rgba(15, 23, 42, 0.045)",
+                          display: "flex",
+                          alignItems: "stretch",
+                          minHeight: `${cardMinH}px`,
+                          height: "auto",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <div style={{ flex: "0 0 34px", display: "flex", alignItems: "center", justifyContent: "center", paddingLeft: "2px" }}>
+                          <Design2CardIconMedia assetId={card.asset_id} iconHint={card.icon_hint} size={iconSize} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0, padding: "3.5px 2px 3.5px 1.5px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
+                          <div
+                            style={{
+                              fontSize: "11.8px",
+                              fontWeight: 700,
+                              color: "#0F172A",
+                              lineHeight: 1.15,
+                              wordBreak: "break-word",
+                              whiteSpace: "pre-line",
+                            }}
+                          >
+                            {card.title}
                           </div>
                           {card.value && (
                             <div style={{ fontSize: "11.0px", fontWeight: 700, color: "#15803D", marginTop: "1px", lineHeight: 1.15, wordBreak: "break-word" }}>
@@ -938,16 +946,97 @@ export function Design2CanvasView({
                             </div>
                           )}
                         </div>
-                        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginTop: "auto", paddingTop: "1px", flexShrink: 0 }}>
-                          {card.is_selected ? (
-                            <Box2CheckedStampSvg />
-                          ) : (
-                            <div style={{ width: "13.5px", height: "13.5px", border: "1.8px solid #64748B", borderRadius: "3px", background: "#FFFFFF" }} />
-                          )}
+                        <div
+                          style={{
+                            flex: "0 0 22px",
+                            padding: "3.5px 4px 3.5px 0",
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "space-between",
+                            alignItems: "flex-end",
+                          }}
+                        >
+                          <div style={{ fontSize: "9.4px", fontWeight: 700, color: "#475569", flexShrink: 0, lineHeight: 1 }}>
+                            {card.serial_number}
+                          </div>
+                          <div style={{ flexShrink: 0 }}>
+                            {card.is_selected ? (
+                              <Box2CheckedStampSvg />
+                            ) : (
+                              <div style={{ width: "13.5px", height: "13.5px", border: "1.8px solid #64748B", borderRadius: "3px", background: "#FFFFFF" }} />
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    ) : (
+                      <div
+                        key={card.id}
+                        style={{
+                          borderRadius: "6px",
+                          background: "#F8F9FC",
+                          boxShadow: "0 1px 2px rgba(15, 23, 42, 0.045)",
+                          display: "flex",
+                          alignItems: "stretch",
+                          minHeight: "68px",
+                          height: "auto",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <div style={{ flex: "0 0 36px", display: "flex", alignItems: "center", justifyContent: "center", paddingLeft: "2px" }}>
+                          <Design2CardIconMedia assetId={card.asset_id} iconHint={card.icon_hint} size={38} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0, padding: "3.5px 4px 3px 1.5px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+                          <div style={{ minHeight: 0 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "2px" }}>
+                              <div
+                                style={{
+                                  fontSize: "11.8px",
+                                  fontWeight: 700,
+                                  color: "#0F172A",
+                                  lineHeight: 1.15,
+                                  wordBreak: "break-word",
+                                  whiteSpace: "pre-line",
+                                }}
+                              >
+                                {card.title}
+                              </div>
+                              <div style={{ fontSize: "9.4px", fontWeight: 700, color: "#475569", flexShrink: 0, lineHeight: 1, paddingTop: "1px" }}>
+                                {card.serial_number}
+                              </div>
+                            </div>
+                            {card.value && (
+                              <div style={{ fontSize: "11.0px", fontWeight: 700, color: "#15803D", marginTop: "1px", lineHeight: 1.15, wordBreak: "break-word" }}>
+                                {card.value}
+                              </div>
+                            )}
+                            {card.description && (
+                              <div
+                                style={{
+                                  fontSize: "10.0px",
+                                  fontWeight: 500,
+                                  color: "#1E293B",
+                                  lineHeight: 1.17,
+                                  marginTop: "1.5px",
+                                  letterSpacing: "-0.25px",
+                                  wordBreak: "break-word",
+                                  whiteSpace: "pre-line",
+                                }}
+                              >
+                                {card.description}
+                              </div>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginTop: "auto", paddingTop: "1px", flexShrink: 0 }}>
+                            {card.is_selected ? (
+                              <Box2CheckedStampSvg />
+                            ) : (
+                              <div style={{ width: "13.5px", height: "13.5px", border: "1.8px solid #64748B", borderRadius: "3px", background: "#FFFFFF" }} />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  )}
                 </div>
                 {overflowCards.length > 0 && showPage2 && (
                   <div style={{ fontSize: "6.8px", fontWeight: 700, color: "#E52320", marginTop: "4px", textAlign: "right" }}>

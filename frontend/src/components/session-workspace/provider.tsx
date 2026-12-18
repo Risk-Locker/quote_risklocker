@@ -587,6 +587,27 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
         };
       };
       nextCurrent = nextCurrent.map(updateCard);
+      if (nextTierId && targetCard?.bundle_id) {
+        const matchedTierOpt = targetCard.available_bundle_tiers?.find((t) => t.id === nextTierId);
+        if (matchedTierOpt?.effects?.length) {
+          nextCurrent = nextCurrent.map((c) => {
+            if (!c.is_bundle_effect || c.parent_bundle_id !== targetCard.bundle_id) return c;
+            const eff = matchedTierOpt.effects?.find(
+              (e) =>
+                e.target_concept_id === c.concept_id &&
+                (e.effect_type === "upgrade_to_box2" || e.effect_type === "add_to_box2"),
+            );
+            if (!eff) return c;
+            return {
+              ...c,
+              label: eff.display_title ? eff.display_title : c.label,
+              value: eff.display_value ?? "",
+              description: eff.display_description ?? c.description,
+              ...(eff.icon_hint ? { icon_hint: eff.icon_hint } : {}),
+            };
+          });
+        }
+      }
       nextAddons = nextAddons.map(updateCard);
       if (labelVal) {
         nextExtras = nextExtras.map((ex) => ex.selection_id === selectionId ? { ...ex, label: labelVal } : ex);

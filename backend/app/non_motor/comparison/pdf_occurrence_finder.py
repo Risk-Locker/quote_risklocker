@@ -177,7 +177,7 @@ def locate_text_boxes_in_pdf(
     *,
     fallback_query: str = "",
     preferred_page: int | None = None,
-    max_scan_pages: int = 150,
+    max_scan_pages: int = 50,
 ) -> dict[str, Any]:
     """Locate normalized [0..1] PyMuPDF text bounding boxes for exact line highlighting."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -197,8 +197,13 @@ def locate_text_boxes_in_pdf(
 
         scan_limit = min(total_pages, max(1, int(max_scan_pages)))
         all_matches: list[dict[str, Any]] = []
+        if boxes and target_page:
+            all_matches.append({"page": target_page, "count": len(boxes), "first_y": boxes[0]["y0"]})
         scan_terms = [(query_used, match_kind)] if query_used else cands[:4]
+        max_hits = 12 if boxes else 20
         for pno in range(1, scan_limit + 1):
+            if boxes and pno == target_page:
+                continue
             for term, kind in scan_terms:
                 p_boxes = _search_page_boxes(doc[pno - 1], term)
                 if p_boxes:
@@ -206,8 +211,9 @@ def locate_text_boxes_in_pdf(
                     if not boxes:
                         target_page, match_kind, query_used, boxes = pno, kind, term, p_boxes
                     break
-            if len(all_matches) >= 40:
+            if len(all_matches) >= max_hits:
                 break
+        all_matches.sort(key=lambda m: m["page"])
 
         return {
             "page": target_page or 1,

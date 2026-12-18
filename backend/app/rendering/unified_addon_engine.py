@@ -614,6 +614,7 @@ CONCEPT_KEY_ICON_HINTS: dict[str, str] = {
     "private-car-365": "private_car_365",
     "smart-driver-pa": "smart_driver_pa",
     "motor-pa-plus": "motor_pa_plus",
+    "pa-coverage": "pa",
     "oto-360": "oto_360",
     "driver-passenger-protector": "driver_passenger_protector",
     "takaful-cash-care-pa": "driver_passenger_protector",
@@ -1046,6 +1047,8 @@ def extract_free_coverage_items(
             continue
         ckey_low = str(raw.get("concept_key") or "").strip().lower()
         title_low_chk = title.lower()
+        if (is_comm or is_moto or is_non_comp) and ckey_low == "pa-coverage":
+            continue
         if (is_comm or is_moto) and (
             "towing" in ckey_low
             or "roadside" in ckey_low
@@ -1106,6 +1109,31 @@ def sort_unified_addons(
             selected.append(card)
         else:
             unselected.append(card)
+
+    selected_bundle_ids = {
+        str(card.get("bundle_id") or "")
+        for card in selected
+        if card.get("is_bundle") and card.get("bundle_id")
+    }
+    if selected_bundle_ids:
+        children_by_bundle: dict[str, list[tuple[int, int, dict[str, Any]]]] = {}
+        for idx, card in enumerate(selected):
+            p_bid = str(card.get("parent_bundle_id") or "")
+            if card.get("is_bundle_effect") and p_bid in selected_bundle_ids:
+                children_by_bundle.setdefault(p_bid, []).append(
+                    (int(card.get("bundle_effect_order") or 0), idx, card)
+                )
+        grouped_selected: list[dict[str, Any]] = []
+        for card in selected:
+            p_bid = str(card.get("parent_bundle_id") or "")
+            if card.get("is_bundle_effect") and p_bid in selected_bundle_ids:
+                continue
+            grouped_selected.append(card)
+            if card.get("is_bundle") and card.get("bundle_id"):
+                bid = str(card["bundle_id"])
+                for _, _, child_card in sorted(children_by_bundle.get(bid, []), key=lambda t: (t[0], t[1])):
+                    grouped_selected.append(child_card)
+        selected = grouped_selected
 
     combined = selected + unselected
     for rank, card in enumerate(combined, start=1):
@@ -1255,7 +1283,11 @@ def build_unified_matrix_cards(
             "icon_hint": _infer_icon_hint(item, matched_cat),
             "is_selected": sel,
             "cost_status": cost_status,
+            "is_bundle": bool(item.get("is_bundle")),
+            "bundle_id": item.get("bundle_id"),
             "is_bundle_effect": is_bundle_eff,
+            "parent_bundle_id": item.get("parent_bundle_id"),
+            "bundle_effect_order": int(item.get("bundle_effect_order") or 0),
             "price": None if is_bundle_eff else (item.get("price") or item.get("optional_price")),
             "concept_key": str(item.get("concept_key") or cat_id),
             "asset_id": item.get("asset_id") or (matched_cat.get("default_asset_id") if matched_cat else None),
@@ -1375,11 +1407,19 @@ def build_unified_matrix_cards(
 
     # 4. Fill remaining slots up to fill_to_slots from CANONICAL_24_CATALOG and FALLBACK_ICE_PERKS_CATALOG
     if fill_to_slots and fill_to_slots > 0:
+        has_pa_bundle = any(
+            str(c.get("concept_key") or "").strip().lower()
+            in {"motor-pa-plus", "driver-passenger-protector", "takaful-cash-care-pa", "pa-coverage"}
+            or str(c.get("id") or "") == "motor_pa_plus"
+            for c in processed_cards
+        )
         for cat in [*CANONICAL_24_CATALOG, *FALLBACK_ICE_PERKS_CATALOG]:
             if len(processed_cards) >= fill_to_slots:
                 break
             cat_id = cat["id"]
             if cat_id in excluded_ids:
+                continue
+            if cat_id == "pa" and has_pa_bundle:
                 continue
             if cat_id in {"towing", "betterment"} and cat_id not in canonical_overrides:
                 continue
@@ -1401,6 +1441,8 @@ def build_unified_matrix_cards(
                 )
 
     sorted_cards = sort_unified_addons(processed_cards, selected_ids=selected_ids)
+    if max_slots and max_slots > 0 and fill_to_slots and fill_to_slots > 0:
+        return sorted_cards[: min(fill_to_slots, max_slots)]
     if fill_to_slots and fill_to_slots > 0:
         return sorted_cards[:fill_to_slots]
     if max_slots and max_slots > 0:

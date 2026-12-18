@@ -30,6 +30,12 @@ import uuid
 
 import psycopg
 
+try:
+    from fastapi import Request, Response
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[misc,assignment]
+    Response = Any  # type: ignore[misc,assignment]
+
 ROOT = Path(__file__).resolve().parents[1]
 CLONE_ROOT = ROOT / ".qc-tmp" / "qa-clone"
 PGDATA = CLONE_ROOT / "pgdata"
@@ -342,7 +348,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_proxy(args: argparse.Namespace) -> int:
-    from fastapi import FastAPI, HTTPException, Request, Response
+    from fastapi import FastAPI, HTTPException
     import httpx
     import uvicorn
 

@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   ArrowSquareOut,
   CaretLeft,
   CaretRight,
+  DownloadSimple,
   Highlighter,
   MagnifyingGlass,
   MagnifyingGlassMinus,
@@ -17,8 +19,11 @@ import {
   SLOT_META,
   type NonMotorDocumentDetail,
   type NonMotorPdfLocateResult,
+  type NonMotorSessionDetail,
   type NonMotorSlotKey,
 } from "../types";
+import { collectAutoHighlightTargets, locateTextInPdfDocument } from "./pdfClientSearch";
+import { getCachedPdfDocument } from "./pdfDocumentCache";
 import { PdfPageStage, type PdfHighlightTone } from "./PdfPageStage";
 
 export type SlotSearchTarget = {
@@ -32,6 +37,7 @@ export type SlotSearchTarget = {
 
 type PdfSlotPaneProps = {
   sessionId: string;
+  session?: NonMotorSessionDetail;
   slot: NonMotorSlotKey;
   doc: NonMotorDocumentDetail | null;
   pinnedMaster?: boolean;
@@ -45,6 +51,7 @@ type PdfSlotPaneProps = {
 
 export function PdfSlotPane({
   sessionId,
+  session,
   slot,
   doc,
   pinnedMaster = false,
@@ -59,6 +66,8 @@ export function PdfSlotPane({
   const [detectedPages, setDetectedPages] = useState<number>(0);
   const totalPages = Math.max(1, doc?.page_count || 0, detectedPages, locateResult?.total_pages || 0);
   const [viewPage, setViewPage] = useState<number>(Math.max(1, Math.min(totalPages, target.page || 1)));
+  const [focusPage, setFocusPage] = useState<number>(Math.max(1, Math.min(totalPages, target.page || 1)));
+  const [scrollNonce, setScrollNonce] = useState<number>(0);
   const [pageDraft, setPageDraft] = useState<string>(String(Math.max(1, target.page || 1)));
   const [fitWidth, setFitWidth] = useState(true);
   const [zoomPct, setZoomPct] = useState(110);
@@ -72,6 +81,11 @@ export function PdfSlotPane({
     nonce: number;
   } | null>(null);
   const [locating, setLocating] = useState(false);
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+
+  const docCacheKey = doc ? doc.sha256 || doc.id : "";
+  const fullDocKey = `${sessionId}:${slot}:${docCacheKey}`;
+  const autoTargets = useMemo(() => collectAutoHighlightTargets(session, slot), [session, slot]);
 
   const clampPage = useCallback(
     (p: number, maxLimit = totalPages) => Math.max(1, Math.min(Math.max(1, maxLimit), Math.round(p || 1))),
@@ -81,6 +95,7 @@ export function PdfSlotPane({
   useEffect(() => {
     setLocateResult(null);
     setDetectedPages(0);
+    pdfDocRef.current = null;
   }, [slot, doc?.id]);
 
   useEffect(() => {
@@ -90,6 +105,8 @@ export function PdfSlotPane({
     const maxAllowed = hasSearch ? Math.max(totalPages, target.page || 1) : totalPages;
     const clamped = clampPage(target.page || 1, maxAllowed);
     setViewPage(clamped);
+    setFocusPage(clamped);
+    setScrollNonce((n) => n + 1);
     setPageDraft(String(clamped));
     if (q || fq) {
       setActiveSearch({
@@ -110,41 +127,79 @@ export function PdfSlotPane({
     if (!doc || !activeSearch || (!activeSearch.q && !activeSearch.fq)) return;
     let alive = true;
     setLocating(true);
-    const params = new URLSearchParams();
-    if (activeSearch.q) params.set("q", activeSearch.q);
-    if (activeSearch.fq) params.set("fallback_q", activeSearch.fq);
-    if (activeSearch.pageHint) params.set("page", String(activeSearch.pageHint));
 
-    void api<NonMotorPdfLocateResult>(
-      `/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/locate?${params.toString()}`,
-    )
-      .then((res) => {
+    (async () => {
+      try {
+        const pdfDoc = pdfDocRef.current || (await getCachedPdfDocument(sessionId, slot, docCacheKey));
+        if (!alive) return;
+        pdfDocRef.current = pdfDoc;
+        const clientRes = await locateTextInPdfDocument(
+          pdfDoc,
+          fullDocKey,
+          activeSearch.q,
+          activeSearch.fq,
+          activeSearch.pageHint,
+        );
+        if (!alive) return;
+        if (clientRes.boxes.length > 0) {
+          setLocateResult(clientRes);
+          const effTotal = Math.max(1, doc.page_count || 0, clientRes.total_pages || 0);
+          const nextP = Math.max(1, Math.min(effTotal, Math.round(clientRes.page || 1)));
+          setViewPage(nextP);
+          setFocusPage(nextP);
+          setScrollNonce((n) => n + 1);
+          setPageDraft(String(nextP));
+          onPageChange?.(nextP);
+          setLocating(false);
+          return;
+        }
+      } catch {
+        // Fall through to server locate if client PDF search fails.
+      }
+
+      const params = new URLSearchParams();
+      if (activeSearch.q) params.set("q", activeSearch.q);
+      if (activeSearch.fq) params.set("fallback_q", activeSearch.fq);
+      if (activeSearch.pageHint) params.set("page", String(activeSearch.pageHint));
+      try {
+        const res = await api<NonMotorPdfLocateResult>(
+          `/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/locate?${params.toString()}`,
+        );
         if (!alive) return;
         setLocateResult(res);
         const effTotal = Math.max(1, doc?.page_count || 0, detectedPages, res.total_pages || 0);
         const nextP = Math.max(1, Math.min(effTotal, Math.round(res.page || 1)));
         setViewPage(nextP);
+        setFocusPage(nextP);
+        setScrollNonce((n) => n + 1);
         setPageDraft(String(nextP));
         onPageChange?.(nextP);
-      })
-      .catch(() => {
+      } catch {
         if (alive) setLocateResult(null);
-      })
-      .finally(() => {
+      } finally {
         if (alive) setLocating(false);
-      });
+      }
+    })();
+
     return () => {
       alive = false;
     };
-  }, [doc, slot, activeSearch, sessionId, detectedPages, onPageChange]);
+  }, [doc, docCacheKey, fullDocKey, slot, activeSearch, sessionId, detectedPages, onPageChange]);
 
   function goToPage(next: number) {
     const clamped = clampPage(next);
     setViewPage(clamped);
+    setFocusPage(clamped);
+    setScrollNonce((n) => n + 1);
     setPageDraft(String(clamped));
     onPageChange?.(clamped);
     if (locateResult && locateResult.page !== clamped) setLocateResult(null);
   }
+
+  const handleVisiblePageChange = useCallback((p: number) => {
+    setViewPage(p);
+    setPageDraft(String(p));
+  }, []);
 
   function runManualSearch() {
     const q = searchDraft.trim();
@@ -166,11 +221,15 @@ export function PdfSlotPane({
   if (activeSearch?.fq) annotatedParams.set("fallback_q", activeSearch.fq);
   if (activeSearch?.label) annotatedParams.set("label", activeSearch.label);
   if (viewPage > 0) annotatedParams.set("page", String(viewPage));
-  const annotatedUrl = doc
-    ? `${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated${
-        annotatedParams.toString() ? `?${annotatedParams.toString()}` : ""
-      }#page=${viewPage}`
+  const annotatedBase = doc
+    ? `${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated`
     : "";
+  const annotatedOpenUrl = doc
+    ? `${annotatedBase}${annotatedParams.toString() ? `?${annotatedParams.toString()}` : ""}#page=${viewPage}`
+    : "";
+  const downloadParams = new URLSearchParams(annotatedParams);
+  downloadParams.set("download", "1");
+  const annotatedDownloadUrl = doc ? `${annotatedBase}?${downloadParams.toString()}` : "";
   const rawPdfUrl = doc
     ? `${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf#page=${viewPage}`
     : "";
@@ -215,7 +274,7 @@ export function PdfSlotPane({
             </span>
           )}
           {doc && (
-            <span className="truncate text-[10.5px] text-[var(--rl-text-muted)] max-w-[140px]" title={doc.original_filename}>
+            <span className="truncate text-[10.5px] text-[var(--rl-text-muted)] max-w-[120px]" title={doc.original_filename}>
               {doc.original_filename}
             </span>
           )}
@@ -224,10 +283,19 @@ export function PdfSlotPane({
         {doc && (
           <div className="flex items-center gap-1 shrink-0">
             <a
-              href={annotatedUrl}
+              href={annotatedDownloadUrl}
+              download={`highlighted_${doc.original_filename}`}
+              title="Download PDF with all differences automatically highlighted"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-black)] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+            >
+              <DownloadSimple size={11} weight="bold" />
+              Download
+            </a>
+            <a
+              href={annotatedOpenUrl}
               target="_blank"
               rel="noopener noreferrer"
-              title="Open real PDF with highlighted differences in a new tab"
+              title="Open PDF with highlighted differences in a new tab"
               className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
             >
               <Highlighter size={11} weight="bold" className="text-[var(--rl-red)]" />
@@ -345,7 +413,7 @@ export function PdfSlotPane({
                   {locating
                     ? `Locating "${activeSearch?.label || activeSearch?.q}"…`
                     : locateResult?.match_kind === "page_only"
-                      ? `p.${viewPage} · no exact text match`
+                      ? `p.${focusPage} · no exact text match`
                       : `${activeSearch?.label || locateResult?.query_used} (${locateResult?.match_kind || "match"})`}
                 </span>
               </div>
@@ -380,17 +448,23 @@ export function PdfSlotPane({
           <PdfPageStage
             sessionId={sessionId}
             slot={slot}
-            docCacheKey={doc.sha256 || doc.id}
-            pageNumber={viewPage}
+            docCacheKey={docCacheKey}
+            focusPage={focusPage}
+            scrollNonce={scrollNonce}
             zoomPct={zoomPct}
             fitWidth={fitWidth}
-            boxes={locateResult?.page === viewPage ? locateResult.boxes : []}
+            boxes={locateResult?.page === focusPage ? locateResult.boxes : []}
             activeBoxIndex={0}
             tone={activeSearch?.tone || "diff"}
             highlightNonce={activeSearch?.nonce || target.nonce}
             label={activeSearch?.label}
             filename={doc.original_filename}
+            autoTargets={autoTargets}
             onTotalPages={setDetectedPages}
+            onVisiblePageChange={handleVisiblePageChange}
+            onPdfLoaded={(d) => {
+              pdfDocRef.current = d;
+            }}
           />
         </>
       ) : (

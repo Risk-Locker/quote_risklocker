@@ -1194,6 +1194,20 @@ def resolve_benefit_cards(
                     "display_title": getattr(t, "display_title", None),
                     "display_description": getattr(t, "display_description", None),
                     "is_default_fallback": bool(getattr(t, "is_default_fallback", False)),
+                    "effects": [
+                        {
+                            "target_concept_id": str(getattr(eff, "target_concept_id", "") or ""),
+                            "effect_type": str(getattr(eff, "effect_type", "upgrade_to_box2") or "upgrade_to_box2"),
+                            "display_title": getattr(eff, "display_title", None),
+                            "display_value": getattr(eff, "display_value", None),
+                            "display_description": getattr(eff, "display_description", None),
+                            "icon_hint": getattr(eff, "icon_hint", None),
+                        }
+                        for eff in sorted(
+                            list(getattr(t, "effects", None) or []),
+                            key=lambda eff: (int(getattr(eff, "sort_order", 0) or 0), str(getattr(eff, "id", ""))),
+                        )
+                    ],
                 }
                 for t in sorted_tiers
             ]
@@ -1569,6 +1583,23 @@ def resolve_benefit_cards(
         current_cards = [card for card in current_cards if str(card.get("concept_id") or "") not in hidden_concept_ids]
         available_cards = [card for card in available_cards if str(card.get("concept_id") or "") not in hidden_concept_ids]
 
+    def _dedupe_legacy_accidental_death(cards: list[dict]) -> list[dict]:
+        has_pa_coverage = any(str(card.get("concept_key") or "") == "pa-coverage" for card in cards)
+        if not has_pa_coverage:
+            return cards
+        return [
+            card
+            for card in cards
+            if not (
+                str(card.get("concept_key") or "") == "accidental-death"
+                and card.get("price") is None
+                and not card.get("has_manual_override")
+                and str(card.get("cost_status") or "included") in {"included", "foc", ""}
+            )
+        ]
+
+    current_cards = _dedupe_legacy_accidental_death(current_cards)
+
     # Emit any unlocked bundle Box 2 cards whose target concept wasn't already present in current selections
     # (e.g. `add_to_box2` extras like Key Replacement, or Towing if base Towing wasn't seeded)
     emitted_current_cids = {str(card.get("concept_id") or "") for card in current_cards}
@@ -1627,6 +1658,8 @@ def resolve_benefit_cards(
             synth_card["icon_hint"] = str(eff_spec["icon_hint"])
         current_cards.append(synth_card)
         emitted_current_cids.add(t_cid)
+
+    current_cards = _dedupe_legacy_accidental_death(current_cards)
 
     # Age- and insurer-driven Betterment Waiver placement (DB policy_rules + tracked/draft vehicle age)
     if betterment_policy_context is not None:

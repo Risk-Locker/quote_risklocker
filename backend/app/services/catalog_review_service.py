@@ -669,8 +669,11 @@ def seed_base_benefits(db, draft: QuotationDraft, revision: BenefitCatalogRevisi
         ckey = (c_obj.concept_key if c_obj else "").lower()
         clabel = (c_obj.label if c_obj else "").lower()
 
-        # Invariant 1: Lorries AND Motorcycles CANNOT have towing / roadside assistance
-        if (is_lorry or is_bike) and any(k in (ckey + " " + clabel) for k in ["towing", "roadside assistance", "battery depletion"]):
+        # Invariant 1: Lorries AND Motorcycles CANNOT have towing / roadside assistance or complimentary PA Coverage
+        if (is_lorry or is_bike) and (
+            ckey == "pa-coverage"
+            or any(k in (ckey + " " + clabel) for k in ["towing", "roadside assistance", "battery depletion"])
+        ):
             continue
         # Invariant 2: Motorcycles CANNOT have windscreen
         if is_bike and "windscreen" in (ckey + " " + clabel):

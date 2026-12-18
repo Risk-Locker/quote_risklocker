@@ -206,7 +206,8 @@ def match_tier_from_text(bundle: Any, raw_text: str) -> tuple[Any | None, bool]:
                 continue
             title = str(getattr(eff, "display_title", "") or "")
             cv = str(getattr(eff, "comparison_value", "") or "")
-            if "towing" not in title.lower() and not cv:
+            icon_hint = str(getattr(eff, "icon_hint", "") or "").lower()
+            if "towing" not in title.lower() and icon_hint not in ("towing", "unlimited_towing"):
                 continue
             eff_blob = f"{cv} {title}".lower()
             if "unlimited" in eff_blob:

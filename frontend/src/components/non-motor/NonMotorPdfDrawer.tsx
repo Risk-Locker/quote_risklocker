@@ -7,11 +7,13 @@ import {
   SLOT_ORDER,
   type NonMotorDocumentDetail,
   type NonMotorPdfInspectOptions,
+  type NonMotorSessionDetail,
   type NonMotorSlotKey,
 } from "./types";
 
 type NonMotorPdfDrawerProps = {
   sessionId: string;
+  session?: NonMotorSessionDetail;
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   activeSlot: NonMotorSlotKey;
   pageNumber: number;
@@ -27,6 +29,7 @@ const COMPARE_SLOTS: NonMotorSlotKey[] = ["renewal_quotation", "renewal_policy"]
 
 export function NonMotorPdfDrawer({
   sessionId,
+  session,
   documents,
   activeSlot,
   pageNumber,
@@ -157,6 +160,7 @@ export function NonMotorPdfDrawer({
         <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[var(--rl-border)] flex-1 min-h-0 overflow-hidden">
           <PdfSlotPane
             sessionId={sessionId}
+            session={session}
             slot="existing_policy"
             doc={documents.existing_policy}
             pinnedMaster
@@ -164,6 +168,7 @@ export function NonMotorPdfDrawer({
           />
           <PdfSlotPane
             sessionId={sessionId}
+            session={session}
             slot={rightSlot}
             doc={documents[rightSlot]}
             switchableSlots={COMPARE_SLOTS}
@@ -199,6 +204,7 @@ export function NonMotorPdfDrawer({
           </div>
           <PdfSlotPane
             sessionId={sessionId}
+            session={session}
             slot={activeSlot}
             doc={documents[activeSlot]}
             target={singleTarget}

@@ -352,9 +352,10 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
       template?.config?.canvas?.height ||
       (design2HideAddons ? 580 : 1123)
   );
+  const design2MaxSlots = Number((template?.config as any)?.max_addon_slots || 24);
   const design2IncludeSchedule = !design2HideAddons && Boolean(dispOpts?.include_benefit_schedule);
   const design2CardCount = isDesign2 && !design2HideAddons
-    ? buildUnifiedMatrixCards(currentBenefits, addonBenefits, undefined, 24, 24, insuranceCompany).length
+    ? buildUnifiedMatrixCards(currentBenefits, addonBenefits, undefined, design2MaxSlots, design2MaxSlots, insuranceCompany).length
     : 0;
   const design2CanvasH = design2IncludeSchedule ? design2BaseH * 2 + 16 : design2BaseH;
   

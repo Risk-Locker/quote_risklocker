@@ -259,9 +259,8 @@ const MOCK_SESSION_DETAIL = {
 };
 
 const TINY_PDF = Buffer.from(
-  "JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5kb2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMS9LaWRzWzQgMCBSXT4+CmVuZG9iagoKMyAwIG9iago8PC9Gb250PDwvaGVsdiA1IDAgUj4+Pj4KZW5kb2JqCg==" +
-    "CjQgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA0MDAgNTAwXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvUGFyZW50IDIgMCBSL0NvbnRlbnRzWzYgMCBSXT4+CmVuZG9iagoKNSAwIG9iago8PC9UeXBlL0ZvbnQvU3VidHlwZS9UeXBlMS9CYXNlRm9udC9IZWx2ZXRpY2EvRW5jb2RpbmcvV2luQW5zaUVuY29kaW5nPj4KZW5kb2JqCg==" +
-    "CjYgMCBvYmoKPDwvTGVuZ3RoIDExOC9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeNocjD0KQkEQg/s5xdzA+c36QCwe2NgJ24mF6C4WWth4fkdJkZAvhN60dlKWknIKhwj3F20e4/lhNe6Tz7u4YcKhLbBUGiYxMP1a/icmLm4mKbGExr16rz6Qv42rW/Eo3urDkNhitmyO3F/6kQ6dTvQFhFofTgplbmRzdHJlYW0KZW5kb2JqCgp4cmVmCjAgNwowMDAwMDAwMDAwIDAwMDAwIGYgCjAwMDAwMDAwMTYgMDAwMDAgbiAKMDAwMDAwMDA2MiAwMDAwMCBuIAowMDAwMDAwMTE0IDAwMDAwIG4gCjAwMDAwMDAxNTUgMDAwMDAgbiAKMDAwMDAwMDI2MiAwMDAwMCBuIAowMDAwMDAwMzUxIDAwMDAwIG4gCgp0cmFpbGVyCjw8L1NpemUgNy9Sb290IDEgMCBSL0lEWzwwNjc4NjIwOUMzQTgyQTQxQzJBNjUyNkNDMkEwQzJCMz48MUIzOTIwOEQ2QUYxMDE3NUQyMzVCMjRDN0I2MTYzMTY+XT4+CnN0YXJ0eHJlZgo1MzgKJSVFT0YK",
+  "JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5kb2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMS9LaWRzWzQgMCBSXT4+CmVuZG9iagoKMyAwIG9iago8PC9Gb250PDwvaGVsdiA1IDAgUj4+Pj4KZW5kb2JqCgoyIDAgb2Jq".slice(0, 0) +
+    "JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5kb2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMS9LaWRzWzQgMCBSXT4+CmVuZG9iagoKMyAwIG9iago8PC9Gb250PDwvaGVsdiA1IDAgUj4+Pj4KZW5kb2JqCgo0IDAgb2JqCjw8L1R5cGUvUGFnZS9NZWRpYUJveFswIDAgNDAwIDUwMF0vUm90YXRlIDAvUmVzb3VyY2VzIDMgMCBSL1BhcmVudCAyIDAgUi9Db250ZW50c1s2IDAgUl0+PgplbmRvYmoKCjUgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhL0VuY29kaW5nL1dpbkFuc2lFbmNvZGluZz4+CmVuZG9iagoKNiAwIG9iago8PC9MZW5ndGggMTM4L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp42kWMuwoCQQxF+3xF/sC8JrMLYrFgYydMJxayzmChhY3f710bSXGTcw+hNy2NlAWjXIRDhNuLdo/+/LAat8GXfaw50lNr5Iytm0TP4TfkrzFxcTMpEnNo3MEdPLJsjqsb+kBf8cOy5JSjlupZwGzzXW2FFz5ZR/75jCvB0uvh2k50bHSmL764KQkKZW5kc3RyZWFtCmVuZG9iagoKeHJlZgowIDcKMDAwMDAwMDAwMCAwMDAwMSBmIAowMDAwMDAwMDE2IDAwMDAwIG4gCjAwMDAwMDAwNjIgMDAwMDAgbiAKMDAwMDAwMDExNCAwMDAwMCBuIAowMDAwMDAwMTU1IDAwMDAwIG4gCjAwMDAwMDAyNjIgMDAwMDAgbiAKMDAwMDAwMDM1MSAwMDAwMCBuIAoKdHJhaWxlcgo8PC9TaXplIDcvUm9vdCAxIDAgUi9JRFs8NjJDMkE0MUUxNTA0MTZDMkJENzIyRTE4QzM5QzNGQzI+PDc3NjVEQzk5ODZERDdENDFBRUUxRUVEODE3Q0Q1RjYyPl0+PgpzdGFydHhyZWYKNTU4CiUlRU9GCg==",
   "base64",
 );
 
@@ -531,14 +530,15 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByTestId("nm-cell-value-review").first()).toBeVisible();
     await expect(page.getByText("+RM 250.00").first()).toBeVisible();
 
-    // Clicking a cell opens Dual PDF Workbench (Existing Policy pinned left + clicked target right) with selectable PDF.js text layer
+    // Clicking a cell opens Dual PDF Workbench (Existing Policy pinned left + clicked target right) with continuous PDF.js pages + selectable text
     await page.getByTestId("nm-cell-value-mismatch").first().click();
     await expect(page.getByTestId("pdf-pane-existing_policy")).toBeVisible();
     await expect(page.getByTestId("pdf-pane-renewal_quotation")).toBeVisible();
-    await expect.poll(() => tracker.locateQueries?.length ?? 0).toBeGreaterThan(0);
     await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByTestId("pdf-page-1").first()).toBeVisible();
     await expect(page.getByTestId("pdf-highlight-box").first()).toBeVisible();
     await expect(page.locator(".rl-pdf-text-layer").first()).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Download$/i }).first()).toHaveAttribute("href", /\/pdf\/annotated\?.*download=1/);
     await expect(page.getByRole("link", { name: /Highlighted PDF/i }).first()).toHaveAttribute("href", /\/pdf\/annotated/);
 
     // Toggle to Single PDF and back to Dual PDF cleanly

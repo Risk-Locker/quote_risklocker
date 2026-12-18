@@ -19,7 +19,7 @@ Baseline verified from `docs/domain/benefits/CATALOG-AUDIT-REPORT.md` (updated a
 
 | # | Insurer Name | System Slug | Published Catalogs (Baseline) | Realistic Vehicle & Coverage Footprint | Target Unique PDFs |
 | :---: | :--- | :--- | :---: | :--- | :---: |
-| 1 | **Takaful Malaysia (STMB)** | `takaful-malaysia` | 18 | Private Car (ICE/EV), Company Car, Motorcycle (major bike writer), Commercial Lorry, Cover Notes (with large wording), Motor PA Plus (50/100/200/300 km & Unlimited towing) | **25–30** |
+| 1 | **Takaful Malaysia (STMB)** | `takaful-malaysia` | 18 | Private Car (ICE/EV), Company Car, Motorcycle (major bike writer), Commercial Lorry, Cover Notes (with large wording), Free Box 1 `RM15,000` PA Coverage + `50 km` towing, Motor PA Plus Plans 1–4 dual upgrade (`100/200/300 km`/Unlimited towing + `RM20k/RM30k/RM40k/RM85k` PA Coverage in Box 2) | **25–30** |
 | 2 | **Etiqa** | `etiqa` | 18 | Private Car (ICE & **major EV writer**), Company Car, Motorcycle, Commercial Lorry, Cover Notes, DPP Plans 1–3 (`200 km` -> Unlimited towing) | **25–30** |
 | 3 | **AmAssurance** | `amassurance` | 22 | Broad full-line underwriter: Private Car (ICE/EV, `auto365` Lite/Plus/Premier), Company Car, Motorcycle, Commercial Lorry, Cover Notes (incl. 30+ page wordings) | **25–30** |
 | 4 | **Kurnia** | `kurnia` | 22 | Full-line (shares AmGeneral `auto365` ICE/EV tiers, Company, Motorcycle, Commercial Lorry, Cover Notes); also verify Company Logo in Settings | **20–30** |
