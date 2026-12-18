@@ -23,7 +23,7 @@ import { SaveTemplateDialog } from "./SaveTemplateDialog";
 import { TeaserControlsPane } from "./TeaserControlsPane";
 import { TeaserPreviewPane } from "./TeaserPreviewPane";
 import { useWhatsAppTeaserStudio } from "./useWhatsAppTeaserStudio";
-import type { ConfirmedTeaserRecord, TeaserOptions } from "./types";
+import type { ConfirmedTeaserRecord, TeaserOptions, TeaserPricingPrecision } from "./types";
 
 type WhatsAppTeaserModalProps = {
   open: boolean;
@@ -31,6 +31,7 @@ type WhatsAppTeaserModalProps = {
   tenureId: string;
   initialSessionId?: string | null;
   defaultCtaMode?: TeaserOptions["cta_mode"];
+  pricingPrecision?: TeaserPricingPrecision;
   onConfirmedChange?: (confirmed: ConfirmedTeaserRecord | null) => void;
   onNotify?: (type: "success" | "error", title: string, message: string) => void;
 };
@@ -41,6 +42,7 @@ export function WhatsAppTeaserModal({
   tenureId,
   initialSessionId = null,
   defaultCtaMode,
+  pricingPrecision = "exact",
   onConfirmedChange,
   onNotify,
 }: WhatsAppTeaserModalProps) {
@@ -49,6 +51,7 @@ export function WhatsAppTeaserModal({
     tenureId,
     initialSessionId,
     defaultCtaMode,
+    pricingPrecision,
     onConfirmedChange,
     onNotify,
   });
