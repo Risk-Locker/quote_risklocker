@@ -224,6 +224,17 @@ def render_design2_html(
         template_config.get("hide_addon_upgrades")
         or disp_opts.get("hide_addon_upgrades")
     )
+    max_free_items = int(template_config.get("max_free_items") or 6)
+    max_addon_slots = 0 if hide_addon_upgrades else int(template_config.get("max_addon_slots") or 24)
+    checkbox_layout = str(template_config.get("checkbox_layout") or "bottom").strip().lower()
+    is_right_rail = checkbox_layout == "right_rail"
+    is_free8_compact = max_free_items >= 8
+    card_min_h = 54 if is_right_rail else 68
+    grid_gap = "4.5px 6px" if is_right_rail else "5px 6.5px"
+    free_grid_pad = "10px 14px 8px 14px" if is_free8_compact else "14px 14px 10px 14px"
+    free_grid_gap = "8px 10px" if is_free8_compact else "12px 10px"
+    bank_pad = "6px 14px 9px 14px" if is_free8_compact else "8px 14px 12px 14px"
+    mid_divider_margin = "8px 0 7px 0" if is_free8_compact else "12px 0 9px 0"
     raw_page_h = (template_config.get("page_profile") or {}).get("height") or (template_config.get("canvas") or {}).get("height")
     page_height = int(to_decimal(raw_page_h, ZERO)) if raw_page_h else (580 if hide_addon_upgrades else 1123)
 
@@ -307,14 +318,14 @@ def render_design2_html(
     free_items = extract_free_coverage_items(
         current_benefits,
         insurer_name=insurer,
-        limit=6,
+        limit=max_free_items,
         vehicle_type=v_type,
         car_model=car_model,
         fields=draft_fields,
     )
 
     free_items_html = ""
-    for fi in free_items[:6]:
+    for fi in free_items[:max_free_items]:
         ftitle = escape(fi.get("title") or "Free Coverage")
         fdesc = escape(fi.get("description") or "")
         free_items_html += f"""
@@ -350,6 +361,7 @@ def render_design2_html(
         available_addons=available_addons,
         selected_ids=selected_ids,
         fill_to_slots=fill_to_slots,
+        max_slots=max_addon_slots,
         insurer_name=insurer,
         vehicle_type=v_type,
         car_model=car_model,
@@ -357,7 +369,7 @@ def render_design2_html(
         exclude_betterment=exclude_bet_d2,
     )
 
-    page1_cards = addon_cards[:24]
+    page1_cards = addon_cards[:max_addon_slots]
 
     addon_grid_html = ""
     for card in page1_cards:
@@ -368,7 +380,8 @@ def render_design2_html(
         val = escape(card.get("value") or "")
         # Always render the bespoke crisp 2D line-art SVG vector icon for Design 2
         # (Rejecting raster 3D images/logos from database asset slots to maintain 1:1 parity with quotation_A9243A)
-        icon_media_html = render_design2_icon_svg(card.get("icon_hint", "generic"), size=38)
+        icon_size = 34 if is_right_rail else 38
+        icon_media_html = render_design2_icon_svg(card.get("icon_hint", "generic"), size=icon_size)
 
         indicator_html = (
             '<svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true" style="transform: skewX(-6deg); filter: drop-shadow(0 1px 1px rgba(21,128,61,0.18));">'
@@ -379,7 +392,25 @@ def render_design2_html(
             else '<div style="width: 13.5px; height: 13.5px; border: 1.8px solid #64748B; border-radius: 3px; background: #FFFFFF;"></div>'
         )
 
-        addon_grid_html += f"""
+        if is_right_rail:
+            addon_grid_html += f"""
+        <div class="d2-card">
+            <div style="flex: 0 0 34px; display: flex; align-items: center; justify-content: center; padding-left: 2px;">
+                {icon_media_html}
+            </div>
+            <div style="flex: 1; min-width: 0; padding: 3.5px 2px 3.5px 1.5px; display: flex; flex-direction: column; justify-content: center;">
+                <div style="font-size: 11.8px; font-weight: 700; color: #0F172A; line-height: 1.15; word-break: break-word; white-space: pre-line;">{title}</div>
+                {f'<div style="font-size: 11.0px; font-weight: 700; color: #15803D; margin-top: 1px; line-height: 1.15; word-break: break-word;">{val}</div>' if val else ''}
+                {f'<div style="font-size: 10.0px; font-weight: 500; color: #1E293B; line-height: 1.17; margin-top: 1.5px; letter-spacing: -0.25px; word-break: break-word; white-space: pre-line;">{desc}</div>' if desc else ''}
+            </div>
+            <div style="flex: 0 0 22px; padding: 3.5px 4px 3.5px 0; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;">
+                <div style="font-size: 9.4px; font-weight: 700; color: #475569; flex-shrink: 0; line-height: 1;">{escape(serial)}</div>
+                <div style="flex-shrink: 0;">{indicator_html}</div>
+            </div>
+        </div>
+        """
+        else:
+            addon_grid_html += f"""
         <div class="d2-card">
             <div style="flex: 0 0 36px; display: flex; align-items: center; justify-content: center; padding-left: 2px;">
                 {icon_media_html}
@@ -430,12 +461,12 @@ def render_design2_html(
     include_schedule = False if hide_addon_upgrades else bool(
         display_opts.get("include_benefit_schedule")
         or render_context.get("include_benefit_schedule")
-        or len(addon_cards) > 24
+        or len(addon_cards) > max_addon_slots
     )
     schedule_pages_html = ""
     overflow_banner = ""
     if include_schedule:
-        overflow_start = 24 if len(addon_cards) > 24 else 0
+        overflow_start = max_addon_slots if len(addon_cards) > max_addon_slots else 0
         sched_pages = render_design2_schedule_pages(
             draft_fields,
             template_config=template_config,
@@ -468,7 +499,7 @@ def render_design2_html(
 
     lower_addon_section_html = "" if hide_addon_upgrades else f"""
         <!-- Structural Hairline 3: Mid-Page Horizontal Divider -->
-        <div style="height: 1px; background: #64748B; margin: 12px 0 9px 0; flex-shrink: 0;"></div>
+        <div style="height: 1px; background: #64748B; margin: {mid_divider_margin}; flex-shrink: 0;"></div>
 
         <!-- Lower Section: Add-On Upgrades ++ -->
         <div style="flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;">
@@ -481,7 +512,7 @@ def render_design2_html(
                 </div>
             </div>
 
-            <div style="display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: minmax(68px, auto); gap: 5px 6.5px;">
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: minmax({card_min_h}px, auto); gap: {grid_gap};">
                 {addon_grid_html}
             </div>
             {overflow_banner}
@@ -628,7 +659,7 @@ body {{
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
     display: flex;
     align-items: stretch;
-    min-height: 68px;
+    min-height: {card_min_h}px;
     height: auto;
 }}
 </style>
@@ -703,12 +734,12 @@ body {{
                             {gift_svg}
                             <span>{(f'<span style="text-transform: uppercase;">{escape(insurer.split(" ")[0])}</span> ' if insurer else '')}Free Added Coverage</span>
                         </div>
-                        <div style="padding: 14px 14px 10px 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; align-content: start;">
+                        <div style="padding: {free_grid_pad}; display: grid; grid-template-columns: 1fr 1fr; gap: {free_grid_gap}; align-content: start;">
                             {free_items_html}
                         </div>
                     </div>
 
-                    <div style="padding: 8px 14px 12px 14px; display: flex; justify-content: space-between; align-items: flex-end; gap: 6px;">
+                    <div style="padding: {bank_pad}; display: flex; justify-content: space-between; align-items: flex-end; gap: 6px;">
                         <div style="min-width: 0; flex: 1;">
                             <div style="font-size: 11.4px; font-weight: 800; color: #E52320; margin-bottom: 4px; line-height: 1.2; white-space: nowrap;">
                                 {lbl_bank_title}
