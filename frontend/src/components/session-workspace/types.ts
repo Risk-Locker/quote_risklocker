@@ -64,6 +64,14 @@ export type BenefitCardSummary = {
     display_title?: string | null;
     display_description?: string | null;
     is_default_fallback?: boolean;
+    effects?: Array<{
+      target_concept_id: string;
+      effect_type: string;
+      display_title?: string | null;
+      display_value?: string | null;
+      display_description?: string | null;
+      icon_hint?: string | null;
+    }>;
   }>;
   plan_tier_uncertain?: boolean;
   needs_review_reason?: string | null;
