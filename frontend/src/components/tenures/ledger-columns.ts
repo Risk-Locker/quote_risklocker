@@ -31,7 +31,8 @@ export interface LedgerColumnLayout {
     coverage: string;
     stage: string;
     analysisSub: string;
-    sumInsured: string;
+    sumInsuredDetected: string;
+    sumInsuredRecommended: string;
     quotes: string;
     createdAt: string;
     actions: string;
@@ -46,7 +47,8 @@ const COMPACT_WIDTHS: LedgerColumnLayout["widths"] = {
   coverage: "min-w-[98px] max-w-[116px]",
   stage: "min-w-[248px]",
   analysisSub: "min-w-[74px] w-[78px]",
-  sumInsured: "min-w-[168px] max-w-[214px]",
+  sumInsuredDetected: "min-w-[146px] max-w-[186px]",
+  sumInsuredRecommended: "min-w-[108px] max-w-[136px]",
   quotes: "min-w-[185px] max-w-[225px]",
   createdAt: "min-w-[140px] max-w-[175px]",
   actions: "w-[104px] min-w-[104px] max-w-[104px]",
@@ -60,7 +62,8 @@ const COMFORTABLE_WIDTHS: LedgerColumnLayout["widths"] = {
   coverage: "min-w-[110px] max-w-[128px]",
   stage: "min-w-[288px]",
   analysisSub: "min-w-[84px] w-[90px]",
-  sumInsured: "min-w-[198px] max-w-[252px]",
+  sumInsuredDetected: "min-w-[168px] max-w-[214px]",
+  sumInsuredRecommended: "min-w-[120px] max-w-[152px]",
   quotes: "min-w-[225px] max-w-[280px]",
   createdAt: "min-w-[155px] max-w-[195px]",
   actions: "w-[116px] min-w-[116px] max-w-[116px]",
@@ -97,7 +100,7 @@ export function resolveLedgerColumns(
     showQuotes,
     showCreatedAt,
     // select + customer/vehicle + subagent + coverage + stage + actions = 6 fixed columns
-    columnCount: 6 + Number(showToQuote) + Number(showSumInsured) + Number(showQuotes) + Number(showCreatedAt) + (showPolicyAnalysis ? 3 : 0),
+    columnCount: 6 + Number(showToQuote) + (showSumInsured ? 2 : 0) + Number(showQuotes) + Number(showCreatedAt) + (showPolicyAnalysis ? 3 : 0),
     visibleGroupCount: 6 + Number(showToQuote) + Number(showSumInsured) + Number(showQuotes) + Number(showCreatedAt) + Number(showPolicyAnalysis),
     compactCollapsed,
     cellPadding: isCompact ? "py-1.5 px-2" : "py-2.5 px-2.5",
