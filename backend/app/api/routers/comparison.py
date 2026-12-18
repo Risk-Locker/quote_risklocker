@@ -562,7 +562,12 @@ def compile_whatsapp_teaser_template_preview_route(
         from app.services.marketing_comparison.whatsapp_teaser_service import build_teaser_fact_pack
 
         data = read_marketing_comparison(db, payload.tenure_id)
-        fact_pack = build_teaser_fact_pack(data, selected_entry_ids=payload.selected_entry_ids)
+        prec = (payload.options or {}).get("pricing_precision") or "exact"
+        fact_pack = build_teaser_fact_pack(
+            data,
+            selected_entry_ids=payload.selected_entry_ids,
+            pricing_precision=prec,
+        )
         return compile_style_to_template(
             payload.sample_text,
             fact_pack,
@@ -592,7 +597,12 @@ def preview_whatsapp_teaser_blueprint_route(
         )
 
         data = read_marketing_comparison(db, payload.tenure_id)
-        fact_pack = build_teaser_fact_pack(data, selected_entry_ids=payload.selected_entry_ids)
+        prec = (payload.options or {}).get("pricing_precision") or "exact"
+        fact_pack = build_teaser_fact_pack(
+            data,
+            selected_entry_ids=payload.selected_entry_ids,
+            pricing_precision=prec,
+        )
         preview_text = render_blueprint(
             payload.template_body,
             payload.entry_block_body,
@@ -1362,13 +1372,20 @@ def choose_winner(
 @router.get("/{tenure_id}/whatsapp-teaser")
 def get_whatsapp_teaser(
     tenure_id: str,
+    pricing_precision: str | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     """Return confirmed WhatsApp teaser if locked for this comparison, else default template output (pure read-only)."""
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     try:
-        return get_quick_whatsapp_teaser(db, tenure_id, read_marketing_comparison, user=user)
+        return get_quick_whatsapp_teaser(
+            db,
+            tenure_id,
+            read_marketing_comparison,
+            user=user,
+            pricing_precision=pricing_precision,
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1383,6 +1400,7 @@ def get_whatsapp_teaser(
 def get_whatsapp_teaser_studio_state_route(
     tenure_id: str,
     session_id: str | None = Query(default=None),
+    pricing_precision: str | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
@@ -1395,6 +1413,7 @@ def get_whatsapp_teaser_studio_state_route(
             tenure_id,
             read_marketing_comparison,
             initial_session_id=session_id,
+            pricing_precision=pricing_precision,
         )
     except ValueError as e:
         msg = str(e)
