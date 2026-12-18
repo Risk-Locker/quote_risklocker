@@ -410,6 +410,8 @@ class InsuranceTenure(Base, TimestampMixin, SoftDeleteMixin):
     ncd_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
     coverage_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     recommended_sum_insured_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    manual_recommended_si_single: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    manual_recommended_si_by_insurer: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
     previous_tenure_id: Mapped[str | None] = mapped_column(ForeignKey("insurance_tenures.id", ondelete="SET NULL"), nullable=True, index=True)
     tenure_chain_id: Mapped[str] = mapped_column(UUID(as_uuid=False), default=new_id, nullable=False, index=True)
     is_projected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"), index=True)
