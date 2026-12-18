@@ -759,6 +759,7 @@ export function PreviewPhase({ id, onBack }: { id: string; onBack: () => void })
           tenureId={workspace.tenure_id}
           initialSessionId={id}
           defaultCtaMode="pdf_attached"
+          pricingPrecision={roundTotal ? "5cent" : "exact"}
         />
       ) : null}
     </section>

@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { addOnePolicyYear } from "@/lib/date-format";
 import type { OwnershipTypeValue } from "@/lib/vehicle-classification";
 import { useToast } from "@/components/ui/toast";
-import type { TenureRow } from "./types";
+import type { PendingRecommendedSiEdit, TenureRow } from "./types";
 import type { useLedgerState } from "./useLedgerState";
 
 function todayLocalYyyyMmDd(): string {
@@ -51,6 +51,49 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
   const [revertHitModalTenure, setRevertHitModalTenure] = useState<TenureRow | null>(null);
   const [revertingHit, setRevertingHit] = useState(false);
   const [revertHitError, setRevertHitError] = useState<string | null>(null);
+
+  // Recommended Sum Insured Confirmation Modal State
+  const [pendingRecommendedSiEdit, setPendingRecommendedSiEdit] =
+    useState<PendingRecommendedSiEdit | null>(null);
+  const [savingRecommendedSi, setSavingRecommendedSi] = useState(false);
+  const [recommendedSiError, setRecommendedSiError] = useState<string | null>(null);
+
+  const handleRequestSaveRecommendedSi = (edit: PendingRecommendedSiEdit) => {
+    setRecommendedSiError(null);
+    setPendingRecommendedSiEdit(edit);
+  };
+
+  const handleCloseRecommendedSiModal = () => {
+    if (savingRecommendedSi) return;
+    setPendingRecommendedSiEdit(null);
+    setRecommendedSiError(null);
+  };
+
+  const handleConfirmRecommendedSiEdit = async () => {
+    if (!pendingRecommendedSiEdit) return;
+    const { tenure, isCommercial, companyId, newAmountNormalized } = pendingRecommendedSiEdit;
+    setSavingRecommendedSi(true);
+    setRecommendedSiError(null);
+    try {
+      if (isCommercial) {
+        await state.patchRecommendedSumInsured(tenure.id, {
+          single_amount: newAmountNormalized,
+        });
+      } else if (companyId) {
+        await state.patchRecommendedSumInsured(tenure.id, {
+          company_id: companyId,
+          amount: newAmountNormalized,
+        });
+      }
+      setPendingRecommendedSiEdit(null);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRecommendedSiError(msg || "Failed to save Recommended Sum Insured.");
+      toast("Failed to save Recommended Sum Insured: " + msg, "error");
+    } finally {
+      setSavingRecommendedSi(false);
+    }
+  };
 
   // Chassis-Anchored Plate Amendment Modal State
   const [amendPlateModalOpen, setAmendPlateModalOpen] = useState(false);
@@ -597,5 +640,12 @@ export function useLedgerModals(state: ReturnType<typeof useLedgerState>) {
     amendPlateTarget,
     openAmendPlateModal,
     closeAmendPlateModal,
+
+    pendingRecommendedSiEdit,
+    savingRecommendedSi,
+    recommendedSiError,
+    handleRequestSaveRecommendedSi,
+    handleCloseRecommendedSiModal,
+    handleConfirmRecommendedSiEdit,
   };
 }

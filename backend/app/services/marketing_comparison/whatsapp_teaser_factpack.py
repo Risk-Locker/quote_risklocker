@@ -8,9 +8,17 @@ import json
 import re
 from typing import Any
 
+from app.domain.motor.currency_rounding import (
+    apply_bnm_cash_rounding,
+    apply_whole_ringgit_rounding,
+)
+from app.domain.motor.discount_calculator import calculate_motor_discount
 from app.domain.motor.money import ZERO, q2, to_decimal
 
 _TWO_DP = Decimal("0.01")
+_HUNDRED = Decimal("100.00")
+_SST_RATE = Decimal("0.08")
+_STAMP_DUTY = Decimal("10.00")
 _RM_RE = re.compile(r"RM\s*([\d,]+(?:\.\d{1,2})?)", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 
@@ -22,6 +30,7 @@ VALID_EMOJI_LEVELS = ("none", "clean", "expressive")
 VALID_ROADTAX_MODES = ("auto", "combined", "split", "hide")
 VALID_DISCOUNT_MODES = ("show_savings", "net_only")
 VALID_CTA_MODES = ("ask_preference", "ready_confirm", "pdf_attached", "none")
+VALID_PRICING_PRECISIONS = ("exact", "5cent", "whole")
 
 BUILTIN_TEASER_STYLES: list[dict[str, Any]] = [
     {
@@ -120,8 +129,33 @@ ALLOWED_TEMPLATE_TOKENS: list[dict[str, str]] = [
     {"token": "perils_line", "scope": "entry", "label": "Add-ons Line (Respects Toggle)"},
     {"token": "specs_line", "scope": "entry", "label": "Towing/Betterment/Excess Line"},
     {"token": "coverage_type", "scope": "entry", "label": "Coverage Type"},
+    {"token": "roadtax_included_tag", "scope": "entry", "label": "Roadtax/Runner Included Tag"},
+    {"token": "no_perils_motor_premium", "scope": "entry", "label": "Motor Insurance (No Perils)"},
+    {"token": "no_perils_total_payable", "scope": "entry", "label": "Total Payable (No Perils)"},
+    {"token": "no_perils_line", "scope": "entry", "label": "No-Perils Costing Line (Respects Toggle)"},
 ]
 ALLOWED_TOKEN_SET: set[str] = {item["token"] for item in ALLOWED_TEMPLATE_TOKENS}
+
+
+def normalize_pricing_precision(raw: Any) -> str:
+    """Normalize rounding mode ('exact', '5cent', 'whole') across comparison & preview callers."""
+    val = str(raw or "exact").strip().lower()
+    if val in {"bnm5", "rounded_5cent"}:
+        return "5cent"
+    if val in {"whole_ringgit", "rounded_ringgit"}:
+        return "whole"
+    if val not in VALID_PRICING_PRECISIONS:
+        return "exact"
+    return val
+
+
+def _apply_precision(value: Decimal, pricing_precision: str) -> Decimal:
+    """Quantize monetary value according to the active pricing_precision mode."""
+    if pricing_precision == "5cent":
+        return apply_bnm_cash_rounding(value)
+    if pricing_precision == "whole":
+        return apply_whole_ringgit_rounding(value)
+    return q2(value)
 
 
 def _round_ringgit_half_up(value: Any) -> Decimal:
@@ -191,10 +225,12 @@ def normalize_teaser_options(raw: dict[str, Any] | None = None) -> dict[str, Any
         "roadtax_mode": roadtax_mode,
         "discount_mode": discount_mode,
         "include_perils": _bool("include_perils", fmt in {"value_pitch"}),
+        "include_no_perils": _bool("include_no_perils", False),
         "include_specs": _bool("include_specs", fmt in {"executive_points", "value_pitch"}),
         "include_yoy": _bool("include_yoy", fmt in {"conversational", "value_pitch"}),
         "include_recommendation": _bool("include_recommendation", True),
         "cta_mode": cta_mode,
+        "pricing_precision": normalize_pricing_precision(opts.get("pricing_precision")),
         "custom_instruction": str(opts.get("custom_instruction") or "").strip()[:500],
     }
 
@@ -282,36 +318,149 @@ def _resolve_valuation_label(entry: dict[str, Any]) -> str:
     return "Market Value"
 
 
-def _build_entry_fact(entry: dict[str, Any], idx: int, disambiguated_name: str) -> dict[str, Any]:
-    motor_raw = to_decimal(entry.get("motor_premium"), ZERO)
-    motor_p = to_decimal(
-        entry.get("rounded_motor_premium")
-        if entry.get("rounded_motor_premium") is not None
-        else _round_ringgit_half_up(motor_raw),
-        ZERO,
-    )
-    net_motor_p = to_decimal(
-        entry.get("rounded_net_motor_premium")
-        if entry.get("rounded_net_motor_premium") is not None
-        else motor_p,
-        ZERO,
-    )
-    tot_raw = to_decimal(entry.get("total_payable"), ZERO)
-    tot_p = to_decimal(
-        entry.get("rounded_total_payable")
-        if entry.get("rounded_total_payable") is not None
-        else _round_ringgit_half_up(tot_raw),
-        ZERO,
+def _pick_precision_value(
+    entry: dict[str, Any],
+    *,
+    exact_val: Decimal,
+    pricing_precision: str,
+    five_cent_key: str,
+    whole_key: str,
+) -> Decimal:
+    """Pick exact, 5-sen ceiling, or whole-ringgit ceiling value consistently with the UI matrix."""
+    if pricing_precision == "5cent":
+        pre = entry.get(five_cent_key)
+        return q2(to_decimal(pre, ZERO)) if pre is not None else apply_bnm_cash_rounding(exact_val)
+    if pricing_precision == "whole":
+        pre = entry.get(whole_key)
+        return q2(to_decimal(pre, ZERO)) if pre is not None else apply_whole_ringgit_rounding(exact_val)
+    return q2(exact_val)
+
+
+def _build_entry_fact(
+    entry: dict[str, Any],
+    idx: int,
+    disambiguated_name: str,
+    *,
+    eff_rt: Decimal,
+    eff_rf: Decimal,
+    fixed_costs_total: Decimal,
+    tenure_ncd: Decimal | None,
+    pricing_precision: str,
+) -> dict[str, Any]:
+    motor_raw = q2(
+        to_decimal(
+            entry.get("exact_motor_premium")
+            if entry.get("exact_motor_premium") is not None
+            else entry.get("motor_premium"),
+            ZERO,
+        )
     )
     disc_pct = to_decimal(entry.get("motor_discount_pct"), ZERO)
     disc = to_decimal(entry.get("effective_discount"), ZERO)
-    net_p = to_decimal(
-        entry.get("rounded_net_total_payable")
-        if entry.get("rounded_net_total_payable") is not None
-        else max(ZERO, tot_p - _round_ringgit_half_up(disc)),
-        ZERO,
+    net_motor_raw = q2(
+        to_decimal(
+            entry.get("net_motor_premium") if entry.get("net_motor_premium") is not None else motor_raw,
+            ZERO,
+        )
+    )
+    tot_raw = q2(
+        to_decimal(
+            entry.get("exact_total_payable")
+            if entry.get("exact_total_payable") is not None
+            else entry.get("total_payable"),
+            ZERO,
+        )
+    )
+    net_tot_raw = q2(
+        to_decimal(
+            entry.get("net_total_payable")
+            if entry.get("net_total_payable") is not None
+            else max(ZERO, tot_raw - disc),
+            ZERO,
+        )
+    )
+
+    motor_p = _pick_precision_value(
+        entry,
+        exact_val=motor_raw,
+        pricing_precision=pricing_precision,
+        five_cent_key="bnm_5cent_motor_premium",
+        whole_key="whole_motor_premium",
+    )
+    net_motor_p = _pick_precision_value(
+        entry,
+        exact_val=net_motor_raw,
+        pricing_precision=pricing_precision,
+        five_cent_key="bnm_5cent_net_motor_premium",
+        whole_key="whole_net_motor_premium",
+    )
+    tot_p = _pick_precision_value(
+        entry,
+        exact_val=tot_raw,
+        pricing_precision=pricing_precision,
+        five_cent_key="bnm_5cent_total_payable",
+        whole_key="whole_total_payable",
+    )
+    net_p = _pick_precision_value(
+        entry,
+        exact_val=net_tot_raw,
+        pricing_precision=pricing_precision,
+        five_cent_key="bnm_5cent_net_total_payable",
+        whole_key="whole_net_total_payable",
     )
     final_p = net_p if disc > ZERO else tot_p
+
+    # Pure Decimal Basic - NCD + 8% SST + RM 10.00 Stamp Duty recalculation (without perils/add-ons)
+    basic_raw = q2(
+        to_decimal(
+            entry.get("basic_figure_amount")
+            if entry.get("basic_figure_amount") is not None
+            else entry.get("basic_premium"),
+            ZERO,
+        )
+    )
+    raw_entry_ncd = entry.get("ncd_percentage")
+    eff_ncd = to_decimal(raw_entry_ncd if raw_entry_ncd is not None else tenure_ncd, ZERO)
+    eff_ncd = max(ZERO, min(_HUNDRED, eff_ncd))
+
+    has_no_perils_option = False
+    np_motor_p: Decimal | None = None
+    np_motor_exact: Decimal | None = None
+    np_net_motor_p: Decimal | None = None
+    np_tot_p: Decimal | None = None
+    np_tot_exact: Decimal | None = None
+    np_net_tot_p: Decimal | None = None
+    np_final_p: Decimal | None = None
+    np_disc_amt: Decimal | None = None
+
+    if basic_raw > ZERO:
+        ncd_amt = q2(basic_raw * eff_ncd / _HUNDRED)
+        gross_np = max(ZERO, q2(basic_raw - ncd_amt))
+        sst_np = q2(gross_np * _SST_RATE)
+        motor_np_exact = q2(gross_np + sst_np + _STAMP_DUTY)
+        if motor_np_exact < (motor_raw - Decimal("0.05")):
+            has_no_perils_option = True
+            tot_np_exact = q2(motor_np_exact + fixed_costs_total)
+            raw_flat = entry.get("discount")
+            if raw_flat is not None:
+                flat_disc = q2(to_decimal(raw_flat, ZERO))
+            elif disc > ZERO and disc_pct <= ZERO:
+                flat_disc = q2(disc)
+            else:
+                flat_disc = ZERO
+            np_disc_bd = calculate_motor_discount(motor_np_exact, disc_pct, flat_disc)
+            net_motor_np_exact = q2(np_disc_bd.net_motor_premium)
+            net_tot_np_exact = q2(np_disc_bd.net_total_payable(eff_rt, eff_rf))
+
+            np_motor_exact = motor_np_exact
+            np_tot_exact = tot_np_exact
+            np_motor_p = _apply_precision(motor_np_exact, pricing_precision)
+            np_net_motor_p = _apply_precision(net_motor_np_exact, pricing_precision)
+            np_tot_p = _apply_precision(tot_np_exact, pricing_precision)
+            np_net_tot_p = _apply_precision(net_tot_np_exact, pricing_precision)
+            np_disc_amt = q2(np_disc_bd.effective_discount)
+            np_final_p = np_net_tot_p if np_disc_amt > ZERO else np_tot_p
+
     sum_insured = q2(to_decimal(entry.get("sum_insured"), ZERO))
     excess = q2(to_decimal(entry.get("excess"), ZERO))
     val_label = _resolve_valuation_label(entry)
@@ -340,16 +489,26 @@ def _build_entry_fact(entry: dict[str, Any], idx: int, disambiguated_name: str) 
         "valuation_type": val_label,
         "coverage_type": cov_type,
         "motor_premium": motor_p,
-        "exact_motor_premium": q2(motor_raw),
+        "exact_motor_premium": motor_raw,
         "net_motor_premium": net_motor_p,
         "total_payable": tot_p,
-        "exact_total_payable": q2(tot_raw),
+        "exact_total_payable": tot_raw,
         "net_total_payable": net_p,
         "final_payable": final_p,
         "has_discount": has_discount,
         "discount_amount": q2(disc),
         "discount_pct": disc_pct,
         "discount_pct_str": pct_str,
+        "has_no_perils_option": has_no_perils_option,
+        "no_perils_basic_premium": basic_raw if basic_raw > ZERO else None,
+        "no_perils_motor_premium": np_motor_p,
+        "no_perils_exact_motor_premium": np_motor_exact,
+        "no_perils_net_motor_premium": np_net_motor_p,
+        "no_perils_total_payable": np_tot_p,
+        "no_perils_exact_total_payable": np_tot_exact,
+        "no_perils_net_total_payable": np_net_tot_p,
+        "no_perils_final_payable": np_final_p,
+        "no_perils_discount_amount": np_disc_amt,
         "towing_limit": towing_limit,
         "betterment": betterment_tag,
         "waiver_betterment": bool(entry.get("waiver_betterment")),
@@ -411,11 +570,20 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
 
     for e in fact_pack.get("entries") or []:
         for key in (
-            "sum_insured", "motor_premium", "net_motor_premium", "total_payable",
-            "net_total_payable", "final_payable", "discount_amount", "excess", "windscreen_sum_insured",
+            "sum_insured", "motor_premium", "exact_motor_premium", "net_motor_premium",
+            "total_payable", "exact_total_payable", "net_total_payable", "final_payable",
+            "discount_amount", "excess", "windscreen_sum_insured",
+            "no_perils_basic_premium", "no_perils_motor_premium", "no_perils_exact_motor_premium",
+            "no_perils_net_motor_premium", "no_perils_total_payable", "no_perils_exact_total_payable",
+            "no_perils_net_total_payable", "no_perils_final_payable", "no_perils_discount_amount",
         ):
-            d = to_decimal(e.get(key), ZERO)
+            raw_val = e.get(key)
+            if raw_val is None:
+                continue
+            d = to_decimal(raw_val, ZERO)
             allowed.add(q2(d))
+            allowed.add(apply_bnm_cash_rounding(d))
+            allowed.add(apply_whole_ringgit_rounding(d))
             allowed.add(_round_ringgit_half_up(d))
 
     return allowed
@@ -424,8 +592,11 @@ def _collect_allowed_rms(fact_pack: dict[str, Any], raw_data: dict[str, Any]) ->
 def build_teaser_fact_pack(
     data: dict[str, Any],
     selected_entry_ids: list[str] | None = None,
+    *,
+    pricing_precision: str = "exact",
 ) -> dict[str, Any]:
     """Convert raw marketing comparison data into an authoritative Decimal Fact Pack."""
+    norm_precision = normalize_pricing_precision(pricing_precision)
     tenure = data.get("tenure") or {}
     all_entries = list(data.get("entries") or [])
     visible_entries = [e for e in all_entries if not e.get("is_hidden")]
@@ -439,6 +610,22 @@ def build_teaser_fact_pack(
             selected_raw = visible_entries
     else:
         selected_raw = visible_entries
+
+    raw_rt = q2(to_decimal(tenure.get("road_tax"), ZERO))
+    raw_rf = q2(to_decimal(tenure.get("runner_fee"), ZERO))
+    inc_rt = bool(tenure.get("include_road_tax", True))
+    inc_rf = bool(tenure.get("include_runner_fee", True))
+    eff_rt = raw_rt if inc_rt else ZERO
+    eff_rf = raw_rf if inc_rf else ZERO
+    fixed_total = q2(to_decimal(tenure.get("fixed_costs_total"), eff_rt + eff_rf))
+    if tenure.get("fixed_costs_total") is not None and eff_rt == ZERO and eff_rf == ZERO and fixed_total > ZERO:
+        eff_rt = fixed_total
+        inc_rt = True
+
+    ncd_raw = tenure.get("ncd_percentage")
+    tenure_ncd_dec = to_decimal(ncd_raw, ZERO) if ncd_raw is not None else None
+    ncd_str = f"{tenure_ncd_dec:.0f}%" if tenure_ncd_dec is not None else ""
+    raw_cc = str(tenure.get("engine_cc") or "").strip()
 
     name_counts: dict[str, int] = {}
     for e in selected_raw:
@@ -462,24 +649,20 @@ def build_teaser_fact_pack(
             if candidate_disp in existing_names:
                 candidate_disp = f"{cname} (Option {seen_disambig[cname]})"
             disp = candidate_disp
-        entry_facts.append(_build_entry_fact(e, idx, disp))
+        entry_facts.append(
+            _build_entry_fact(
+                e,
+                idx,
+                disp,
+                eff_rt=eff_rt,
+                eff_rf=eff_rf,
+                fixed_costs_total=fixed_total,
+                tenure_ncd=tenure_ncd_dec,
+                pricing_precision=norm_precision,
+            )
+        )
 
     quote_mode = "single" if len(entry_facts) == 1 else "multi"
-
-    raw_rt = q2(to_decimal(tenure.get("road_tax"), ZERO))
-    raw_rf = q2(to_decimal(tenure.get("runner_fee"), ZERO))
-    inc_rt = bool(tenure.get("include_road_tax", True))
-    inc_rf = bool(tenure.get("include_runner_fee", True))
-    eff_rt = raw_rt if inc_rt else ZERO
-    eff_rf = raw_rf if inc_rf else ZERO
-    fixed_total = q2(to_decimal(tenure.get("fixed_costs_total"), eff_rt + eff_rf))
-    if tenure.get("fixed_costs_total") is not None and eff_rt == ZERO and eff_rf == ZERO and fixed_total > ZERO:
-        eff_rt = fixed_total
-        inc_rt = True
-
-    ncd_raw = tenure.get("ncd_percentage")
-    ncd_str = f"{to_decimal(ncd_raw, ZERO):.0f}%" if ncd_raw is not None else ""
-    raw_cc = str(tenure.get("engine_cc") or "").strip()
 
     prev_pol = data.get("previous_policy") or {}
     prev_total = q2(to_decimal(prev_pol.get("total_payable"), ZERO)) if prev_pol else ZERO
@@ -533,13 +716,14 @@ def build_teaser_fact_pack(
         "vehicle_model": str(tenure.get("vehicle_model") or "Motor Vehicle").strip(),
         "engine_cc": raw_cc,
         "period": str(tenure.get("coverage_period_formatted") or "").strip(),
-        "ncd_percentage": to_decimal(ncd_raw, ZERO) if ncd_raw is not None else None,
+        "ncd_percentage": tenure_ncd_dec,
         "ncd_str": ncd_str,
         "road_tax": eff_rt,
         "runner_fee": eff_rf,
         "include_road_tax": inc_rt,
         "include_runner_fee": inc_rf,
         "fixed_costs_total": fixed_total,
+        "pricing_precision": norm_precision,
         "quote_mode": quote_mode,
         "quote_count": len(entry_facts),
         "entries": entry_facts,

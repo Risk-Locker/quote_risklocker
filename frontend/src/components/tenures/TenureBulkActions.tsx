@@ -53,7 +53,8 @@ export function TenureBulkActions({
         "Stage",
         "Status",
         "Winning Insurer",
-        "Sum Insured (By Insurer)",
+        "Detected Sum Insured (By Insurer)",
+        "Recommended Sum Insured",
         "Won Premium (RM)",
         "Road Tax (RM)",
         "Runner Fee (RM)",
@@ -92,6 +93,24 @@ export function TenureBulkActions({
                 })
                 .join("; ")
             : null) || "—";
+        const manRec = t.manual_recommended_sum_insured;
+        const recommendedSiCsv = manRec
+          ? manRec.is_commercial
+            ? manRec.single_display
+              ? `Commercial: RM ${manRec.single_display}`
+              : "—"
+            : Object.keys(manRec.by_insurer_display || {}).length > 0
+              ? Object.entries(manRec.by_insurer_display)
+                  .map(([cid, disp]) => {
+                    const matched =
+                      t.insurer_sum_insured?.find((i) => i.company_id === cid)?.short_name ||
+                      t.quote_tasks?.tasks?.find((qt) => qt.company_id === cid)?.short_name ||
+                      cid;
+                    return `${matched}: RM ${disp}`;
+                  })
+                  .join("; ")
+              : "—"
+          : "—";
         const wonPrem = t.won_premium != null ? t.won_premium.toFixed(2) : "—";
         const roadTax = t.road_tax != null ? t.road_tax.toFixed(2) : "0.00";
         const runnerFee = t.runner_fee != null ? t.runner_fee.toFixed(2) : "0.00";
@@ -111,6 +130,7 @@ export function TenureBulkActions({
           escapeCsv(t.status),
           escapeCsv(winningInsurer),
           escapeCsv(sumInsuredCsv),
+          escapeCsv(recommendedSiCsv),
           escapeCsv(wonPrem),
           escapeCsv(roadTax),
           escapeCsv(runnerFee),

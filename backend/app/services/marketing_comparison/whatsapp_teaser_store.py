@@ -20,6 +20,7 @@ from app.services.marketing_comparison.whatsapp_teaser_ai import generate_ai_tea
 from app.services.marketing_comparison.whatsapp_teaser_factpack import (
     BUILTIN_STYLE_MAP,
     build_teaser_fact_pack,
+    normalize_pricing_precision,
     normalize_teaser_options,
     verify_teaser_numbers,
 )
@@ -334,8 +335,6 @@ def render_teaser_for_comparison(
     regenerate: bool = False,
 ) -> dict[str, Any]:
     """Render a WhatsApp teaser deterministically or via AI Stylist for any comparison ledger."""
-    fact_pack = build_teaser_fact_pack(comparison_data, selected_entry_ids=selected_entry_ids)
-
     template_row: WhatsAppTeaserTemplate | None = None
     if template_id:
         cand = db.get(WhatsAppTeaserTemplate, template_id)
@@ -353,6 +352,12 @@ def render_teaser_for_comparison(
         merged_opts = {**style_def, **merged_opts, "format": builtin_style_id}
 
     norm_opts = normalize_teaser_options(merged_opts)
+    pricing_precision = normalize_pricing_precision(norm_opts.get("pricing_precision"))
+    fact_pack = build_teaser_fact_pack(
+        comparison_data,
+        selected_entry_ids=selected_entry_ids,
+        pricing_precision=pricing_precision,
+    )
 
     if template_row is not None:
         deterministic_text = render_blueprint(

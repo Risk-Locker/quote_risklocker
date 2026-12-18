@@ -919,3 +919,159 @@ def test_whatsapp_teaser_zero_roadtax_blueprint_preview_and_role_guard(db_sessio
         active_user = guest
         denied_res = client.get(f"/api/comparison/{tenure.id}/whatsapp-teaser")
         assert denied_res.status_code == 403
+
+
+def _no_perils_sample_data(
+    *,
+    basic: Decimal = Decimal("757.10"),
+    ncd: float = 55.0,
+    motor_premium: Decimal = Decimal("598.00"),
+    road_tax: float = 90.0,
+    runner_fee: float = 50.0,
+    inc_rt: bool = True,
+    inc_rf: bool = True,
+) -> dict:
+    fixed = (Decimal(str(road_tax)) if inc_rt else Decimal("0.00")) + (
+        Decimal(str(runner_fee)) if inc_rf else Decimal("0.00")
+    )
+    total_payable = motor_premium + fixed
+    return _sample_comparison_data(
+        ncd=ncd,
+        road_tax=road_tax,
+        runner_fee=runner_fee,
+        inc_rt=inc_rt,
+        inc_rf=inc_rf,
+        entries=[
+            {
+                "id": "np-1",
+                "session_id": "s-np-1",
+                "company_name": "Etiqa",
+                "sum_insured": 35000.0,
+                "valuation_type": "market_value",
+                "agreed_value": False,
+                "motor_premium": float(motor_premium),
+                "exact_motor_premium": float(motor_premium),
+                "net_motor_premium": float(motor_premium),
+                "total_payable": float(total_payable),
+                "exact_total_payable": float(total_payable),
+                "net_total_payable": float(total_payable),
+                "motor_discount_pct": 0.0,
+                "effective_discount": 0.0,
+                "basic_figure_amount": float(basic),
+                "ncd_percentage": ncd,
+                "towing_limit": "Unlimited",
+                "waiver_betterment": False,
+                "betterment_display": "No",
+                "excess": 0.0,
+                "special_perils": "Yes",
+                "windscreen_sum_insured": 1000.0,
+                "is_recommended": True,
+                "is_hidden": False,
+            }
+        ],
+    )
+
+
+def test_no_perils_decimal_math_55pct_and_0pct_ncd() -> None:
+    # Owner example: Basic RM 757.10, NCD 55% -> 416.41, Gross 340.69, 8% SST 27.26, Stamp 10.00 -> RM 377.95
+    fp = build_teaser_fact_pack(_no_perils_sample_data(), pricing_precision="exact")
+    entry = fp["entries"][0]
+    assert entry["has_no_perils_option"] is True
+    assert entry["no_perils_motor_premium"] == Decimal("377.95")
+    assert entry["no_perils_total_payable"] == Decimal("517.95")
+    assert entry["no_perils_final_payable"] == Decimal("517.95")
+
+    # 0% NCD: 757.10 + 8% (60.57) + 10.00 = 827.67
+    fp0 = build_teaser_fact_pack(
+        _no_perils_sample_data(
+            ncd=0.0,
+            motor_premium=Decimal("1050.00"),
+            road_tax=0.0,
+            runner_fee=0.0,
+            inc_rt=False,
+            inc_rf=False,
+        ),
+        pricing_precision="exact",
+    )
+    e0 = fp0["entries"][0]
+    assert e0["has_no_perils_option"] is True
+    assert e0["no_perils_motor_premium"] == Decimal("827.67")
+    assert e0["no_perils_total_payable"] == Decimal("827.67")
+
+
+def test_roadtax_included_label_and_no_perils_across_all_styles() -> None:
+    fp = build_teaser_fact_pack(_no_perils_sample_data(), pricing_precision="exact")
+
+    # Default include_no_perils=False hides no-perils lines while clarifying Roadtax & Runner Fee Included
+    default_msg = render_builtin_teaser(fp, {"format": "executive_points"})
+    assert "TOTAL PAYABLE (Roadtax & Runner Fee Included): RM 738.00" in default_msg
+    assert "Without Add-ons / Perils" not in default_msg
+    assert "377.95" not in default_msg
+    assert verify_teaser_numbers(default_msg, fp)["math_verified"] is True
+
+    # Roadtax only / Runner only / Hidden roadtax mode
+    rt_only_msg = render_builtin_teaser(
+        build_teaser_fact_pack(_no_perils_sample_data(runner_fee=0.0, inc_rf=False)),
+        {"format": "executive_points"},
+    )
+    assert "(Roadtax Included)" in rt_only_msg
+    rf_only_msg = render_builtin_teaser(
+        build_teaser_fact_pack(_no_perils_sample_data(road_tax=0.0, inc_rt=False)),
+        {"format": "executive_points"},
+    )
+    assert "(Runner Fee Included)" in rf_only_msg
+
+    # Checkbox checked renders tailored no-perils across all 4 styles & verifies numbers
+    for style in ("executive_points", "value_pitch", "short_ping", "conversational"):
+        msg = render_builtin_teaser(fp, {"format": style, "include_no_perils": True})
+        assert "377.95" in msg
+        assert "517.95" in msg
+        assert "Roadtax & Runner Fee Included" in msg or "Roadtax & Runner Fee included" in msg
+        assert verify_teaser_numbers(msg, fp)["math_verified"] is True
+
+    # Blueprint without explicit {{no_perils_line}} still appends no-perils when checked
+    bp_msg = render_blueprint(
+        "{{header_title}}\n{{entries_block}}",
+        "*{{display_company_name}}*\n   • Motor: {{motor_premium}}\n   • Total {{roadtax_included_tag}}: {{final_payable}}",
+        fp,
+        {"include_no_perils": True},
+    )
+    assert "377.95" in bp_msg
+    assert "517.95" in bp_msg
+    assert "(Roadtax & Runner Fee Included)" in bp_msg
+    assert verify_teaser_numbers(bp_msg, fp)["math_verified"] is True
+
+
+def test_pricing_precision_parity_exact_5cent_and_whole() -> None:
+    data = _no_perils_sample_data(motor_premium=Decimal("1002.67"))
+    fp_exact = build_teaser_fact_pack(data, pricing_precision="exact")
+    assert fp_exact["entries"][0]["motor_premium"] == Decimal("1002.67")
+    assert fp_exact["entries"][0]["total_payable"] == Decimal("1142.67")
+    assert fp_exact["entries"][0]["no_perils_motor_premium"] == Decimal("377.95")
+
+    fp_5c = build_teaser_fact_pack(data, pricing_precision="5cent")
+    assert fp_5c["entries"][0]["motor_premium"] == Decimal("1002.70")
+    assert fp_5c["entries"][0]["total_payable"] == Decimal("1142.70")
+    assert fp_5c["entries"][0]["no_perils_motor_premium"] == Decimal("377.95")
+
+    fp_whole = build_teaser_fact_pack(data, pricing_precision="whole")
+    assert fp_whole["entries"][0]["motor_premium"] == Decimal("1003.00")
+    assert fp_whole["entries"][0]["total_payable"] == Decimal("1143.00")
+    assert fp_whole["entries"][0]["no_perils_motor_premium"] == Decimal("378.00")
+    assert fp_whole["entries"][0]["no_perils_total_payable"] == Decimal("518.00")
+    whole_msg = render_builtin_teaser(fp_whole, {"format": "executive_points", "include_no_perils": True})
+    assert "RM 1,003.00" in whole_msg
+    assert "RM 1,143.00" in whole_msg
+    assert "RM 378.00" in whole_msg
+    assert "RM 518.00" in whole_msg
+    assert verify_teaser_numbers(whole_msg, fp_whole)["math_verified"] is True
+
+
+def test_skips_no_perils_when_missing_basic_or_already_basic() -> None:
+    fp_nb = build_teaser_fact_pack(_no_perils_sample_data(basic=Decimal("0.00")))
+    assert fp_nb["entries"][0]["has_no_perils_option"] is False
+    assert "Without Add-ons / Perils" not in render_builtin_teaser(fp_nb, {"include_no_perils": True})
+
+    fp_ab = build_teaser_fact_pack(_no_perils_sample_data(motor_premium=Decimal("377.95")))
+    assert fp_ab["entries"][0]["has_no_perils_option"] is False
+    assert "Without Add-ons / Perils" not in render_builtin_teaser(fp_ab, {"include_no_perils": True})

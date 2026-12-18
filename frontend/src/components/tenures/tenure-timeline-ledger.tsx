@@ -609,6 +609,7 @@ export function TenureTimelineLedger() {
           onUpsertQuoteTask={state.addOrUpdateQuoteTask}
           onRemoveQuoteTask={state.removeQuoteTask}
           onOpenChangeLog={setActiveChangeLogTenure}
+          onRequestSaveRecommendedSi={modals.handleRequestSaveRecommendedSi}
           hasActiveFilters={state.hasActiveFilters}
           onResetFilters={state.resetFilters}
         />

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowsOutSimple, ArrowsInSimple, Check, WarningCircle } from "@phosphor-icons/react";
+import { ArrowsOutSimple, ArrowsInSimple, Check, FloppyDisk, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 
@@ -34,25 +34,24 @@ export function ComparisonRemarksBox({
   });
 
   const lastPersistedRef = useRef<string>(initialValue.trim());
-  const latestValueRef = useRef<string>(initialValue);
   const isFocusedRef = useRef(false);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     lastPersistedRef.current = initialValue.trim();
     if (!isFocusedRef.current) {
       setValue(initialValue);
-      latestValueRef.current = initialValue;
+      setSaveState("idle");
     }
   }, [initialValue, tenureId]);
 
   useEffect(() => {
     return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
     };
   }, []);
+
+  const isDirty = value.trim() !== lastPersistedRef.current;
 
   const persistRemarks = useCallback(
     async (raw: string) => {
@@ -73,10 +72,11 @@ export function ComparisonRemarksBox({
         );
         const saved = res?.comparison_remarks ?? trimmed;
         lastPersistedRef.current = saved.trim();
+        setValue(saved);
         onSaved?.(saved);
         setSaveState("saved");
         if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
-        savedBadgeTimerRef.current = setTimeout(() => setSaveState("idle"), 1800);
+        savedBadgeTimerRef.current = setTimeout(() => setSaveState("idle"), 2000);
       } catch (err) {
         setSaveState("error");
         toast(
@@ -92,22 +92,10 @@ export function ComparisonRemarksBox({
 
   const handleChange = (next: string) => {
     setValue(next);
-    latestValueRef.current = next;
     if (isReadOnly) return;
-    setSaveState("idle");
-    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    debounceTimerRef.current = setTimeout(() => {
-      void persistRemarks(latestValueRef.current);
-    }, 700);
-  };
-
-  const handleBlur = () => {
-    isFocusedRef.current = false;
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
+    if (saveState === "saved" || saveState === "error") {
+      setSaveState("idle");
     }
-    void persistRemarks(latestValueRef.current);
   };
 
   const toggleExpanded = () => {
@@ -125,17 +113,22 @@ export function ComparisonRemarksBox({
   return (
     <div className="flex flex-col gap-1 min-w-0 shrink-0">
       <div className="flex items-center justify-between gap-2">
-        <label
-          htmlFor={`comparison-remarks-${tenureId}`}
-          className="text-[11px] font-bold text-[#1b1717] tracking-tight"
-        >
-          Remarks
-        </label>
         <div className="flex items-center gap-1.5">
+          <label
+            htmlFor={`comparison-remarks-${tenureId}`}
+            className="text-[11px] font-bold text-[#1b1717] tracking-tight"
+          >
+            Remarks
+          </label>
+          {isDirty && saveState !== "saving" && saveState !== "error" && (
+            <span className="rounded-[var(--rl-radius-sm)] bg-amber-50 border border-amber-200 px-1 py-0 text-[9.5px] font-semibold text-amber-800">
+              Unsaved
+            </span>
+          )}
           {saveState === "saving" && (
             <span className="text-[10px] font-medium text-[#6e6e73]">Saving...</span>
           )}
-          {saveState === "saved" && !saving && (
+          {saveState === "saved" && !saving && !isDirty && (
             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
               <Check size={10} weight="bold" />
               Saved
@@ -144,8 +137,26 @@ export function ComparisonRemarksBox({
           {saveState === "error" && (
             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--rl-red)]">
               <WarningCircle size={10} weight="bold" />
-              Retry
+              Error
             </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          {!isReadOnly && (
+            <button
+              type="button"
+              disabled={!isDirty || saving}
+              onClick={() => void persistRemarks(value)}
+              className={`inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                isDirty && !saving
+                  ? "bg-[#1b1717] text-white border-[#1b1717] hover:bg-black cursor-pointer"
+                  : "bg-[#f5f5f7] text-[#8e8e93] border-[#e5e5ea] cursor-not-allowed"
+              }`}
+              title="Save Remarks (Ctrl+Enter)"
+            >
+              <FloppyDisk size={10} weight="bold" />
+              <span>{saving ? "Saving" : "Save"}</span>
+            </button>
           )}
           <button
             type="button"
@@ -175,8 +186,16 @@ export function ComparisonRemarksBox({
         onFocus={() => {
           isFocusedRef.current = true;
         }}
+        onBlur={() => {
+          isFocusedRef.current = false;
+        }}
         onChange={(e) => handleChange(e.target.value)}
-        onBlur={handleBlur}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && isDirty && !saving) {
+            e.preventDefault();
+            void persistRemarks(value);
+          }
+        }}
         placeholder="Quick remarks for this comparison..."
         className={`${
           expanded ? "w-[280px] sm:w-[340px]" : "w-[220px] sm:w-[250px]"

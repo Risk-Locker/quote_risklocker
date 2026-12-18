@@ -226,6 +226,25 @@ export interface InsurerSumInsuredItem {
   rank?: number | null;
 }
 
+export interface ManualRecommendedSumInsured {
+  mode: "single" | "per_insurer";
+  is_commercial: boolean;
+  single_amount: string | null;
+  single_display: string | null;
+  by_insurer: Record<string, string>;
+  by_insurer_display: Record<string, string>;
+}
+
+export interface PendingRecommendedSiEdit {
+  tenure: TenureRow;
+  isCommercial: boolean;
+  companyId?: string | null;
+  insurerLabel: string;
+  oldDisplay: string | null;
+  newAmountNormalized: string | null;
+  newDisplay: string | null;
+}
+
 export interface TenureRow {
   id: string;
   tracked_vehicle_id?: string | null;
@@ -297,6 +316,7 @@ export interface TenureRow {
     last_edited_at?: string | null;
   }>;
   insurer_sum_insured?: InsurerSumInsuredItem[];
+  manual_recommended_sum_insured?: ManualRecommendedSumInsured | null;
   generated_quotations: Array<{
     session_id: string;
     quotation_ref: string;

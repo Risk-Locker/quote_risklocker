@@ -414,6 +414,28 @@ export interface RefComparisonEntry {
   created_at?: string | null;
 }
 
+export interface DetectedSumInsuredItem {
+  entry_id?: string | null;
+  company_id?: string | null;
+  company_name: string;
+  short_name: string;
+  sum_insured: number | null;
+  sum_insured_display: string | null;
+  valuation_type?: string | null;
+  is_tpo?: boolean;
+  is_winner?: boolean;
+  rank?: number | null;
+}
+
+export interface ManualRecommendedSumInsured {
+  mode: "single" | "per_insurer";
+  is_commercial: boolean;
+  single_amount: string | null;
+  single_display: string | null;
+  by_insurer: Record<string, string>;
+  by_insurer_display: Record<string, string>;
+}
+
 export interface ComparisonMatrixData {
   tenure: TenureSpec;
   entries: ComparisonEntry[];
@@ -429,6 +451,8 @@ export interface ComparisonMatrixData {
   available_staff?: QuoteStaffOption[];
   available_insurers?: QuoteInsurerOption[];
   recommended_sum_insured: Record<string, number>;
+  detected_sum_insured?: DetectedSumInsuredItem[];
+  manual_recommended_sum_insured?: ManualRecommendedSumInsured | null;
   ncd: {
     current: number | null;
     next: number | null;

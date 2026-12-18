@@ -22,6 +22,7 @@ from app.services.company_names import display_staff_name, get_insurer_compact_n
 
 SERIOUS_FIELD_LABELS: dict[str, str] = {
     "sum_insured": "Sum Insured",
+    "recommended_sum_insured": "Recommended Sum Insured",
     "motor_premium": "Motor Premium",
     "basic_premium": "Basic Premium",
     "total_payable": "Total Payable",
@@ -74,6 +75,7 @@ SERIOUS_FIELD_LABELS: dict[str, str] = {
 
 _MONEY_KEYS = {
     "sum_insured",
+    "recommended_sum_insured",
     "motor_premium",
     "basic_premium",
     "total_payable",
@@ -180,7 +182,7 @@ def normalize_change_value(field_key: str, raw: Any) -> str:
     if field_key == "is_hidden":
         return "Hidden" if bool(raw) else "Visible"
 
-    if field_key in _MONEY_KEYS:
+    if field_key in _MONEY_KEYS or field_key.startswith("recommended_sum_insured:"):
         dec = _to_decimal_or_none(raw)
         if dec is not None:
             return f"RM {dec:,.2f}"

@@ -1360,15 +1360,18 @@ def _build_marketing_comparison_payload(
         cached_ai = get_cached_ai_ranking_explanation(e.id, fp)
         ranking_explanations_map[e.id] = cached_ai or format_comparative_explanation(facts)
 
-    # 4. Formulate Recommended Sum Insured matrix
-    # 4. Formulate Recommended Sum Insured matrix (genuine underwriter figures only)
-    rec_sum_insured = tenure.recommended_sum_insured_json or {}
-    if (not rec_sum_insured or all(v == 0 for v in rec_sum_insured.values())) and entries:
-        rec_sum_insured = {}
-        for e in entries:
-            clean_c = e.company_name.split()[0]
-            if q2(e.sum_insured) > ZERO:
-                rec_sum_insured[clean_c] = _json_num(e.sum_insured)
+    # 4. Formulate clean Detected Sum Insured summary (never leaking internal metadata from recommended_sum_insured_json)
+    from app.services.company_names import get_insurer_compact_name
+    from app.services.ledger_query_service import format_sum_insured_display, is_third_party_only_coverage
+    from app.services.recommended_sum_insured_service import serialize_manual_recommended_si
+
+    rec_sum_insured: dict[str, Any] = {}
+    for e in entries:
+        if getattr(e, "is_hidden", False):
+            continue
+        short_c = get_insurer_compact_name(e.company_name)
+        if q2(e.sum_insured) > ZERO and short_c not in rec_sum_insured:
+            rec_sum_insured[short_c] = _json_num(e.sum_insured)
 
     # Aggregate customer & vehicle metadata from linked sessions and master records
     # Completeness-first extraction (Cover Note / Complete Quotation before partial screenshots) + non-destructive merge
@@ -2596,6 +2599,31 @@ def _build_marketing_comparison_payload(
             "total_future_count": len(future_cards),
         },
         "recommended_sum_insured": rec_sum_insured,
+        "detected_sum_insured": [
+            {
+                "entry_id": ed["id"],
+                "company_id": ed.get("company_id"),
+                "company_name": ed.get("company_name") or "Underwriter",
+                "short_name": get_insurer_compact_name(ed.get("company_name")),
+                "sum_insured": ed.get("sum_insured") if q2(ed.get("sum_insured"), ZERO) > ZERO else None,
+                "sum_insured_display": format_sum_insured_display(ed.get("sum_insured")),
+                "valuation_type": (
+                    "not_applicable"
+                    if is_third_party_only_coverage(getattr(tenure, "coverage_type", None))
+                    or ed.get("valuation_type") == "not_applicable"
+                    else ("agreed_value" if (ed.get("agreed_value") or ed.get("valuation_type") == "agreed_value") else "market_value")
+                ),
+                "is_tpo": is_third_party_only_coverage(getattr(tenure, "coverage_type", None)),
+                "is_winner": bool(ed.get("is_recommended")),
+                "rank": ed.get("rank"),
+            }
+            for ed in entry_dicts
+            if not ed.get("is_hidden")
+        ],
+        "manual_recommended_sum_insured": serialize_manual_recommended_si(
+            tenure,
+            vehicle_type=resolved_vtype,
+        ),
         "ncd": {
             "current": current_ncd,
             "previous": current_ncd,

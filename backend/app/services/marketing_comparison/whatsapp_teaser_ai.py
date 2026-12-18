@@ -21,6 +21,7 @@ from app.services.marketing_comparison.whatsapp_teaser_factpack import (
     verify_teaser_numbers,
 )
 from app.services.marketing_comparison.whatsapp_teaser_renderer import (
+    _roadtax_included_tag,
     render_blueprint,
     render_builtin_teaser,
 )
@@ -107,6 +108,9 @@ def _call_gemini_text(
 def _fact_pack_for_prompt(fact_pack: dict[str, Any], opts: dict[str, Any]) -> dict[str, Any]:
     """Serialize clean, non-internal Fact Pack JSON for AI copywriting."""
     show_disc = opts["discount_mode"] == "show_savings"
+    inc_np = bool(opts.get("include_no_perils"))
+    fixed_pos = (fact_pack.get("fixed_costs_total") or ZERO) > ZERO
+    rt_included_lbl = _roadtax_included_tag(fact_pack, opts["language"], opts) or None
     return {
         "quote_mode": fact_pack["quote_mode"],
         "plate": fact_pack["plate"],
@@ -116,6 +120,8 @@ def _fact_pack_for_prompt(fact_pack: dict[str, Any], opts: dict[str, Any]) -> di
         "coverage_period": fact_pack["period"],
         "ncd": fact_pack["ncd_str"] or None,
         "roadtax_mode": opts["roadtax_mode"],
+        "roadtax_included_in_total_label": rt_included_lbl,
+        "include_no_perils": inc_np,
         "road_tax_rm": str(fact_pack["road_tax"]) if fact_pack["road_tax"] > ZERO else None,
         "runner_fee_rm": str(fact_pack["runner_fee"]) if fact_pack["runner_fee"] > ZERO else None,
         "roadtax_and_runner_total_rm": str(fact_pack["fixed_costs_total"]) if fact_pack["fixed_costs_total"] > ZERO else None,
@@ -143,6 +149,25 @@ def _fact_pack_for_prompt(fact_pack: dict[str, Any], opts: dict[str, Any]) -> di
                 "discount_rm": str(e["discount_amount"]) if (e["has_discount"] and show_disc) else None,
                 "discount_pct": e["discount_pct_str"] if (e["has_discount"] and show_disc and e["discount_pct"] > ZERO) else None,
                 "final_payable_rm": str(e["final_payable"]),
+                "no_perils_motor_premium_rm": (
+                    str(
+                        e["no_perils_net_motor_premium"]
+                        if (e["has_discount"] and (e.get("no_perils_discount_amount") or ZERO) > ZERO)
+                        else e["no_perils_motor_premium"]
+                    )
+                    if (inc_np and e.get("has_no_perils_option"))
+                    else None
+                ),
+                "no_perils_total_payable_rm": (
+                    str(e["no_perils_final_payable"])
+                    if (inc_np and e.get("has_no_perils_option") and fixed_pos)
+                    else None
+                ),
+                "no_perils_final_payable_rm": (
+                    str(e["no_perils_final_payable"])
+                    if (inc_np and e.get("has_no_perils_option"))
+                    else None
+                ),
                 "towing_limit": e["towing_limit"] if opts.get("include_specs") else None,
                 "betterment_waiver": e["betterment"] if opts.get("include_specs") else None,
                 "excess_rm": str(e["excess"]) if opts.get("include_specs") else None,
@@ -186,9 +211,13 @@ def generate_ai_teaser(
         "3. Use WhatsApp markdown only (*bold*, _italic_). No HTML, no markdown headers (#), no code fences.\n"
         "4. Respect quote_mode: if 'single', write as a direct single-insurer proposal (no numbered comparison list). "
         "If 'multi', present a clean comparison across all entries in options.\n"
-        "5. If roadtax_mode is 'hide' or roadtax_and_runner_total_rm is null, do NOT mention roadtax or RM 0.00.\n"
+        "5. If roadtax_mode is 'hide' or roadtax_and_runner_total_rm is null, do NOT mention roadtax or RM 0.00. "
+        "When roadtax_included_in_total_label is present, clearly indicate that Total Payable includes Roadtax / Runner Fee.\n"
         "6. If discount_rm is null, do NOT mention discounts.\n"
-        "7. Return ONLY the final WhatsApp message text ready to send."
+        "7. If include_no_perils is true and no_perils_motor_premium_rm is present on an option, include a clear line showing "
+        "their basic-only insurance cost without add-ons/perils using the exact no_perils_motor_premium_rm "
+        "(and no_perils_total_payable_rm when present). If include_no_perils is false or null, NEVER mention a no-perils price.\n"
+        "8. Return ONLY the final WhatsApp message text ready to send."
     )
 
     prompt_parts: list[str] = [

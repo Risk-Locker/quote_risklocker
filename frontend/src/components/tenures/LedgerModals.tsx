@@ -14,6 +14,7 @@ export { DeleteConfirmModal, type DeleteConfirmModalProps, type DeleteTargetItem
 export { CoverNoteUploadModal, type CoverNoteUploadModalProps } from "./modals/UploadCoverNoteModal";
 export { AddCustomVehicleModal, type AddCustomVehicleModalProps } from "./modals/NewVehicleModal";
 export { RevertHitModal, type RevertHitModalProps } from "./modals/RevertHitModal";
+export { ConfirmRecommendedSiModal, type ConfirmRecommendedSiModalProps } from "./modals/ConfirmRecommendedSiModal";
 
 import { MissModal } from "./modals/RecordMissModal";
 import { IssuePolicyModal } from "./modals/IssuePolicyModal";
@@ -22,6 +23,7 @@ import { DeleteConfirmModal, type DeleteTargetItem } from "./modals/DeleteConfir
 import { CoverNoteUploadModal } from "./modals/UploadCoverNoteModal";
 import { AddCustomVehicleModal } from "./modals/NewVehicleModal";
 import { RevertHitModal } from "./modals/RevertHitModal";
+import { ConfirmRecommendedSiModal } from "./modals/ConfirmRecommendedSiModal";
 import { AmendPlateModal } from "@/components/vehicles/AmendPlateModal";
 
 // =========================================================================
@@ -172,6 +174,14 @@ export function LedgerModalsContainer({
         onReplaceCovernote={modals.handleRevertAndReplaceCovernote}
         onUnlinkCovernote={modals.handleRevertAndUnlinkCovernote}
         onClose={modals.handleCloseRevertHitModal}
+      />
+
+      <ConfirmRecommendedSiModal
+        pendingEdit={modals.pendingRecommendedSiEdit}
+        saving={modals.savingRecommendedSi}
+        error={modals.recommendedSiError}
+        onConfirm={modals.handleConfirmRecommendedSiEdit}
+        onClose={modals.handleCloseRecommendedSiModal}
       />
 
       <AddCustomVehicleModal

@@ -5,6 +5,7 @@ import { ArrowsClockwise, Pause, Play, PushPin, Trash } from "@phosphor-icons/re
 import type {
   LedgerDensity,
   LedgerSortColumn,
+  PendingRecommendedSiEdit,
   QuoteInsurerOption,
   QuoteStaffOption,
   QuoteTaskStatusFilter,
@@ -78,6 +79,7 @@ export interface LedgerTableProps {
   ) => Promise<void>;
   onRemoveQuoteTask?: (tenureId: string, companyId: string) => Promise<void>;
   onOpenChangeLog?: (tenure: TenureRow) => void;
+  onRequestSaveRecommendedSi?: (edit: PendingRecommendedSiEdit) => void;
   hasActiveFilters?: boolean;
   onResetFilters?: () => void;
 }
@@ -212,6 +214,7 @@ export function LedgerTable({
   onUpsertQuoteTask,
   onRemoveQuoteTask,
   onOpenChangeLog,
+  onRequestSaveRecommendedSi,
   hasActiveFilters = false,
   onResetFilters,
 }: LedgerTableProps) {
@@ -230,14 +233,14 @@ export function LedgerTable({
 
   const layout = resolveLedgerColumns(density, hiddenColumns);
   const vehicleStickyLeft = stickyVehicleOffset(layout.isCompact);
-  const headerRowSpan = layout.showPolicyAnalysis ? 2 : 1;
+  const headerRowSpan = layout.showPolicyAnalysis || layout.showSumInsured ? 2 : 1;
 
   const orderedLeafKeys = useMemo(() => {
     const keys = ["select", "vehicle", "subagent"];
     if (layout.showToQuote) keys.push("to_quote");
     keys.push("coverage", "stage");
     if (layout.showPolicyAnalysis) keys.push("excess", "premium", "ncd");
-    if (layout.showSumInsured) keys.push("sum_insured");
+    if (layout.showSumInsured) keys.push("sum_insured_detected", "sum_insured_recommended");
     if (layout.showQuotes) keys.push("quotes");
     if (layout.showCreatedAt) keys.push("created_at");
     keys.push("actions");
@@ -675,20 +678,13 @@ export function LedgerTable({
 
         {layout.showSumInsured && (
           <th
-            data-col-key="sum_insured"
-            rowSpan={headerRowSpan}
-            className={`border-r border-[#dcdce2] align-middle ${layout.cellPadding} ${layout.widths.sumInsured}`}
+            colSpan={2}
+            className={`text-center border-r border-[#dcdce2] border-b border-b-[#d4d6dd] bg-[#eaecf1] text-[#27272c] ${
+              layout.isCompact ? "py-1 px-2 text-[10px]" : "py-1.5 px-2 text-[10.5px]"
+            }`}
+            title="Detected insurer Sum Insured vs. Manual Recommended Sum Insured"
           >
-            <ColumnSortHeader
-              label="Sum Insured"
-              options={SUM_INSURED_SORT_OPTIONS}
-              sortBy={sortBy}
-              sortDir={sortDir}
-              onSelectSort={onSort}
-              onResetSort={onResetSort}
-              compact={layout.isCompact}
-              title="Sort by Rank #1 Sum Insured across insurers"
-            />
+            Sum Insured
           </th>
         )}
 
@@ -739,56 +735,86 @@ export function LedgerTable({
         </th>
       </tr>
 
-      {layout.showPolicyAnalysis && (
+      {(layout.showPolicyAnalysis || layout.showSumInsured) && (
         <tr className="bg-[#eff0f4] text-[10px] font-bold uppercase tracking-wider text-[#3a3a42]">
-          <th
-            data-col-key="excess"
-            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-          >
-            <ColumnSortHeader
-              label="Excess"
-              options={EXCESS_SORT_OPTIONS}
-              sortBy={sortBy}
-              sortDir={sortDir}
-              onSelectSort={onSort}
-              onResetSort={onResetSort}
-              align="center"
-              compact
-              title="Is Rank 1 Excess >= Previous Policy? (Yes = Red, No = Green)"
-            />
-          </th>
-          <th
-            data-col-key="premium"
-            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-          >
-            <ColumnSortHeader
-              label="Basic Premium"
-              options={PREMIUM_SORT_OPTIONS}
-              sortBy={sortBy}
-              sortDir={sortDir}
-              onSelectSort={onSort}
-              onResetSort={onResetSort}
-              align="center"
-              compact
-              title="Basic Premium (pre-NCD, excl. add-ons & roadtax) vs Previous Policy"
-            />
-          </th>
-          <th
-            data-col-key="ncd"
-            className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
-          >
-            <ColumnSortHeader
-              label="NCD"
-              options={NCD_SORT_OPTIONS}
-              sortBy={sortBy}
-              sortDir={sortDir}
-              onSelectSort={onSort}
-              onResetSort={onResetSort}
-              align="center"
-              compact
-              title="Is Rank 1 NCD >= Previous Policy? (Yes = Green, No = Red)"
-            />
-          </th>
+          {layout.showPolicyAnalysis && (
+            <>
+              <th
+                data-col-key="excess"
+                className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+              >
+                <ColumnSortHeader
+                  label="Excess"
+                  options={EXCESS_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  align="center"
+                  compact
+                  title="Is Rank 1 Excess >= Previous Policy? (Yes = Red, No = Green)"
+                />
+              </th>
+              <th
+                data-col-key="premium"
+                className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+              >
+                <ColumnSortHeader
+                  label="Basic Premium"
+                  options={PREMIUM_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  align="center"
+                  compact
+                  title="Basic Premium (pre-NCD, excl. add-ons & roadtax) vs Previous Policy"
+                />
+              </th>
+              <th
+                data-col-key="ncd"
+                className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1" : "py-1.5 px-1.5"} ${layout.widths.analysisSub}`}
+              >
+                <ColumnSortHeader
+                  label="NCD"
+                  options={NCD_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  align="center"
+                  compact
+                  title="Is Rank 1 NCD >= Previous Policy? (Yes = Green, No = Red)"
+                />
+              </th>
+            </>
+          )}
+          {layout.showSumInsured && (
+            <>
+              <th
+                data-col-key="sum_insured_detected"
+                className={`border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1.5" : "py-1.5 px-2"} ${layout.widths.sumInsuredDetected}`}
+              >
+                <ColumnSortHeader
+                  label="Detected"
+                  options={SUM_INSURED_SORT_OPTIONS}
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onSelectSort={onSort}
+                  onResetSort={onResetSort}
+                  compact
+                  title="Sort by Rank #1 Detected Sum Insured across insurers"
+                />
+              </th>
+              <th
+                data-col-key="sum_insured_recommended"
+                className={`text-center border-r border-[#dcdce2] ${layout.isCompact ? "py-1 px-1.5" : "py-1.5 px-2"} ${layout.widths.sumInsuredRecommended}`}
+                title="Manual Recommended Sum Insured (inline editable with confirmation)"
+              >
+                Recommended
+              </th>
+            </>
+          )}
         </tr>
       )}
     </>
@@ -1051,6 +1077,7 @@ export function LedgerTable({
                   onUpsertQuoteTask={onUpsertQuoteTask}
                   onRemoveQuoteTask={onRemoveQuoteTask}
                   onOpenChangeLog={onOpenChangeLog}
+                  onRequestSaveRecommendedSi={onRequestSaveRecommendedSi}
                 />
               ))
             )}

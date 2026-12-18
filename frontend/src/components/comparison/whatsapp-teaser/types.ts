@@ -2,6 +2,7 @@ export type TeaserQuoteMode = "single" | "multi";
 export type TeaserTemplateScope = "personal" | "team";
 export type TeaserTemplateQuoteScope = "single" | "multi" | "both";
 export type RoadtaxPresetKey = "12m" | "6m" | "max";
+export type TeaserPricingPrecision = "exact" | "5cent" | "whole";
 
 export type TeaserOptions = {
   format: "executive_points" | "short_ping" | "conversational" | "value_pitch";
@@ -12,10 +13,12 @@ export type TeaserOptions = {
   roadtax_mode: "auto" | "combined" | "split" | "hide";
   discount_mode: "show_savings" | "net_only";
   include_perils: boolean;
+  include_no_perils: boolean;
   include_specs: boolean;
   include_yoy: boolean;
   include_recommendation: boolean;
   cta_mode: "ask_preference" | "ready_confirm" | "pdf_attached" | "none";
+  pricing_precision: TeaserPricingPrecision;
   custom_instruction: string;
 };
 
@@ -74,6 +77,9 @@ export type TeaserStudioEntry = {
   final_payable: number;
   has_discount: boolean;
   discount_amount: number;
+  has_no_perils_option?: boolean;
+  no_perils_motor_premium?: number | null;
+  no_perils_final_payable?: number | null;
   perils: string[];
 };
 

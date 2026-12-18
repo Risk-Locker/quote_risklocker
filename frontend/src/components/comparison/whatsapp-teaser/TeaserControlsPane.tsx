@@ -60,10 +60,30 @@ export function TeaserControlsPane({
     <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-[var(--rl-border)] overflow-y-auto p-4 grid gap-4 content-start bg-[#fafafa]">
       {/* 1. Quotation & Roadtax */}
       <section className="grid gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-            1. Quotation &amp; Roadtax
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
+              1. Quotation &amp; Roadtax
+            </span>
+            {hasEntries && (
+              <label
+                title="Show recalculated motor insurance without add-ons/perils (Basic - NCD + 8% SST + RM 10 Stamp)"
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold cursor-pointer transition-colors select-none ${
+                  options.include_no_perils
+                    ? "border-emerald-600 bg-emerald-50 text-emerald-900"
+                    : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:bg-neutral-50"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={options.include_no_perils}
+                  onChange={(e) => onOptionChange("include_no_perils", e.target.checked)}
+                  className="h-3.5 w-3.5 accent-emerald-600 cursor-pointer"
+                />
+                <span>Premium (No Perils)</span>
+              </label>
+            )}
+          </div>
           {hasEntries && (
             <div className="flex items-center gap-1.5 text-[11px]">
               <button
@@ -118,7 +138,10 @@ export function TeaserControlsPane({
                   <span className="truncate max-w-[140px]">{e.display_company_name}</span>
                   {e.is_recommended && <span className="text-amber-500">★</span>}
                   <span className="font-mono text-[11px] opacity-80">
-                    RM {e.final_payable.toLocaleString("en-MY", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                    RM {e.final_payable.toLocaleString("en-MY", {
+                      minimumFractionDigits: options.pricing_precision === "whole" ? 0 : 2,
+                      maximumFractionDigits: options.pricing_precision === "whole" ? 0 : 2,
+                    })}
                   </span>
                 </button>
               );
