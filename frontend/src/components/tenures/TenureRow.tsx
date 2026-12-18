@@ -5,6 +5,7 @@ import { PushPin } from "@phosphor-icons/react";
 import { getVehicleDisplayName } from "@/lib/vehicle-utils";
 import type {
   LedgerDensity,
+  PendingRecommendedSiEdit,
   QuoteInsurerOption,
   QuoteStaffOption,
   VehicleGroup,
@@ -16,7 +17,7 @@ import { resolveLedgerColumns, stickyVehicleOffset } from "./ledger-columns";
 import { VehicleCustomerCell } from "./row-cells/VehicleCustomerCell";
 import { CoveragePeriodCell } from "./row-cells/CoveragePeriodCell";
 import { PolicyAnalysisCells } from "./row-cells/PolicyAnalysisCells";
-import { SumInsuredCell } from "./row-cells/SumInsuredCell";
+import { SumInsuredCells } from "./row-cells/SumInsuredCell";
 import { QuotesActivityCell } from "./row-cells/QuotesActivityCell";
 import { CreatedAtCell, SubagentCell } from "./row-cells/PicCell";
 import { ToQuoteCell } from "./row-cells/ToQuoteCell";
@@ -53,6 +54,7 @@ export interface TenureRowProps {
   ) => Promise<void>;
   onRemoveQuoteTask?: (tenureId: string, companyId: string) => Promise<void>;
   onOpenChangeLog?: (tenure: TenureRow) => void;
+  onRequestSaveRecommendedSi?: (edit: PendingRecommendedSiEdit) => void;
 }
 
 export function TenureRowComponent({
@@ -82,6 +84,7 @@ export function TenureRowComponent({
   onUpsertQuoteTask,
   onRemoveQuoteTask,
   onOpenChangeLog,
+  onRequestSaveRecommendedSi,
 }: TenureRowProps) {
   const mainTenure = group.mainTenure;
   const layout = resolveLedgerColumns(density, hiddenColumns);
@@ -243,16 +246,19 @@ export function TenureRowComponent({
         />
       )}
 
-      {/* 5b. Sum Insured (By Insurer) */}
+      {/* 5b. Sum Insured (Detected | Recommended) */}
       {layout.showSumInsured && (
-        <td className={`border-r border-[#e1e3ea] ${layout.cellPadding} ${layout.widths.sumInsured}`}>
-          <SumInsuredCell
-            tenure={mainTenure}
-            isCompact={layout.isCompact}
-            search={search}
-            onOpenWorkspace={onOpenWorkspace}
-          />
-        </td>
+        <SumInsuredCells
+          tenure={mainTenure}
+          isCompact={layout.isCompact}
+          cellPadding={layout.cellPadding}
+          detectedWidth={layout.widths.sumInsuredDetected}
+          recommendedWidth={layout.widths.sumInsuredRecommended}
+          search={search}
+          quoteInsurerOptions={quoteInsurerOptions}
+          onOpenWorkspace={onOpenWorkspace}
+          onRequestSaveRecommendedSi={onRequestSaveRecommendedSi}
+        />
       )}
 
       {/* 6. Latest Quote & Workspace */}
