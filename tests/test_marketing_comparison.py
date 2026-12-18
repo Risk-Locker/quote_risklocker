@@ -448,7 +448,7 @@ def test_dict_wrapped_extraction_fields_and_auto_healing(db_session: Session):
     assert healed["windscreen_sum_insured"] == Decimal("4000.00")
 
     # Verify recommended sum insured is non-zero
-    assert res["recommended_sum_insured"]["Berjaya"] == 115000.0
+    assert res["recommended_sum_insured"]["Sompo"] == 115000.0
 
 
 def test_detect_runner_fee_from_id_helper():
