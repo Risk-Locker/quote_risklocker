@@ -833,6 +833,14 @@ DESIGN2_TPO_BILINGUAL_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000004"
 DESIGN2_TPO_BILINGUAL_MASTER_KEY = "motor_modern_design_2_tpo_compact"
 DESIGN2_TPO_EN_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000005"
 DESIGN2_TPO_EN_MASTER_KEY = "motor_modern_design_2_tpo_compact_en"
+DESIGN2_FREE8_ADDON16_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000006"
+DESIGN2_FREE8_ADDON16_MASTER_KEY = "motor_modern_design_2_free8_addon16"
+DESIGN2_FREE8_ADDON16_EN_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000007"
+DESIGN2_FREE8_ADDON16_EN_MASTER_KEY = "motor_modern_design_2_free8_addon16_en"
+DESIGN2_FREE8_ADDON20_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000008"
+DESIGN2_FREE8_ADDON20_MASTER_KEY = "motor_modern_design_2_free8_addon20"
+DESIGN2_FREE8_TPO_TEMPLATE_ID = "b78e2024-0002-4000-8000-000000000009"
+DESIGN2_FREE8_TPO_MASTER_KEY = "motor_modern_design_2_free8_tpo"
 
 
 def _build_design2_variant_config(
@@ -845,6 +853,9 @@ def _build_design2_variant_config(
     language_mode: str = "bilingual",
     hide_addon_upgrades: bool = False,
     is_default: bool = False,
+    max_free_items: int | None = None,
+    max_addon_slots: int | None = None,
+    checkbox_layout: str | None = None,
 ) -> dict:
     config = new_v7_template_config(name)
     config.update({
@@ -876,6 +887,12 @@ def _build_design2_variant_config(
             "background_behavior": "clip",
         },
     })
+    if max_free_items is not None:
+        config["max_free_items"] = int(max_free_items)
+    if max_addon_slots is not None:
+        config["max_addon_slots"] = int(max_addon_slots)
+    if checkbox_layout is not None:
+        config["checkbox_layout"] = str(checkbox_layout)
     elements = [
         _rectangle("page_bg", 0, 0, 794, height, 1, background="#FFFFFF", border=""),
         _image("risklocker_logo", "risklocker_logo", 32, 24, 140, 40, 5),
@@ -938,6 +955,74 @@ def motor_modern_design_2_tpo_compact_en_config() -> dict:
         language_mode="en",
         hide_addon_upgrades=True,
         is_default=False,
+    )
+
+
+def motor_modern_design_2_free8_addon16_config() -> dict:
+    """Design 2 with 8 Free Added Coverages, 16 Add-On Upgrades, and right-rail checkbox (Bilingual)."""
+    return _build_design2_variant_config(
+        name="Design 2 (8 Free / 16 Add-Ons - Bilingual)",
+        key=DESIGN2_FREE8_ADDON16_MASTER_KEY,
+        height=1123,
+        profile_key="a4",
+        profile_name="A4",
+        language_mode="bilingual",
+        hide_addon_upgrades=False,
+        is_default=False,
+        max_free_items=8,
+        max_addon_slots=16,
+        checkbox_layout="right_rail",
+    )
+
+
+def motor_modern_design_2_free8_addon16_en_config() -> dict:
+    """Design 2 with 8 Free Added Coverages, 16 Add-On Upgrades, and right-rail checkbox (English Only)."""
+    return _build_design2_variant_config(
+        name="Design 2 (8 Free / 16 Add-Ons - English Only)",
+        key=DESIGN2_FREE8_ADDON16_EN_MASTER_KEY,
+        height=1123,
+        profile_key="a4",
+        profile_name="A4",
+        language_mode="en",
+        hide_addon_upgrades=False,
+        is_default=False,
+        max_free_items=8,
+        max_addon_slots=16,
+        checkbox_layout="right_rail",
+    )
+
+
+def motor_modern_design_2_free8_addon20_config() -> dict:
+    """Design 2 with 8 Free Added Coverages, 20 Add-On Upgrades, and right-rail checkbox (Bilingual)."""
+    return _build_design2_variant_config(
+        name="Design 2 (8 Free / 20 Add-Ons - Bilingual)",
+        key=DESIGN2_FREE8_ADDON20_MASTER_KEY,
+        height=1123,
+        profile_key="a4",
+        profile_name="A4",
+        language_mode="bilingual",
+        hide_addon_upgrades=False,
+        is_default=False,
+        max_free_items=8,
+        max_addon_slots=20,
+        checkbox_layout="right_rail",
+    )
+
+
+def motor_modern_design_2_free8_tpo_config() -> dict:
+    """Half-page TPO Design 2 with up to 8 Free Added Coverages (Bilingual)."""
+    return _build_design2_variant_config(
+        name="Design 2 (8 Free / TPO Half-Page - Bilingual)",
+        key=DESIGN2_FREE8_TPO_MASTER_KEY,
+        height=640,
+        profile_key="half_a4_free8",
+        profile_name="Half A4 (8-Free Compact TPO)",
+        language_mode="bilingual",
+        hide_addon_upgrades=True,
+        is_default=False,
+        max_free_items=8,
+        max_addon_slots=0,
+        checkbox_layout="right_rail",
     )
 
 
@@ -1038,6 +1123,10 @@ def ensure_design2_master_template(db, user, *, apply: bool = False, force: bool
         (DESIGN2_EN_TEMPLATE_ID, DESIGN2_EN_MASTER_KEY, motor_modern_design_2_en_config()),
         (DESIGN2_TPO_BILINGUAL_TEMPLATE_ID, DESIGN2_TPO_BILINGUAL_MASTER_KEY, motor_modern_design_2_tpo_compact_config()),
         (DESIGN2_TPO_EN_TEMPLATE_ID, DESIGN2_TPO_EN_MASTER_KEY, motor_modern_design_2_tpo_compact_en_config()),
+        (DESIGN2_FREE8_ADDON16_TEMPLATE_ID, DESIGN2_FREE8_ADDON16_MASTER_KEY, motor_modern_design_2_free8_addon16_config()),
+        (DESIGN2_FREE8_ADDON16_EN_TEMPLATE_ID, DESIGN2_FREE8_ADDON16_EN_MASTER_KEY, motor_modern_design_2_free8_addon16_en_config()),
+        (DESIGN2_FREE8_ADDON20_TEMPLATE_ID, DESIGN2_FREE8_ADDON20_MASTER_KEY, motor_modern_design_2_free8_addon20_config()),
+        (DESIGN2_FREE8_TPO_TEMPLATE_ID, DESIGN2_FREE8_TPO_MASTER_KEY, motor_modern_design_2_free8_tpo_config()),
     ):
         variants.append(
             _ensure_one_design2_variant(
