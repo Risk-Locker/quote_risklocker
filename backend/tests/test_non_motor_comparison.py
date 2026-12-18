@@ -156,6 +156,47 @@ def test_build_annotated_diff_pdf_adds_real_highlight_annotations():
         orig.close()
 
 
+def test_build_annotated_diff_pdf_highlights_multiple_pages():
+    doc_in = fitz.open()
+    for pno in (1, 2):
+        page = doc_in.new_page(width=595, height=842)
+        page.insert_text((72, 72), f"Schedule Page {pno}: Location No Loc 02", fontsize=11)
+    multi_pdf = doc_in.tobytes()
+    doc_in.close()
+
+    session_detail = {
+        "documents": {"renewal_quotation": {"extracted_payload": {}}},
+        "comparison_summary": {
+            "available": True,
+            "must_check_rows": [
+                {
+                    "key": "location_no",
+                    "label": "Location No.",
+                    "status": "mismatch",
+                    "values": {"existing_policy": "Loc 01", "renewal_quotation": "Loc 02"},
+                }
+            ],
+            "field_diffs": [],
+            "property_item_diffs": [],
+            "peril_diffs": [],
+        },
+    }
+
+    annotated = build_annotated_diff_pdf(
+        multi_pdf,
+        slot="renewal_quotation",
+        session_detail=session_detail,
+    )
+    out = fitz.open(stream=annotated, filetype="pdf")
+    try:
+        p1_annots = list(out[0].annots() or [])
+        p2_annots = list(out[1].annots() or [])
+        assert len(p1_annots) >= 1
+        assert len(p2_annots) >= 1
+    finally:
+        out.close()
+
+
 def test_fetch_slot_pdf_bytes_caches_by_sha256():
     slot_document_service._pdf_bytes_cache.clear()
     slot_document_service._pdf_cache_total_bytes = 0
