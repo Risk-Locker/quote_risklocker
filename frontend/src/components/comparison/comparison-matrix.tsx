@@ -75,7 +75,9 @@ import type {
   CompanyAddonCatalog,
   ComparisonEntry,
   ComparisonMatrixProps,
+  DetectedSumInsuredItem,
   DynamicAddonDefinition,
+  ManualRecommendedSumInsured,
   PolicyTimelineCardData,
   PolicyTimelinePayload,
   RoundingMode,
@@ -198,6 +200,8 @@ export function ComparisonMatrix({
     company_addon_catalogs?: Record<string, CompanyAddonCatalog>;
     tenure_addon_config?: TenureAddonConfig;
     recommended_sum_insured: Record<string, number>;
+    detected_sum_insured?: DetectedSumInsuredItem[];
+    manual_recommended_sum_insured?: ManualRecommendedSumInsured | null;
     ncd: {
       current: number | null;
       previous?: number | null;
@@ -2126,6 +2130,28 @@ export function ComparisonMatrix({
     }
   };
 
+  const handleSaveRecommendedSumInsured = async (payload: {
+    single_amount?: string | null;
+    by_insurer?: Record<string, string | null>;
+  }) => {
+    const res = await api<{
+      tenure_id: string;
+      manual_recommended_sum_insured: ManualRecommendedSumInsured;
+    }>(`/tenures/${tenureId}/recommended-sum-insured`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            manual_recommended_sum_insured: res.manual_recommended_sum_insured,
+          }
+        : prev
+    );
+    toast("Recommended Sum Insured saved", "success");
+  };
+
   const handleInlinePatchEntry = async (entry: ComparisonEntry, patch: Record<string, any>) => {
     const inv = buildEntryInversePatch(entry, patch);
     try {
@@ -3822,6 +3848,11 @@ export function ComparisonMatrix({
               covernote_policy={data.covernote_policy}
               policy_timeline={data.policy_timeline}
               recommended_sum_insured={recommended_sum_insured}
+              detected_sum_insured={data.detected_sum_insured}
+              manual_recommended_sum_insured={data.manual_recommended_sum_insured}
+              quote_tasks={data.quote_tasks}
+              available_insurers={data.available_insurers}
+              onSaveRecommendedSumInsured={isReadOnly ? undefined : handleSaveRecommendedSumInsured}
               ncd={ncd}
               tenureId={tenureId}
               isUnlinkingCovernote={isUnlinkingCovernote}
@@ -4460,6 +4491,13 @@ export function ComparisonMatrix({
           open={whatsappModalOpen}
           onOpenChange={setWhatsappModalOpen}
           tenureId={tenureId}
+          pricingPrecision={
+            roundingMode === "whole"
+              ? "whole"
+              : roundingMode === "5cent" || (roundingMode as string) === "bnm5"
+                ? "5cent"
+                : "exact"
+          }
           onConfirmedChange={(confirmed) => setWhatsappConfirmed(Boolean(confirmed))}
           onNotify={triggerStatus}
         />
