@@ -17,6 +17,7 @@ from app.services.marketing_comparison.whatsapp_teaser_factpack import (
     BUILTIN_STYLE_MAP,
     BUILTIN_TEASER_STYLES,
     build_teaser_fact_pack,
+    normalize_pricing_precision,
     normalize_teaser_options,
     verify_teaser_numbers,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "get_quick_whatsapp_teaser",
     "get_whatsapp_teaser_studio_state",
     "list_whatsapp_teaser_templates",
+    "normalize_pricing_precision",
     "normalize_teaser_options",
     "render_blueprint",
     "render_builtin_teaser",
