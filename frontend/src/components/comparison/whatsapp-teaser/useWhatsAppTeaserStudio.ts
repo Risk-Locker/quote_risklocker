@@ -8,6 +8,7 @@ import type {
   ConfirmedTeaserRecord,
   RoadtaxPresetKey,
   TeaserOptions,
+  TeaserPricingPrecision,
   TeaserQuoteMode,
   TeaserRenderResult,
   TeaserStudioState,
@@ -55,10 +56,12 @@ const DEFAULT_OPTIONS: TeaserOptions = {
   roadtax_mode: "auto",
   discount_mode: "show_savings",
   include_perils: false,
+  include_no_perils: false,
   include_specs: true,
   include_yoy: true,
   include_recommendation: true,
   cta_mode: "ask_preference",
+  pricing_precision: "exact",
   custom_instruction: "",
 };
 
@@ -67,6 +70,7 @@ type UseWhatsAppTeaserStudioArgs = {
   tenureId: string;
   initialSessionId?: string | null;
   defaultCtaMode?: TeaserOptions["cta_mode"];
+  pricingPrecision?: TeaserPricingPrecision;
   onConfirmedChange?: (confirmed: ConfirmedTeaserRecord | null) => void;
   onNotify?: (type: "success" | "error", title: string, message: string) => void;
 };
@@ -76,6 +80,7 @@ export function useWhatsAppTeaserStudio({
   tenureId,
   initialSessionId = null,
   defaultCtaMode,
+  pricingPrecision = "exact",
   onConfirmedChange,
   onNotify,
 }: UseWhatsAppTeaserStudioArgs) {
@@ -179,18 +184,27 @@ export function useWhatsAppTeaserStudio({
     setError(null);
     setConfirmWarningOpen(false);
     try {
-      const q = initialSessionId ? `?session_id=${encodeURIComponent(initialSessionId)}` : "";
-      const res = await api<TeaserStudioState>(`/comparison/${tenureId}/whatsapp-teaser/state${q}`, {
-        signal: controller.signal,
-      });
+      const qs = new URLSearchParams();
+      if (initialSessionId) qs.set("session_id", initialSessionId);
+      if (pricingPrecision) qs.set("pricing_precision", pricingPrecision);
+      const qStr = qs.toString();
+      const res = await api<TeaserStudioState>(
+        `/comparison/${tenureId}/whatsapp-teaser/state${qStr ? `?${qStr}` : ""}`,
+        { signal: controller.signal }
+      );
       if (reqSeq !== requestSeqRef.current) return;
       setStudio(res);
 
       const init = res.initial_render;
-      const initOpts = {
+      const resolvedPrecision: TeaserPricingPrecision =
+        res.confirmed && !initialSessionId && init.options?.pricing_precision
+          ? init.options.pricing_precision
+          : pricingPrecision;
+      const initOpts: TeaserOptions = {
         ...DEFAULT_OPTIONS,
         ...(init.options || {}),
         ...(defaultCtaMode && !res.confirmed ? { cta_mode: defaultCtaMode } : {}),
+        pricing_precision: resolvedPrecision,
       };
       const initEntryIds = init.selected_entry_ids || res.entries.map((e) => e.id);
       const initBuiltin =
@@ -243,7 +257,7 @@ export function useWhatsAppTeaserStudio({
         setLoading(false);
       }
     }
-  }, [tenureId, initialSessionId, defaultCtaMode]);
+  }, [tenureId, initialSessionId, defaultCtaMode, pricingPrecision]);
 
   useEffect(() => {
     if (open) {
@@ -455,7 +469,13 @@ export function useWhatsAppTeaserStudio({
     activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
     const def = studio?.builtin_styles.find((s) => s.id === styleId)?.default_options || {};
-    const nextOpts: TeaserOptions = { ...optionsRef.current, ...def, format: styleId };
+    const nextOpts: TeaserOptions = {
+      ...optionsRef.current,
+      ...def,
+      format: styleId,
+      include_no_perils: optionsRef.current.include_no_perils,
+      pricing_precision: optionsRef.current.pricing_precision,
+    };
     activeTemplateIdRef.current = null;
     activeBuiltinIdRef.current = styleId;
     optionsRef.current = nextOpts;
@@ -479,7 +499,11 @@ export function useWhatsAppTeaserStudio({
     };
     activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
-    const nextOpts: TeaserOptions = { ...optionsRef.current, ...(tpl.style_config || {}) };
+    const nextOpts: TeaserOptions = {
+      ...optionsRef.current,
+      ...(tpl.style_config || {}),
+      pricing_precision: optionsRef.current.pricing_precision,
+    };
     activeTemplateIdRef.current = tpl.id;
     optionsRef.current = nextOpts;
     setActiveTemplateId(tpl.id);
@@ -720,7 +744,11 @@ export function useWhatsAppTeaserStudio({
     activeRoadtaxPresetRef.current = null;
     setActiveRoadtaxPreset(null);
     activeTemplateIdRef.current = savedTpl.id;
-    const nextOpts: TeaserOptions = { ...optionsRef.current, ...(savedTpl.style_config || {}) };
+    const nextOpts: TeaserOptions = {
+      ...optionsRef.current,
+      ...(savedTpl.style_config || {}),
+      pricing_precision: optionsRef.current.pricing_precision,
+    };
     optionsRef.current = nextOpts;
     setActiveTemplateId(savedTpl.id);
     setOptions(nextOpts);
