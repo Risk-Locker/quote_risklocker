@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 import { useNonMotorCopilot } from "../copilot/NonMotorCopilotProvider";
 import { buildSamplePreviewSession } from "../sample-preview-data";
+import { preloadPdfDocument } from "../pdf-viewer/pdfDocumentCache";
 import { SLOT_ORDER, type NonMotorPdfInspectOptions, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
 import { useNonMotorWorkspaceLayout } from "./useNonMotorWorkspaceLayout";
 import { useNonMotorWorkspaceMutations } from "./useNonMotorWorkspaceMutations";
@@ -65,6 +66,14 @@ export function useNonMotorWorkspaceController(sessionId: string) {
   useEffect(() => {
     fetchSession(false);
   }, [fetchSession]);
+
+  useEffect(() => {
+    if (!session || sampleMode) return;
+    for (const slot of SLOT_ORDER) {
+      const doc = session.documents[slot];
+      if (doc) preloadPdfDocument(session.id, slot, doc.sha256 || doc.id);
+    }
+  }, [session, sampleMode]);
 
   const anyBackgroundRunning = useMemo(() => {
     if (!session || sampleMode) return false;
