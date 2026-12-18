@@ -56,6 +56,10 @@ from app.services.marketing_comparison.towing_evaluator import resolve_insurer_t
 from app.services.marketing_comparison_service import get_marketing_comparison
 from app.services.master_template_service import (
     DESIGN2_EN_MASTER_KEY,
+    DESIGN2_FREE8_ADDON16_EN_MASTER_KEY,
+    DESIGN2_FREE8_ADDON16_MASTER_KEY,
+    DESIGN2_FREE8_ADDON20_MASTER_KEY,
+    DESIGN2_FREE8_TPO_MASTER_KEY,
     DESIGN2_MASTER_KEY,
     DESIGN2_TPO_BILINGUAL_MASTER_KEY,
     DESIGN2_TPO_EN_MASTER_KEY,
@@ -429,7 +433,7 @@ def test_design2_new_variants_and_box2_visual_updates(hermetic_db: OrmSession):
 
     report = ensure_design2_master_template(hermetic_db, admin, apply=True)
     assert report["key"] == DESIGN2_MASTER_KEY
-    assert len(report["variants"]) == 3
+    assert len(report["variants"]) == 7
 
     published = list_published_templates(hermetic_db, admin)
     keys = {t["config"].get("template_key") for t in published}
@@ -438,6 +442,10 @@ def test_design2_new_variants_and_box2_visual_updates(hermetic_db: OrmSession):
         DESIGN2_EN_MASTER_KEY,
         DESIGN2_TPO_BILINGUAL_MASTER_KEY,
         DESIGN2_TPO_EN_MASTER_KEY,
+        DESIGN2_FREE8_ADDON16_MASTER_KEY,
+        DESIGN2_FREE8_ADDON16_EN_MASTER_KEY,
+        DESIGN2_FREE8_ADDON20_MASTER_KEY,
+        DESIGN2_FREE8_TPO_MASTER_KEY,
     }.issubset(keys)
 
     base_fields = {
