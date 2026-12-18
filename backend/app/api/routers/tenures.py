@@ -70,6 +70,11 @@ from app.services.ledger_query_service import (
 )
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.services.quotation_reference_service import generate_quotation_reference
+from app.services.recommended_sum_insured_service import (
+    UNSET as RECOMMENDED_SI_UNSET,
+    serialize_manual_recommended_si,
+    update_manual_recommended_si,
+)
 from app.services.trash_service import soft_delete_tenure
 
 logger = logging.getLogger(__name__)
@@ -233,6 +238,13 @@ class AmendVehiclePlateRequest(BaseModel):
     tenure_id: str | None = Field(None, description="Optional anchor InsuranceTenure UUID")
     mode: str = Field("correction", description="correction | interchange")
     notes: str | None = Field(None, description="Optional audit note for plate amendment")
+
+
+class ManualRecommendedSumInsuredPatchRequest(BaseModel):
+    single_amount: str | float | int | None = None
+    by_insurer: dict[str, str | float | int | None] | None = None
+    company_id: str | None = None
+    amount: str | float | int | None = None
 
 
 @router.post("")
@@ -2071,6 +2083,10 @@ def list_tenures(
             "ncd_source": getattr(t, "ncd_source", None),
             "sourced_quotes": sourced,
             "insurer_sum_insured": insurer_sum_insured,
+            "manual_recommended_sum_insured": serialize_manual_recommended_si(
+                t,
+                vehicle_type=(t.tracked_vehicle.vehicle_type if t.tracked_vehicle else None),
+            ),
             "generated_quotations": gen_quotes,
             "is_projected": t.is_projected,
             "is_hidden": t.is_hidden,
@@ -3305,6 +3321,60 @@ def get_tenure_change_log_route(
     return {
         "tenure_id": tenure_id,
         "items": list_tenure_change_logs(db, tenure_id, limit=limit),
+    }
+
+
+@router.patch("/{tenure_id}/recommended-sum-insured")
+def patch_manual_recommended_sum_insured_route(
+    tenure_id: str,
+    payload: ManualRecommendedSumInsuredPatchRequest,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Save manual advisory Recommended Sum Insured (commercial single or non-commercial per insurer)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    tenure = db.scalar(
+        select(InsuranceTenure)
+        .options(joinedload(InsuranceTenure.tracked_vehicle))
+        .where(InsuranceTenure.id == tenure_id)
+    )
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found")
+
+    if (
+        "single_amount" not in payload.model_fields_set
+        and payload.by_insurer is None
+        and payload.company_id is None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide single_amount, by_insurer, or company_id with amount.",
+        )
+
+    vehicle_type = tenure.tracked_vehicle.vehicle_type if tenure.tracked_vehicle else None
+    result = update_manual_recommended_si(
+        db,
+        tenure,
+        single_amount=payload.single_amount if "single_amount" in payload.model_fields_set else RECOMMENDED_SI_UNSET,
+        by_insurer=payload.by_insurer,
+        company_id=payload.company_id,
+        amount=payload.amount if "amount" in payload.model_fields_set else RECOMMENDED_SI_UNSET,
+        vehicle_type=vehicle_type,
+        user=user,
+    )
+    publish_realtime_update(
+        scope="ledger",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Recommended Sum Insured updated",
+        extra_scopes=("comparison",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+    )
+    return {
+        "tenure_id": tenure_id,
+        "manual_recommended_sum_insured": result,
     }
 
 
