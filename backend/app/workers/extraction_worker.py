@@ -1926,7 +1926,7 @@ def process_extraction_job(
         try:
             from app.services.marketing_comparison.materialize import materialize_comparison_entries
 
-            materialize_comparison_entries(db, str(tenure_id_out))
+            materialize_comparison_entries(db, str(tenure_id_out), sync_session_ids={session.id})
             parent_t = db.get(InsuranceTenure, str(tenure_id_out))
             if (
                 parent_t is not None

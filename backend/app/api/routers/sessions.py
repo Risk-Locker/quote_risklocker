@@ -20,7 +20,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import AuthContext, current_auth, current_auth_optional, current_user, ensure_trusted_origin, require_motor_portal_user, settings_dep
 from app.core.audit import build_field_diff, record_audit_event
-from app.services.realtime_hub import build_session_sync_targets, publish_realtime_update
+from app.services.realtime_hub import build_session_sync_targets, build_tenure_sync_targets, publish_realtime_update
 from app.api.schemas import (
     BenefitAliasSaveRequest,
     BenefitCatalogSaveRequest,
@@ -1304,6 +1304,17 @@ def session_delete(
 
     sync_targets = build_session_sync_targets(session, db=db)
     detected_company = session.detected_company
+    old_tenure_id = session.tenure_id
+    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.quote_task_service import (
+        _build_company_lookup,
+        _match_session_company_id,
+        reconcile_tenure_after_quote_change,
+    )
+
+    _, _c_by_id, _c_by_norm = _build_company_lookup(db)
+    old_company_id = _match_session_company_id(session, _c_by_id, _c_by_norm)
+
     if permanent:
         from app.services.trash_service import hard_delete_session_graph
 
@@ -1316,10 +1327,52 @@ def session_delete(
     else:
         if session.uploaded_file_id:
             try:
-                move_to_trash(db, settings, user, session.uploaded_file_id)
+                move_to_trash(
+                    db,
+                    settings,
+                    user,
+                    session.uploaded_file_id,
+                    commit=False,
+                    ignore_if_deleted=True,
+                )
             except Exception:
                 pass
         session.status = "trash"
+        session.is_tenure_active = False
+
+    if old_tenure_id:
+        old_tenure = db.get(InsuranceTenure, old_tenure_id)
+        if old_tenure is not None and old_tenure.deleted_at is None:
+            for orphan_ce in db.scalars(
+                select(TenureComparisonEntry).where(
+                    TenureComparisonEntry.tenure_id == old_tenure_id,
+                    TenureComparisonEntry.session_id == session_id,
+                )
+            ).all():
+                db.delete(orphan_ce)
+            db.flush()
+            reconcile_tenure_after_quote_change(
+                db,
+                old_tenure,
+                company_ids={old_company_id} if old_company_id else set(),
+                mark_skipped_company_ids=set(),
+                removed_session_ids={session_id},
+            )
+            record_serious_changes(
+                db,
+                tenure=old_tenure,
+                actor_id=getattr(user, "id", None),
+                target_type="quotation",
+                session_id=None if permanent else session_id,
+                company_name=detected_company,
+                changes=[
+                    (
+                        "quote_insurer_removed",
+                        "Active Quote Session",
+                        "Permanently Deleted" if permanent else "Deleted to Trash (Comparison & To Quote reset)",
+                    )
+                ],
+            )
 
     record_audit_event(
         db,
@@ -1336,7 +1389,7 @@ def session_delete(
         resource_id=session_id,
         actor=user,
         summary="Session deleted",
-        extra_scopes=("comparison", "ledger"),
+        extra_scopes=("comparison", "ledger", "workspace"),
         targets=sync_targets,
         origin_tab_id=x_client_tab_id,
     )
@@ -1774,6 +1827,7 @@ def assign_session_ledger(
         if cn_end is None:
             cn_end = parse_date_safe(_df_val("cover_end_date"))
 
+    previous_tenure_id = session.tenure_id
     session.tenure_id = target_tenure.id
     session.is_tenure_active = True
     if veh:
@@ -1912,6 +1966,50 @@ def assign_session_ledger(
                     child_t.customer_name = target_tenure.customer_name
 
     db.flush()
+    moved_from_tenure_id: str | None = None
+    if previous_tenure_id and str(previous_tenure_id) != str(target_tenure.id):
+        moved_from_tenure_id = str(previous_tenure_id)
+        prev_tenure = db.get(InsuranceTenure, moved_from_tenure_id)
+        if prev_tenure is not None and prev_tenure.deleted_at is None:
+            for old_ce in db.scalars(
+                select(TenureComparisonEntry).where(
+                    TenureComparisonEntry.tenure_id == moved_from_tenure_id,
+                    TenureComparisonEntry.session_id == session.id,
+                )
+            ).all():
+                db.delete(old_ce)
+            db.flush()
+            from app.services.activity_change_log_service import record_serious_changes
+            from app.services.quote_task_service import (
+                _build_company_lookup,
+                _match_session_company_id,
+                reconcile_tenure_after_quote_change,
+            )
+
+            _, _c_by_id, _c_by_norm = _build_company_lookup(db)
+            moved_cid = _match_session_company_id(session, _c_by_id, _c_by_norm)
+            reconcile_tenure_after_quote_change(
+                db,
+                prev_tenure,
+                company_ids={moved_cid} if moved_cid else set(),
+                mark_skipped_company_ids=set(),
+                removed_session_ids={session.id},
+            )
+            record_serious_changes(
+                db,
+                tenure=prev_tenure,
+                actor_id=getattr(user, "id", None),
+                target_type="quotation",
+                session_id=session.id,
+                company_name=session.detected_company,
+                changes=[
+                    (
+                        "quote_reassigned_away",
+                        prev_tenure.vehicle_no or "Previous Deal",
+                        f"Moved to {target_tenure.vehicle_no}",
+                    )
+                ],
+            )
     materialize_comparison_entries(db, str(target_tenure.id))
     if not is_cn_session:
         try:
@@ -1921,12 +2019,22 @@ def assign_session_ledger(
         except Exception as _qt_exc:
             logger.warning("Assign-ledger quote task sync note for tenure %s: %s", target_tenure.id, _qt_exc)
     db.commit()
+    if moved_from_tenure_id:
+        publish_realtime_update(
+            scope="comparison",
+            resource_id=moved_from_tenure_id,
+            actor=user,
+            summary="Quote moved to another ledger",
+            extra_scopes=("ledger", "sessions", "workspace"),
+            targets=build_tenure_sync_targets(db, moved_from_tenure_id),
+            origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
+        )
     publish_realtime_update(
         scope="comparison",
         resource_id=str(target_tenure.id),
         actor=user,
         summary="Assigned upload to ledger",
-        extra_scopes=("ledger", "sessions"),
+        extra_scopes=("ledger", "sessions", "workspace"),
         targets=build_session_sync_targets(session, db=db),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
         extra_payload=(

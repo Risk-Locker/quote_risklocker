@@ -198,6 +198,7 @@ export function ToQuoteCell({
   const [open, setOpen] = useState(false);
   const [busyCompanyId, setBusyCompanyId] = useState<string | null>(null);
   const [savedCompanyId, setSavedCompanyId] = useState<string | null>(null);
+  const [confirmRemoveTask, setConfirmRemoveTask] = useState<QuoteTaskItem | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [newCompanyId, setNewCompanyId] = useState("");
   const [newUserId, setNewUserId] = useState("");
@@ -229,7 +230,10 @@ export function ToQuoteCell({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirmRemoveTask(null);
+      return;
+    }
     updatePosition();
     const handleOut = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -237,7 +241,13 @@ export function ToQuoteCell({
       setOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        if (confirmRemoveTask) {
+          setConfirmRemoveTask(null);
+        } else {
+          setOpen(false);
+        }
+      }
     };
     document.addEventListener("mousedown", handleOut);
     document.addEventListener("keydown", handleKey);
@@ -247,7 +257,7 @@ export function ToQuoteCell({
       document.removeEventListener("keydown", handleKey);
       window.removeEventListener("resize", updatePosition);
     };
-  }, [open]);
+  }, [open, confirmRemoveTask]);
 
   useEffect(() => {
     return () => {
@@ -281,6 +291,7 @@ export function ToQuoteCell({
     setErrorMsg(null);
     try {
       await onRemoveTask(tenure.id, companyId);
+      setConfirmRemoveTask(null);
       flashSaved(companyId);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Could not remove insurer slot.");
@@ -440,6 +451,41 @@ export function ToQuoteCell({
                   {errorMsg}
                 </div>
               )}
+              {confirmRemoveTask && (
+                <div
+                  role="alertdialog"
+                  aria-label={`Confirm remove ${confirmRemoveTask.compact_name || confirmRemoveTask.short_name}`}
+                  className="rounded-[var(--rl-radius-sm)] border border-rose-200 bg-rose-50/90 p-2.5 space-y-2"
+                >
+                  <div className="text-[11px] font-bold text-rose-900">
+                    Remove {confirmRemoveTask.compact_name || confirmRemoveTask.short_name} from {tenure.vehicle_no}?
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-rose-800">
+                    This removes {confirmRemoveTask.compact_name || confirmRemoveTask.short_name} from{" "}
+                    <strong>To Quote</strong>, <strong>Comparison</strong>,{" "}
+                    <strong>Quotes &amp; Activity</strong>, and <strong>Sum Insured</strong>, moves its uploaded quote to{" "}
+                    <strong>Trash</strong> (recoverable), and logs this in the <strong>Change Log</strong>.
+                  </p>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyCompanyId === confirmRemoveTask.company_id}
+                      onClick={() => setConfirmRemoveTask(null)}
+                      className="h-6 px-2 rounded border border-neutral-300 bg-white text-[10.5px] font-semibold text-neutral-700 hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyCompanyId === confirmRemoveTask.company_id}
+                      onClick={() => void handleRemove(confirmRemoveTask.company_id)}
+                      className="h-6 px-2.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {busyCompanyId === confirmRemoveTask.company_id ? "Removing..." : "Remove Insurer"}
+                    </button>
+                  </div>
+                </div>
+              )}
               {visibleTasks.length === 0 ? (
                 <div className="text-[11px] text-neutral-500 py-1 space-y-1">
                   <div>
@@ -461,8 +507,10 @@ export function ToQuoteCell({
                 visibleTasks.map((task) => {
                   const busy = busyCompanyId === task.company_id;
                   const saved = savedCompanyId === task.company_id;
-                  const canRemove = !["uploaded", "checked", "policy_issued"].includes(task.status);
                   const phase = resolveTaskPhase(task, tenure.stage);
+                  const canRemove = task.status !== "policy_issued" && phase !== "done";
+                  const requiresRemoveConfirm =
+                    ["uploaded", "checked"].includes(task.status) || Boolean(task.uploaded_session_id);
                   const spec = PHASE_SPECS[phase];
                   const handedOver = isTaskHandedOver(task);
                   return (
@@ -535,9 +583,21 @@ export function ToQuoteCell({
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleRemove(task.company_id)}
+                            onClick={() => {
+                              if (requiresRemoveConfirm) {
+                                setConfirmRemoveTask(task);
+                                setErrorMsg(null);
+                              } else {
+                                void handleRemove(task.company_id);
+                              }
+                            }}
                             className="p-1 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
-                            title="Skip / remove insurer slot"
+                            title={
+                              requiresRemoveConfirm
+                                ? "Remove insurer quote (moves to Trash & syncs Comparison / Change Log)"
+                                : "Skip / remove insurer slot"
+                            }
+                            aria-label={`Remove ${task.compact_name || task.short_name}`}
                           >
                             <Trash size={11} weight="bold" />
                           </button>

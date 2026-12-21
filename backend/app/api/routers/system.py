@@ -557,9 +557,38 @@ def trash(db: Session = Depends(get_db), settings: Settings = Depends(settings_d
 
 
 @router.post("/trash/{uploaded_file_id}/restore", dependencies=[Depends(require_motor_portal_user)])
-def trash_restore(uploaded_file_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
-    restore_from_trash(db, user, uploaded_file_id)
-    return {"status": "Ready"}
+def trash_restore(
+    uploaded_file_id: str,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    from app.services.realtime_hub import build_tenure_sync_targets, publish_realtime_update
+
+    res = restore_from_trash(db, user, uploaded_file_id)
+    restored_tenure_ids = list((res or {}).get("tenure_ids") or [])
+    restored_session_ids = list((res or {}).get("session_ids") or [])
+    if restored_tenure_ids:
+        for tid in restored_tenure_ids:
+            publish_realtime_update(
+                scope="sessions",
+                resource_id=restored_session_ids[0] if restored_session_ids else uploaded_file_id,
+                actor=user,
+                summary="Quotation restored from Trash",
+                extra_scopes=("ledger", "comparison", "workspace"),
+                targets=build_tenure_sync_targets(db, tid),
+                origin_tab_id=x_client_tab_id,
+            )
+    else:
+        publish_realtime_update(
+            scope="sessions",
+            resource_id=restored_session_ids[0] if restored_session_ids else uploaded_file_id,
+            actor=user,
+            summary="Quotation restored from Trash",
+            extra_scopes=("ledger", "comparison", "workspace"),
+            origin_tab_id=x_client_tab_id,
+        )
+    return {"status": "Ready", **(res or {})}
 
 
 

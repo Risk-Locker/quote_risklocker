@@ -925,22 +925,15 @@ export function useLedgerState() {
             row.id === tenureId ? { ...row, quote_tasks: res.quote_tasks } : row,
           ),
         );
-        toast("Insurer slot removed.", "success");
-        if (
-          pendingStaffId !== "all" ||
-          quoteTaskStatus !== "all" ||
-          quoteTaskCompanyId !== "all" ||
-          sortBy.startsWith("to_quote_")
-        ) {
-          void loadTenures();
-        }
+        toast("Insurer removed & synced across Comparison and Change Log.", "success");
+        void loadTenures();
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         toast("Failed to remove quote task: " + msg, "error");
         throw err;
       }
     },
-    [toast, pendingStaffId, quoteTaskStatus, quoteTaskCompanyId, sortBy, loadTenures],
+    [toast, loadTenures],
   );
 
   const patchRecommendedSumInsured = useCallback(

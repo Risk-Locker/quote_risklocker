@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 
 from sqlalchemy import and_, delete, or_, select, update
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -425,6 +425,26 @@ def hard_delete_session_graph(
             if did not in target_draft_ids:
                 target_draft_ids.append(did)
 
+    # Capture affected tenures & company IDs before deleting sessions so To Quote reconciles cleanly
+    affected_tenure_cids: dict[str, set[str]] = {}
+    if target_session_ids:
+        from app.services.quote_task_service import (
+            _build_company_lookup,
+            _match_session_company_id,
+        )
+
+        _, _c_by_id, _c_by_norm = _build_company_lookup(db)
+        for s_row in db.scalars(
+            select(SessionModel)
+            .options(selectinload(SessionModel.draft))
+            .where(SessionModel.id.in_(target_session_ids))
+        ).all():
+            if s_row.tenure_id:
+                s_cid = _match_session_company_id(s_row, _c_by_id, _c_by_norm)
+                affected_tenure_cids.setdefault(s_row.tenure_id, set())
+                if s_cid:
+                    affected_tenure_cids[s_row.tenure_id].add(s_cid)
+
     # Cancel any active jobs cleanly before deleting rows
     now_utc = datetime.now(timezone.utc)
     if target_session_ids:
@@ -535,6 +555,21 @@ def hard_delete_session_graph(
         remaining = db.scalar(select(func.count(UploadedFile.id)).where(UploadedFile.batch_id == batch_id)) or 0
         if remaining == 0:
             db.execute(delete(Batch).where(Batch.id == batch_id))
+
+    if affected_tenure_cids:
+        from app.services.quote_task_service import reconcile_tenure_after_quote_change
+
+        db.flush()
+        for tid, cids in affected_tenure_cids.items():
+            t_obj = db.get(InsuranceTenure, tid)
+            if t_obj is not None and t_obj.deleted_at is None:
+                reconcile_tenure_after_quote_change(
+                    db,
+                    t_obj,
+                    company_ids=cids,
+                    mark_skipped_company_ids=set(),
+                    removed_session_ids=set(target_session_ids),
+                )
 
     db.flush()
     return {

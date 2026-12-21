@@ -3393,7 +3393,7 @@ def upsert_tenure_quote_task_route(
         raise HTTPException(status_code=404, detail="Tenure not found")
     from app.services.quote_task_service import upsert_tenure_quote_task
 
-    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom"}
+    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom", "user": user}
     if "assigned_user_id" in payload.model_fields_set:
         kwargs["assigned_user_id"] = payload.assigned_user_id
     res = upsert_tenure_quote_task(db, tenure, payload.company_id, **kwargs)
@@ -3425,7 +3425,7 @@ def patch_tenure_quote_task_route(
         raise HTTPException(status_code=404, detail="Tenure not found")
     from app.services.quote_task_service import upsert_tenure_quote_task
 
-    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom"}
+    kwargs: dict[str, Any] = {"status": payload.status, "source": "custom", "user": user}
     if payload.update_assigned_user or "assigned_user_id" in payload.model_fields_set:
         kwargs["assigned_user_id"] = payload.assigned_user_id
     res = upsert_tenure_quote_task(db, tenure, company_id, **kwargs)
@@ -3447,22 +3447,34 @@ def delete_tenure_quote_task_route(
     company_id: str,
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    """Skip a template insurer task or remove a custom quote task for a tenure."""
+    """Skip a template/suggested slot or remove an uploaded insurer quote across all synced screens."""
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     tenure = db.get(InsuranceTenure, tenure_id)
     if not tenure or tenure.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Tenure not found")
+    from app.core.errors import AppError
     from app.services.quote_task_service import delete_tenure_quote_task
 
-    res = delete_tenure_quote_task(db, tenure, company_id)
+    try:
+        res = delete_tenure_quote_task(
+            db,
+            tenure,
+            company_id,
+            user=user,
+            settings=settings,
+            source_screen="ledger_to_quote",
+        )
+    except AppError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     publish_realtime_update(
         scope="ledger",
         resource_id=tenure_id,
         actor=user,
         summary="Quote task removed",
-        extra_scopes=("comparison",),
+        extra_scopes=("comparison", "sessions", "workspace"),
         targets=build_tenure_sync_targets(db, tenure_id),
         origin_tab_id=x_client_tab_id if isinstance(x_client_tab_id, str) else None,
     )

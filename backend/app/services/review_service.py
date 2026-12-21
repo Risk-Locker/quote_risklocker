@@ -248,28 +248,48 @@ def update_draft_fields(
     return draft
 
 
-def move_to_trash(db: Session, settings: Settings, user, uploaded_file_id: str) -> None:
+def move_to_trash(
+    db: Session,
+    settings: Settings | None,
+    user,
+    uploaded_file_id: str,
+    *,
+    commit: bool = True,
+    ignore_if_deleted: bool = False,
+) -> None:
     uploaded = db.get(UploadedFile, uploaded_file_id)
-    if not uploaded or uploaded.deleted_at:
+    if not uploaded:
+        if ignore_if_deleted:
+            return
         raise AppError("Record not found.", 404)
-    if not can_view_owner_record(db, user, uploaded.owner_id):
+    if uploaded.deleted_at:
+        if ignore_if_deleted:
+            return
+        raise AppError("Record not found.", 404)
+    if user is not None and not can_view_owner_record(db, user, uploaded.owner_id):
         raise AppError("You do not have permission to delete this record.", 403)
     original_status = uploaded.status
+    retention_days = getattr(settings, "trash_retention_days", 30) if settings is not None else 30
     uploaded.status = RecordStatus.DELETED.value
-    uploaded.mark_deleted(settings.trash_retention_days)
+    uploaded.mark_deleted(retention_days)
     if uploaded.draft:
         uploaded.draft.status = RecordStatus.DELETED.value
-        uploaded.draft.mark_deleted(settings.trash_retention_days)
-    db.add(
-        TrashRecord(
-            entity_type="uploaded_file",
-            entity_id=uploaded.id,
-            original_status=original_status,
-            deleted_by=user.id,
-            purge_after=None,
+        uploaded.draft.mark_deleted(retention_days)
+    deleted_by_id = getattr(user, "id", None) or uploaded.owner_id
+    if deleted_by_id:
+        db.add(
+            TrashRecord(
+                entity_type="uploaded_file",
+                entity_id=uploaded.id,
+                original_status=original_status,
+                deleted_by=deleted_by_id,
+                purge_after=None,
+            )
         )
-    )
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def list_trash(db: Session, user) -> list[UploadedFile]:
@@ -277,19 +297,125 @@ def list_trash(db: Session, user) -> list[UploadedFile]:
     return list(db.scalars(query.order_by(UploadedFile.deleted_at.desc())).all())
 
 
-def restore_from_trash(db: Session, user, uploaded_file_id: str) -> None:
+def restore_from_trash(
+    db: Session,
+    user,
+    uploaded_file_id: str,
+    *,
+    commit: bool = True,
+) -> dict:
+    from app.models.tables import InsuranceTenure, TenureQuoteTask
+
     uploaded = db.get(UploadedFile, uploaded_file_id)
     if not uploaded or not uploaded.deleted_at:
         raise AppError("Trash record not found.", 404)
     if not can_view_owner_record(db, user, uploaded.owner_id):
         raise AppError("You do not have permission to restore this record.", 403)
-    restored_status = uploaded.draft.status if uploaded.draft and uploaded.draft.status != RecordStatus.DELETED.value else RecordStatus.CHECK_NEEDED.value
+    trash_rec = db.scalar(
+        select(TrashRecord)
+        .where(TrashRecord.entity_type == "uploaded_file", TrashRecord.entity_id == uploaded.id)
+        .order_by(TrashRecord.deleted_at.desc())
+    )
+    restored_status = (
+        trash_rec.original_status
+        if (trash_rec and trash_rec.original_status and trash_rec.original_status != RecordStatus.DELETED.value)
+        else (
+            uploaded.draft.status
+            if uploaded.draft and uploaded.draft.status != RecordStatus.DELETED.value
+            else RecordStatus.CHECK_NEEDED.value
+        )
+    )
     uploaded.restore()
     uploaded.status = restored_status
     if uploaded.draft:
         uploaded.draft.restore()
         uploaded.draft.status = restored_status
-    db.commit()
+
+    db.execute(
+        delete(TrashRecord).where(
+            TrashRecord.entity_type == "uploaded_file",
+            TrashRecord.entity_id == uploaded.id,
+        )
+    )
+
+    sessions = list(
+        db.scalars(
+            select(SessionModel)
+            .options(selectinload(SessionModel.draft))
+            .where(SessionModel.uploaded_file_id == uploaded.id)
+        ).all()
+    )
+    restored_session_ids: list[str] = []
+    restored_tenure_ids: list[str] = []
+    now_utc = datetime.now(timezone.utc)
+    for sess in sessions:
+        if sess.status == "trash":
+            sess.status = "ready"
+        sess.is_tenure_active = True
+        restored_session_ids.append(sess.id)
+
+    db.flush()
+
+    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.marketing_comparison.materialize import materialize_comparison_entries
+    from app.services.quote_task_service import (
+        _build_company_lookup,
+        _match_session_company_id,
+        mark_tenure_quote_task_uploaded,
+    )
+
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    materialized_tenures: set[str] = set()
+    for sess in sessions:
+        if not sess.tenure_id:
+            continue
+        tenure = db.get(InsuranceTenure, sess.tenure_id)
+        if not tenure or tenure.deleted_at is not None or tenure.is_discarded:
+            continue
+        if tenure.id not in restored_tenure_ids:
+            restored_tenure_ids.append(tenure.id)
+        if (getattr(sess, "document_type", None) or "quotation").lower() != "covernote":
+            if tenure.id not in materialized_tenures:
+                materialize_comparison_entries(db, str(tenure.id))
+                materialized_tenures.add(tenure.id)
+            mark_tenure_quote_task_uploaded(db, tenure, sess)
+            if sess.checked_at is not None:
+                cid = _match_session_company_id(sess, companies_by_id, companies_by_norm)
+                if cid:
+                    task_row = db.scalar(
+                        select(TenureQuoteTask).where(
+                            TenureQuoteTask.tenure_id == tenure.id,
+                            TenureQuoteTask.company_id == cid,
+                        )
+                    )
+                    if task_row is not None and task_row.status != "policy_issued":
+                        task_row.status = "checked"
+                        task_row.checked_at = sess.checked_at
+                        task_row.checked_by_id = sess.checked_by_id
+            if tenure.stage in ("Prospecting", "draft", None):
+                tenure.stage = "Checked" if sess.checked_at is not None else "Quotations"
+                tenure.stage_updated_at = now_utc
+            record_serious_changes(
+                db,
+                tenure=tenure,
+                actor_id=getattr(user, "id", None),
+                target_type="quotation",
+                session_id=sess.id,
+                company_name=sess.detected_company,
+                changes=[("quote_insurer_restored", "Trashed", "Restored to Active Quote")],
+                now=now_utc,
+            )
+
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+    return {
+        "restored": True,
+        "uploaded_file_id": uploaded.id,
+        "session_ids": restored_session_ids,
+        "tenure_ids": restored_tenure_ids,
+    }
 
 
 def purge_expired_trash(db: Session, user, storage) -> int:

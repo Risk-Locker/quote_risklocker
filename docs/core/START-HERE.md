@@ -40,6 +40,7 @@ External chat tools without workspace access should be given this file plus the 
 | Skill selection, vault tiers, plugins & freshness gates | `docs/core/SKILLS.md`, `docs/generated/SKILLS-INDEX.md` | target `.agents/skills/`, `.agents/plugins/`, or `skills-vault/` |
 | SDLC, Core Use Cases & Architecture Analysis | `docs/SDLC/SYSTEM-ANALYSIS-AND-CORE-USECASES.md` | relevant domain routes & services |
 | Full-system audit, domino impact, testing & corpus | `docs/testing/00-SYSTEM-MAP-AND-DOMINO-CHAINS.md`, `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` | `01-SUPER-ADMIN-AND-STAFF-USE-CASES.md`, `02-INSURER-CORPUS-COMBINATION-MATRIX.md`, `03-GROUND-TRUTH-SCHEMA-AND-REEXTRACT-RULES.md`, `05-VISUAL-PROOF-AND-DEFECT-STANDARD.md` |
+| Vehicle value issues / noted wrong comparison values | `docs/testing/07-OPEN-VEHICLE-VALUE-ISSUES-WATCHLIST.md` | `commands/repair-stale-comparison-entries.py` |
 | Database constraints & integrity checks | `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md` | `backend/app/models/tables.py`, `migrations/`, `tests/security/test_postgres_schema_contracts.py` |
 | Feature feasibility / "should we add X?" gate | `.agents/skills/product-and-system-impact-gate/SKILL.md`, `docs/testing/00-SYSTEM-MAP-AND-DOMINO-CHAINS.md` | `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md`, `docs/domain/SAAS-BLUEPRINT.md` |
 
@@ -120,6 +121,7 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/testing/04-DATABASE-CONSTRAINTS-AND-INTEGRITY-CATALOG.md` | Full DB unique/check/trigger/FK/Numeric/JSONB audit catalog | Any SQL migration or ORM table/constraint changes |
 | `docs/testing/05-VISUAL-PROOF-AND-DEFECT-STANDARD.md` | Plain-English defect reporting & mandatory side-by-side visual proof standard | Reporting standards change |
 | `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` | Model-agnostic Orchestrator <-> Test Runner protocol & isolated clone setup | Audit workflow or environment isolation rules change |
+| `docs/testing/07-OPEN-VEHICLE-VALUE-ISSUES-WATCHLIST.md` | Permanent watchlist of open non-Ref vehicles with verified screen vs PDF/rule mismatches | When owner reviews, confirms, or fixes noted vehicles |
 
 *(Dated audit briefs & raw runner reports live in `docs/testing/runs/` and are excluded from strict doc registration; see `docs/testing/runs/README.md`.)*
 

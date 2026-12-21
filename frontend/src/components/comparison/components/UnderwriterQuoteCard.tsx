@@ -21,6 +21,7 @@ import type {
   CompanyAddonCatalog,
   ComparisonEntry,
   DynamicAddonDefinition,
+  ManualOverrideMeta,
   RoundingMode,
   TenureAddonConfig,
   TenureSpec,
@@ -160,6 +161,14 @@ export function UnderwriterQuoteCard({
   const overrides = entry.manual_overrides || [];
   const isFieldOverridden = (field: string) =>
     overrides.includes(field) || (field === "towing_limit" && overrides.includes("towing_km"));
+  const getOverrideMeta = (...fields: string[]): ManualOverrideMeta | null => {
+    const map = entry.manual_override_meta;
+    if (!map) return null;
+    for (const f of fields) {
+      if (map[f]) return map[f];
+    }
+    return null;
+  };
   const isSpecialPerilsIncluded = Boolean(
     entry.special_perils &&
     !["not included", "not covered", "none", "nil", "no", "-", "—", "tiada", "tidak termasuk"].includes(
@@ -485,6 +494,7 @@ export function UnderwriterQuoteCard({
                   : "No"
             }
             isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
+            overrideMeta={getOverrideMeta("agreed_value", "valuation_type")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <div className="flex items-center gap-1.5 min-w-0">
@@ -559,6 +569,7 @@ export function UnderwriterQuoteCard({
               label="Sum Insured (RM)"
               currentValue={entry.sum_insured}
               isOverridden={isFieldOverridden("sum_insured")}
+              overrideMeta={getOverrideMeta("sum_insured")}
               onSave={(patch) => onPatchEntryField(entry, patch)}
             >
               <p className="font-mono text-base font-bold text-[#1b1717]">
@@ -660,6 +671,7 @@ export function UnderwriterQuoteCard({
               label="Motor Premium (RM)"
               currentValue={entry.exact_motor_premium ?? entry.motor_premium}
               isOverridden={isFieldOverridden("motor_premium")}
+              overrideMeta={getOverrideMeta("motor_premium", "discount")}
               onSave={(patch) => onPatchEntryField(entry, patch)}
             >
               {motorEl}
@@ -777,6 +789,7 @@ export function UnderwriterQuoteCard({
               label="Towing Limit"
               currentValue={effectiveTowVal}
               isOverridden={isFieldOverridden("towing_limit")}
+              overrideMeta={getOverrideMeta("towing_limit", "towing_km")}
               onSave={(patch) => onPatchEntryField(entry, patch)}
             >
               <span className={towTextCls}>{formattedTow}</span>
@@ -809,6 +822,7 @@ export function UnderwriterQuoteCard({
                   : "No"
             }
             isOverridden={isFieldOverridden("agreed_value") || isFieldOverridden("valuation_type")}
+            overrideMeta={getOverrideMeta("agreed_value", "valuation_type")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <span
@@ -859,6 +873,7 @@ export function UnderwriterQuoteCard({
               label="Betterment Waiver"
               currentValue={betDisplay}
               isOverridden={isFieldOverridden("waiver_betterment") || isFieldOverridden("betterment_rate")}
+              overrideMeta={getOverrideMeta("waiver_betterment", "betterment_rate", "betterment_display")}
               companyName={entry.company_name}
               manufactureYear={tenure.manufacture_year}
               waiverBetterment={entry.waiver_betterment}
@@ -890,6 +905,7 @@ export function UnderwriterQuoteCard({
             label="Excess (RM)"
             currentValue={entry.excess}
             isOverridden={isFieldOverridden("excess")}
+            overrideMeta={getOverrideMeta("excess")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <span className="font-mono font-bold text-[#1b1717]">RM {entry.excess.toFixed(2)}</span>
@@ -932,6 +948,7 @@ export function UnderwriterQuoteCard({
                 label="Windscreen (RM)"
                 currentValue={entry.windscreen_sum_insured ?? ""}
                 isOverridden={isFieldOverridden("windscreen_sum_insured")}
+                overrideMeta={getOverrideMeta("windscreen_sum_insured")}
                 windscreenLookupContext={{
                   tenure_id: tenure.id,
                   session_id: entry.session_id,
@@ -998,6 +1015,7 @@ export function UnderwriterQuoteCard({
             label="Special Perils"
             currentValue={entry.special_perils || "Not Included"}
             isOverridden={isFieldOverridden("special_perils")}
+            overrideMeta={getOverrideMeta("special_perils")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <span className={`font-bold ${isSpecialPerilsIncluded ? "text-emerald-700" : "text-[#6e6e73]"}`}>
@@ -1020,6 +1038,7 @@ export function UnderwriterQuoteCard({
             label="LLP"
             currentValue={entry.llp || "Not Included"}
             isOverridden={isFieldOverridden("llp")}
+            overrideMeta={getOverrideMeta("llp")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <span className={`font-bold ${isLlpLlopIncluded(entry.llp) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
@@ -1042,6 +1061,7 @@ export function UnderwriterQuoteCard({
             label="LLOP"
             currentValue={entry.llop || "Not Included"}
             isOverridden={isFieldOverridden("llop")}
+            overrideMeta={getOverrideMeta("llop")}
             onSave={(patch) => onPatchEntryField(entry, patch)}
           >
             <span className={`font-bold ${isLlpLlopIncluded(entry.llop) ? "text-[#1b1717]" : "text-[#6e6e73]"}`}>
@@ -1079,6 +1099,7 @@ export function UnderwriterQuoteCard({
                   label="Bundle / PA Plan"
                   currentValue={bundleDisplay}
                   isOverridden={isFieldOverridden("selected_bundle")}
+                  overrideMeta={getOverrideMeta("selected_bundle")}
                   companyBundles={bundles}
                   selectedBundle={sb}
                   onSave={(patch) => onPatchEntryField(entry, patch)}
@@ -1117,6 +1138,7 @@ export function UnderwriterQuoteCard({
                 label={addon.label}
                 currentValue={val}
                 isOverridden={isFieldOverridden("extra_addons")}
+                overrideMeta={getOverrideMeta(`extra_addon:${addon.key}`, "extra_addons")}
                 onSave={(patch) => onPatchEntryField(entry, patch)}
               >
                 <span className={`font-bold ${isYes ? "text-emerald-700" : "text-[#6e6e73]"}`}>
@@ -1183,6 +1205,7 @@ export function UnderwriterQuoteCard({
               label="Card Notes"
               currentValue={entry.notes || ""}
               isOverridden={isFieldOverridden("notes")}
+              overrideMeta={getOverrideMeta("notes")}
               onSave={(patch) => onPatchEntryField(entry, patch)}
             >
               <span className="text-[10px] font-semibold text-[#6e6e73] hover:text-[#1b1717]">

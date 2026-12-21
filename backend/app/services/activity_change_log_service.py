@@ -71,6 +71,11 @@ SERIOUS_FIELD_LABELS: dict[str, str] = {
     "manual_rank": "Manual Rank",
     "is_hidden": "Card Visibility",
     "benefit_selection": "Benefit / Peril",
+    "quote_insurer_removed": "Insurer Removed",
+    "quote_insurer_restored": "Insurer Restored",
+    "quote_slot_skipped": "To Quote Slot Skipped",
+    "quote_slot_restored": "To Quote Slot Restored",
+    "quote_reassigned_away": "Quote Moved to Another Deal",
 }
 
 _MONEY_KEYS = {
