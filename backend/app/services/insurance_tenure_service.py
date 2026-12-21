@@ -1566,10 +1566,24 @@ def unseal_tenure_covernote(
     unlink_all: bool = False,
 ) -> bool:
     """Detach Cover Note sealing from a tenure, revert stage/status, and clean empty child renewal."""
+    unlinked_cn_session_ids: set[str] = set()
+    affected_cn_company_ids: set[str] = set()
+    from app.services.quote_task_service import (
+        _build_company_lookup,
+        _match_session_company_id,
+        reconcile_tenure_after_quote_change,
+    )
+
+    _, _c_by_id, _c_by_norm = _build_company_lookup(db)
+
     if unlink_all:
         if tenure.covernote_session_id:
             cn_s = db.get(SessionModel, tenure.covernote_session_id)
             if cn_s:
+                unlinked_cn_session_ids.add(cn_s.id)
+                cn_cid = _match_session_company_id(cn_s, _c_by_id, _c_by_norm)
+                if cn_cid:
+                    affected_cn_company_ids.add(cn_cid)
                 cn_s.document_type = "unlinked_covernote"
         other_cns = list(
             db.scalars(
@@ -1580,17 +1594,30 @@ def unseal_tenure_covernote(
             ).all()
         )
         for s in other_cns:
+            unlinked_cn_session_ids.add(s.id)
+            s_cid = _match_session_company_id(s, _c_by_id, _c_by_norm)
+            if s_cid:
+                affected_cn_company_ids.add(s_cid)
             s.document_type = "unlinked_covernote"
         tenure.covernote_session_id = None
         tenure.policy_number = None
         tenure.won_premium = None
     else:
         if session and tenure.covernote_session_id == session.id:
+            if (getattr(session, "document_type", None) or "").lower() != "quotation":
+                unlinked_cn_session_ids.add(session.id)
+            s_cid = _match_session_company_id(session, _c_by_id, _c_by_norm)
+            if s_cid:
+                affected_cn_company_ids.add(s_cid)
             tenure.covernote_session_id = None
             tenure.policy_number = None
         elif session is None and tenure.covernote_session_id:
             cn_s = db.get(SessionModel, tenure.covernote_session_id)
             if cn_s:
+                unlinked_cn_session_ids.add(cn_s.id)
+                cn_cid = _match_session_company_id(cn_s, _c_by_id, _c_by_norm)
+                if cn_cid:
+                    affected_cn_company_ids.add(cn_cid)
                 cn_s.document_type = "unlinked_covernote"
             tenure.covernote_session_id = None
             tenure.policy_number = None
@@ -1613,6 +1640,13 @@ def unseal_tenure_covernote(
             from app.services.marketing_comparison.ncd_evaluator import sync_tenure_ncd_from_documents
 
             sync_tenure_ncd_from_documents(db, tenure, reset_manual=True)
+        reconcile_tenure_after_quote_change(
+            db,
+            tenure,
+            company_ids=affected_cn_company_ids,
+            mark_skipped_company_ids=set(),
+            removed_session_ids=unlinked_cn_session_ids,
+        )
 
     removed = remove_auto_created_next_year_tenure(db=db, tenure=tenure)
     db.flush()

@@ -1768,8 +1768,8 @@ export function ComparisonMatrix({
 
   const handleDeleteEntry = async (entryId: string, deleteAllVersions: boolean = true) => {
     const promptMsg = deleteAllVersions
-      ? "Are you sure you want to completely remove this underwriter and all its quotes from comparison?"
-      : "Are you sure you want to remove this quotation version from comparison?";
+      ? "Remove this underwriter and all its quotes from Comparison? Its uploaded quote(s) will move to Trash (recoverable), its To Quote slot on the Ledger will be cleared, and this action will be saved in the Change Log."
+      : "Remove this quotation version from Comparison? Its uploaded quote will move to Trash (recoverable) and this action will be saved in the Change Log.";
     setConfirmDialog({
       open: true,
       title: deleteAllVersions ? "Remove Underwriter Column" : "Remove Quotation Version",
@@ -1789,7 +1789,7 @@ export function ComparisonMatrix({
             }
             return next;
           });
-          triggerStatus("success", "Removed", "Quotation entry removed from comparison.");
+          triggerStatus("success", "Removed", "Quotation moved to Trash and synced with Renewal Ledger & Change Log.");
         } catch (err: any) {
           triggerStatus("error", "Delete Failed", err.message || String(err));
         }

@@ -163,6 +163,13 @@ export interface RedetectConflict {
   manual: unknown;
 }
 
+export interface ManualOverrideMeta {
+  actor_name: string;
+  before_value?: string | null;
+  after_value?: string | null;
+  edited_at?: string | null;
+}
+
 export interface ComparisonEntry {
   id: string;
   tenure_id: string;
@@ -226,6 +233,7 @@ export interface ComparisonEntry {
   is_recommended: boolean;
   is_manual: boolean;
   manual_overrides?: string[];
+  manual_override_meta?: Record<string, ManualOverrideMeta>;
   review_flags?: Record<string, string>;
   redetect_conflicts?: Record<string, RedetectConflict>;
   is_hidden?: boolean;

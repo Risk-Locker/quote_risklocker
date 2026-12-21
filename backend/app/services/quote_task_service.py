@@ -1109,7 +1109,17 @@ def _resolve_quoted_and_policy_for_tenure(
             cid = _match_company_id_by_name(getattr(entry, "company_name", None), companies_by_id, companies_by_norm)
         if not cid or cid in quoted_by_comp:
             continue
-        linked_sess = extra_sessions_by_id.get(entry.session_id) if getattr(entry, "session_id", None) else None
+        entry_sid = getattr(entry, "session_id", None)
+        linked_sess = extra_sessions_by_id.get(entry_sid) if entry_sid else None
+        if entry_sid:
+            if (
+                linked_sess is None
+                or getattr(linked_sess, "status", None) == "trash"
+                or getattr(linked_sess, "is_tenure_active", True) is False
+                or getattr(linked_sess, "document_type", None) == "covernote"
+                or entry_sid == t.covernote_session_id
+            ):
+                continue
         up_uid = getattr(linked_sess, "owner_id", None) if linked_sess else None
         up_user = (
             getattr(linked_sess, "owner", None) or (staff_map.get(up_uid) if up_uid else None)
@@ -1123,7 +1133,7 @@ def _resolve_quoted_and_policy_for_tenure(
             else None
         )
         quoted_by_comp[cid] = {
-            "session_id": getattr(entry, "session_id", None),
+            "session_id": entry_sid,
             "uploaded_by_id": up_uid,
             "uploaded_by_name": display_staff_name(up_user),
             "uploaded_at": getattr(linked_sess, "created_at", None) or getattr(entry, "created_at", None),
@@ -1258,6 +1268,10 @@ def resolve_quote_tasks_for_tenures_batch(
         for ce in ce_list:
             if getattr(ce, "session_id", None) and ce.session_id not in loaded_sess_by_id:
                 needed_sess_ids.add(ce.session_id)
+    for t_rows in explicit_by_tenure.values():
+        for r in t_rows:
+            if getattr(r, "uploaded_session_id", None) and r.uploaded_session_id not in loaded_sess_by_id:
+                needed_sess_ids.add(r.uploaded_session_id)
 
     if needed_sess_ids:
         for s in db.scalars(
@@ -1540,28 +1554,50 @@ def resolve_quote_tasks_for_tenures_batch(
                 eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
                 display_actor = assigned_name or up_name
             elif explicit_st in ("uploaded", "checked", "policy_issued"):
-                up_uid = item["stored_uploaded_by_id"]
-                up_user = staff_map.get(up_uid) if up_uid else None
-                up_name = display_staff_name(up_user)
-                up_at = item["stored_uploaded_at"]
-                up_sid = item["stored_session_id"]
-                if explicit_st == "policy_issued" and policy_updated:
-                    eff_status = "policy_issued"
-                    stage_label = "Policy"
-                    eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
-                    eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
-                    display_actor = up_name or assigned_name
-                elif explicit_st in ("checked", "policy_issued") and (policy_updated or stored_chk_at):
-                    eff_status = "checked"
-                    stage_label = "Checked"
-                    eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
-                    eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
-                    auto_checked_by_policy = bool(policy_updated and not stored_chk_at)
-                    display_actor = eff_checked_by_name or up_name or assigned_name
+                stored_sid = item["stored_session_id"]
+                stored_sess_obj = loaded_sess_by_id.get(stored_sid) if stored_sid else None
+                stored_sess_dead = bool(
+                    stored_sid
+                    and (
+                        stored_sess_obj is None
+                        or getattr(stored_sess_obj, "status", None) == "trash"
+                        or getattr(stored_sess_obj, "is_tenure_active", True) is False
+                    )
+                )
+                if stored_sess_dead or (explicit_st == "policy_issued" and not policy_updated):
+                    if item["source"] in ("custom", "seeded") and cid not in template_cids_set:
+                        continue
+                    eff_status = "closed" if is_closed else "pending"
+                    stage_label = "Closed" if is_closed else "To Quote"
+                    up_uid = None
+                    up_user = None
+                    up_name = None
+                    up_at = None
+                    up_sid = None
+                    display_actor = assigned_name
                 else:
-                    eff_status = "uploaded"
-                    stage_label = "Uploaded"
-                    display_actor = up_name or assigned_name
+                    up_uid = item["stored_uploaded_by_id"]
+                    up_user = staff_map.get(up_uid) if up_uid else None
+                    up_name = display_staff_name(up_user)
+                    up_at = item["stored_uploaded_at"]
+                    up_sid = stored_sid
+                    if explicit_st == "policy_issued" and policy_updated:
+                        eff_status = "policy_issued"
+                        stage_label = "Policy"
+                        eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
+                        eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
+                        display_actor = up_name or assigned_name
+                    elif explicit_st in ("checked", "policy_issued") and (policy_updated or stored_chk_at):
+                        eff_status = "checked"
+                        stage_label = "Checked"
+                        eff_checked_at = stored_chk_at or policy_issued_at or getattr(t, "checked_at", None)
+                        eff_checked_by_name = stored_chk_name or checked_by_name or policy_issuer_name
+                        auto_checked_by_policy = bool(policy_updated and not stored_chk_at)
+                        display_actor = eff_checked_by_name or up_name or assigned_name
+                    else:
+                        eff_status = "uploaded"
+                        stage_label = "Uploaded"
+                        display_actor = up_name or assigned_name
             elif is_closed:
                 eff_status = "closed"
                 stage_label = "Closed"
@@ -1849,6 +1885,305 @@ def mark_tenure_quote_task_checked(
     db.flush()
 
 
+def _resolve_template_and_suggested_cids(
+    db: Session,
+    tenure: InsuranceTenure,
+) -> set[str]:
+    """Return company IDs that appear in active template windows OR empty-tenure suggested slots."""
+    companies, _, _ = _build_company_lookup(db)
+    active_windows = list(
+        db.scalars(
+            select(QuoteTemplateWindow)
+            .where(QuoteTemplateWindow.is_active.is_(True))
+            .order_by(QuoteTemplateWindow.policy_start_from.asc(), QuoteTemplateWindow.created_at.asc())
+        ).all()
+    )
+    tpl_by_win_slot = {
+        (r.window_id, r.scenario, r.vehicle_bucket): r
+        for r in db.scalars(select(QuoteTaskTemplate)).all()
+    }
+    special_rules = list(
+        db.scalars(
+            select(QuoteSpecialAccountRule).where(QuoteSpecialAccountRule.is_active.is_(True))
+        ).all()
+    )
+    sibling_dates_by_tv = _load_sibling_dates_by_vehicle(db, [tenure])
+    has_earlier = _has_earlier_tenure_for_vehicle(tenure, sibling_dates_by_tv)
+    scenario = classify_tenure_scenario(tenure, has_earlier_tenure_for_vehicle=has_earlier)
+    bucket = classify_vehicle_bucket(getattr(tenure, "tracked_vehicle", None), tenure)
+    is_closed = bool(tenure.stage in ("Close - Win", "Close - Lose") or tenure.status in ("hit", "miss"))
+    _, template_cids, _ = _resolve_template_cids_for_tenure(
+        tenure,
+        is_closed=is_closed,
+        scenario=scenario,
+        bucket=bucket,
+        active_windows=active_windows,
+        tpl_by_win_slot=tpl_by_win_slot,
+        special_rules=special_rules,
+    )
+    out = {str(x).strip() for x in template_cids if str(x or "").strip()}
+    tv_obj = getattr(tenure, "tracked_vehicle", None)
+    t_cust_id = getattr(tenure, "customer_id", None) or (getattr(tv_obj, "customer_id", None) if tv_obj else None)
+    sug_special = _select_matching_special_rule(
+        special_rules,
+        window_id=None,
+        scenario=scenario,
+        bucket=bucket,
+        customer_id=t_cust_id,
+        customer_name=getattr(tenure, "customer_name", None) or "",
+    )
+    suggested_cids: list[str] = []
+    if sug_special is not None and sug_special.company_ids:
+        suggested_cids = list(sug_special.company_ids or [])
+    elif active_windows:
+        win_tpl = tpl_by_win_slot.get((active_windows[-1].id, scenario, bucket))
+        if win_tpl and win_tpl.company_ids:
+            suggested_cids = list(win_tpl.company_ids or [])
+    else:
+        legacy_tpl = tpl_by_win_slot.get((None, scenario, bucket))
+        if legacy_tpl and legacy_tpl.company_ids:
+            suggested_cids = list(legacy_tpl.company_ids or [])
+    if not suggested_cids:
+        slug_priority = ("takaful-malaysia", "liberty", "etiqa")
+        by_slug = {(getattr(c, "slug", "") or "").strip().lower(): c.id for c in companies}
+        for sl in slug_priority:
+            if sl in by_slug:
+                suggested_cids.append(by_slug[sl])
+    for raw_cid in suggested_cids:
+        clean = str(raw_cid or "").strip()
+        if clean:
+            out.add(clean)
+    return out
+
+
+def reconcile_tenure_after_quote_change(
+    db: Session,
+    tenure: InsuranceTenure,
+    *,
+    company_ids: set[str] | list[str] | None = None,
+    mark_skipped_company_ids: set[str] | list[str] | None = None,
+    removed_session_ids: set[str] | list[str] | None = None,
+) -> None:
+    """Reconcile Comparison entries, rankings, To Quote tasks, stage, checked/winner refs, and NCD."""
+    from app.services.marketing_comparison.ncd_evaluator import (
+        rank_comparison_entries,
+        sync_tenure_ncd_from_documents,
+    )
+
+    removed_sids = {str(x) for x in (removed_session_ids or []) if x}
+    skip_cids = {str(x) for x in (mark_skipped_company_ids or []) if x}
+    affected_cids = {str(x) for x in (company_ids or []) if x} | skip_cids
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+
+    # 1. Load all sessions linked to this tenure to identify dead/trashed sessions
+    all_tenure_sessions = list(
+        db.scalars(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(SessionModel.tenure_id == tenure.id)
+        ).all()
+    )
+    sess_by_id = {s.id: s for s in all_tenure_sessions}
+
+    # 2. Remove stale Comparison entries pointing to removed/trashed/inactive sessions
+    comp_entries = list(
+        db.scalars(
+            select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)
+        ).all()
+    )
+    surviving_entries: list[TenureComparisonEntry] = []
+    for ce in comp_entries:
+        ce_sid = getattr(ce, "session_id", None)
+        if ce_sid:
+            linked = sess_by_id.get(ce_sid) or db.get(SessionModel, ce_sid)
+            if (
+                ce_sid in removed_sids
+                or linked is None
+                or getattr(linked, "status", None) == "trash"
+                or getattr(linked, "is_tenure_active", True) is False
+                or getattr(linked, "tenure_id", None) != tenure.id
+            ):
+                ce_cid = ce.company_id if (ce.company_id and ce.company_id in companies_by_id) else _match_company_id_by_name(ce.company_name, companies_by_id, companies_by_norm)
+                if ce_cid:
+                    affected_cids.add(ce_cid)
+                db.delete(ce)
+                continue
+        surviving_entries.append(ce)
+
+    db.flush()
+
+    # 3. Re-rank remaining comparison entries
+    if surviving_entries:
+        bucket = classify_vehicle_bucket(getattr(tenure, "tracked_vehicle", None), tenure)
+        rank_comparison_entries(
+            surviving_entries,
+            explicit_winning_company_id=tenure.winning_company_id,
+            explicit_winning_ref=tenure.winning_quotation_ref,
+            auto_recommend_rank1=True,
+            is_towing_excluded=(bucket in ("private_motor", "commercial")),
+        )
+
+    # 4. Identify surviving active non-trash, non-covernote quotation sessions
+    surviving_quote_sessions = [
+        s
+        for s in all_tenure_sessions
+        if s.id not in removed_sids
+        and getattr(s, "status", None) != "trash"
+        and getattr(s, "is_tenure_active", True) is not False
+        and (getattr(s, "document_type", None) or "quotation").lower() != "covernote"
+        and s.id != tenure.covernote_session_id
+    ]
+    surviving_by_comp: dict[str, list[SessionModel]] = defaultdict(list)
+    for s in surviving_quote_sessions:
+        cid = _match_session_company_id(s, companies_by_id, companies_by_norm)
+        if cid:
+            surviving_by_comp[cid].append(s)
+
+    manual_entries_by_comp: dict[str, list[TenureComparisonEntry]] = defaultdict(list)
+    for ce in surviving_entries:
+        if getattr(ce, "session_id", None):
+            continue
+        ce_cid = ce.company_id if (ce.company_id and ce.company_id in companies_by_id) else _match_company_id_by_name(ce.company_name, companies_by_id, companies_by_norm)
+        if ce_cid:
+            manual_entries_by_comp[ce_cid].append(ce)
+
+    # 5. Reconcile TenureQuoteTask rows for affected companies and orphaned session pointers
+    existing_tasks = list(
+        db.scalars(select(TenureQuoteTask).where(TenureQuoteTask.tenure_id == tenure.id)).all()
+    )
+    tasks_by_cid = {r.company_id: r for r in existing_tasks}
+    policy_updated = is_tenure_policy_updated(tenure)
+    for r in existing_tasks:
+        if r.uploaded_session_id and r.uploaded_session_id in removed_sids:
+            affected_cids.add(r.company_id)
+        elif r.uploaded_session_id:
+            linked_s = sess_by_id.get(r.uploaded_session_id) or db.get(SessionModel, r.uploaded_session_id)
+            if (
+                linked_s is None
+                or getattr(linked_s, "status", None) == "trash"
+                or getattr(linked_s, "is_tenure_active", True) is False
+                or getattr(linked_s, "tenure_id", None) != tenure.id
+            ):
+                affected_cids.add(r.company_id)
+        if r.status == "policy_issued" and not policy_updated:
+            affected_cids.add(r.company_id)
+
+    template_or_suggested_cids = _resolve_template_and_suggested_cids(db, tenure) if skip_cids else set()
+
+    for cid in affected_cids:
+        row = tasks_by_cid.get(cid)
+        if row is not None and row.status == "policy_issued" and policy_updated:
+            continue
+        surviving_sess_list = surviving_by_comp.get(cid, [])
+        surviving_manual_list = manual_entries_by_comp.get(cid, [])
+        if surviving_sess_list:
+            latest_s = max(
+                surviving_sess_list,
+                key=lambda s: _as_utc(s.created_at) or _utcnow(),
+            )
+            if row is not None:
+                row.uploaded_session_id = latest_s.id
+                row.uploaded_by_id = getattr(latest_s, "owner_id", None)
+                row.uploaded_at = latest_s.created_at or _utcnow()
+                s_chk_at = getattr(latest_s, "checked_at", None)
+                if s_chk_at is not None:
+                    row.status = "checked"
+                    row.checked_at = s_chk_at
+                    row.checked_by_id = getattr(latest_s, "checked_by_id", None)
+                else:
+                    row.status = "uploaded"
+                    row.checked_at = None
+                    row.checked_by_id = None
+        elif surviving_manual_list:
+            if row is not None:
+                row.uploaded_session_id = None
+                row.checked_at = None
+                row.checked_by_id = None
+                if row.status in ("pending", "skipped", "policy_issued"):
+                    row.status = "uploaded"
+        else:
+            # No surviving active quote for this insurer
+            if cid in skip_cids:
+                if row is not None:
+                    row.uploaded_session_id = None
+                    row.uploaded_by_id = None
+                    row.uploaded_at = None
+                    row.checked_at = None
+                    row.checked_by_id = None
+                    if row.source == "template" or cid in template_or_suggested_cids:
+                        row.status = "skipped"
+                    else:
+                        db.delete(row)
+                elif cid in template_or_suggested_cids:
+                    db.add(
+                        TenureQuoteTask(
+                            id=new_id(),
+                            tenure_id=tenure.id,
+                            company_id=cid,
+                            assigned_user_id=None,
+                            assignment_overridden=False,
+                            status="skipped",
+                            source="template",
+                        )
+                    )
+            else:
+                if row is not None:
+                    row.uploaded_session_id = None
+                    row.uploaded_by_id = None
+                    row.uploaded_at = None
+                    row.checked_at = None
+                    row.checked_by_id = None
+                    if row.source == "template":
+                        row.status = "pending"
+                    else:
+                        db.delete(row)
+
+    # 6. Reconcile InsuranceTenure summary refs (checked_session_id, winner, stage, NCD)
+    surviving_by_id = {s.id: s for s in surviving_quote_sessions}
+    surviving_checked = [s for s in surviving_quote_sessions if getattr(s, "checked_at", None) is not None]
+    if tenure.checked_session_id and (
+        tenure.checked_session_id in removed_sids or tenure.checked_session_id not in surviving_by_id
+    ):
+        if surviving_checked:
+            latest_chk = max(surviving_checked, key=lambda s: _as_utc(s.checked_at) or _utcnow())
+            tenure.checked_session_id = latest_chk.id
+            tenure.checked_at = latest_chk.checked_at
+            tenure.checked_by_id = latest_chk.checked_by_id
+        else:
+            tenure.checked_session_id = None
+            tenure.checked_at = None
+            tenure.checked_by_id = None
+
+    if (
+        tenure.winning_company_id
+        and tenure.winning_company_id in affected_cids
+        and not surviving_by_comp.get(tenure.winning_company_id)
+        and not manual_entries_by_comp.get(tenure.winning_company_id)
+        and tenure.status != "hit"
+        and not tenure.covernote_session_id
+    ):
+        tenure.winning_company_id = None
+        tenure.winning_company_name = None
+        tenure.won_premium = None
+
+    surviving_quote_count = len(surviving_quote_sessions) + sum(len(v) for v in manual_entries_by_comp.values())
+    if surviving_quote_count == 0 and tenure.stage in ("Quotations", "Checked"):
+        tenure.stage = "Prospecting"
+        tenure.stage_updated_at = _utcnow()
+    elif len(surviving_checked) == 0 and tenure.stage == "Checked":
+        tenure.stage = "Quotations"
+        tenure.stage_updated_at = _utcnow()
+
+    if getattr(tenure, "ncd_source", None) == "quotation":
+        sync_tenure_ncd_from_documents(db, tenure, sessions=surviving_quote_sessions)
+
+    db.flush()
+
+
 def upsert_tenure_quote_task(
     db: Session,
     tenure: InsuranceTenure,
@@ -1857,8 +2192,11 @@ def upsert_tenure_quote_task(
     assigned_user_id: str | None = ...,
     status: str | None = None,
     source: str = "custom",
+    user: Any = None,
 ) -> dict[str, Any]:
     """Add, reassign, un-skip, or update status of a per-ledger quote task."""
+    from app.services.activity_change_log_service import record_serious_changes
+
     comp = db.get(InsuranceCompany, company_id)
     if not comp:
         raise AppError("Insurance company not found.", 404)
@@ -1878,6 +2216,7 @@ def upsert_tenure_quote_task(
         )
     )
     has_explicit_assign = assigned_user_id is not ...
+    prev_status = row.status if row is not None else "pending"
     if row is None:
         resolved_map = resolve_quote_tasks_for_tenures_batch(db, [tenure])
         existing_resolved = next(
@@ -1899,11 +2238,14 @@ def upsert_tenure_quote_task(
                 else "pending"
             )
         )
-        effective_source = (
-            resolved_src
-            if resolved_src in ("template", "custom", "seeded")
-            else ("custom" if source not in ("template", "custom", "seeded") else source)
-        )
+        if effective_status == "skipped" and resolved_src not in ("template", "custom", "seeded"):
+            effective_source = "template"
+        else:
+            effective_source = (
+                resolved_src
+                if resolved_src in ("template", "custom", "seeded")
+                else ("custom" if source not in ("template", "custom", "seeded") else source)
+            )
         default_assign = db.scalar(
             select(InsurerStaffAssignment.assigned_user_id).where(
                 InsurerStaffAssignment.insurance_company_id == company_id
@@ -1942,7 +2284,182 @@ def upsert_tenure_quote_task(
         if status is not None:
             row.status = status
 
+    if status == "skipped" and prev_status != "skipped":
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=getattr(user, "id", None),
+            target_type="tenure",
+            company_name=comp.name,
+            changes=[("quote_slot_skipped", "Pending Upload", "Skipped")],
+        )
+    elif status == "pending" and prev_status == "skipped":
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=getattr(user, "id", None),
+            target_type="tenure",
+            company_name=comp.name,
+            changes=[("quote_slot_restored", "Skipped", "Restored to Pending Upload")],
+        )
+
     db.commit()
+    sessions = list(
+        db.scalars(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    return resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id, {})
+
+
+def remove_insurer_quote_for_tenure(
+    db: Session,
+    tenure: InsuranceTenure,
+    company_id: str,
+    *,
+    user: Any = None,
+    settings: Any = None,
+    source_screen: str = "ledger_to_quote",
+    commit: bool = True,
+) -> dict[str, Any]:
+    """Skip a placeholder slot or remove an uploaded insurer quote across all synced tables."""
+    from app.models.tables import Job
+    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.job_service import cancel_job
+    from app.services.review_service import move_to_trash
+
+    _ = source_screen
+    comp = db.get(InsuranceCompany, company_id)
+    comp_name = comp.name if comp else None
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+
+    # Guard against deleting an insurer with an active/issued Cover Note
+    policy_updated = is_tenure_policy_updated(tenure)
+    existing_row = db.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == company_id,
+        )
+    )
+    if policy_updated:
+        cn_sess = db.get(SessionModel, tenure.covernote_session_id) if tenure.covernote_session_id else None
+        cn_cid = _match_session_company_id(cn_sess, companies_by_id, companies_by_norm) if cn_sess else None
+        if (existing_row is not None and existing_row.status == "policy_issued") or (cn_cid == company_id):
+            raise AppError(
+                "Cannot remove an insurer with an issued Cover Note from To Quote. Unlink the Cover Note first.",
+                409,
+            )
+
+    materialize_template_tasks_for_tenure(db, tenure)
+
+    # Find active non-trash, non-covernote quotation sessions for this insurer on this tenure
+    tenure_sessions = list(
+        db.scalars(
+            select(SessionModel)
+            .options(selectinload(SessionModel.draft))
+            .where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    matched_sessions = [
+        s
+        for s in tenure_sessions
+        if (getattr(s, "document_type", None) or "quotation").lower() != "covernote"
+        and s.id != tenure.covernote_session_id
+        and _match_session_company_id(s, companies_by_id, companies_by_norm) == company_id
+    ]
+    comp_entries = list(
+        db.scalars(
+            select(TenureComparisonEntry).where(TenureComparisonEntry.tenure_id == tenure.id)
+        ).all()
+    )
+    matched_entries = [
+        ce
+        for ce in comp_entries
+        if (
+            (ce.company_id and ce.company_id == company_id)
+            or _match_company_id_by_name(ce.company_name, companies_by_id, companies_by_norm) == company_id
+        )
+    ]
+
+    had_uploaded_quote = bool(matched_sessions or matched_entries)
+    removed_sids: set[str] = set()
+    for s in matched_sessions:
+        removed_sids.add(s.id)
+        active_jobs = db.scalars(
+            select(Job).where(Job.session_id == s.id, Job.state.in_(["queued", "processing"]))
+        ).all()
+        for j in active_jobs:
+            try:
+                cancel_job(db, j)
+            except Exception:
+                pass
+        if s.uploaded_file_id:
+            move_to_trash(
+                db,
+                settings,
+                user,
+                s.uploaded_file_id,
+                commit=False,
+                ignore_if_deleted=True,
+            )
+        s.status = "trash"
+        s.is_tenure_active = False
+
+    for ce in matched_entries:
+        if getattr(ce, "session_id", None):
+            removed_sids.add(ce.session_id)
+        db.delete(ce)
+
+    reconcile_tenure_after_quote_change(
+        db,
+        tenure,
+        company_ids={company_id},
+        mark_skipped_company_ids={company_id},
+        removed_session_ids=removed_sids,
+    )
+
+    if had_uploaded_quote:
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=getattr(user, "id", None),
+            target_type="tenure",
+            company_name=comp_name,
+            changes=[
+                (
+                    "quote_insurer_removed",
+                    "Pending Check / Active Quote",
+                    "Removed (Quote moved to Trash & cleared from Comparison / To Quote)",
+                )
+            ],
+        )
+    else:
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=getattr(user, "id", None),
+            target_type="tenure",
+            company_name=comp_name,
+            changes=[("quote_slot_skipped", "Pending Upload", "Skipped")],
+        )
+
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+
     sessions = list(
         db.scalars(
             select(SessionModel)
@@ -1964,36 +2481,22 @@ def delete_tenure_quote_task(
     db: Session,
     tenure: InsuranceTenure,
     company_id: str,
+    *,
+    user: Any = None,
+    settings: Any = None,
+    source_screen: str = "ledger_to_quote",
+    commit: bool = True,
 ) -> dict[str, Any]:
-    """Skip a template slot or remove a custom/seeded quote task for a tenure."""
-    materialize_template_tasks_for_tenure(db, tenure)
-    row = db.scalar(
-        select(TenureQuoteTask).where(
-            TenureQuoteTask.tenure_id == tenure.id,
-            TenureQuoteTask.company_id == company_id,
-        )
+    """Skip a template/suggested slot or remove an insurer quote across all synced screens."""
+    return remove_insurer_quote_for_tenure(
+        db,
+        tenure,
+        company_id,
+        user=user,
+        settings=settings,
+        source_screen=source_screen,
+        commit=commit,
     )
-    if row is not None:
-        if row.source == "template":
-            row.status = "skipped"
-        else:
-            db.delete(row)
-        db.commit()
-    sessions = list(
-        db.scalars(
-            select(SessionModel)
-            .options(
-                selectinload(SessionModel.draft),
-                selectinload(SessionModel.owner),
-                selectinload(SessionModel.checked_by),
-            )
-            .where(
-                SessionModel.tenure_id == tenure.id,
-                SessionModel.status != "trash",
-            )
-        ).all()
-    )
-    return resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id, {})
 
 
 def mark_tenure_quote_task_uploaded(

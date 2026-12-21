@@ -770,6 +770,19 @@ def _extract_vehicle_sum_insured(
             return True
         return False
 
+    val_type_raw = str(_extract_val(f.get("valuation_type")) or "").strip().lower()
+    if (
+        "agreed" in val_type_raw
+        and c_agr >= min_si_threshold
+        and not _is_suspicious_chassis_or_engine(c_agr)
+        and (
+            c_sum == ZERO
+            or (c_mkt > ZERO and c_sum == c_mkt and c_agr != c_mkt)
+            or (c_cov == c_agr and c_sum != c_agr)
+        )
+    ):
+        return c_agr
+
     if c_sum >= min_si_threshold and not _is_suspicious_chassis_or_engine(c_sum):
         return c_sum
     if c_cov >= min_si_threshold and not _is_suspicious_chassis_or_engine(c_cov):

@@ -1243,6 +1243,7 @@ def delete_entry(
     all_versions: bool = Query(default=False, description="Delete all versions of this underwriter"),
     x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
     user: User = Depends(current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
@@ -1250,7 +1251,14 @@ def delete_entry(
     require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
     _require_comparison_edit_lock(tenure_id, user)
     try:
-        res = delete_comparison_entry(db, tenure_id, entry_id, delete_all_versions=all_versions)
+        res = delete_comparison_entry(
+            db,
+            tenure_id,
+            entry_id,
+            delete_all_versions=all_versions,
+            user=user,
+            settings=settings,
+        )
         record_audit_event(
             db,
             user.id,
@@ -1559,16 +1567,7 @@ async def upload_comparison_quote(
         if queued.session:
             queued.session.tenure_id = tenure_id
             queued.session.is_tenure_active = True
-            if tenure.stage in ("Prospecting", "draft", None):
-                tenure.stage = "Quotations"
-            record_stage_timestamp(
-                tenure,
-                "Quotations",
-                update_stage_updated_at=(tenure.stage == "Quotations"),
-            )
-            from app.services.quote_task_service import mark_tenure_quote_task_uploaded
             from app.services.session_service import touch_tenure_sessions_activity
-            mark_tenure_quote_task_uploaded(db, tenure, queued.session)
             touch_tenure_sessions_activity(db, tenure_id, user)
             db.commit()
 

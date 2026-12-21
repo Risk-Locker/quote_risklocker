@@ -357,7 +357,10 @@ def _clone_entry_for_readonly(e: Any) -> Any:
         rate_percentage=getattr(e, "rate_percentage", None),
         windscreen_sum_insured=getattr(e, "windscreen_sum_insured", None),
         special_perils=getattr(e, "special_perils", None),
+        llp=getattr(e, "llp", None),
+        llop=getattr(e, "llop", None),
         llp_llop=getattr(e, "llp_llop", None),
+        selected_bundle=(dict(getattr(e, "selected_bundle", None)) if isinstance(getattr(e, "selected_bundle", None), dict) else None),
         personal_accident=getattr(e, "personal_accident", None),
         extra_addons=dict(getattr(e, "extra_addons", None) or {}),
         rank=getattr(e, "rank", None),
@@ -448,12 +451,285 @@ def _score_session_identity_completeness(
     return score
 
 
+def _is_session_unextracted(sess: SessionModel | None, latest_job_state: str | None = None) -> bool:
+    """Return True when a session is still Preparing/queued/processing or failed with no extracted insurer."""
+    if sess is None:
+        return True
+    draft = getattr(sess, "draft", None)
+    draft_status = str(getattr(draft, "status", "") or "").strip().lower() if draft is not None else ""
+    if draft_status == "preparing":
+        return True
+    job_st = str(latest_job_state or "").strip().lower()
+    if job_st in ("queued", "processing", "paused_quota", "paused_user") and not (sess.detected_company or "").strip():
+        return True
+    if job_st == "failed" and not (sess.detected_company or "").strip() and draft_status in ("", "preparing"):
+        return True
+    return False
+
+
+def _canonical_override_meta_key(field_key: str) -> str:
+    fk = str(field_key or "").strip().lower()
+    if fk == "towing_km":
+        return "towing_limit"
+    if fk in ("valuation_type", "agreed_value"):
+        return "agreed_value"
+    if fk in ("betterment_rate", "betterment_display", "waiver_betterment"):
+        return "waiver_betterment"
+    if fk in ("discount", "motor_discount_pct", "quotation_discount"):
+        return "motor_premium"
+    if fk.startswith("extra_addon:"):
+        return fk
+    return fk
+
+
+def _load_entry_manual_override_meta(
+    db: Session,
+    tenure_id: str,
+    entries: list[TenureComparisonEntry],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Attach latest per-field WorkspaceChangeLog attribution for manually overridden entry fields."""
+    if not isinstance(db, Session):
+        return {}
+    entries_with_overrides = [e for e in entries if get_entry_overrides(e)]
+    if not entries_with_overrides:
+        return {}
+    from app.models.tables import WorkspaceChangeLog
+    from app.services.company_names import display_staff_name, get_insurer_compact_name
+
+    logs = list(
+        db.scalars(
+            select(WorkspaceChangeLog)
+            .options(selectinload(WorkspaceChangeLog.actor))
+            .where(WorkspaceChangeLog.tenure_id == tenure_id)
+            .order_by(WorkspaceChangeLog.created_at.desc(), WorkspaceChangeLog.id.desc())
+        ).all()
+    )
+    if not logs:
+        return {}
+
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for e in entries_with_overrides:
+        e_comp = (get_insurer_compact_name(e.company_name) or "").lower()
+        overrides = set(get_entry_overrides(e))
+        meta: dict[str, dict[str, Any]] = {}
+        for lg in logs:
+            if lg.entry_id and lg.entry_id != e.id:
+                continue
+            if not lg.entry_id:
+                if lg.session_id and e.session_id and lg.session_id != e.session_id:
+                    continue
+                if not lg.session_id and lg.company_name:
+                    lg_comp = (get_insurer_compact_name(lg.company_name) or "").lower()
+                    if lg_comp and e_comp and lg_comp != e_comp:
+                        continue
+            raw_k = str(lg.field_key or "").strip().lower()
+            canon_k = _canonical_override_meta_key(raw_k)
+            candidate_keys = {raw_k, canon_k}
+            if canon_k == "agreed_value":
+                candidate_keys.update({"agreed_value", "valuation_type"})
+            elif canon_k == "waiver_betterment":
+                candidate_keys.update({"waiver_betterment", "betterment_rate", "betterment_display"})
+            elif canon_k == "towing_limit":
+                candidate_keys.update({"towing_limit", "towing_km"})
+
+            if not (overrides & candidate_keys) and not raw_k.startswith("extra_addon:"):
+                continue
+            item = {
+                "actor_name": display_staff_name(getattr(lg, "actor", None)) or "Staff",
+                "before_value": lg.before_value,
+                "after_value": lg.after_value,
+                "edited_at": lg.created_at.isoformat() if lg.created_at else None,
+            }
+            for ck in candidate_keys:
+                meta.setdefault(ck, item)
+        if meta:
+            out[e.id] = meta
+    return out
+
+
+def _sync_entry_from_finished_draft(
+    entry: TenureComparisonEntry,
+    sess: SessionModel,
+    *,
+    db: Session,
+    tenure: InsuranceTenure,
+    benefit_prefetch: dict[str, Any],
+    veh_yom: int | None,
+    is_comp_private: bool,
+    road_tax_val: Decimal,
+    runner_fee_val: Decimal,
+    eff_inc_rt: bool,
+    eff_inc_rf: bool,
+    allow_commit: bool,
+    h_sum: Decimal,
+    h_prem: Decimal,
+    val_type: str | None,
+    is_agr: bool,
+    excess_val: Decimal,
+) -> bool:
+    """Refresh all non-overridden fields of a Comparison entry from its finished extracted draft."""
+    f = sess.draft.fields if (sess.draft and isinstance(sess.draft.fields, dict)) else {}
+    draft_status = str(getattr(sess.draft, "status", "") or "").strip().lower() if sess.draft else ""
+    if draft_status == "preparing":
+        return False
+    if not f and not sess.detected_company:
+        return False
+
+    changed = False
+    from app.domain.quote_sync_engine import resolve_session_company_id
+
+    det_comp = (sess.detected_company or "").strip()
+    if det_comp and not is_field_overridden(entry, "company_name"):
+        if (entry.company_name or "").strip() != det_comp:
+            entry.company_name = det_comp
+            changed = True
+    s_cid = resolve_session_company_id(sess, entry)
+    if s_cid and entry.company_id != s_cid:
+        entry.company_id = s_cid
+        changed = True
+
+    comp_name_eff = entry.company_name or det_comp
+    basic_prem_val, _ = _extract_exact_basic_figure(f, comp_name_eff, s_obj=sess)
+
+    if h_sum > ZERO and not is_field_overridden(entry, "sum_insured"):
+        if q2(entry.sum_insured) != h_sum:
+            entry.sum_insured = h_sum
+            changed = True
+    if h_prem > ZERO and not is_field_overridden(entry, "motor_premium"):
+        if q2(entry.motor_premium) != h_prem:
+            entry.motor_premium = h_prem
+            changed = True
+        new_bp = q2(basic_prem_val) if basic_prem_val > ZERO else None
+        if new_bp is not None and entry.basic_premium != new_bp:
+            entry.basic_premium = new_bp
+            changed = True
+        eff_rt = road_tax_val if eff_inc_rt else ZERO
+        eff_rf = runner_fee_val if eff_inc_rf else ZERO
+        new_tp = q2(h_prem + eff_rt + eff_rf)
+        if q2(entry.total_payable) != new_tp:
+            entry.total_payable = new_tp
+            changed = True
+    if q2(entry.sum_insured) > ZERO and q2(entry.motor_premium) > ZERO:
+        new_rate = q_rate((q2(entry.motor_premium) / q2(entry.sum_insured)) * Decimal("100"), 4)
+        if entry.rate_percentage != new_rate:
+            entry.rate_percentage = new_rate
+            changed = True
+
+    if not is_field_overridden(entry, "valuation_type"):
+        if entry.valuation_type != val_type or bool(entry.agreed_value) != bool(is_agr):
+            entry.valuation_type = val_type
+            entry.agreed_value = is_agr
+            changed = True
+    if not is_field_overridden(entry, "excess") and q2(entry.excess) != excess_val:
+        entry.excess = excess_val
+        changed = True
+
+    b_res = _resolve_comparison_benefits(
+        db,
+        sess,
+        s_cid,
+        f,
+        q2(tenure.windscreen_target) if tenure.windscreen_target else None,
+        prefetched=benefit_prefetch,
+    )
+    cand_tow = b_res.get("towing_km")
+    if cand_tow and not is_field_overridden(entry, "towing_limit"):
+        if entry.towing_limit != cand_tow or entry.towing_km != cand_tow:
+            entry.towing_limit = cand_tow
+            entry.towing_km = cand_tow
+            changed = True
+
+    raw_w = _extract_val(f.get("waiver_of_betterment"))
+    has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
+    quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
+    reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
+    cov_type_val = _extract_val(f.get("coverage_type")) or getattr(sess, "coverage_type", None)
+    if not is_field_overridden(entry, "waiver_betterment"):
+        has_waiver, bet_rate, bet_disp = evaluate_betterment_rules(
+            yom=veh_yom,
+            quote_year=quote_year,
+            company_name=comp_name_eff,
+            has_betterment_peril=has_peril,
+            is_comprehensive_private=is_comp_private,
+            registration_date=reg_date,
+            coverage_start_date=tenure.coverage_start_date,
+            coverage_type=cov_type_val,
+            company_obj=benefit_prefetch.get("companies_by_id", {}).get(s_cid),
+        )
+        if (
+            bool(entry.waiver_betterment) != bool(has_waiver)
+            or entry.betterment_rate != bet_rate
+            or entry.betterment_display != bet_disp
+        ):
+            entry.waiver_betterment = has_waiver
+            entry.betterment_rate = bet_rate
+            entry.betterment_display = bet_disp
+            changed = True
+
+    if not is_field_overridden(entry, "windscreen_sum_insured"):
+        cand_ws = b_res.get("windscreen_sum_insured")
+        if entry.windscreen_sum_insured != cand_ws:
+            entry.windscreen_sum_insured = cand_ws
+            changed = True
+    if not is_field_overridden(entry, "special_perils") and entry.special_perils != b_res.get("special_perils"):
+        entry.special_perils = b_res.get("special_perils")
+        changed = True
+    if not is_field_overridden(entry, "llp") and entry.llp != b_res.get("llp"):
+        entry.llp = b_res.get("llp")
+        changed = True
+    if not is_field_overridden(entry, "llop") and entry.llop != b_res.get("llop"):
+        entry.llop = b_res.get("llop")
+        changed = True
+    if not is_field_overridden(entry, "llp_llop") and entry.llp_llop != b_res.get("llp_llop"):
+        entry.llp_llop = b_res.get("llp_llop")
+        changed = True
+    if not is_field_overridden(entry, "extra_addons"):
+        existing_addons = sanitize_extra_addons_map(
+            dict(entry.extra_addons or {}), allow_custom=True
+        )
+        new_addons = sanitize_extra_addons_map(
+            {**dict(b_res.get("extra_addons") or {}), **existing_addons},
+            allow_custom=True,
+        )
+        if dict(entry.extra_addons or {}) != new_addons:
+            entry.extra_addons = new_addons
+            if allow_commit:
+                flag_modified(entry, "extra_addons")
+            changed = True
+    if not is_field_overridden(entry, "selected_bundle"):
+        sb_mat = b_res.get("selected_bundle")
+        new_sb = dict(sb_mat) if isinstance(sb_mat, dict) else None
+        if (entry.selected_bundle or None) != new_sb:
+            entry.selected_bundle = new_sb
+            if allow_commit:
+                flag_modified(entry, "selected_bundle")
+            changed = True
+
+    new_flags = _build_persisted_review_flags(
+        getattr(entry, "review_flags", None),
+        f,
+        b_res,
+        sum_ins=entry.sum_insured,
+        motor_prem=entry.motor_premium,
+        cov_type=cov_type_val,
+        overrides=get_entry_overrides(entry),
+    )
+    if dict(getattr(entry, "review_flags", None) or {}) != new_flags:
+        entry.review_flags = new_flags
+        if allow_commit:
+            flag_modified(entry, "review_flags")
+        changed = True
+
+    return changed
+
+
 def _build_marketing_comparison_payload(
     db: Session,
     tenure_id: str,
     allow_commit: bool = False,
     force_refresh: bool = False,
     on_covernote_autolink: Callable[[InsuranceTenure, SessionModel], None] | None = None,
+    sync_session_ids: set[str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Compute full marketing comparison matrix payload without committing inside the builder."""
     tenure = db.scalars(
@@ -514,13 +790,23 @@ def _build_marketing_comparison_payload(
         ).all()
     )
     session_map = {s.id: s for s in sessions}
+    latest_job_state_by_sid: dict[str, str] = {}
+    if session_map and isinstance(db, Session):
+        for j_sid, j_state in db.execute(
+            select(Job.session_id, Job.state)
+            .where(Job.session_id.in_(list(session_map.keys())))
+            .order_by(Job.created_at.desc(), Job.id.desc())
+        ).all():
+            if j_sid and j_sid not in latest_job_state_by_sid and j_state:
+                latest_job_state_by_sid[str(j_sid)] = str(j_state)
     benefit_prefetch = prefetch_comparison_benefit_context(
         db,
         sessions,
         extra_company_ids=[e.company_id for e in entries if e.company_id],
     )
 
-    # Clean up any comparison entries erroneously created for Cover Note sessions or pointing to trashed/missing sessions
+    # Clean up any comparison entries erroneously created for Cover Note sessions, trashed/missing sessions,
+    # or premature Preparing/failed uploads before extraction completed.
     from app.extraction.referred_case import is_referred_case_session
 
     valid_entries = []
@@ -529,6 +815,11 @@ def _build_marketing_comparison_payload(
         sess = session_map.get(e.session_id) if e.session_id else None
         if e.session_id:
             if not sess or sess.status == "trash" or is_covernote_document(sess, db):
+                if allow_commit:
+                    db.delete(e)
+                needs_commit = True
+                continue
+            if _is_session_unextracted(sess, latest_job_state_by_sid.get(sess.id)) and not get_entry_overrides(e):
                 if allow_commit:
                     db.delete(e)
                 needs_commit = True
@@ -582,7 +873,7 @@ def _build_marketing_comparison_payload(
         s for s in sessions
         if not is_covernote_document(s, db)
         and s.is_tenure_active is not False
-        and not (s.draft is not None and getattr(s.draft, "status", None) == "preparing" and not s.detected_company)
+        and not _is_session_unextracted(s, latest_job_state_by_sid.get(s.id))
     ]
 
     # Auto-link Cover Note to tenure if not already assigned (exclude unlinked_covernote),
@@ -931,6 +1222,7 @@ def _build_marketing_comparison_payload(
                 llop=b_res["llop"],
                 llp_llop=b_res["llp_llop"],
                 extra_addons=dict(b_res.get("extra_addons") or {}),
+                selected_bundle=(dict(b_res["selected_bundle"]) if isinstance(b_res.get("selected_bundle"), dict) else None),
                 review_flags=_build_persisted_review_flags(
                     None,
                     f,
@@ -1253,15 +1545,49 @@ def _build_marketing_comparison_payload(
                         e.special_perils = None
                         needs_commit = True
 
-            # If not manual override, heal uninitialized or corrupted values from draft
+            # Full post-extraction sync when extraction finishes or premature/corrupt signature is detected
             if e.session_id:
                 s = session_map.get(e.session_id)
-                if s and s.draft and s.draft.fields:
-                    f = s.draft.fields
+                if s and s.draft and not _is_session_unextracted(s, latest_job_state_by_sid.get(s.id)):
+                    f = s.draft.fields if isinstance(s.draft.fields, dict) else {}
                     h_sum = _extract_vehicle_sum_insured(f, s_obj=s)
                     h_prem = _extract_vehicle_motor_premium(f, s_obj=s)
                     val_type, is_agr = _extract_valuation_type(f, s_obj=s)
                     excess_val = _extract_excess(f, s_obj=s)
+
+                    is_stmb_company = any(k in c_name_lower for k in ("takaful malaysia", "stmb", "syarikat takaful"))
+                    e_name_low = (e.company_name or "").lower()
+                    is_premature_signature = (
+                        e.company_id is None
+                        or ".pdf" in e_name_low
+                        or (q2(e.sum_insured) == ZERO and h_sum > ZERO and not is_field_overridden(e, "sum_insured"))
+                        or (
+                            not is_field_overridden(e, "towing_limit")
+                            and str(e.towing_limit or "").strip() == "50 km"
+                            and not is_stmb_company
+                        )
+                    )
+                    if (sync_session_ids and e.session_id in sync_session_ids) or is_premature_signature:
+                        if _sync_entry_from_finished_draft(
+                            e,
+                            s,
+                            db=db,
+                            tenure=tenure,
+                            benefit_prefetch=benefit_prefetch,
+                            veh_yom=veh_yom,
+                            is_comp_private=is_comp_private,
+                            road_tax_val=road_tax_val,
+                            runner_fee_val=runner_fee_val,
+                            eff_inc_rt=eff_inc_rt,
+                            eff_inc_rf=eff_inc_rf,
+                            allow_commit=allow_commit,
+                            h_sum=h_sum,
+                            h_prem=h_prem,
+                            val_type=val_type,
+                            is_agr=is_agr,
+                            excess_val=excess_val,
+                        ):
+                            needs_commit = True
 
                     if q2(e.sum_insured) == ZERO and not is_field_overridden(e, "sum_insured"):
                         if h_sum > ZERO:
@@ -1946,6 +2272,7 @@ def _build_marketing_comparison_payload(
     ws_tenure_auto = _get_ws_auto() if (not ws_target_positive and not ws_target_cleared) else None
 
     # 9. Format Entry Payloads
+    override_meta_by_entry = _load_entry_manual_override_meta(db, tenure.id, entries)
     entry_dicts = []
     for e in entries:
         s_obj = session_map.get(e.session_id) if e.session_id else None
@@ -2173,6 +2500,7 @@ def _build_marketing_comparison_payload(
             "uploaded_at": e.uploaded_at.isoformat() if e.uploaded_at else (e.created_at.isoformat() if e.created_at else None),
             "is_manual": e.is_manual,
             "manual_overrides": get_entry_overrides(e),
+            "manual_override_meta": override_meta_by_entry.get(e.id, {}),
             "review_flags": merged_review_flags,
             "sort_order": e.sort_order,
             "notes": e.notes,
@@ -2718,6 +3046,7 @@ def get_marketing_comparison(
     tenure_id: str,
     allow_commit: bool = True,
     force_refresh: bool = False,
+    sync_session_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Retrieve or auto-hydrate the full marketing comparison matrix for an insurance tenure."""
     def _on_covernote_autolink(t_obj: InsuranceTenure, sess_obj: SessionModel) -> None:
@@ -2735,6 +3064,7 @@ def get_marketing_comparison(
         allow_commit=allow_commit,
         force_refresh=force_refresh,
         on_covernote_autolink=_on_covernote_autolink if allow_commit else None,
+        sync_session_ids=sync_session_ids,
     )
     if allow_commit and needs_commit:
         db.commit()
@@ -3304,15 +3634,27 @@ def delete_comparison_entry(
     tenure_id: str,
     entry_id: str,
     delete_all_versions: bool = False,
+    *,
+    user: Any = None,
+    settings: Any = None,
 ) -> dict[str, Any]:
-    """Delete a comparison column.
-    If delete_all_versions is True, deletes all versions of that underwriter under this tenure.
-    Marks linked sessions as status='trash' and is_tenure_active=False so they never reappear.
-    """
+    """Delete a comparison column and sync Trash, To Quote, Ledger summary, rankings, and Change Log."""
+    from app.models.tables import Job
+    from app.services.activity_change_log_service import record_serious_changes
+    from app.services.job_service import cancel_job
+    from app.services.quote_task_service import (
+        _build_company_lookup,
+        _match_company_id_by_name,
+        _match_session_company_id,
+        reconcile_tenure_after_quote_change,
+    )
+    from app.services.review_service import move_to_trash
+
     target = db.get(TenureComparisonEntry, entry_id)
     if not target or target.tenure_id != tenure_id:
         return get_marketing_comparison(db, tenure_id)
 
+    tenure = db.get(InsuranceTenure, tenure_id)
     if delete_all_versions:
         entries_to_delete = list(
             db.scalars(
@@ -3325,14 +3667,71 @@ def delete_comparison_entry(
     else:
         entries_to_delete = [target]
 
+    _, companies_by_id, companies_by_norm = _build_company_lookup(db)
+    affected_cids: set[str] = set()
+    removed_sids: set[str] = set()
+    target_comp_name = target.company_name
+
     for e in entries_to_delete:
+        cid = (
+            e.company_id
+            if (e.company_id and e.company_id in companies_by_id)
+            else _match_company_id_by_name(e.company_name, companies_by_id, companies_by_norm)
+        )
+        if cid:
+            affected_cids.add(cid)
         if e.session_id:
             s = db.get(SessionModel, e.session_id)
+            removed_sids.add(e.session_id)
             if s:
+                s_cid = _match_session_company_id(s, companies_by_id, companies_by_norm)
+                if s_cid:
+                    affected_cids.add(s_cid)
+                active_jobs = db.scalars(
+                    select(Job).where(Job.session_id == s.id, Job.state.in_(["queued", "processing"]))
+                ).all()
+                for j in active_jobs:
+                    try:
+                        cancel_job(db, j)
+                    except Exception:
+                        pass
+                if s.uploaded_file_id:
+                    move_to_trash(
+                        db,
+                        settings,
+                        user,
+                        s.uploaded_file_id,
+                        commit=False,
+                        ignore_if_deleted=True,
+                    )
                 s.status = "trash"
                 s.is_tenure_active = False
-                s.tenure_id = None
         db.delete(e)
+
+    if tenure is not None:
+        db.flush()
+        reconcile_tenure_after_quote_change(
+            db,
+            tenure,
+            company_ids=affected_cids,
+            mark_skipped_company_ids=(affected_cids if delete_all_versions else set()),
+            removed_session_ids=removed_sids,
+        )
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=getattr(user, "id", None),
+            target_type="quotation",
+            entry_id=None if delete_all_versions else entry_id,
+            company_name=target_comp_name,
+            changes=[
+                (
+                    "quote_insurer_removed",
+                    "Active Comparison Quote",
+                    "Removed from Comparison (moved quote to Trash & synced To Quote)",
+                )
+            ],
+        )
 
     db.commit()
     return get_marketing_comparison(db, tenure_id, allow_commit=True)

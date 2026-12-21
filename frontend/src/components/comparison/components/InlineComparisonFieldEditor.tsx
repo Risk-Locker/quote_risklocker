@@ -17,7 +17,7 @@ import {
   InlinePerilsPanel,
 } from "./InlineComparisonPopoverPanels";
 import { TowingLimitSelector } from "./TowingLimitSelector";
-import type { CompanyBundleOption, SelectedBundleState } from "../types";
+import type { CompanyBundleOption, ManualOverrideMeta, SelectedBundleState } from "../types";
 
 export type InlineEditableFieldKey =
   | "policy_number"
@@ -48,6 +48,7 @@ interface InlineComparisonFieldEditorProps {
   label: string;
   currentValue: string | number | null | undefined;
   isOverridden?: boolean;
+  overrideMeta?: ManualOverrideMeta | null;
   disabled?: boolean;
   companyName?: string;
   companyBundles?: CompanyBundleOption[];
@@ -98,6 +99,7 @@ export function InlineComparisonFieldEditor({
   label,
   currentValue,
   isOverridden = false,
+  overrideMeta = null,
   disabled = false,
   companyName,
   companyBundles = [],
@@ -388,19 +390,41 @@ export function InlineComparisonFieldEditor({
       ? "w-72"
       : "w-64";
 
+  const formatOverrideTime = (iso?: string | null): string => {
+    if (!iso) return "";
+    try {
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return "";
+      return new Intl.DateTimeFormat("en-MY", {
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(dt);
+    } catch {
+      return "";
+    }
+  };
+  const overrideTimeText = formatOverrideTime(overrideMeta?.edited_at);
+  const overrideTooltip = isOverridden
+    ? overrideMeta?.actor_name
+      ? `Edited by ${overrideMeta.actor_name}: ${overrideMeta.before_value || "—"} → ${overrideMeta.after_value || "—"}${overrideTimeText ? ` (${overrideTimeText})` : ""} — click to edit or revert`
+      : `Edit ${label} (Manual override active)`
+    : `Edit ${label}`;
+
   return (
     <div className="relative inline-flex items-center gap-1 group max-w-full" ref={triggerRef}>
       <button
         type="button"
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        title={`Edit ${label}${isOverridden ? " (Manual override active)" : ""}`}
+        title={overrideTooltip}
         className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] px-1.5 -mx-1.5 py-0.5 hover:bg-[#f5f5f7] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1b1717] transition-colors cursor-pointer text-right"
       >
         {children}
         {isOverridden ? (
-          <span className="ml-0.5 rounded-[4px] bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0 text-[9px] font-bold uppercase tracking-tight shrink-0">
-            Manual
+          <span className="ml-0.5 max-w-[92px] truncate rounded-[4px] bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0 text-[9px] font-bold uppercase tracking-tight shrink-0">
+            {overrideMeta?.actor_name ? `Manual · ${overrideMeta.actor_name}` : "Manual"}
           </span>
         ) : (
           <PencilSimple
@@ -718,6 +742,18 @@ export function InlineComparisonFieldEditor({
             )}
 
           {error && <p className="text-[10px] font-semibold text-[#ed1c24]">{error}</p>}
+
+          {isOverridden && overrideMeta?.actor_name && (
+            <div className="rounded-[var(--rl-radius-sm)] border border-amber-200 bg-amber-50/80 px-2 py-1.5 text-[10px] text-amber-950 space-y-0.5">
+              <div className="font-bold">
+                Manually edited by {overrideMeta.actor_name}
+                {overrideTimeText ? ` · ${overrideTimeText}` : ""}
+              </div>
+              <div className="font-mono text-[9.5px] text-amber-900/90 truncate">
+                {overrideMeta.before_value || "—"} → {overrideMeta.after_value || "—"}
+              </div>
+            </div>
+          )}
 
           {isOverridden && (
             <button

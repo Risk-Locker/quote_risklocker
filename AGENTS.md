@@ -29,6 +29,7 @@ Knowledge index: `docs/core/START-HERE.md` | Working memory: `docs/core/STATE.md
   1. Read `docs/testing/06-AUDIT-ORCHESTRATION-PROTOCOL.md` (which holds the 3-Stage Architecture, Mermaid UML flow diagram, and Stage 1 / Stage 2 / Stage 3 rules).
   2. Run `.\.venv\Scripts\python.exe commands\qa-corpus-runner.py --mode verify-readiness` to inspect live local disk progress across all 10 insurers (`307` corpus PDFs, inspect folders, locked Stage 1 Master Answer Keys, and next pending case IDs).
   3. Present the Mermaid UML flow diagram + live per-insurer loadout table in plain English and ask which Stage or insurer batch to execute next.
+- **Instant Vehicle Value-Issues Watchlist Recall ("what were the vehicle issues that had wrong values" / "vehicle value issues"):** Whenever the user asks in any chat or agent for the noted vehicles that had wrong comparison values, immediately read `docs/testing/07-OPEN-VEHICLE-VALUE-ISSUES-WATCHLIST.md` and present the full list of vehicle numbers, insurers, screen vs expected values, and links in plain English.
 
 ## 3. Git & Verification Discipline
 - **Branches:** All branches must start with `v` followed by a numeric version (`v33.3`, `v40`, `v40.1`) — never create descriptive slug branches (`refactor/...`) or bare numeric branches, and never leave branches local-only (always publish to `origin` via `git push -u origin <branch>`).
