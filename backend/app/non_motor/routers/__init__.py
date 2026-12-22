@@ -6,6 +6,7 @@ from app.non_motor.routers.copilot_router import copilot_router
 from app.non_motor.routers.ledger_router import ledger_router
 from app.non_motor.routers.sessions_router import sessions_router
 from app.non_motor.routers.settings_router import settings_router
+from app.non_motor.routers.studio_router import studio_router
 from app.non_motor.routers.trash_router import trash_router
 
 __all__ = [
@@ -13,5 +14,6 @@ __all__ = [
     "ledger_router",
     "sessions_router",
     "settings_router",
+    "studio_router",
     "trash_router",
 ]

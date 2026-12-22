@@ -26,13 +26,13 @@ const motorItems: SettingsNavItem[] = [
   { href: "/settings/quote-assignments" as Route, label: "Quote Assignments" },
 ];
 
-const nonMotorItems: SettingsNavItem[] = [
-  { href: "/non-motor/settings?tab=rules" as Route, label: "Perils & Clauses", matchTab: "rules" },
+const nonMotorOnlySettingsItems: SettingsNavItem[] = [
   { href: "/non-motor/settings?tab=windows" as Route, label: "Renewal Windows", matchTab: "windows" },
   { href: "/non-motor/settings?tab=brain" as Route, label: "AI & Brain", matchTab: "brain" },
-  { href: "/settings/security" as Route, label: "Security & Access", adminOnly: true },
+];
+
+const nonMotorPlatformSettingsItems: SettingsNavItem[] = [
   { href: "/settings/users" as Route, label: "Users" },
-  { href: "/settings/ai-engine" as Route, label: "Gemini AI Fleet" },
   { href: "/settings/backups" as Route, label: "Backups & Staging", adminOnly: true },
   { href: "/settings/system-checks" as Route, label: "System Checks" },
   { href: "/settings/storage" as Route, label: "Storage" },
@@ -45,8 +45,19 @@ function SettingsNavInner() {
   const { isNonMotorPortal } = useActivePortal();
   const isPlatformAdmin = isAdminOrDev(user?.role);
   const canAdminPortal = isNonMotorPortal ? (isPlatformAdmin || hasPortalAdmin(user, "non_motor")) : isPlatformAdmin;
-  const activeNmTab = searchParams.get("tab") || "rules";
-  const items = isNonMotorPortal ? nonMotorItems : motorItems;
+  const activeNmTab = searchParams.get("tab") || "windows";
+
+  // Dedicated sidebar entries (/settings/security and /settings/ai-engine) own their own sub-tabs;
+  // avoid stacking a duplicate top-level SettingsNav above them inside the Non-Motor portal.
+  if (isNonMotorPortal && (pathname.startsWith("/settings/security") || pathname.startsWith("/settings/ai-engine"))) {
+    return null;
+  }
+
+  const items = isNonMotorPortal
+    ? pathname.startsWith("/non-motor/settings")
+      ? nonMotorOnlySettingsItems
+      : nonMotorPlatformSettingsItems
+    : motorItems;
   const visibleItems = items.filter((item) => {
     if (!item.adminOnly) return true;
     if (isNonMotorPortal && !isPlatformAdmin && (item.href === "/settings/security" || item.href === "/settings/backups")) {

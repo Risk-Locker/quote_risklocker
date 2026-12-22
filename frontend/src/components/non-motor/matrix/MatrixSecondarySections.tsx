@@ -115,6 +115,7 @@ export function MatrixSecondarySections({
             page: prov.page,
             query: prov.quote || val,
             fallbackQuery: val,
+            boxes: prov.boxes,
             hasDoc: Boolean(documents[slot]),
             status: resolved.status,
             statusReason: resolved.reason,

@@ -402,6 +402,90 @@ def test_betterment_10yr_cap_qbe_and_other_insurers():
     assert any(c["concept_key"] == "betterment-protection" for c in res_manual["current_benefits"])
 
 
+def test_betterment_uses_pdf_start_date_over_stale_tenure_date():
+    """JVW408 & boundary test: Betterment and vehicle age must anchor on the PDF/quote start date, never a stale tenure date."""
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+    from app.domain.betterment_engine import (
+        evaluate_betterment_catalog_eligibility,
+        resolve_draft_vehicle_age,
+        resolve_quote_inception_date,
+    )
+    from app.services.marketing_comparison.ncd_evaluator import evaluate_betterment_rules
+
+    liberty = SimpleNamespace(
+        slug="liberty",
+        name="Liberty",
+        policy_rules={
+            "betterment": {
+                "auto_waive_without_peril": False,
+                "allow_addon_purchase": True,
+                "free_exemption_years": 5,
+                "max_waiver_years": 10,
+                "default_display": "Up to 10 Years",
+                "free_display": "Up to 5 Years",
+            }
+        },
+    )
+
+    # JVW408 exact scenario: 2022 car, tenure placeholder 2027-02-15, quote PDF 2026-12-21
+    tenure = SimpleNamespace(
+        coverage_start_date=datetime(2027, 2, 15, tzinfo=timezone.utc),
+        tracked_vehicle=SimpleNamespace(manufacture_year=2022),
+    )
+    session = SimpleNamespace(
+        coverage_start_date=datetime(2026, 12, 21, tzinfo=timezone.utc),
+        tracked_vehicle=tenure.tracked_vehicle,
+    )
+    draft = SimpleNamespace(
+        fields={
+            "vehicle_year": {"value": "2022"},
+            "cover_start_date": {"value": "21-12-2026"},
+            "cover_period": {"value": "21-12-2026 to 20-12-2027"},
+        }
+    )
+
+    assert resolve_quote_inception_date(session=session, draft_fields=draft.fields, tenure=tenure) == date(2026, 12, 21)
+    assert resolve_draft_vehicle_age(draft, session=session, tenure=tenure) == 4
+    assert evaluate_betterment_catalog_eligibility(4, company_obj=liberty, coverage_type="Comprehensive")["placement"] == "box1_free"
+    assert evaluate_betterment_rules(
+        yom=2022,
+        quote_year=2027,
+        company_name="Liberty",
+        has_betterment_peril=False,
+        coverage_start_date=date(2026, 12, 21),
+        company_obj=liberty,
+    ) == (True, None, "Yes")
+
+    # cover_period with hyphenated dates must not split on bare '-'
+    draft_period_only = SimpleNamespace(fields={"cover_period": {"value": "21-12-2026 to 20-12-2027"}})
+    assert resolve_quote_inception_date(draft_fields=draft_period_only.fields, tenure=tenure) == date(2026, 12, 21)
+
+    # Exact year boundary: 2022 car on 31 Dec 2026 => age 4 (Yes / box1_free); 1 Jan 2027 => age 5 (No / box2_optional)
+    assert evaluate_betterment_rules(
+        yom=2022,
+        quote_year=2026,
+        company_name="Liberty",
+        has_betterment_peril=False,
+        coverage_start_date=date(2026, 12, 31),
+        company_obj=liberty,
+    ) == (True, None, "Yes")
+    assert evaluate_betterment_catalog_eligibility(4, company_obj=liberty, coverage_type="Comprehensive")["placement"] == "box1_free"
+
+    assert evaluate_betterment_rules(
+        yom=2022,
+        quote_year=2027,
+        company_name="Liberty",
+        has_betterment_peril=False,
+        coverage_start_date=date(2027, 1, 1),
+        company_obj=liberty,
+    ) == (False, None, "No")
+    assert evaluate_betterment_catalog_eligibility(5, company_obj=liberty, coverage_type="Comprehensive")["placement"] == "box2_optional"
+
+    # Fallback: when session and draft_fields have no start date, fall back cleanly to tenure.coverage_start_date
+    assert resolve_quote_inception_date(session=None, draft_fields={}, tenure=tenure) == date(2027, 2, 15)
+
+
 def test_catalog_lifecycle_fixes_and_betterment_policy_rule_endpoint():
     """Verify cascade delete of plan items, formula->expression normalization, clear_value, role exclusion, and partial policy-rules updates."""
     from types import SimpleNamespace

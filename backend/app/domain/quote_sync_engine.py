@@ -879,14 +879,21 @@ def sync_comparison_from_workspace(
 
                 from app.domain.betterment_engine import (
                     evaluate_betterment_catalog_eligibility,
+                    resolve_quote_inception_date,
                     resolve_vehicle_age_years,
                 )
                 from app.services.marketing_comparison.company_rules import resolve_company_betterment_policy
 
+                eff_start = resolve_quote_inception_date(
+                    session=session,
+                    draft_fields=f,
+                    tenure=tenure,
+                )
+                quote_year = eff_start.year if eff_start else datetime.now(timezone.utc).year
                 eff_age = resolve_vehicle_age_years(
                     registration_date=reg_date,
                     yom=veh_yom,
-                    inception_date=tenure.coverage_start_date,
+                    inception_date=eff_start,
                     quote_year=quote_year,
                 )
                 bet_pol = resolve_company_betterment_policy(
@@ -916,7 +923,7 @@ def sync_comparison_from_workspace(
                         has_betterment_peril=False,
                         is_comprehensive_private=not is_comm_moto_sync,
                         registration_date=reg_date,
-                        coverage_start_date=tenure.coverage_start_date,
+                        coverage_start_date=eff_start,
                         coverage_type=cov_type_sync,
                         company_obj=comp_obj,
                     )
@@ -931,7 +938,7 @@ def sync_comparison_from_workspace(
                         has_betterment_peril=has_bet_active,
                         is_comprehensive_private=not is_comm_moto_sync,
                         registration_date=reg_date,
-                        coverage_start_date=tenure.coverage_start_date,
+                        coverage_start_date=eff_start,
                         coverage_type=cov_type_sync,
                         company_obj=comp_obj,
                     )

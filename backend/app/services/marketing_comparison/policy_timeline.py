@@ -15,6 +15,7 @@ from typing import Any, Literal
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.domain.betterment_engine import resolve_quote_inception_date
 from app.domain.motor.currency_rounding import (
     apply_bnm_cash_rounding,
     apply_whole_ringgit_rounding,
@@ -259,11 +260,8 @@ def _evaluate_session_betterment(
     yom = getattr(tv, "manufacture_year", None) if tv else None
     if not yom:
         yom = _extract_vehicle_year_from_draft(f)
-    q_yr = (
-        (sess.coverage_start_date if sess and sess.coverage_start_date else None)
-        or target_tenure.coverage_start_date
-        or datetime.now(timezone.utc)
-    ).year
+    eff_start_pt = resolve_quote_inception_date(session=sess, draft_fields=f, tenure=target_tenure)
+    q_yr = eff_start_pt.year if eff_start_pt else datetime.now(timezone.utc).year
     reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
     cov_type = _extract_val(f.get("coverage_type")) or (getattr(sess, "coverage_type", None) if sess else None)
 
@@ -302,7 +300,7 @@ def _evaluate_session_betterment(
                     has_betterment_peril=False,
                     is_comprehensive_private=is_comp_private,
                     registration_date=reg_date,
-                    coverage_start_date=(sess.coverage_start_date if sess else None) or target_tenure.coverage_start_date,
+                    coverage_start_date=eff_start_pt,
                     coverage_type=cov_type,
                     company_obj=comp_obj,
                 )
@@ -315,7 +313,7 @@ def _evaluate_session_betterment(
                 has_betterment_peril=has_peril,
                 is_comprehensive_private=is_comp_private,
                 registration_date=reg_date,
-                coverage_start_date=(sess.coverage_start_date if sess else None) or target_tenure.coverage_start_date,
+                coverage_start_date=eff_start_pt,
                 coverage_type=cov_type,
                 company_obj=comp_obj,
             )

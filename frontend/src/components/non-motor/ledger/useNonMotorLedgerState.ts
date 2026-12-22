@@ -113,13 +113,14 @@ export function useNonMotorLedgerState() {
     return () => clearTimeout(t);
   }, [activeTab, search, loadSessions]);
 
-  const { availableYears, insurerOptions, classOptions, monthsOfYear, visibleSessions } = useMemo(() => {
+  const { availableYears, insurerOptions, classOptions, classCounts, monthsOfYear, visibleSessions } = useMemo(() => {
     const now = new Date();
     const curYear = String(now.getFullYear());
     const curMonth = String(now.getMonth() + 1).padStart(2, "0");
     const yearSet = new Set<string>([curYear]);
     const insurerSet = new Set<string>();
     const classSet = new Set<string>();
+    const clsCountMap: Record<string, number> = {};
     const monthStats = MONTH_LABELS.map((label, idx) => {
       const month = String(idx + 1).padStart(2, "0");
       return { month, label, count: 0, urgentCount: 0, isCurrent: month === curMonth && (selectedYear === "all" || selectedYear === curYear) };
@@ -127,7 +128,11 @@ export function useNonMotorLedgerState() {
 
     for (const s of sessions) {
       if (s.insurer_name?.trim()) insurerSet.add(s.insurer_name.trim());
-      if (s.policy_class?.trim()) classSet.add(s.policy_class.trim());
+      if (s.policy_class?.trim()) {
+        const clsName = s.policy_class.trim();
+        classSet.add(clsName);
+        clsCountMap[clsName] = (clsCountMap[clsName] || 0) + 1;
+      }
       const ym = extractYearMonth(s.existing_period_to);
       if (ym) {
         yearSet.add(ym.year);
@@ -169,6 +174,7 @@ export function useNonMotorLedgerState() {
       availableYears: Array.from(yearSet).sort(),
       insurerOptions: Array.from(insurerSet).sort((a, b) => a.localeCompare(b)),
       classOptions: Array.from(classSet).sort((a, b) => a.localeCompare(b)),
+      classCounts: clsCountMap,
       monthsOfYear: monthStats,
       visibleSessions: sorted,
     };
@@ -351,7 +357,7 @@ export function useNonMotorLedgerState() {
     clearErrorBanner: () => setErrorBanner(null), search, setSearch, activeTab, setActiveTab,
     selectedYear, setSelectedYear, selectedMonth, setSelectedMonth,
     insurerFilter, setInsurerFilter, classFilter, setClassFilter, sortBy, setSortBy,
-    availableYears, monthsOfYear, insurerOptions, classOptions, activeFilterCount,
+    availableYears, monthsOfYear, insurerOptions, classOptions, classCounts, activeFilterCount,
     resetFilters, jumpToThisMonth, refresh: () => loadSessions(activeTab, search),
     quickUploading, dragActive, setDragActive, hasAny,
     selectedIds, toggleSelect, toggleSelectAll, clearSelection: () => setSelectedIds(new Set()),

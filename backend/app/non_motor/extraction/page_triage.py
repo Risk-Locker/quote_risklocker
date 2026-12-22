@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 from typing import Any, Callable
 
@@ -137,13 +138,20 @@ def _keep_reason(p_num: int, scan_limit: int, page_type: str, has_data: bool) ->
     return None
 
 
-def _prioritize_operative(candidates: list[tuple[int, dict[str, Any]]], limit: int) -> list[int]:
+def _prioritize_operative(
+    candidates: list[tuple[int, dict[str, Any]]],
+    limit: int,
+    *,
+    pinned_pages: set[int] | None = None,
+) -> list[int]:
     if len(candidates) <= limit:
         return [p for p, _ in candidates]
+    pins = pinned_pages or set()
+    tail_cutoff = candidates[-2][0] if len(candidates) >= 2 else candidates[-1][0]
     scored = sorted(
         candidates,
         key=lambda item: (
-            0 if (item[0] <= 10 or item[0] >= candidates[-2][0]) else 1,
+            0 if (item[0] in pins or item[0] <= 10 or item[0] >= tail_cutoff) else 1,
             _PRIORITY_ROLES.get(str(item[1].get("page_type") or ""), 4),
             0 if item[1].get("has_deal_specific_data") else 1,
             item[0],
@@ -179,14 +187,21 @@ def _partition_triaged_pages(
     scan_limit: int,
     total_pages: int,
     classified: dict[int, dict[str, Any]],
+    *,
+    pinned_pages: set[int] | None = None,
 ) -> tuple[list[int], list[dict[str, Any]]]:
+    pins = set(pinned_pages or set())
+    if total_pages >= 1:
+        pins.add(1)
+    if total_pages >= 3:
+        pins.update([total_pages - 1, total_pages])
     candidates: list[tuple[int, dict[str, Any]]] = []
     skipped: list[dict[str, Any]] = []
     for p_num in range(1, scan_limit + 1):
         info = classified.get(p_num) or {}
         page_type = str(info.get("page_type") or "").strip().lower()
         has_data = bool(info.get("has_deal_specific_data"))
-        if _keep_reason(p_num, scan_limit, page_type, has_data) is not None:
+        if p_num in pins or _keep_reason(p_num, scan_limit, page_type, has_data) is not None:
             candidates.append((p_num, info))
         else:
             reason = SKIP_REASON_LABELS.get(page_type, "Repetitive Policy Jacket Wording")
@@ -194,7 +209,12 @@ def _partition_triaged_pages(
                 "page_number": p_num, "page_type": page_type, "reason": reason,
                 "brief_label": str(info.get("brief_label") or reason), "has_deal_specific_data": False,
             })
-    operative = _prioritize_operative(candidates, MAX_OPERATIVE_PAGES) or list(range(1, min(scan_limit, 10) + 1))
+    existing_nums = {p for p, _ in candidates}
+    for p_num in sorted(pins):
+        if 1 <= p_num <= total_pages and p_num not in existing_nums:
+            candidates.append((p_num, classified.get(p_num) or {"page_type": "premium_and_invoice", "has_deal_specific_data": True}))
+    candidates.sort(key=lambda item: item[0])
+    operative = _prioritize_operative(candidates, MAX_OPERATIVE_PAGES, pinned_pages=pins) or list(range(1, min(scan_limit, 10) + 1))
     kept_set = set(operative)
     for p_num, info in candidates:
         if p_num not in kept_set:
@@ -210,8 +230,9 @@ def triage_operative_pages(
     pdf_bytes: bytes, *, filename: str = "document.pdf", slot: str = "existing_policy",
     actor_user_id: str | None = None, telemetry: list[dict[str, Any]] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None, skip_triage: bool = False,
+    fingerprint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Visually + textually scout large PDFs (> 8p) while reading <= 8p directly."""
+    """Visually + textually scout large PDFs (> 8p) in parallel while pinning front/tail pages."""
     total_pages = count_pdf_pages(pdf_bytes)
     if total_pages < 1:
         raise ValueError("PDF contains zero readable pages for AI extraction.")
@@ -229,21 +250,45 @@ def triage_operative_pages(
     classified: dict[int, dict[str, Any]] = {}
     chunks = [thumbs[i : i + TRIAGE_BATCH_SIZE] for i in range(0, len(thumbs), TRIAGE_BATCH_SIZE)]
     tel_log = telemetry if telemetry is not None else []
-    for idx, chunk in enumerate(chunks):
-        emit_extraction_progress(on_progress, {
-            "stage": "scanning_pages",
-            "stage_label": f"Visual page scout {chunk[0][0]}–{chunk[-1][0]} of {total_pages}...",
-            "progress_pct": 18 + int(22 * (idx / max(1, len(chunks)))), "pages_total": total_pages,
-        })
-        for entry in _classify_visual_triage_chunk(
-            chunk, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=tel_log,
-        ):
-            classified[entry["page_number"]] = entry
+    pins = {int(p) for p in ((fingerprint or {}).get("pinned_pages") or []) if isinstance(p, int) and 1 <= p <= total_pages}
+    emit_extraction_progress(on_progress, {
+        "stage": "scanning_pages",
+        "stage_label": f"Visual page scout across {len(chunks)} chunk(s) of {total_pages} pages...",
+        "progress_pct": 18, "pages_total": total_pages,
+    })
+    if len(chunks) <= 1:
+        for idx, chunk in enumerate(chunks):
+            for entry in _classify_visual_triage_chunk(
+                chunk, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=tel_log,
+            ):
+                classified[entry["page_number"]] = entry
+    else:
+        import threading
+        tel_lock = threading.Lock()
+
+        def _run_chunk(ch: list[tuple[int, str]]) -> list[dict[str, Any]]:
+            local_tel: list[dict[str, Any]] = []
+            res = _classify_visual_triage_chunk(
+                ch, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=local_tel,
+            )
+            with tel_lock:
+                tel_log.extend(local_tel)
+            return res
+
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            for done_idx, entries in enumerate(pool.map(_run_chunk, chunks), start=1):
+                for entry in entries:
+                    classified[entry["page_number"]] = entry
+                emit_extraction_progress(on_progress, {
+                    "stage": "scanning_pages",
+                    "stage_label": f"Scouted {done_idx}/{len(chunks)} page batches...",
+                    "progress_pct": 18 + int(22 * (done_idx / max(1, len(chunks)))), "pages_total": total_pages,
+                })
 
     if not classified:
-        fb_pages = sorted(set(list(range(1, min(total_pages, 10) + 1)) + [max(1, total_pages - 1), total_pages]))
+        fb_pages = sorted(set(list(range(1, min(total_pages, 10) + 1)) + [max(1, total_pages - 1), total_pages]) | pins)
         op, sk = _enforce_partition(total_pages, fb_pages, [], beyond_reason="Fallback skipped page")
         return {"total_pages": total_pages, "operative_pages": op, "skipped_boilerplate": sk, "page_roles": {p: "unknown" for p in op}, "needs_triage": True, "triage_bypassed": False}
-    operative, skipped = _partition_triaged_pages(scan_limit, total_pages, classified)
+    operative, skipped = _partition_triaged_pages(scan_limit, total_pages, classified, pinned_pages=pins)
     page_roles = {p: str((classified.get(p) or {}).get("page_type") or "unknown").strip().lower() for p in operative}
     return {"total_pages": total_pages, "operative_pages": operative, "skipped_boilerplate": skipped, "page_roles": page_roles, "needs_triage": True, "triage_bypassed": False}

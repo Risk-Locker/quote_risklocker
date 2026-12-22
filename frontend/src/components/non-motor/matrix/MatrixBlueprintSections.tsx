@@ -1,0 +1,194 @@
+"use client";
+
+import { useState } from "react";
+import { CaretDown, CaretRight, Eye } from "@phosphor-icons/react";
+import type {
+  NonMotorBlueprintRow,
+  NonMotorBlueprintSection,
+  NonMotorDocumentDetail,
+  NonMotorIssueSortMode,
+  NonMotorMatrixDisplayMode,
+  NonMotorPdfInspectOptions,
+  NonMotorSlotKey,
+} from "../types";
+import { MatrixRow, MatrixSectionBar, type MatrixRowCell } from "./MatrixPrimitives";
+import { RowOverridePopover } from "./RowOverridePopover";
+
+function MarkerLegendStrip() {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--rl-border)] bg-[#fafafa] px-3.5 py-1 text-[10.5px] font-medium text-[var(--rl-text-muted)]">
+      <span><strong className="text-[#15803d]">✓</strong> Match</span>
+      <span><strong className="text-[#dc2626]">✕</strong> Wrong</span>
+      <span><strong className="text-[#475569]">—</strong> Missing</span>
+      <span><strong className="text-[#b45309]">⚠</strong> Review</span>
+      <span><strong className="text-[#1d4ed8]">+</strong> Added</span>
+      <span><strong className="text-[#52525b]">⇄</strong> Expected</span>
+    </div>
+  );
+}
+
+export function MatrixBlueprintSections({
+  sections,
+  shownSlots,
+  gridTemplateColumns,
+  displayMode,
+  documents,
+  issueSortMode,
+  focusedLabel,
+  locked,
+  busy,
+  onInspectPage,
+  onPatchRowOverride,
+}: {
+  sections: NonMotorBlueprintSection[];
+  shownSlots: NonMotorSlotKey[];
+  gridTemplateColumns: string;
+  displayMode: NonMotorMatrixDisplayMode;
+  documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
+  issueSortMode: NonMotorIssueSortMode;
+  focusedLabel?: string | null;
+  locked: boolean;
+  busy: boolean;
+  onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
+  onPatchRowOverride?: (payload: {
+    row_key: string;
+    hidden?: boolean;
+    kept?: boolean;
+    fixed_values?: Partial<Record<NonMotorSlotKey, string | null>>;
+    note?: string | null;
+    clear?: boolean;
+    save_as_studio_hint?: boolean;
+    hint_instruction?: string | null;
+    auto_learn?: boolean;
+  }) => Promise<boolean>;
+}) {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(sections.map((s) => [s.slug, Boolean(s.default_collapsed)])),
+  );
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  const hiddenRows: NonMotorBlueprintRow[] = [];
+  for (const s of sections) {
+    for (const r of s.rows) {
+      if (r.is_hidden) hiddenRows.push(r);
+    }
+  }
+
+  return (
+    <div>
+      <MarkerLegendStrip />
+      {sections.map((sec) => {
+        const visibleRows = sec.rows.filter((r) => !r.is_hidden);
+        const filtered =
+          issueSortMode === "issues_only"
+            ? visibleRows.filter((r) => ["mismatch", "missing", "review", "added"].includes(r.status))
+            : issueSortMode === "issues_first"
+              ? [...visibleRows].sort(
+                  (a, b) =>
+                    Number(["mismatch", "missing", "review", "added"].includes(b.status)) -
+                    Number(["mismatch", "missing", "review", "added"].includes(a.status)),
+                )
+              : visibleRows;
+        if (filtered.length === 0) return null;
+        const isOpen = !collapsed[sec.slug];
+        return (
+          <div key={sec.slug}>
+            <MatrixSectionBar
+              sectionKey={sec.slug}
+              title={sec.title}
+              count={filtered.length}
+              diffCount={sec.diff_count}
+              open={isOpen}
+              onToggle={(k) => setCollapsed((prev) => ({ ...prev, [k]: !prev[k] }))}
+            />
+            {isOpen &&
+              filtered.map((row) => {
+                const cells: MatrixRowCell[] = shownSlots.map((slot) => {
+                  const prov = row.provenance[slot];
+                  const val = row.values[slot];
+                  const delta = slot !== "existing_policy" ? row.delta_by_slot[slot] : null;
+                  return {
+                    slot,
+                    value: val,
+                    subText: delta || (prov?.manual_override ? "Manual fix" : null),
+                    subTone: row.cell_statuses[slot] === "mismatch" ? "danger" : "muted",
+                    page: prov?.page_number ?? null,
+                    query: prov?.evidence_quote || val,
+                    fallbackQuery: val,
+                    boxes: prov?.boxes ?? null,
+                    hasDoc: Boolean(documents[slot]),
+                    status: row.cell_statuses[slot] || "empty",
+                    statusReason: row.cell_reasons[slot] || null,
+                  };
+                });
+                const subTag = row.user_resolution === "kept"
+                  ? "Kept by reviewer"
+                  : row.user_resolution === "fixed"
+                    ? "Manually fixed"
+                    : row.override_note || null;
+                return (
+                  <MatrixRow
+                    key={`${sec.slug}:${row.field_key}`}
+                    label={row.label}
+                    subLabel={subTag}
+                    gridTemplateColumns={gridTemplateColumns}
+                    cells={cells}
+                    displayMode={displayMode}
+                    isMaterial={row.status === "mismatch" || row.status === "missing"}
+                    mono={row.value_type === "money" || row.value_type === "date_period"}
+                    highlighted={Boolean(focusedLabel && focusedLabel.toLowerCase() === row.label.toLowerCase())}
+                    rowActions={
+                      onPatchRowOverride ? (
+                        <RowOverridePopover
+                          row={row}
+                          shownSlots={shownSlots}
+                          locked={locked}
+                          busy={busy}
+                          onPatch={onPatchRowOverride}
+                        />
+                      ) : undefined
+                    }
+                    onInspectPage={onInspectPage}
+                  />
+                );
+              })}
+          </div>
+        );
+      })}
+
+      {hiddenRows.length > 0 && (
+        <div className="border-b border-[var(--rl-border)] bg-[#f8f9fa]">
+          <button
+            type="button"
+            onClick={() => setHiddenOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-4 py-1.5 text-[11px] font-semibold text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {hiddenOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />}
+              Hidden Rows ({hiddenRows.length})
+            </span>
+            <span className="text-[10px]">Empty auto-hidden & manually hidden</span>
+          </button>
+          {hiddenOpen && (
+            <div className="px-4 pb-2.5 flex flex-wrap gap-1.5">
+              {hiddenRows.map((r) => (
+                <button
+                  key={r.field_key}
+                  type="button"
+                  disabled={locked || busy || !r.user_hidden}
+                  title={r.user_hidden ? `Restore ${r.label}` : `${r.label} is auto-hidden because it is empty across all documents`}
+                  onClick={() => onPatchRowOverride?.({ row_key: r.field_key, hidden: false })}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--rl-border)] bg-white px-2 py-0.5 text-[11px] text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] disabled:opacity-55 cursor-pointer disabled:cursor-default"
+                >
+                  {r.user_hidden && <Eye size={11} weight="bold" />}
+                  {r.label}
+                  {!r.user_hidden && <span className="text-[9.5px] text-[var(--rl-text-muted)]">(empty)</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

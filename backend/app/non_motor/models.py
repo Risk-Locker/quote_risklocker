@@ -160,6 +160,10 @@ class NonMotorSession(NonMotorBase):
         ForeignKey("nm_sessions.id", ondelete="SET NULL"),
         nullable=True,
     )
+    class_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    row_overrides: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    final_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    final_locked_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
 
     created_by_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -277,10 +281,17 @@ class NonMotorClauseRule(NonMotorBase):
             "charge_type IN ('chargeable', 'free', 'warranty', 'exclusion')",
             name="nm_clause_rules_charge_type_check",
         ),
-        Index("uq_nm_clause_rules_norm_code", "normalized_code", unique=True),
+        Index("idx_nm_clause_rules_norm_code", "normalized_code"),
+        Index("idx_nm_clause_rules_class_id", "class_id"),
     )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
+    class_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_insurance_classes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    insurer_slug: Mapped[str | None] = mapped_column(String(64), nullable=True)
     code: Mapped[str] = mapped_column(String(40), nullable=False)
     normalized_code: Mapped[str] = mapped_column(String(40), nullable=False)
     aliases: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
@@ -453,3 +464,17 @@ class NonMotorCopilotSkill(NonMotorBase):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+from app.non_motor.studio_models import (  # noqa: E402, F401
+    VALID_COMPARE_MODES,
+    VALID_PATTERN_STATUSES,
+    VALID_PATTERN_TYPES,
+    VALID_SECTION_KINDS,
+    VALID_VALUE_TYPES,
+    NonMotorInsuranceClass,
+    NonMotorInsurerProfile,
+    NonMotorLearnedPattern,
+    NonMotorTemplateRow,
+    NonMotorTemplateSection,
+)

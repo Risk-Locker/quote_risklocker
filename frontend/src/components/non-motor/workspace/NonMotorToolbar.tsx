@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowCounterClockwise, Checks, FilePdf, LockOpen, Robot, ShieldCheck, Sparkle, TextAa } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Checks, FilePdf, Lock, LockOpen, Robot, ShieldCheck, Sparkle, TextAa } from "@phosphor-icons/react";
+import { ClassBlueprintPicker } from "./ClassBlueprintPicker";
 import { Button } from "@/components/ui/button";
 import {
   SLOT_META,
@@ -54,6 +55,9 @@ type NonMotorToolbarProps = {
   onDeleteSession?: () => void;
   onToggleSlot: (slot: NonMotorSlotKey) => void;
   onToggleAllSections: () => void;
+  onUpdateSessionClasses?: (classIds: string[]) => Promise<boolean>;
+  onToggleLock?: (locked: boolean) => Promise<boolean>;
+  mutatingOverride?: boolean;
 };
 
 function PrimaryStageAction({
@@ -177,6 +181,31 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
           </div>
 
           <DealProgressStepper session={props.session} onInspectSlot={props.onInspectSlot} />
+          {!props.sampleMode && props.onUpdateSessionClasses && (props.session.available_classes?.length || 0) > 0 && (
+            <ClassBlueprintPicker
+              availableClasses={props.session.available_classes || []}
+              selectedClassIds={props.session.class_ids || []}
+              locked={Boolean(props.session.final_locked_at)}
+              busy={Boolean(props.mutatingOverride)}
+              onSave={props.onUpdateSessionClasses}
+            />
+          )}
+          {!props.sampleMode && props.onToggleLock && (
+            <button
+              type="button"
+              disabled={Boolean(props.mutatingOverride)}
+              onClick={() => void props.onToggleLock?.(!props.session.final_locked_at)}
+              title={props.session.final_locked_at ? `Locked by ${props.session.final_locked_by || "operator"} — click to unlock (Admin)` : "Lock this comparison as the final reviewed version"}
+              className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                props.session.final_locked_at
+                  ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white"
+                  : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+              }`}
+            >
+              {props.session.final_locked_at ? <Lock size={11} weight="fill" /> : <LockOpen size={11} weight="bold" />}
+              {props.session.final_locked_at ? "Locked" : "Lock Final"}
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

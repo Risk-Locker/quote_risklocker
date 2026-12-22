@@ -1,5 +1,13 @@
 export * from "./types-extraction";
 export * from "./types-constants";
+export * from "./types-blueprint";
+
+import type {
+  NonMotorBlueprintClassOption,
+  NonMotorBlueprintSection,
+  NonMotorPdfLocateBox,
+  NonMotorRowOverride,
+} from "./types-blueprint";
 
 import type {
   NonMotorCheckPair,
@@ -20,9 +28,11 @@ export interface NonMotorPdfInspectOptions {
   fallbackQuery?: string | null;
   label?: string | null;
   tone?: "diff" | "review" | "match" | "info";
+  boxes?: NonMotorPdfLocateBox[] | null;
   baselinePage?: number | null;
   baselineQuery?: string | null;
   baselineFallbackQuery?: string | null;
+  baselineBoxes?: NonMotorPdfLocateBox[] | null;
   counterparts?: Partial<
     Record<
       NonMotorSlotKey,
@@ -30,59 +40,11 @@ export interface NonMotorPdfInspectOptions {
         page?: number | null;
         query?: string | null;
         fallbackQuery?: string | null;
+        boxes?: NonMotorPdfLocateBox[] | null;
         tone?: "diff" | "review" | "match" | "info";
       }
     >
   >;
-}
-
-export interface NonMotorPdfLocateBox {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
-
-export interface NonMotorPdfLocateResult {
-  page: number;
-  total_pages: number;
-  match_kind: "exact" | "fallback" | "partial" | "page_only";
-  query_used: string;
-  boxes: NonMotorPdfLocateBox[];
-  all_matches: Array<{ page: number; count: number; first_y: number }>;
-}
-
-export interface NonMotorPdfOccurrence {
-  page: number;
-  snippet: string;
-  exact?: boolean;
-}
-
-export interface NonMotorAmendmentIssue {
-  id: string;
-  category: string;
-  severity: "critical" | "warning" | "info";
-  field: string;
-  found: string;
-  expected: string;
-  delta?: string | null;
-  occurrences: NonMotorPdfOccurrence[];
-  occurrence_count: number;
-}
-
-export interface NonMotorAmendmentReport {
-  session_id: string;
-  pair: string;
-  base_slot: NonMotorSlotKey;
-  target_slot: NonMotorSlotKey;
-  pdf_scanned: boolean;
-  total_pages?: number;
-  issue_count: number;
-  matched_count: number;
-  issues: NonMotorAmendmentIssue[];
-  notepad_text: string;
-  email_text: string;
-  tsv_text: string;
 }
 
 export interface NonMotorPairViewSummary {
@@ -173,6 +135,9 @@ export interface NonMotorSessionListItem {
   id: string;
   title: string;
   policy_class: string | null;
+  class_ids?: string[];
+  final_locked_at?: string | null;
+  final_locked_by?: string | null;
   status: "draft" | "in_progress" | "completed" | "archived";
   workflow_stage: NonMotorWorkflowStage;
   comparison_status?: NonMotorComparisonStatus;
@@ -418,6 +383,11 @@ export interface NonMotorSessionDetail {
   id: string;
   title: string;
   policy_class: string | null;
+  class_ids?: string[];
+  row_overrides?: Record<string, NonMotorRowOverride>;
+  final_locked_at?: string | null;
+  final_locked_by?: string | null;
+  available_classes?: NonMotorBlueprintClassOption[];
   status: "draft" | "in_progress" | "completed" | "archived";
   workflow_stage: NonMotorWorkflowStage;
   comparison_status?: NonMotorComparisonStatus;
@@ -491,6 +461,8 @@ export interface NonMotorComparisonSummary {
   quote_input_sheet?: string;
   ai_comparison?: NonMotorAiComparison | null;
   period_continuity_by_slot?: Partial<Record<NonMotorSlotKey, { text: string | null; is_mismatch: boolean }>>;
+  blueprint_sections?: NonMotorBlueprintSection[];
+  blueprint_classes?: Array<{ id: string; slug: string; name: string }>;
   material_diff_count?: number;
   critical_alert_count?: number;
   minor_wording_count?: number;
@@ -499,6 +471,7 @@ export interface NonMotorComparisonSummary {
     critical_alert_count: number;
     minor_wording_count: number;
     structured_material_count: number;
+    ai_findings_count?: number;
   };
   pair_views?: Partial<Record<"existing_vs_quote" | "existing_vs_policy" | "quote_vs_policy", NonMotorPairViewSummary>>;
 }
@@ -534,6 +507,21 @@ export interface WorkspaceLayoutProps {
   onResolveWarning?: (warningId: string, action: "dismiss" | "keep_separate_ref" | "resolve", overridePolicyNo?: string) => void;
   onDeleteSession?: () => void;
   onCopyQuoteInputSheet?: () => void;
+  onPatchRowOverride?: (payload: {
+    row_key: string;
+    hidden?: boolean;
+    kept?: boolean;
+    fixed_values?: Partial<Record<NonMotorSlotKey, string | null>>;
+    note?: string | null;
+    clear?: boolean;
+    save_as_studio_hint?: boolean;
+    hint_instruction?: string | null;
+    auto_learn?: boolean;
+  }) => Promise<boolean>;
+  onUpdateSessionClasses?: (classIds: string[]) => Promise<boolean>;
+  onToggleLock?: (locked: boolean) => Promise<boolean>;
+  onSaveDiscoveredClass?: (className?: string) => Promise<boolean>;
+  mutatingOverride?: boolean;
 }
 
 export interface NonMotorChatCitation {

@@ -83,6 +83,16 @@ def create_app() -> FastAPI:
 
             verify_nonmotor_database_connection(settings)
             verify_nonmotor_schema_version(settings)
+            try:
+                from app.non_motor.db import get_nonmotor_session_factory
+                from app.non_motor.studio.seed_catalog import ensure_studio_seeded
+
+                nm_factory = get_nonmotor_session_factory(settings)
+                if nm_factory is not None:
+                    with nm_factory() as nm_db:
+                        ensure_studio_seeded(nm_db)
+            except Exception as exc:
+                logger.warning("Non-Motor Studio seed check deferred: %s", exc)
         SupabaseStorage(settings).ensure_bucket()
         if settings.app_env != "test" and getattr(settings, "non_motor_database_url", ""):
             try:

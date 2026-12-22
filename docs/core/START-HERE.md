@@ -154,6 +154,7 @@ External chat tools without workspace access should be given this file plus the 
 | `docs/plans/non-motor-overhaul/06-portal-navigation-settings-trash-inbox-and-final-gate.md` | Plan 06: Settings/Trash decomposition, sticky portal nav, scoped Inbox & Strict Readiness Gate | Plan 06 updates |
 | `docs/plans/non-motor-overhaul/07-phase2-and-phase3-master-handoff.md` | Master handoff dossier: Phase 1 complete (`nm_v5_hybrid_grounded`), live session forensics, Phase 2 semantic diff & Phase 3 editorial UI redesign | Phase 2 & Phase 3 execution |
 | `docs/plans/2026-12-16-v34-3-full-stabilization-and-release-plan.md` | Full v34.3 stabilization, NUL-byte & AI Fleet fixes, 29 RBAC/CI gate remediations, E2E/test cleanup & release plan | Until v34.3 stabilization & release completes |
+| `docs/plans/non-motor-universal-studio-master-plan.md` | Master 6-phase plan for Non-Motor Studio (`/non-motor/studio`), 81-PDF forensic taxonomy, instant PDF jump, 6-state markers & gated typed-PDF editor | Until Phases 1–6 complete |
 
 ### History & Generated Tooling
 | Document | Purpose | Update when |

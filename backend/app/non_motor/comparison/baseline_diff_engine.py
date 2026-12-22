@@ -285,8 +285,13 @@ def build_baseline_comparison_bundle(
     clause_rules: list[dict[str, Any]] | None = None,
     *,
     saved_ai_comparison: dict[str, Any] | None = None,
+    blueprint: dict[str, Any] | None = None,
+    row_overrides: dict[str, Any] | None = None,
+    learned_equivalences: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Single source of truth comparison bundle reconciled with AI Semantic Review when present."""
+    """Single source of truth comparison bundle reconciled with Studio blueprints & AI Semantic Review."""
+    from app.non_motor.comparison.blueprint_diff_engine import build_blueprint_comparison_sections
+
     slot_payloads = _extract_ready_slot_payloads(slot_docs)
     fin = diff_financial_totals(slot_payloads)
     period_by_slot = evaluate_period_continuity_by_slot(slot_payloads)
@@ -303,14 +308,31 @@ def build_baseline_comparison_bundle(
         must_check_rows, field_diffs, property_item_diffs, peril_diffs, ai_comp,
         active_slots=active_slots, base_slot=base_slot, period_mismatch=any_period_gap,
     )
+    blueprint_sections = (
+        build_blueprint_comparison_sections(
+            slot_payloads, blueprint, period_by_slot=period_by_slot, ai_comp=ai_comp,
+            row_overrides=row_overrides, learned_equivalences=learned_equivalences,
+        )
+        if (blueprint and blueprint.get("sections"))
+        else []
+    )
     quote_input_sheet = build_quote_input_sheet(slot_payloads, peril_diffs)
-    counts = compute_unified_issue_counts(must_check_rows, field_diffs, property_item_diffs, peril_diffs, ai_comp) if available else {"material_diff_count": 0, "critical_alert_count": 0, "minor_wording_count": 0, "structured_material_count": 0}
+    counts = (
+        compute_unified_issue_counts(
+            must_check_rows, field_diffs, property_item_diffs, peril_diffs, ai_comp,
+            blueprint_sections=blueprint_sections or None,
+        )
+        if available
+        else {"material_diff_count": 0, "critical_alert_count": 0, "minor_wording_count": 0, "structured_material_count": 0, "ai_findings_count": 0}
+    )
     comparison_summary = {
         "available": available, "ready_slots": list(slot_payloads.keys()),
         "metrics": fin["metrics"] if available else [], "field_diffs": field_diffs,
         "must_check_rows": must_check_rows, "property_item_diffs": property_item_diffs,
         "peril_diffs": peril_diffs, "quote_input_sheet": quote_input_sheet, "ai_comparison": ai_comp,
         "period_continuity_by_slot": period_by_slot,
+        "blueprint_sections": blueprint_sections,
+        "blueprint_classes": list((blueprint or {}).get("classes") or []),
         "material_diff_count": counts["material_diff_count"],
         "critical_alert_count": counts["critical_alert_count"],
         "minor_wording_count": counts["minor_wording_count"],

@@ -29,12 +29,26 @@ def maybe_run_reviewer_pass(
     telemetry_lock: threading.Lock,
     call_gemini_fn: Callable[..., dict[str, Any] | None],
     build_media_fn: Callable[..., list[dict[str, Any]]],
+    pdf_bytes: bytes | None = None,
+    blueprint: dict[str, Any] | None = None,
+    blueprint_context: str = "",
 ) -> tuple[dict[str, Any], bool]:
     """Run an independent verification call on a separate key when anomalies or missing fields exist."""
     ps, pb = merged.get("policy_summary") or {}, merged.get("premium_breakdown") or {}
+    cf = merged.setdefault("custom_fields", {}) if isinstance(merged.get("custom_fields"), dict) else {}
     ps_prov, pb_prov = merged.get("policy_summary_provenance") or {}, merged.get("premium_breakdown_provenance") or {}
+    cf_prov = merged.get("custom_fields_provenance") or {}
     math_audit = merged.get("math_audit") or {}
-    missing_unverified = [k for k in _CORE_SCALAR_KEYS if not ps.get(k) or (ps_prov.get(k) or {}).get("verification") == "unverified"]
+    target_keys = tuple(blueprint["must_check_keys"]) if (blueprint and blueprint.get("must_check_keys")) else _CORE_SCALAR_KEYS
+    missing_unverified: list[str] = []
+    for k in target_keys:
+        if k in ("gross_premium", "total_payable", "service_tax_amount", "stamp_duty", "property_insured_items", "chargeable_perils", "policy_period"):
+            continue
+        if k in ps:
+            if not ps.get(k) or (ps_prov.get(k) or {}).get("verification") == "unverified":
+                missing_unverified.append(k)
+        elif not cf.get(k) or (cf_prov.get(k) or {}).get("verification") == "unverified":
+            missing_unverified.append(k)
     for pk in ("gross_premium", "total_payable"):
         if not pb.get(pk) or (pb_prov.get(pk) or {}).get("verification") == "unverified":
             missing_unverified.append(pk)
@@ -62,6 +76,7 @@ def maybe_run_reviewer_pass(
     prompt = build_reviewer_prompt(
         slot=slot, filename=filename, current_summary=ps, current_premium=pb, math_audit=math_audit,
         endorsements=merged.get("endorsements") or [], missing_or_unverified=missing_unverified, pages=selected,
+        blueprint_context=blueprint_context, current_custom_fields=cf,
     )
     try:
         patch = call_gemini_fn(
@@ -80,14 +95,32 @@ def maybe_run_reviewer_pass(
     for k, v in (patch.get("premium_breakdown_patch") or {}).items():
         if k in pb and v not in (None, "", "null"):
             pb[k] = v
+    for k, v in (patch.get("custom_fields_patch") or {}).items():
+        clean_k = str(k or "").strip()
+        if clean_k and v not in (None, "", "null"):
+            cf[clean_k] = v
+            merged["custom_fields"] = cf
     ev_patch = patch.get("field_evidence_patch") if isinstance(patch.get("field_evidence_patch"), dict) else {}
-    merged["_summary_field_evidence"] = {k: v for k, v in ev_patch.items() if k in ps}
-    merged["_premium_field_evidence"] = {k: v for k, v in ev_patch.items() if k in pb}
+    sum_ev = {k: {"page_number": v.get("page_number"), "evidence_quote": v.get("evidence_quote")} for k, v in ps_prov.items() if isinstance(v, dict)}
+    prem_ev = {k: {"page_number": v.get("page_number"), "evidence_quote": v.get("evidence_quote")} for k, v in pb_prov.items() if isinstance(v, dict)}
+    cust_ev = {k: {"page_number": v.get("page_number"), "evidence_quote": v.get("evidence_quote")} for k, v in cf_prov.items() if isinstance(v, dict)}
+    for k, v in ev_patch.items():
+        if not isinstance(v, dict):
+            continue
+        if k in ps:
+            sum_ev[k] = v
+        if k in pb:
+            prem_ev[k] = v
+        if k in cf:
+            cust_ev[k] = v
+    merged["_summary_field_evidence"] = sum_ev
+    merged["_premium_field_evidence"] = prem_ev
+    merged["_custom_field_evidence"] = cust_ev
     if patch.get("reviewer_notes"):
         merged["reviewer_notes"] = [str(n) for n in patch["reviewer_notes"] if str(n or "").strip()]
 
     audit = run_decimal_math_audit(merged)
     merged["math_audit"] = audit
     pb["math_check_note"] = audit["summary_note"]
-    ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages)
+    ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages, pdf_bytes=pdf_bytes)
     return merged, True

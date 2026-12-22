@@ -63,6 +63,7 @@ from app.models.tables import (
     User,
     new_id,
 )
+from app.domain.betterment_engine import resolve_quote_inception_date
 from app.domain.motor.currency_rounding import (
     apply_bnm_cash_rounding,
     apply_whole_ringgit_rounding,
@@ -640,8 +641,22 @@ def _sync_entry_from_finished_draft(
             changed = True
 
     raw_w = _extract_val(f.get("waiver_of_betterment"))
-    has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
-    quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
+    s_draft_id = getattr(sess, "draft_id", None)
+    s_selections = (
+        benefit_prefetch.get("all_selections_by_draft", {}).get(s_draft_id)
+        if (benefit_prefetch and s_draft_id)
+        else None
+    )
+    s_concepts = benefit_prefetch.get("concepts_by_id") if benefit_prefetch else None
+    has_peril = check_has_betterment_peril(
+        f,
+        b_res.get("combined_text", ""),
+        raw_w,
+        selections=s_selections,
+        concepts_by_id=s_concepts,
+    )
+    eff_start = resolve_quote_inception_date(session=sess, draft_fields=f, tenure=tenure)
+    quote_year = eff_start.year if eff_start else datetime.now().year
     reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
     cov_type_val = _extract_val(f.get("coverage_type")) or getattr(sess, "coverage_type", None)
     if not is_field_overridden(entry, "waiver_betterment"):
@@ -652,9 +667,9 @@ def _sync_entry_from_finished_draft(
             has_betterment_peril=has_peril,
             is_comprehensive_private=is_comp_private,
             registration_date=reg_date,
-            coverage_start_date=tenure.coverage_start_date,
+            coverage_start_date=eff_start,
             coverage_type=cov_type_val,
-            company_obj=benefit_prefetch.get("companies_by_id", {}).get(s_cid),
+            company_obj=(benefit_prefetch.get("companies_by_id", {}).get(s_cid) if benefit_prefetch else None),
         )
         if (
             bool(entry.waiver_betterment) != bool(has_waiver)
@@ -1176,8 +1191,22 @@ def _build_marketing_comparison_payload(
                 db, s, s_cid, f, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
             )
             raw_w = _extract_val(f.get("waiver_of_betterment"))
-            has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
-            quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
+            s_draft_id = getattr(s, "draft_id", None)
+            s_selections = (
+                benefit_prefetch.get("all_selections_by_draft", {}).get(s_draft_id)
+                if (benefit_prefetch and s_draft_id)
+                else None
+            )
+            s_concepts = benefit_prefetch.get("concepts_by_id") if benefit_prefetch else None
+            has_peril = check_has_betterment_peril(
+                f,
+                b_res.get("combined_text", ""),
+                raw_w,
+                selections=s_selections,
+                concepts_by_id=s_concepts,
+            )
+            eff_start = resolve_quote_inception_date(session=s, draft_fields=f, tenure=tenure)
+            quote_year = eff_start.year if eff_start else datetime.now().year
             reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
             cov_type_val = _extract_val(f.get("coverage_type")) or getattr(s, "coverage_type", None)
             has_waiver, bet_rate, bet_disp = evaluate_betterment_rules(
@@ -1187,9 +1216,9 @@ def _build_marketing_comparison_payload(
                 has_betterment_peril=has_peril,
                 is_comprehensive_private=is_comp_private,
                 registration_date=reg_date,
-                coverage_start_date=tenure.coverage_start_date,
+                coverage_start_date=eff_start,
                 coverage_type=cov_type_val,
-                company_obj=benefit_prefetch.get("companies_by_id", {}).get(s_cid),
+                company_obj=(benefit_prefetch.get("companies_by_id", {}).get(s_cid) if benefit_prefetch else None),
             )
 
             entry = TenureComparisonEntry(
@@ -1277,8 +1306,22 @@ def _build_marketing_comparison_payload(
                     db, s, s_cid, f, q2(tenure.windscreen_target) if tenure.windscreen_target else None, prefetched=benefit_prefetch
                 )
                 raw_w = _extract_val(f.get("waiver_of_betterment"))
-                has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
-                quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
+                s_draft_id = getattr(s, "draft_id", None)
+                s_selections = (
+                    benefit_prefetch.get("all_selections_by_draft", {}).get(s_draft_id)
+                    if (benefit_prefetch and s_draft_id)
+                    else None
+                )
+                s_concepts = benefit_prefetch.get("concepts_by_id") if benefit_prefetch else None
+                has_peril = check_has_betterment_peril(
+                    f,
+                    b_res.get("combined_text", ""),
+                    raw_w,
+                    selections=s_selections,
+                    concepts_by_id=s_concepts,
+                )
+                eff_start = resolve_quote_inception_date(session=s, draft_fields=f, tenure=tenure)
+                quote_year = eff_start.year if eff_start else datetime.now().year
                 reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
                 cov_type_val = _extract_val(f.get("coverage_type")) or getattr(s, "coverage_type", None)
                 has_waiver, bet_rate, bet_disp = evaluate_betterment_rules(
@@ -1288,9 +1331,9 @@ def _build_marketing_comparison_payload(
                     has_betterment_peril=has_peril,
                     is_comprehensive_private=is_comp_private,
                     registration_date=reg_date,
-                    coverage_start_date=tenure.coverage_start_date,
+                    coverage_start_date=eff_start,
                     coverage_type=cov_type_val,
-                    company_obj=benefit_prefetch.get("companies_by_id", {}).get(s_cid),
+                    company_obj=(benefit_prefetch.get("companies_by_id", {}).get(s_cid) if benefit_prefetch else None),
                 )
 
                 s_key_suffix = "::ref" if is_referred_case_session(s) else ""
@@ -1441,10 +1484,17 @@ def _build_marketing_comparison_payload(
                 e.total_payable = q2(q2(e.motor_premium) + eff_tenure_rt + eff_tenure_rf)
                 needs_commit = True
 
-            quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
+            s_bet_fields = e.session.draft.fields if (e.session and e.session.draft and isinstance(e.session.draft.fields, dict)) else {}
+            eff_start = resolve_quote_inception_date(session=e.session, draft_fields=s_bet_fields, tenure=tenure)
+            quote_year = eff_start.year if eff_start else datetime.now().year
+            date_year_mismatch = bool(
+                eff_start is not None
+                and tenure.coverage_start_date is not None
+                and eff_start.year != tenure.coverage_start_date.year
+            )
             e_cov_type = getattr(e, "coverage_type", None) or getattr(tenure, "coverage_type", None)
-            if not e_cov_type and e.session and e.session.draft and isinstance(e.session.draft.fields, dict):
-                e_cov_type = _extract_val(e.session.draft.fields.get("coverage_type"))
+            if not e_cov_type and s_bet_fields:
+                e_cov_type = _extract_val(s_bet_fields.get("coverage_type"))
             if not is_field_overridden(e, "waiver_betterment"):
                 if is_no_towing_veh:
                     if e.waiver_betterment or e.betterment_rate is not None or e.betterment_display != "Not Applicable":
@@ -1456,23 +1506,46 @@ def _build_marketing_comparison_payload(
                     e.betterment_display is None
                     or "%" in str(e.betterment_display)
                     or e.betterment_rate is not None
+                    or date_year_mismatch
                 ):
-                    s_bet_fields = e.session.draft.fields if (e.session and e.session.draft and isinstance(e.session.draft.fields, dict)) else {}
                     reg_d = _extract_val(s_bet_fields.get("registration_date")) or _extract_val(s_bet_fields.get("reg_date"))
+                    e_draft_id = getattr(e.session, "draft_id", None) if e.session else None
+                    e_sels = (
+                        benefit_prefetch.get("all_selections_by_draft", {}).get(e_draft_id)
+                        if (benefit_prefetch and e_draft_id)
+                        else None
+                    )
+                    e_concepts = benefit_prefetch.get("concepts_by_id") if benefit_prefetch else None
+                    has_peril_parity = bool(e.waiver_betterment) or (
+                        check_has_betterment_peril(
+                            s_bet_fields,
+                            raw_w=_extract_val(s_bet_fields.get("waiver_of_betterment")),
+                            selections=e_sels,
+                            concepts_by_id=e_concepts,
+                        )
+                        if (e_sels or s_bet_fields)
+                        else False
+                    )
                     has_waiver_fallback, _, fallback_bet_disp = evaluate_betterment_rules(
                         yom=veh_yom,
                         quote_year=quote_year,
                         company_name=e.company_name,
-                        has_betterment_peril=bool(e.waiver_betterment),
+                        has_betterment_peril=has_peril_parity,
                         is_comprehensive_private=is_comp_private,
                         registration_date=reg_d,
-                        coverage_start_date=tenure.coverage_start_date,
+                        coverage_start_date=eff_start,
                         coverage_type=e_cov_type,
+                        company_obj=(benefit_prefetch.get("companies_by_id", {}).get(e.company_id) if benefit_prefetch else None),
                     )
-                    e.waiver_betterment = has_waiver_fallback
-                    e.betterment_rate = None
-                    e.betterment_display = fallback_bet_disp
-                    needs_commit = True
+                    if (
+                        bool(e.waiver_betterment) != bool(has_waiver_fallback)
+                        or e.betterment_rate is not None
+                        or e.betterment_display != fallback_bet_disp
+                    ):
+                        e.waiver_betterment = has_waiver_fallback
+                        e.betterment_rate = None
+                        e.betterment_display = fallback_bet_disp
+                        needs_commit = True
             elif e.betterment_display and "%" in str(e.betterment_display):
                 e.betterment_display = normalize_betterment_display(e.betterment_display, bool(e.waiver_betterment), None)
                 e.betterment_rate = None
@@ -2537,7 +2610,10 @@ def _build_marketing_comparison_payload(
                 (f_obj.get("engine_cc", {}).get("value") if isinstance(f_obj.get("engine_cc"), dict) else f_obj.get("engine_cc"))
                 if f_obj else None
             ) or None,
-            "vehicle_age": veh_age,
+            "vehicle_age": calculate_vehicle_age(
+                veh_yom,
+                resolve_quote_inception_date(session=s_obj, draft_fields=f_obj, tenure=tenure),
+            ),
             "quotation_ref": source_quote_no or (
                 s_obj.quotation_ref
                 if (s_obj and s_obj.quotation_ref and not re.match(r"^RL(?:\d{2}|-)", s_obj.quotation_ref.strip().upper()))
@@ -2709,6 +2785,9 @@ def _build_marketing_comparison_payload(
                 active_end_date = active_start_date + relativedelta(years=1) - timedelta(days=1)
         except Exception:
             pass
+
+    if active_start_date:
+        veh_age = calculate_vehicle_age(veh_yom, active_start_date)
 
     active_period_formatted = (
         f"{active_start_date.strftime('%d/%m/%Y')} - {active_end_date.strftime('%d/%m/%Y')}"
@@ -3477,10 +3556,27 @@ def save_comparison_entry(
         from app.extraction.entity_classifier import is_passenger_car_category
 
         veh_yom = getattr(tv_auto, "manufacture_year", None) if tv_auto else None
-        quote_year = tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now().year
         s_auto = db.get(SessionModel, entry.session_id) if entry.session_id else None
         f_auto = (s_auto.draft.fields if s_auto and s_auto.draft and isinstance(s_auto.draft.fields, dict) else {})
-        has_p_auto = check_has_betterment_peril(f_auto)
+        eff_start = resolve_quote_inception_date(session=s_auto, draft_fields=f_auto, tenure=tenure)
+        quote_year = eff_start.year if eff_start else datetime.now().year
+        auto_sels = (
+            list(db.scalars(select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == s_auto.draft.id)).all())
+            if (s_auto and s_auto.draft)
+            else []
+        )
+        auto_concepts = {c.id: c for c in db.scalars(select(BenefitConcept)).all()} if auto_sels else {}
+        has_p_auto = check_has_betterment_peril(
+            f_auto,
+            selections=auto_sels,
+            concepts_by_id=auto_concepts,
+        )
+        reg_date_auto = _extract_val(f_auto.get("registration_date")) or _extract_val(f_auto.get("reg_date"))
+        cov_type_auto = (
+            _extract_val(f_auto.get("coverage_type"))
+            or (getattr(s_auto, "coverage_type", None) if s_auto else None)
+            or getattr(tenure, "coverage_type", None)
+        )
         comp_obj_auto = db.get(InsuranceCompany, entry.company_id) if entry.company_id else None
         is_car_auto = is_passenger_car_category(
             vehicle_type=getattr(tv_auto, "vehicle_type", None) if tv_auto else None,
@@ -3493,8 +3589,9 @@ def save_comparison_entry(
             company_name=entry.company_name,
             has_betterment_peril=has_p_auto,
             is_comprehensive_private=is_car_auto,
-            coverage_start_date=tenure.coverage_start_date,
-            coverage_type=getattr(tenure, "coverage_type", None),
+            registration_date=reg_date_auto,
+            coverage_start_date=eff_start,
+            coverage_type=cov_type_auto,
             company_obj=comp_obj_auto,
         )
         entry.waiver_betterment = w_auto
@@ -4426,18 +4523,34 @@ def rescan_comparison_tenure(
 
             if not is_field_overridden(entry, "waiver_betterment"):
                 raw_w = _extract_val(f.get("waiver_of_betterment"))
-                has_peril = check_has_betterment_peril(f, b_res.get("combined_text", ""), raw_w)
+                eff_start = resolve_quote_inception_date(session=s, draft_fields=f, tenure=tenure)
+                entry_quote_year = eff_start.year if eff_start else quote_year
+                rescan_sels = (
+                    list(db.scalars(select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == s.draft.id)).all())
+                    if (s and getattr(s, "draft", None))
+                    else []
+                )
+                rescan_concepts = {c.id: c for c in db.scalars(select(BenefitConcept)).all()} if rescan_sels else {}
+                has_peril = check_has_betterment_peril(
+                    f,
+                    b_res.get("combined_text", ""),
+                    raw_w,
+                    selections=rescan_sels,
+                    concepts_by_id=rescan_concepts,
+                )
                 reg_date = _extract_val(f.get("registration_date")) or _extract_val(f.get("reg_date"))
                 cov_type_val = _extract_val(f.get("coverage_type")) or getattr(entry.session, "coverage_type", None)
+                rescan_comp_obj = db.get(InsuranceCompany, entry.company_id) if entry.company_id else None
                 live_waiver, live_bet_rate, live_bet_disp = evaluate_betterment_rules(
                     yom=veh_yom,
-                    quote_year=quote_year,
+                    quote_year=entry_quote_year,
                     company_name=entry.company_name,
                     has_betterment_peril=has_peril,
                     is_comprehensive_private=is_rescan_comp_private,
                     registration_date=reg_date,
-                    coverage_start_date=tenure.coverage_start_date,
+                    coverage_start_date=eff_start,
                     coverage_type=cov_type_val,
+                    company_obj=rescan_comp_obj,
                 )
                 entry.betterment_rate = live_bet_rate
                 entry.betterment_display = live_bet_disp

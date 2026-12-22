@@ -11,6 +11,7 @@ from app.non_motor.routers import (
     ledger_router,
     sessions_router,
     settings_router,
+    studio_router,
     trash_router,
 )
 
@@ -25,4 +26,5 @@ router.include_router(ledger_router)
 router.include_router(sessions_router)
 router.include_router(trash_router)
 router.include_router(settings_router)
+router.include_router(studio_router)
 router.include_router(copilot_router)

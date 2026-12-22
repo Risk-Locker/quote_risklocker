@@ -33,6 +33,7 @@ export function useNonMotorWorkspaceMutations({
   const [runningCompare, setRunningCompare] = useState(false);
   const [verifyingStage, setVerifyingStage] = useState(false);
   const [deletingSession, setDeletingSession] = useState(false);
+  const [mutatingOverride, setMutatingOverride] = useState(false);
 
   async function handleUploadFile(slot: NonMotorSlotKey, file: File) {
     if (!session || sampleMode) return;
@@ -184,9 +185,106 @@ export function useNonMotorWorkspaceMutations({
     }
   }
 
+  async function handlePatchRowOverride(payload: {
+    row_key: string;
+    hidden?: boolean;
+    kept?: boolean;
+    fixed_values?: Partial<Record<NonMotorSlotKey, string | null>>;
+    note?: string | null;
+    clear?: boolean;
+    save_as_studio_hint?: boolean;
+    hint_instruction?: string | null;
+    auto_learn?: boolean;
+  }): Promise<boolean> {
+    if (!session || sampleMode) return false;
+    setMutatingOverride(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/row-overrides`,
+        { method: "PATCH", body: JSON.stringify(payload) },
+      );
+      setSession(updated);
+      const hasFix = Boolean(payload.fixed_values && Object.values(payload.fixed_values).some((v) => v && String(v).trim()));
+      const msg = payload.clear
+        ? "Override reset."
+        : hasFix && payload.auto_learn !== false
+          ? "Fix saved & remembered for future similar PDFs."
+          : payload.kept && payload.auto_learn !== false
+            ? "Kept & remembered as equivalent wording."
+            : payload.save_as_studio_hint
+              ? "Override saved & hint sent to Studio."
+              : "Row updated.";
+      toast(msg, "success");
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not update row.", "error");
+      return false;
+    } finally {
+      setMutatingOverride(false);
+    }
+  }
+
+  async function handleSaveDiscoveredClass(className?: string): Promise<boolean> {
+    if (!session || sampleMode) return false;
+    setMutatingOverride(true);
+    try {
+      const res = await api<{ created_class?: { name?: string }; session: NonMotorSessionDetail }>(
+        `/non-motor/studio/classes/from-session/${encodeURIComponent(session.id)}`,
+        { method: "POST", body: JSON.stringify({ class_name: className || null }) },
+      );
+      setSession(res.session);
+      toast(`Saved "${res.created_class?.name || className || "New Class"}" to Non-Motor Studio.`, "success");
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not save class to Studio.", "error");
+      return false;
+    } finally {
+      setMutatingOverride(false);
+    }
+  }
+
+  async function handleUpdateSessionClasses(classIds: string[]): Promise<boolean> {
+    if (!session || sampleMode) return false;
+    setMutatingOverride(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/classes`,
+        { method: "PATCH", body: JSON.stringify({ class_ids: classIds }) },
+      );
+      setSession(updated);
+      toast("Insurance class blueprint updated.", "success");
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not update class template.", "error");
+      return false;
+    } finally {
+      setMutatingOverride(false);
+    }
+  }
+
+  async function handleToggleLock(locked: boolean): Promise<boolean> {
+    if (!session || sampleMode) return false;
+    setMutatingOverride(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/lock`,
+        { method: "POST", body: JSON.stringify({ locked }) },
+      );
+      setSession(updated);
+      toast(locked ? "Comparison locked as final version." : "Comparison unlocked for editing.", "success");
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not update lock state.", "error");
+      return false;
+    } finally {
+      setMutatingOverride(false);
+    }
+  }
+
   return {
-    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage, deletingSession,
+    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
     handleUploadFile, handleTriggerExtract, handleRemoveDocument, handleRunCompare,
     handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleDeleteCurrentSession, handleCopyQuoteInputSheet,
+    handlePatchRowOverride, handleUpdateSessionClasses, handleToggleLock, handleSaveDiscoveredClass,
   };
 }

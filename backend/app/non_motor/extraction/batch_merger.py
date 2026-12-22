@@ -91,6 +91,19 @@ def merge_policy_summary_and_locations(target: dict[str, Any], incoming: dict[st
 
 
 def _merge_dynamic_and_audit(target: dict[str, Any], incoming: dict[str, Any]) -> None:
+    custom = target.setdefault("custom_fields", {})
+    custom_ev = target.setdefault("_custom_field_evidence", {})
+    raw_fe = incoming.get("field_evidence") if isinstance(incoming.get("field_evidence"), dict) else {}
+    raw_cf = incoming.get("custom_fields") if isinstance(incoming.get("custom_fields"), dict) else {}
+    for k, v in raw_cf.items():
+        clean_k = str(k or "").strip()
+        if not clean_k or v in (None, "", "null"):
+            continue
+        prev = custom.get(clean_k)
+        custom[clean_k] = _prefer_money_or_value(prev, v, prefer_nonzero=False)
+        if custom[clean_k] != prev or clean_k not in custom_ev:
+            _record_field_evidence(custom_ev, clean_k, raw_fe.get(clean_k), replace=(custom[clean_k] != prev))
+
     dyn_map, seen_dyn = target.setdefault("_dynamic_map", {}), target.setdefault("_seen_dyn", {})
     for sec in incoming.get("dynamic_sections") or []:
         if not isinstance(sec, dict) or not sec.get("section_title"):
@@ -210,7 +223,7 @@ def _finalize_merged_payload(target: dict[str, Any], *, preserve_evidence: bool 
     if not summary.get("location_no") and locations and locations[0].get("location_no"):
         summary["location_no"] = locations[0]["location_no"]
     dyn_map = target.pop("_dynamic_map", {})
-    keep_private = {"_summary_field_evidence", "_premium_field_evidence"} if preserve_evidence else set()
+    keep_private = {"_summary_field_evidence", "_premium_field_evidence", "_custom_field_evidence"} if preserve_evidence else set()
     for key in [k for k in target if k.startswith("_") and k not in keep_private]:
         target.pop(key, None)
     target["dynamic_sections"] = [{"section_title": t, "rows": rows} for t, rows in dyn_map.items() if rows]
@@ -231,7 +244,7 @@ def merge_extraction_batches(
     """Merge unified or multi-chunk AI outputs cleanly without synthetic noise."""
     rules = clause_rules if clause_rules is not None else DEFAULT_CHARGEABLE_RULES
     target: dict[str, Any] = {
-        "policy_summary": {k: None for k in SUMMARY_KEYS}, "locations_and_risks": [], "endorsements": [],
+        "policy_summary": {k: None for k in SUMMARY_KEYS}, "custom_fields": {}, "locations_and_risks": [], "endorsements": [],
         "dynamic_sections": [], "coverage_items": [], "perils_covered": [],
         "premium_breakdown": {k: None for k in PREMIUM_KEYS}, "excesses_and_deductibles": [],
         "clauses_and_warranties": [], "not_found_or_missing": [], "uncertain_or_low_clarity": [],

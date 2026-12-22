@@ -49,8 +49,21 @@ export function buildLocateCandidates(
   };
   const q = query.replace(/\s+/g, " ").trim();
   const fb = fallbackQuery.replace(/\s+/g, " ").trim();
-  if (q) add(q, "exact");
-  if (fb && fb.toLowerCase() !== q.toLowerCase()) add(fb, "fallback");
+  const addArrowSplit = (src: string, kind: "exact" | "fallback" | "partial") => {
+    if (!src.includes("→")) return;
+    for (const part of src.split("→")) {
+      const cleaned = part.replace(/\([^)]*\)\s*$/, "").trim();
+      if (cleaned.length >= 4) add(cleaned, kind);
+    }
+  };
+  if (q) {
+    if (q.includes("→")) addArrowSplit(q, "exact");
+    add(q, "exact");
+  }
+  if (fb && fb.toLowerCase() !== q.toLowerCase()) {
+    if (fb.includes("→")) addArrowSplit(fb, "fallback");
+    add(fb, "fallback");
+  }
   for (const [src, baseKind] of [
     [q, "partial"],
     [fb, "fallback"],
@@ -164,58 +177,78 @@ export async function locateTextInPdfDocument(
 ): Promise<NonMotorPdfLocateResult> {
   const totalPages = pdfDoc.numPages;
   const cands = buildLocateCandidates(query, fallbackQuery);
-  let targetPage = preferredPage && preferredPage >= 1 && preferredPage <= totalPages ? preferredPage : 0;
-  let matchKind: NonMotorPdfLocateResult["match_kind"] = "page_only";
-  let queryUsed = "";
-  let boxes: NonMotorPdfLocateBox[] = [];
+  const targetPage = preferredPage && preferredPage >= 1 && preferredPage <= totalPages ? preferredPage : 0;
 
   if (targetPage && cands.length) {
     for (const c of cands) {
       const found = await searchPageBoxesClient(pdfDoc, docKey, targetPage, c.term);
       if (found.length) {
-        matchKind = c.kind;
-        queryUsed = c.term;
-        boxes = found;
-        break;
+        return {
+          page: targetPage,
+          total_pages: totalPages,
+          match_kind: c.kind,
+          query_used: c.term,
+          boxes: found,
+          all_matches: [{ page: targetPage, count: found.length, first_y: found[0].y0 }],
+        };
       }
     }
   }
 
   const allMatches: NonMotorPdfLocateResult["all_matches"] = [];
-  if (boxes.length && targetPage) {
-    allMatches.push({ page: targetPage, count: boxes.length, first_y: boxes[0].y0 });
-  }
   const scanLimit = Math.min(totalPages, 35);
-  const scanTerms = queryUsed ? [{ term: queryUsed, kind: matchKind }] : cands.slice(0, 4);
-  const maxHits = boxes.length ? 10 : 15;
+  const scanTerms = cands.slice(0, 4);
 
   for (let pno = 1; pno <= scanLimit; pno++) {
-    if (boxes.length && pno === targetPage) continue;
+    if (pno === targetPage) continue;
     for (const c of scanTerms) {
       const pBoxes = await searchPageBoxesClient(pdfDoc, docKey, pno, c.term);
       if (pBoxes.length) {
-        allMatches.push({ page: pno, count: pBoxes.length, first_y: pBoxes[0].y0 });
-        if (!boxes.length) {
-          targetPage = pno;
-          matchKind = c.kind as NonMotorPdfLocateResult["match_kind"];
-          queryUsed = c.term;
-          boxes = pBoxes;
-        }
-        break;
+        return {
+          page: pno,
+          total_pages: totalPages,
+          match_kind: c.kind as NonMotorPdfLocateResult["match_kind"],
+          query_used: c.term,
+          boxes: pBoxes,
+          all_matches: [{ page: pno, count: pBoxes.length, first_y: pBoxes[0].y0 }],
+        };
       }
     }
-    if (allMatches.length >= maxHits) break;
   }
-  allMatches.sort((a, b) => a.page - b.page);
 
   return {
     page: targetPage || 1,
     total_pages: totalPages,
-    match_kind: boxes.length ? matchKind : "page_only",
-    query_used: boxes.length ? queryUsed : "",
-    boxes,
+    match_kind: "page_only",
+    query_used: "",
+    boxes: [],
     all_matches: allMatches,
   };
+}
+
+export async function findAllMatchesInPdfDocument(
+  pdfDoc: PDFDocumentProxy,
+  docKey: string,
+  term: string,
+  initialPage: number,
+  maxPages = 35,
+): Promise<NonMotorPdfLocateResult["all_matches"]> {
+  const clean = term.trim();
+  if (clean.length < 2) return [];
+  const hits: NonMotorPdfLocateResult["all_matches"] = [];
+  const limit = Math.min(pdfDoc.numPages, maxPages);
+  for (let pno = 1; pno <= limit; pno++) {
+    const pBoxes = await searchPageBoxesClient(pdfDoc, docKey, pno, clean);
+    if (pBoxes.length) {
+      hits.push({ page: pno, count: pBoxes.length, first_y: pBoxes[0].y0 });
+      if (hits.length >= 12) break;
+    }
+  }
+  if (!hits.some((h) => h.page === initialPage) && initialPage >= 1) {
+    hits.push({ page: initialPage, count: 1, first_y: 0 });
+  }
+  hits.sort((a, b) => a.page - b.page);
+  return hits;
 }
 
 export function collectAutoHighlightTargets(

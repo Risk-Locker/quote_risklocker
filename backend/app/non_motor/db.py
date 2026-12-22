@@ -99,6 +99,14 @@ def get_nonmotor_engine(settings: Settings | None = None) -> Engine | None:
         return _CACHED_ENGINE
 
 
+def get_nonmotor_session_factory(settings: Settings | None = None) -> sessionmaker[Session] | None:
+    """Return the cached Non-Motor sessionmaker, or None if not configured."""
+    engine = get_nonmotor_engine(settings)
+    if engine is None:
+        return None
+    return _CACHED_SESSION_FACTORY
+
+
 def get_nonmotor_db() -> Generator[Session, None, None]:
     """Yield a SQLAlchemy Session bound exclusively to rl_nonmotor."""
     settings = get_settings()

@@ -11,13 +11,18 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from app.non_motor.extraction.batch_merger import merge_extraction_batches
+from app.non_motor.extraction.consensus_verifier import run_blind_consensus_verification
+from app.non_motor.extraction.document_classifier import classify_non_motor_document
+from app.non_motor.extraction.document_fingerprinter import fingerprint_non_motor_pdf
 from app.non_motor.extraction.extraction_prompts import (
     SLOT_LABELS,
     SYSTEM_INSTRUCTION,
+    build_blueprint_prompt_block,
     build_core_risk_prompt,
     build_perils_clauses_prompt,
     build_property_financials_prompt,
 )
+from app.non_motor.extraction.math_auditor import run_decimal_math_audit
 from app.non_motor.extraction.page_grounder import ground_extracted_payload
 from app.non_motor.extraction.page_telemetry import (
     extract_page_texts_and_tables,
@@ -28,7 +33,7 @@ from app.non_motor.extraction.page_triage import (
     emit_extraction_progress,
     triage_operative_pages,
 )
-from app.non_motor.extraction.reviewer_pass import maybe_run_reviewer_pass
+from app.non_motor.extraction.self_corrector import run_self_correction_loop
 from app.services.ai_fleet_gateway import get_fleet_gateway
 from app.services.gemini_account_service import get_key_pool
 from app.shared.gemini_parts import extract_json_object
@@ -151,13 +156,16 @@ def _build_vision_meta(
     *, started_mono: float, final_eta: dict[str, Any], total_pages: int, operative_pages: list[int],
     skipped: list[dict[str, Any]], page_logs: list[dict[str, Any]], triage: dict[str, Any],
     batches_processed: int, telemetry: list[dict[str, Any]], math_audit: dict[str, Any], reviewer_pass_ran: bool,
+    fingerprint: dict[str, Any] | None = None, detected_class_slugs: list[str] | None = None,
+    applied_pattern_ids: list[str] | None = None,
+    self_correction: dict[str, Any] | None = None, consensus_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     fleet_calls = [
         {"stage": t.get("stage"), "model": t.get("model"), "lane_id": t.get("slot_id"), "status_code": t.get("status_code"), "is_success": bool(t.get("is_success")), "total_tokens": int(t.get("total_tokens") or 0), "latency_ms": int(t.get("latency_ms") or 0), "error": t.get("error")}
         for t in telemetry
     ]
     return {
-        "schema_version": "nm_v5_hybrid_grounded", "extracted_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": "nm_v7_consensus_grounded", "extracted_at": datetime.now(timezone.utc).isoformat(),
         "duration_seconds": round(time.monotonic() - started_mono, 1), "sec_per_batch": final_eta["sec_per_batch"],
         "total_pages": total_pages, "pages_scanned": len(operative_pages), "operative_pages": operative_pages,
         "pages_skipped_boilerplate": len(skipped), "skipped_boilerplate_pages": skipped,
@@ -166,7 +174,49 @@ def _build_vision_meta(
         "models_used": sorted({str(t.get("model") or "") for t in telemetry if t.get("model")}),
         "total_tokens": sum(int(t.get("total_tokens") or 0) for t in telemetry),
         "math_verified": bool(math_audit.get("verified")), "math_audit": math_audit, "reviewer_pass_ran": reviewer_pass_ran,
+        "self_correction": self_correction or {}, "consensus_summary": consensus_summary or {},
+        "structural_fingerprint": fingerprint or {},
+        "detected_class_slugs": list(detected_class_slugs or []),
+        "applied_pattern_ids": list(applied_pattern_ids or []),
     }
+
+
+def _resolve_studio_blueprint_context(
+    fingerprint: dict[str, Any],
+    studio_context: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str, list[str], list[str]]:
+    if not studio_context:
+        return None, "", list(fingerprint.get("detected_class_slugs") or []), []
+    from app.non_motor.studio.template_resolver import resolve_blueprint_from_loaded_classes
+
+    studio_classes = studio_context.get("studio_classes") or []
+    profiles = studio_context.get("insurer_profiles") or []
+    patterns = studio_context.get("learned_patterns") or []
+    manual_ids = [str(x).strip() for x in (studio_context.get("session_class_ids") or []) if str(x).strip()]
+    active_slugs_or_ids = manual_ids or list(fingerprint.get("detected_class_slugs") or [])
+    blueprint = resolve_blueprint_from_loaded_classes(studio_classes, active_slugs_or_ids) if active_slugs_or_ids else None
+    insurer_slug = str(fingerprint.get("insurer_slug") or "").lower()
+    layout_sig = str(fingerprint.get("layout_signature") or "").strip().lower()
+    prof = next((p for p in profiles if str(p.get("slug") or "").lower() == insurer_slug), None) if insurer_slug else None
+    active_class_ids = {str(c.get("id") or "") for c in ((blueprint or {}).get("classes") or [])}
+    matched_patterns = [
+        p for p in patterns
+        if str(p.get("status") or "").lower() == "approved"
+        and p.get("pattern_type") != "clause_alias"
+        and (not p.get("insurer_profile_id") or (prof and str(p.get("insurer_profile_id")) == str(prof.get("id"))))
+        and (not p.get("class_id") or str(p.get("class_id")) in active_class_ids)
+        and (not p.get("producer_signature") or not layout_sig or str(p.get("producer_signature") or "").strip().lower() == layout_sig or str(p.get("producer_signature") or "").strip().lower() in str(fingerprint.get("producer") or "").lower())
+    ]
+    matched_patterns.sort(key=lambda p: (
+        0 if (layout_sig and str(p.get("producer_signature") or "").strip().lower() == layout_sig) else 1,
+        0 if (prof and str(p.get("insurer_profile_id") or "") == str(prof.get("id"))) else 1,
+        0 if (p.get("class_id") and str(p.get("class_id")) in active_class_ids) else 1,
+        0 if p.get("pattern_type") == "correction_example" else 1,
+    ))
+    bp_block = build_blueprint_prompt_block(blueprint, matched_patterns, prof, fingerprint)
+    resolved_slugs = [str(c["slug"]) for c in ((blueprint or {}).get("classes") or [])] or list(fingerprint.get("detected_class_slugs") or [])
+    pattern_ids = [str(p["id"]) for p in matched_patterns if p.get("id")]
+    return blueprint, bp_block, resolved_slugs, pattern_ids
 
 
 def extract_non_motor_pdf_with_vision(
@@ -175,12 +225,29 @@ def extract_non_motor_pdf_with_vision(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     historical_benchmarks: dict[str, Any] | None = None,
     clause_rules: list[dict[str, Any]] | None = None, skip_triage: bool = False,
+    studio_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Hybrid Vision + PyMuPDF/pdfplumber parallel multi-pass extraction with grounded pages & math gate."""
+    """Hybrid Vision + PyMuPDF/pdfplumber parallel multi-pass extraction driven by Studio blueprints."""
     started_mono, telemetry, tel_lock = time.monotonic(), [], threading.Lock()
     prior_sec = float((historical_benchmarks or {}).get("sec_per_operative_batch") or 5.5)
-    emit_extraction_progress(on_progress, {"stage": "scanning_pages", "stage_label": "Inspecting PDF pages...", "progress_pct": 14})
-    triage = triage_operative_pages(pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id, telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage)
+    emit_extraction_progress(on_progress, {"stage": "scanning_pages", "stage_label": "Fingerprinting PDF & checking document class...", "progress_pct": 12})
+    fingerprint = fingerprint_non_motor_pdf(
+        pdf_bytes, filename=filename,
+        studio_classes=(studio_context or {}).get("studio_classes"),
+        insurer_profiles=(studio_context or {}).get("insurer_profiles"),
+    )
+    fingerprint = classify_non_motor_document(
+        pdf_bytes, fingerprint=fingerprint,
+        studio_classes=(studio_context or {}).get("studio_classes"),
+        insurer_profiles=(studio_context or {}).get("insurer_profiles"),
+        filename=filename, slot=slot, actor_user_id=actor_user_id,
+        telemetry=telemetry, telemetry_lock=tel_lock, call_gemini_fn=_call_gemini_json,
+    )
+    blueprint, bp_block, resolved_slugs, pattern_ids = _resolve_studio_blueprint_context(fingerprint, studio_context)
+    triage = triage_operative_pages(
+        pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id,
+        telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage, fingerprint=fingerprint,
+    )
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
     page_texts = extract_page_texts_and_tables(pdf_bytes, operative_pages, include_tables=True)
     scanned_set = {p for p, info in page_texts.items() if info.get("is_scanned")}
@@ -202,7 +269,7 @@ def extract_non_motor_pdf_with_vision(
         fut_map = {
             pool.submit(
                 _call_gemini_json, _build_chunk_media_parts(ch, total_pages, page_texts, page_images),
-                _PASS_BUILDERS[pn](slot=slot, batch_pages=ch, total_pages=total_pages, filename=filename),
+                _PASS_BUILDERS[pn](slot=slot, batch_pages=ch, total_pages=total_pages, filename=filename, blueprint_context=bp_block),
                 stage=pn, filename=filename, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
             ): (ci, pn)
             for ci, pn, ch in tasks
@@ -225,19 +292,33 @@ def extract_non_motor_pdf_with_vision(
         raise RuntimeError("AI extraction returned no structured JSON payload.")
     ordered_outputs = [raw_results[k] for k in sorted(raw_results)]
     merged, _ = merge_extraction_batches(ordered_outputs, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules, preserve_evidence=True)
-    ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages)
-    merged, reviewer_ran = maybe_run_reviewer_pass(
-        merged, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+    merged["detected_classes"] = resolved_slugs
+    ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages, pdf_bytes=pdf_bytes)
+    merged, self_corr_meta = run_self_correction_loop(
+        merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
         page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
         call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
+        blueprint=blueprint, blueprint_context=bp_block,
     )
+    merged, consensus_meta = run_blind_consensus_verification(
+        merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+        page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+        call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
+    )
+    final_math = run_decimal_math_audit(merged)
+    merged["math_audit"] = final_math
+    if isinstance(merged.get("premium_breakdown"), dict):
+        merged["premium_breakdown"]["math_check_note"] = final_math["summary_note"]
     merged.pop("_math_verified", None)
+    reviewer_ran = int(self_corr_meta.get("cycles_run") or 0) > 0
     full_logs = _assemble_full_page_logs(operative_pages, skipped, merged.get("page_logs") or [])
     merged["page_logs"] = merged["page_index"] = full_logs
     final_eta = compute_rolling_batch_eta(completed_batches=len(tasks), total_batches=len(tasks), elapsed_sec=time.monotonic() - extract_started, historical_sec_per_batch=prior_sec)
     meta = _build_vision_meta(
         started_mono=started_mono, final_eta=final_eta, total_pages=total_pages, operative_pages=operative_pages,
         skipped=skipped, page_logs=full_logs, triage=triage, batches_processed=len(raw_results), telemetry=telemetry,
-        math_audit=merged.get("math_audit") or {}, reviewer_pass_ran=reviewer_ran,
+        math_audit=final_math, reviewer_pass_ran=reviewer_ran,
+        fingerprint=fingerprint, detected_class_slugs=resolved_slugs, applied_pattern_ids=pattern_ids,
+        self_correction=self_corr_meta, consensus_summary=consensus_meta,
     )
     return merged, meta
