@@ -509,6 +509,8 @@ export interface WorkspaceLayoutProps {
   swappingSlot?: NonMotorSlotKey | null;
   extractingSlot: NonMotorSlotKey | null;
   extractingAll?: boolean;
+  cancellingSlot?: NonMotorSlotKey | null;
+  cancellingAll?: boolean;
   removingSlot: NonMotorSlotKey | null;
   runningCompare: boolean;
   verifyingStage?: boolean;
@@ -529,6 +531,8 @@ export interface WorkspaceLayoutProps {
   onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onTriggerExtractAll?: (options?: { skipTriage?: boolean; onlyUnextracted?: boolean }) => void;
+  onCancelExtract?: (slot: NonMotorSlotKey) => void;
+  onCancelAll?: () => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -542,56 +546,26 @@ export interface WorkspaceLayoutProps {
     hidden?: boolean;
     kept?: boolean;
     fixed_values?: Partial<Record<NonMotorSlotKey, string | null>>;
-    note?: string | null;
-    clear?: boolean;
-    save_as_studio_hint?: boolean;
-    hint_instruction?: string | null;
-    auto_learn?: boolean;
-  }) => Promise<boolean>;
+  note?: string | null;
+  clear?: boolean;
+  save_as_studio_hint?: boolean;
+  hint_instruction?: string | null;
+  auto_learn?: boolean;
+}) => Promise<boolean>;
   onUpdateSessionClasses?: (classIds: string[]) => Promise<boolean>;
   onToggleLock?: (locked: boolean) => Promise<boolean>;
   onSaveDiscoveredClass?: (className?: string) => Promise<boolean>;
   mutatingOverride?: boolean;
 }
-
-export interface NonMotorChatCitation {
-  slot: NonMotorSlotKey;
-  page_number: number;
-  label?: string;
-}
-
-export interface NonMotorChatMessage {
-  id: string;
-  session_id: string;
-  role: "user" | "assistant";
-  content: string;
-  citations: NonMotorChatCitation[];
-  created_at: string | null;
-}
-
+export interface NonMotorChatCitation { slot: NonMotorSlotKey; page_number: number; label?: string; }
+export interface NonMotorChatMessage { id: string; session_id: string; role: "user" | "assistant"; content: string; citations: NonMotorChatCitation[]; created_at: string | null; }
 export interface NonMotorClauseRule {
-  id: string;
-  code: string;
-  normalized_code: string;
-  aliases: string[];
-  title: string;
+  id: string; code: string; normalized_code: string; aliases: string[]; title: string;
   charge_type: "chargeable" | "free" | "warranty" | "exclusion";
-  match_base_prefix: boolean;
-  notes: string;
-  is_active: boolean;
+  match_base_prefix: boolean; notes: string; is_active: boolean;
 }
-
 export interface NonMotorSettingsPayload {
-  settings: {
-    renewal_thresholds: {
-      prepare_days: number;
-      issue_window_days: number;
-      urgent_days: number;
-    };
-    must_check_policy: {
-      strict_char_diff_fields: string[];
-    };
-  };
+  settings: { renewal_thresholds: { prepare_days: number; issue_window_days: number; urgent_days: number; }; must_check_policy: { strict_char_diff_fields: string[]; }; };
   clause_rules: NonMotorClauseRule[];
   ai_engine: NonMotorAiEngineStatus;
 }

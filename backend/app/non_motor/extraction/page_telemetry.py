@@ -41,8 +41,8 @@ def render_page_thumbnails(
     pdf_bytes: bytes,
     page_limit: int,
     *,
-    scale: float = 1.5,
-    jpg_quality: int = 78,
+    scale: float = 1.15,
+    jpg_quality: int = 70,
 ) -> list[tuple[int, str]]:
     """Render 1-based `(page_number, base64_jpeg)` thumbnails for visual AI page mapping."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")

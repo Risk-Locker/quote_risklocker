@@ -23,6 +23,33 @@ from app.non_motor.sessions.session_crud_service import get_active_session
 from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger(__name__)
+_CMP_LOCK = threading.Lock()
+_ACTIVE_COMPARE_SESSIONS: set[str] = set()
+_COMPARE_CANCEL_EVENTS: dict[str, threading.Event] = {}
+
+
+def is_compare_active(session_id: str) -> bool:
+    with _CMP_LOCK:
+        return str(session_id) in _ACTIVE_COMPARE_SESSIONS
+
+
+def mark_compare_cancelled(session_id: str) -> None:
+    with _CMP_LOCK:
+        ev = _COMPARE_CANCEL_EVENTS.get(str(session_id))
+        if ev is not None:
+            ev.set()
+        else:
+            ev = threading.Event()
+            ev.set()
+            _COMPARE_CANCEL_EVENTS[str(session_id)] = ev
+
+
+def _is_compare_cancelled(session_id: str, cancel_event: threading.Event | None = None) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return True
+    with _CMP_LOCK:
+        ev = _COMPARE_CANCEL_EVENTS.get(str(session_id))
+        return bool(ev is not None and ev.is_set())
 
 
 def _persist_comparison_success(
@@ -31,10 +58,13 @@ def _persist_comparison_success(
     comp_payload: dict[str, Any],
     comp_meta: dict[str, Any],
     duration_seconds: float,
+    cancel_event: threading.Event | None = None,
 ) -> None:
+    if _is_compare_cancelled(session_id, cancel_event):
+        return
     with factory() as bg_db:
         sess = bg_db.get(NonMotorSession, session_id)
-        if sess is None or sess.deleted_at is not None:
+        if sess is None or sess.deleted_at is not None or sess.comparison_status != "running":
             return
         prev_prog = (sess.comparison_meta or {}).get("progress") if isinstance(sess.comparison_meta, dict) else {}
         started_at = prev_prog.get("started_at") if isinstance(prev_prog, dict) else None
@@ -56,11 +86,18 @@ def _persist_comparison_success(
         bg_db.commit()
 
 
-def _persist_comparison_failure(factory: sessionmaker, session_id: str, exc: Exception) -> None:
+def _persist_comparison_failure(
+    factory: sessionmaker,
+    session_id: str,
+    exc: Exception,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    if _is_compare_cancelled(session_id, cancel_event):
+        return
     try:
         with factory() as bg_db:
             sess = bg_db.get(NonMotorSession, session_id)
-            if sess is not None and sess.deleted_at is None:
+            if sess is not None and sess.deleted_at is None and sess.comparison_status == "running":
                 sess.comparison_status = "failed"
                 sess.comparison_error = str(exc)[:600] or "AI semantic comparison failed."
                 sess.updated_at = utcnow()
@@ -90,12 +127,21 @@ def _run_background_ai_comparison(
     if engine is None:
         logger.error("Non-Motor engine unavailable for background AI comparison of session %s", session_id)
         return
+    sid = str(session_id)
+    with _CMP_LOCK:
+        cancel_event = threading.Event()
+        _ACTIVE_COMPARE_SESSIONS.add(sid)
+        _COMPARE_CANCEL_EVENTS[sid] = cancel_event
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
     started_mono = time.monotonic()
 
     try:
+        if cancel_event.is_set():
+            return
         with factory() as bg_db:
             sess = get_active_session(bg_db, session_id)
+            if sess.comparison_status != "running":
+                return
             ready_docs = {
                 s: doc for s, doc in _active_docs_by_slot(sess).items()
                 if doc is not None and doc.extraction_status == "ready" and isinstance(doc.extracted_payload, dict)
@@ -111,6 +157,8 @@ def _run_background_ai_comparison(
             clause_rules = load_clause_rules(bg_db)
             session_title = sess.title
 
+        if cancel_event.is_set():
+            return
         sig_params = inspect.signature(run_ai_semantic_comparison).parameters
         extra_kwargs: dict[str, Any] = {}
         if "slot_metas" in sig_params:
@@ -126,10 +174,15 @@ def _run_background_ai_comparison(
             **extra_kwargs,
         )
         duration_seconds = round(float(comp_meta.get("duration_seconds") or (time.monotonic() - started_mono)), 1)
-        _persist_comparison_success(factory, session_id, comp_payload, comp_meta, duration_seconds)
+        _persist_comparison_success(factory, session_id, comp_payload, comp_meta, duration_seconds, cancel_event=cancel_event)
     except Exception as exc:
         logger.warning("Non-Motor AI comparison failed for session %s: %s", session_id, exc)
-        _persist_comparison_failure(factory, session_id, exc)
+        _persist_comparison_failure(factory, session_id, exc, cancel_event=cancel_event)
+    finally:
+        with _CMP_LOCK:
+            _ACTIVE_COMPARE_SESSIONS.discard(sid)
+            if _COMPARE_CANCEL_EVENTS.get(sid) is cancel_event:
+                _COMPARE_CANCEL_EVENTS.pop(sid, None)
 
 
 def start_session_ai_comparison(

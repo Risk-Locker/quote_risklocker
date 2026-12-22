@@ -198,7 +198,7 @@ export function PdfPageStage({
   return (
     <div
       ref={scrollContainerRef}
-      className="flex-1 min-h-0 overflow-auto overscroll-contain bg-[#f0f1f4] p-3 flex flex-col items-center gap-3"
+      className="flex-1 min-h-0 overflow-auto overscroll-contain bg-[#f0f1f4] p-3 flex flex-col items-start gap-3"
     >
       {loadState === "loading" && (
         <div className="min-h-[360px] w-full flex items-center justify-center text-[11.5px] font-mono text-[var(--rl-text-muted)]">

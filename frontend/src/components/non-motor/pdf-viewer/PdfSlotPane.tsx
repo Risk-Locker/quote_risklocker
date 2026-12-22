@@ -73,7 +73,11 @@ export function PdfSlotPane({
   const [pageDraft, setPageDraft] = useState<string>(String(Math.max(1, target.page || 1)));
   const [fitWidth, setFitWidth] = useState(true);
   const [zoomPct, setZoomPct] = useState(100);
+  const fitWidthRef = useRef<boolean>(true);
   const fitBasePctRef = useRef<number>(100);
+  useEffect(() => {
+    fitWidthRef.current = fitWidth;
+  }, [fitWidth]);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [searchDraft, setSearchDraft] = useState("");
   const [activeSearch, setActiveSearch] = useState<{
@@ -249,14 +253,13 @@ export function PdfSlotPane({
   }, []);
 
   const applyZoomDelta = useCallback((deltaPct: number) => {
-    setFitWidth((prevFit) => {
-      if (prevFit) {
-        setZoomPct(Math.max(50, Math.min(300, Math.round(fitBasePctRef.current + deltaPct))));
-        return false;
-      }
-      setZoomPct((z) => Math.max(50, Math.min(300, Math.round(z + deltaPct))));
-      return false;
-    });
+    if (fitWidthRef.current) {
+      fitWidthRef.current = false;
+      setFitWidth(false);
+      setZoomPct(Math.max(50, Math.min(300, Math.round(fitBasePctRef.current + deltaPct))));
+      return;
+    }
+    setZoomPct((z) => Math.max(50, Math.min(300, Math.round(z + deltaPct))));
   }, []);
 
   const handleFitZoomPctChange = useCallback((pct: number) => {

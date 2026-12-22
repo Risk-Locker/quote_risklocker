@@ -6,4 +6,5 @@ mypy==2.4.1
 pip-audit==2.10.1
 hypothesis>=6.170.14,<7
 schemathesis>=3.39.16,<4
+pytest-split>=0.10.0,<1
 

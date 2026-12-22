@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { Route } from "next";
 import { useState } from "react";
-import { ArrowSquareOut, Check, Trash, Warning, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, CaretDown, CaretUp, Check, Trash, Warning, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -53,22 +53,22 @@ function WarningBannerCard({
   return (
     <div
       role="alert"
-      className={`rounded-[var(--rl-radius)] border bg-white px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-3 ${
+      className={`rounded-[var(--rl-radius-sm)] border bg-white px-3 py-2 flex flex-wrap items-start justify-between gap-2.5 ${
         isCrit
           ? "border-[var(--rl-red)]/55 text-[var(--rl-text-strong)]"
           : "border-[var(--rl-border)] text-[var(--rl-text-strong)]"
       }`}
     >
-      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+      <div className="flex items-start gap-2 min-w-0 flex-1">
         <Warning
-          size={18}
+          size={15}
           weight="fill"
           className={isCrit ? "text-[var(--rl-red)] shrink-0 mt-0.5" : "text-amber-600 shrink-0 mt-0.5"}
         />
         <div className="min-w-0 space-y-0.5">
-          <div className="text-[12.5px] font-bold">{warning.title}</div>
+          <div className="text-[12px] font-bold leading-snug">{warning.title}</div>
           {warning.detail && (
-            <p className="text-[11.5px] text-[var(--rl-text-muted)] leading-snug break-words">{warning.detail}</p>
+            <p className="text-[11px] text-[var(--rl-text-muted)] leading-snug break-words">{warning.detail}</p>
           )}
           {editing && (
             <div className="pt-1.5 flex flex-wrap items-center gap-2">
@@ -153,7 +153,7 @@ function WarningBannerCard({
             disabled={busy}
             onClick={() => trigger("dismiss")}
             title="Dismiss warning"
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[11px] font-semibold text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[11px] font-semibold text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer disabled:opacity-50"
           >
             <X size={12} weight="bold" />
             Dismiss
@@ -177,18 +177,112 @@ function WarningBannerCard({
 }
 
 export function VerificationWarningsBanner({ warnings, onResolve, onDeleteSession, onSaveDiscoveredClass }: VerificationWarningsBannerProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [dismissingAll, setDismissingAll] = useState(false);
+
   if (!warnings || warnings.length === 0) return null;
+
+  const criticalCount = warnings.filter((w) => w.severity === "critical").length;
+  const hasCritical = criticalCount > 0;
+  const leadTitle = warnings[0]?.title || "Policy notice";
+  const summaryLabel =
+    warnings.length === 1
+      ? leadTitle
+      : `${warnings.length} Policy Notices · ${leadTitle} + ${warnings.length - 1} more`;
+
+  async function handleDismissAll() {
+    if (!onResolve || dismissingAll) return;
+    setDismissingAll(true);
+    try {
+      for (const w of warnings) {
+        await onResolve(w.id, "dismiss");
+      }
+      setExpanded(false);
+    } finally {
+      setDismissingAll(false);
+    }
+  }
+
   return (
-    <div className="space-y-2">
-      {warnings.map((w) => (
-        <WarningBannerCard
-          key={w.id}
-          warning={w}
-          onResolve={onResolve}
-          onDeleteSession={onDeleteSession}
-          onSaveDiscoveredClass={onSaveDiscoveredClass}
-        />
-      ))}
+    <div className="min-w-0">
+      <div
+        data-testid="nm-warnings-strip"
+        className={`flex items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 min-h-[34px] ${
+          hasCritical
+            ? "border-[var(--rl-red)]/45 bg-[var(--rl-red-light)]/50 text-[var(--rl-text-strong)]"
+            : "border-amber-300/80 bg-amber-50/70 text-[var(--rl-text-strong)]"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <Warning
+            size={14}
+            weight="fill"
+            className={hasCritical ? "text-[var(--rl-red)] shrink-0" : "text-amber-600 shrink-0"}
+          />
+          <span className="truncate text-[11.5px] font-semibold" title={summaryLabel}>
+            {summaryLabel}
+          </span>
+          {hasCritical && warnings.length > 1 && (
+            <span className="hidden sm:inline-flex shrink-0 items-center rounded-[3px] bg-[var(--rl-red)] px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+              {criticalCount} critical
+            </span>
+          )}
+        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-2 text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer whitespace-nowrap"
+          >
+            {expanded ? (
+              <>
+                <CaretUp size={11} weight="bold" />
+                Hide details
+              </>
+            ) : (
+              <>
+                <CaretDown size={11} weight="bold" />
+                Show details
+              </>
+            )}
+          </button>
+          {onResolve && (
+            <button
+              type="button"
+              disabled={dismissingAll}
+              onClick={() => void handleDismissAll()}
+              data-testid="nm-warnings-dismiss-all"
+              className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-2 text-[10.5px] font-semibold text-[var(--rl-text-muted)] hover:border-[var(--rl-black)] hover:text-[var(--rl-text-strong)] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <X size={11} weight="bold" />
+              {dismissingAll ? "Dismissing…" : warnings.length > 1 ? "Dismiss all" : "Dismiss"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {expanded && (
+        <div
+          data-testid="nm-warnings-expanded"
+          className="mt-1.5 max-h-[28dvh] overflow-y-auto overscroll-contain space-y-1.5 pr-0.5"
+        >
+          {warnings.map((w) => (
+            <WarningBannerCard
+              key={w.id}
+              warning={w}
+              onResolve={onResolve}
+              onDeleteSession={onDeleteSession}
+              onSaveDiscoveredClass={onSaveDiscoveredClass}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

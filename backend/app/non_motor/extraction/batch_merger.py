@@ -33,6 +33,13 @@ def _is_empty_or_zero(val: Any) -> bool:
     return dec is not None and dec == 0
 
 
+def _is_mortgagee_only_party(val: Any) -> bool:
+    txt = str(val or "").strip().lower()
+    if not txt:
+        return False
+    return "as mortgagee" in txt and "mortgagor" not in txt
+
+
 def _prefer_money_or_value(current: Any, incoming: Any, *, prefer_nonzero: bool = False) -> Any:
     if incoming in (None, "", "null"):
         return current
@@ -65,6 +72,8 @@ def merge_policy_summary_and_locations(target: dict[str, Any], incoming: dict[st
         val, prev = ps.get(key), summary.get(key)
         is_money = key in ("total_sum_insured", "total_payable")
         if ps.get("invoice_no") and key in ("total_payable", "invoice_no") and not _is_empty_or_zero(val):
+            summary[key] = val
+        elif key == "insured_name" and val not in (None, "", "null") and _is_mortgagee_only_party(prev) and not _is_mortgagee_only_party(val):
             summary[key] = val
         else:
             summary[key] = _prefer_money_or_value(prev, val, prefer_nonzero=is_money)

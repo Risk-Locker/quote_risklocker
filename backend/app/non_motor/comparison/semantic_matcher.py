@@ -102,6 +102,69 @@ def are_texts_trivially_equivalent(left: Any, right: Any) -> bool:
     return t_left == t_right
 
 
+def are_piam_codes_equivalent(left: Any, right: Any) -> bool:
+    """Match PIAM trade codes across 4-digit quote format and 6-digit zero-padded policy format (zero regex)."""
+    def _lead_digits(raw: Any) -> str:
+        s = str(raw or "").strip()
+        buf: list[str] = []
+        started = False
+        for ch in s:
+            if ch.isdigit():
+                buf.append(ch)
+                started = True
+            elif started:
+                break
+        return "".join(buf)
+
+    a, b = _lead_digits(left), _lead_digits(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) == 4 and len(b) == 6 and b == a + "00":
+        return True
+    if len(b) == 4 and len(a) == 6 and a == b + "00":
+        return True
+    return False
+
+
+def _extract_english_peril_segment(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if "/" in txt:
+        head = txt.split("/", 1)[0].strip()
+        if any(ch.isalpha() for ch in head) and len(head) >= 4:
+            return head
+    return txt
+
+
+def are_peril_titles_semantically_aligned(left: Any, right: Any) -> bool:
+    """Align bilingual coded policy peril titles with uncoded English quote peril titles (zero regex)."""
+    s_left = _extract_english_peril_segment(left)
+    s_right = _extract_english_peril_segment(right)
+    full_l = normalize_compare_tokens(s_left, drop_stopwords=False)
+    full_r = normalize_compare_tokens(s_right, drop_stopwords=False)
+    if not full_l or not full_r:
+        return False
+    # Never equate negated/excluded clauses with included perils
+    if _numbers_and_negations(full_l)[1] != _numbers_and_negations(full_r)[1]:
+        return False
+    core_l = _peril_core_tokens(s_left)
+    core_r = _peril_core_tokens(s_right)
+    if not core_l or not core_r:
+        return False
+    if core_l == core_r:
+        return True
+    inter = core_l & core_r
+    if not inter:
+        return False
+    smaller = min(len(core_l), len(core_r))
+    containment = len(inter) / smaller
+    if smaller == 1 and len(inter) == 1:
+        tok = next(iter(inter))
+        return tok in {"flood", "explosion", "earthquake", "subsidence", "landslip", "impact", "storm", "tempest", "riot"}
+    return len(inter) >= 2 and containment >= 0.85
+
+
 def are_peril_titles_trivially_equivalent(left: Any, right: Any) -> bool:
     """True when peril/clause titles match after dropping conjunctions/stopwords, preserving numbers & negations."""
     full_l, full_r = normalize_compare_tokens(left, drop_stopwords=False), normalize_compare_tokens(right, drop_stopwords=False)

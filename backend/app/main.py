@@ -149,6 +149,23 @@ def create_app() -> FastAPI:
             except Exception:
                 logger.warning("Failed to clean up interrupted purity audit runs on startup")
 
+            try:
+                from app.non_motor.db import get_nonmotor_session_factory
+                from app.non_motor.sessions.extraction_orchestrator import recover_stale_nonmotor_jobs
+
+                nm_factory = get_nonmotor_session_factory(settings)
+                if nm_factory is not None:
+                    with nm_factory() as nm_db:
+                        rec = recover_stale_nonmotor_jobs(nm_db, force_all_on_startup=True, commit=True)
+                        if rec["recovered_extractions"] or rec["recovered_comparisons"]:
+                            logger.info(
+                                "Recovered stale Non-Motor jobs on startup: %s extractions, %s comparisons",
+                                rec["recovered_extractions"],
+                                rec["recovered_comparisons"],
+                            )
+            except Exception:
+                logger.warning("Failed to clean up interrupted Non-Motor jobs on startup")
+
         if settings.app_env != "test" and os.getenv("ENABLE_ROUTINE_PURITY_AUDIT", "1") == "1":
 
             async def _routine_purity_loop():

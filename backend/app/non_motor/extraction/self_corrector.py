@@ -9,6 +9,7 @@ from typing import Any, Callable
 from app.non_motor.extraction.math_auditor import run_decimal_math_audit
 from app.non_motor.extraction.page_grounder import ground_extracted_payload
 from app.non_motor.extraction.page_telemetry import render_cropped_region_jpeg
+from app.non_motor.extraction.page_triage import ExtractionCancelledError
 
 _CRITICAL_CORE_KEYS = (
     "insured_name",
@@ -154,7 +155,7 @@ def _build_self_correction_prompt(
         "1. Fix every arithmetic gap in `math_audit` by inspecting the high-DPI zoom crops and pages (check missing rebates, extensions, tax base, stamp duty, or endorsement totals).\n"
         "2. For every field in `unverified_or_missing_fields`: return the exact verbatim printed value + `{page_number, evidence_quote}`, OR return `\"__NULL__\"` if the value truly does NOT exist in the PDF (never leave a hallucination).\n"
         "3. Re-check `scanned_visual_fields_to_recheck` carefully against high-DPI zoom crops.\n"
-        "4. Latest endorsement wins for amended insured/address/plots; Renewal Quotation period must be the NEW renewal term.\n"
+        "4. Latest endorsement wins for amended insured/address/plots (never replace a mortgagor insured header with a single mortgagee bank from a later page); Renewal Quotation period must be the NEW renewal term.\n"
         "Return ONLY fields that need changing (empty `{}` dicts if already exact).\n\n"
         'Return strict JSON: {"policy_summary_patch": {}, "premium_breakdown_patch": {}, "custom_fields_patch": {}, '
         '"field_evidence_patch": {field_key: {"page_number": int, "evidence_quote": string}}, "correction_notes": [string]}'
@@ -238,6 +239,7 @@ def run_self_correction_loop(
     blueprint: dict[str, Any] | None = None,
     blueprint_context: str = "",
     max_cycles: int = 2,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Iteratively self-heal broken math, unverified quotes & scanned fields with high-DPI crops."""
     cycles_run = 0
@@ -246,6 +248,8 @@ def run_self_correction_loop(
     sc_status = "clean_skip"
 
     for cycle in range(1, max(1, max_cycles) + 1):
+        if cancel_check is not None and cancel_check():
+            raise ExtractionCancelledError("Cancelled by user.")
         math_audit = merged.get("math_audit") or run_decimal_math_audit(merged)
         merged["math_audit"] = math_audit
         math_failed, unverified, scanned_visual = _find_proof_failures(merged, blueprint=blueprint, math_audit=math_audit, cycle=cycle)

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowsClockwise, ArrowsLeftRight, DotsThree, DownloadSimple, EyeSlash, FilePdf, Trash, UploadSimple } from "@phosphor-icons/react";
+import { ArrowsClockwise, ArrowsLeftRight, DotsThree, DownloadSimple, EyeSlash, FilePdf, Stop, Trash, UploadSimple } from "@phosphor-icons/react";
 import { API_BASE } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,6 +28,7 @@ function SlotHeaderCell({
   sampleMode,
   uploading,
   extractingRequest,
+  cancelling = false,
   removing,
   locked = false,
   isInspected,
@@ -36,6 +37,7 @@ function SlotHeaderCell({
   onUploadFile,
   onSwapSlot,
   onTriggerExtract,
+  onCancelExtract,
   onRemoveDocument,
   onInspectPage,
 }: {
@@ -47,6 +49,7 @@ function SlotHeaderCell({
   sampleMode: boolean;
   uploading: boolean;
   extractingRequest: boolean;
+  cancelling?: boolean;
   removing: boolean;
   locked?: boolean;
   isInspected: boolean;
@@ -55,6 +58,7 @@ function SlotHeaderCell({
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
   onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
+  onCancelExtract?: (slot: NonMotorSlotKey) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
@@ -223,9 +227,24 @@ function SlotHeaderCell({
             )}
           </div>
           {isExtracting && (
-            <div className="flex items-center gap-1.5 text-[10px] text-[var(--rl-text-muted)]">
-              <Spinner size={10} className="text-[var(--rl-red)]" />
-              <span className="truncate">Reading in background…</span>
+            <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--rl-text-muted)]">
+              <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                <Spinner size={10} className="text-[var(--rl-red)] shrink-0" />
+                <span className="truncate">
+                  {String(document.extraction_meta?.progress?.stage || "").toLowerCase() === "queued" ? "Queued…" : "Reading…"}
+                </span>
+              </span>
+              {!sampleMode && onCancelExtract && (
+                <button
+                  type="button"
+                  disabled={cancelling}
+                  onClick={() => onCancelExtract(slot)}
+                  className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--rl-red)]/40 bg-white px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Stop size={8} weight="fill" />
+                  {cancelling ? "…" : "Cancel"}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -254,6 +273,7 @@ export function SlotMatrixHeader({
   sampleMode,
   uploadingSlot,
   extractingSlot,
+  cancellingSlot = null,
   removingSlot,
   locked = false,
   inspectedSlot,
@@ -261,6 +281,7 @@ export function SlotMatrixHeader({
   onUploadFile,
   onSwapSlot,
   onTriggerExtract,
+  onCancelExtract,
   onRemoveDocument,
   onInspectPage,
 }: {
@@ -273,6 +294,7 @@ export function SlotMatrixHeader({
   sampleMode: boolean;
   uploadingSlot: NonMotorSlotKey | null;
   extractingSlot: NonMotorSlotKey | null;
+  cancellingSlot?: NonMotorSlotKey | null;
   removingSlot: NonMotorSlotKey | null;
   locked?: boolean;
   inspectedSlot: NonMotorSlotKey;
@@ -280,6 +302,7 @@ export function SlotMatrixHeader({
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
   onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
+  onCancelExtract?: (slot: NonMotorSlotKey) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
@@ -302,6 +325,7 @@ export function SlotMatrixHeader({
           sampleMode={sampleMode}
           uploading={uploadingSlot === slot}
           extractingRequest={extractingSlot === slot}
+          cancelling={cancellingSlot === slot}
           removing={removingSlot === slot}
           locked={locked}
           isInspected={inspectedSlot === slot}
@@ -310,6 +334,7 @@ export function SlotMatrixHeader({
           onUploadFile={onUploadFile}
           onSwapSlot={onSwapSlot}
           onTriggerExtract={onTriggerExtract}
+          onCancelExtract={onCancelExtract}
           onRemoveDocument={onRemoveDocument}
           onInspectPage={onInspectPage}
         />

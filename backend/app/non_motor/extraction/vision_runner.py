@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import gc
 import threading
 import time
 from typing import Any, Callable
@@ -30,6 +31,7 @@ from app.non_motor.extraction.page_telemetry import (
     render_page_images_for_extraction,
 )
 from app.non_motor.extraction.page_triage import (
+    ExtractionCancelledError,
     compute_rolling_batch_eta,
     emit_extraction_progress,
     triage_operative_pages,
@@ -268,10 +270,16 @@ def extract_non_motor_pdf_with_vision(
     historical_benchmarks: dict[str, Any] | None = None,
     clause_rules: list[dict[str, Any]] | None = None, skip_triage: bool = False,
     studio_context: dict[str, Any] | None = None, archive_fast_mode: bool = False,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Hybrid Vision + PyMuPDF/pdfplumber parallel multi-pass extraction driven by Studio blueprints."""
+    def _check_cancel() -> None:
+        if cancel_check is not None and cancel_check():
+            raise ExtractionCancelledError("Cancelled by user.")
+
     started_mono, telemetry, tel_lock = time.monotonic(), [], threading.Lock()
     prior_sec = float((historical_benchmarks or {}).get("sec_per_operative_batch") or 5.5)
+    _check_cancel()
     emit_extraction_progress(on_progress, {"stage": "scanning_pages", "stage_label": "Fingerprinting PDF & checking document class...", "progress_pct": 12})
     fingerprint = fingerprint_non_motor_pdf(
         pdf_bytes, filename=filename,
@@ -285,6 +293,7 @@ def extract_non_motor_pdf_with_vision(
         and (fingerprint.get("gatekeeper_flag") or "ok") == "ok"
     )
     if not skip_classifier:
+        _check_cancel()
         fingerprint = classify_non_motor_document(
             pdf_bytes, fingerprint=fingerprint,
             studio_classes=(studio_context or {}).get("studio_classes"),
@@ -296,6 +305,7 @@ def extract_non_motor_pdf_with_vision(
     triage = triage_operative_pages(
         pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id,
         telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage, fingerprint=fingerprint,
+        cancel_check=cancel_check,
     )
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
     if archive_fast_mode:
@@ -329,6 +339,10 @@ def extract_non_motor_pdf_with_vision(
             for ci, pn, ch in tasks
         }
         for done_idx, fut in enumerate(as_completed(fut_map), start=1):
+            if cancel_check is not None and cancel_check():
+                for pending in fut_map:
+                    pending.cancel()
+                raise ExtractionCancelledError("Cancelled by user.")
             res = fut.result()
             if isinstance(res, dict):
                 raw_results[fut_map[fut]] = res
@@ -352,11 +366,12 @@ def extract_non_motor_pdf_with_vision(
         self_corr_meta = {"status": "skipped_archive_fast_mode", "cycles_run": 0}
         consensus_meta = {"status": "skipped_archive_fast_mode", "reason": "Archive Fast Mode enabled for historical past policy"}
     else:
+        _check_cancel()
         merged, self_corr_meta = run_self_correction_loop(
             merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
             page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
             call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
-            blueprint=blueprint, blueprint_context=bp_block,
+            blueprint=blueprint, blueprint_context=bp_block, cancel_check=cancel_check,
         )
         pre_math = run_decimal_math_audit(merged)
         core_verified = _all_present_core_text_verified(merged)
@@ -367,11 +382,15 @@ def extract_non_motor_pdf_with_vision(
                 "reason": "All critical fields verified verbatim against PDF text and Decimal math balanced",
             }
         else:
+            _check_cancel()
             merged, consensus_meta = run_blind_consensus_verification(
                 merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
                 page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
                 call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
+                cancel_check=cancel_check,
             )
+    page_images.clear()
+    gc.collect()
     final_math = run_decimal_math_audit(merged)
     merged["math_audit"] = final_math
     if isinstance(merged.get("premium_breakdown"), dict):

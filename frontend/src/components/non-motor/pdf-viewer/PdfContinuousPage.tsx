@@ -187,7 +187,7 @@ export function PdfContinuousPage({
       }}
       data-page-number={pageNumber}
       data-testid={`pdf-page-${pageNumber}`}
-      className="relative bg-white border border-[var(--rl-border)] shadow-[var(--rl-shadow)] shrink-0"
+      className="relative mx-auto bg-white border border-[var(--rl-border)] shadow-[var(--rl-shadow)] shrink-0"
       style={{
         width: `${displayCssWidth}px`,
         height: `${Math.round(displayCssWidth * renderedAspect)}px`,

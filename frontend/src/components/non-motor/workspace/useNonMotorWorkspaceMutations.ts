@@ -33,6 +33,8 @@ export function useNonMotorWorkspaceMutations({
   const [swappingSlot, setSwappingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingSlot, setExtractingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingAll, setExtractingAll] = useState(false);
+  const [cancellingSlot, setCancellingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [cancellingAll, setCancellingAll] = useState(false);
   const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
   const [runningCompare, setRunningCompare] = useState(false);
   const [verifyingStage, setVerifyingStage] = useState(false);
@@ -152,6 +154,42 @@ export function useNonMotorWorkspaceMutations({
       toast(err instanceof Error ? err.message : "Could not start AI reading.", "error");
     } finally {
       setExtractingAll(false);
+    }
+  }
+
+  async function handleCancelExtract(slot: NonMotorSlotKey) {
+    if (!session || sampleMode) return;
+    setCancellingSlot(slot);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/cancel`,
+        { method: "POST" },
+      );
+      setSession(updated);
+      pingNonMotorActivity();
+      toast(`Cancelled reading ${SLOT_META[slot].label}.`, "info");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not cancel PDF reading.", "error");
+    } finally {
+      setCancellingSlot(null);
+    }
+  }
+
+  async function handleCancelAllInSession() {
+    if (!session || sampleMode) return;
+    setCancellingAll(true);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/cancel-all`,
+        { method: "POST" },
+      );
+      setSession(updated);
+      pingNonMotorActivity();
+      toast("Stopped active background readings for this policy.", "info");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not cancel background readings.", "error");
+    } finally {
+      setCancellingAll(false);
     }
   }
 
@@ -367,8 +405,8 @@ export function useNonMotorWorkspaceMutations({
   }
 
   return {
-    uploadingSlot, smartUploading, swappingSlot, extractingSlot, extractingAll, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
-    handleUploadFile, handleSmartUploadFiles, handleSwapSlot, handleTriggerExtract, handleTriggerExtractAll, handleRemoveDocument, handleRunCompare,
+    uploadingSlot, smartUploading, swappingSlot, extractingSlot, extractingAll, cancellingSlot, cancellingAll, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
+    handleUploadFile, handleSmartUploadFiles, handleSwapSlot, handleTriggerExtract, handleTriggerExtractAll, handleCancelExtract, handleCancelAllInSession, handleRemoveDocument, handleRunCompare,
     handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleDeleteCurrentSession, handleCopyQuoteInputSheet,
     handlePatchRowOverride, handleUpdateSessionClasses, handleToggleLock, handleSaveDiscoveredClass,
   };

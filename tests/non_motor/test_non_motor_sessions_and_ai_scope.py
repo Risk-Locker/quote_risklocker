@@ -401,7 +401,7 @@ def test_ai_fleet_non_motor_only_key_isolation_and_fallback(monkeypatch):
 def test_liberty_fire_enhanced_semantic_diff_and_decimal_math():
     from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
     from app.non_motor.extraction import _merge_batch_results
-    from app.non_motor.models import NonMotorSessionDocument
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
 
     existing_merged = _merge_batch_results(
         [
@@ -1572,7 +1572,7 @@ def _setup_phase2_env(monkeypatch):
 
 
 def test_nonmotor_phase2_revisions_undo_auto_rollover_and_cycle_uniqueness(monkeypatch):
-    from app.non_motor.models import NonMotorSessionDocument
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
 
     primary_engine, primary_db, nm_engine, nm_factory, *_ = _setup_phase2_env(monkeypatch)
     sample_pdf = _make_sample_pdf(["Fire Policy JKW000237/26-01"])
@@ -2093,14 +2093,18 @@ def test_nonmotor_phase2_semantic_matcher_peril_merge_and_text_equiv():
     storm_rows = [r for r in base["peril_diffs"] if "storm" in r["title"].lower()]
     assert len(storm_rows) == 1 and storm_rows[0]["status"] == "match"
 
-    # Flood Endorsement vs Flood damage detected as Stage 1 candidate pair, then merged by Stage 2 verdict
-    cands = find_peril_candidate_pairs(base["peril_diffs"])
-    flood_cand = next(c for c in cands if "flood" in c["left_title"].lower() and "flood" in c["right_title"].lower())
-    ai_comp = {
-        "peril_pair_verdicts": [{"pair_id": flood_cand["pair_id"], "left_key": flood_cand["left_key"], "right_key": flood_cand["right_key"], "verdict": "equivalent", "forward_entails": True, "backward_entails": True, "severity": "info", "reason": "Same flood peril"}],
-        "crucial_findings": [],
-    }
-    reconciled = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt, "renewal_policy": rn}, saved_ai_comparison=ai_comp)
+    # Flood Endorsement vs Flood damage auto-aligns via catalog title rule (zero false alarm!)
+    flood_rows = [r for r in base["peril_diffs"] if "flood" in r["title"].lower()]
+    assert len(flood_rows) == 1 and flood_rows[0]["status"] == "match"
+
+    # Stage 1 candidate pairing still pairs custom unmatched peril titles for Stage 2 AI verdict
+    custom_diff = [
+        {"key": "C1", "canonical_code": None, "title": "Subsidence and Landslip Cover", "charge_type": "chargeable", "values": {"existing_policy": "Included", "renewal_quotation": None, "renewal_policy": None}, "status": "dropped"},
+        {"key": "C2", "canonical_code": None, "title": "Subsidence Landslip", "charge_type": "chargeable", "values": {"existing_policy": None, "renewal_quotation": "Included", "renewal_policy": None}, "status": "added"},
+    ]
+    cands = find_peril_candidate_pairs(custom_diff)
+    assert any("subsidence" in c["left_title"].lower() and "subsidence" in c["right_title"].lower() for c in cands)
+    reconciled = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt, "renewal_policy": rn})
     assert len(reconciled["peril_diffs"]) == 2
     assert all(r["status"] == "match" for r in reconciled["peril_diffs"])
     mc = {r["key"]: r for r in reconciled["must_check_rows"]}
@@ -2482,7 +2486,7 @@ def test_nonmotor_phase2_peril_alias_verdict_merge_and_property_scoping():
     from app.non_motor.comparison.ai_semantic_review import _normalize_ai_comparison
     from app.non_motor.comparison.amendment_report_builder import _collect_pair_issues
     from app.non_motor.comparison.verdict_reconciler import _merge_equivalent_perils, reconcile_comparison_verdicts
-    from app.non_motor.models import NonMotorSession
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
 
     # 1. Multi-hop alias union preserves minor_wording and its reason across two existing edge_info roots
     alias_rows = [
@@ -2750,7 +2754,7 @@ def test_v36_1_smart_upload_slot_swap_activity_and_single_active_rollover(monkey
             f"/api/non-motor/sessions/{sid}/documents/swap",
             json={"from_slot": "existing_policy", "to_slot": "renewal_policy"},
         )
-        from app.non_motor.models import NonMotorSessionDocument
+        from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
 
         with nm_factory() as ddb:
             ex_doc = ddb.query(NonMotorSessionDocument).filter_by(session_id=sid, slot="existing_policy", deleted_at=None).first()
@@ -2841,4 +2845,158 @@ def test_v36_1_extraction_prompt_grounder_self_corrector_and_verified_guard():
         "premium_breakdown_provenance": {k: {"verification": "text_verified"} for k in ("gross_premium", "total_payable")},
     }
     assert _all_present_core_text_verified(full_ok) is True
+
+
+def test_v36_2_zombie_reaper_and_cancel_controls():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
+    from app.non_motor.sessions.activity_service import list_non_motor_activity
+    from app.non_motor.sessions.extraction_orchestrator import (
+        cancel_all_running_activity,
+        cancel_slot_extraction,
+        recover_stale_nonmotor_jobs,
+    )
+
+    nm_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    NonMotorBase.metadata.create_all(nm_engine)
+    factory = sessionmaker(bind=nm_engine, expire_on_commit=False)
+
+    with factory() as db:
+        s1 = NonMotorSession(title="Stuck Deal A", status="in_progress", comparison_status="running", comparison_meta={"progress": {"progress_pct": 25}})
+        s2 = NonMotorSession(title="Cancel Deal B", status="in_progress", comparison_status="idle")
+        db.add_all([s1, s2])
+        db.flush()
+        d1 = NonMotorSessionDocument(
+            session_id=s1.id, slot="existing_policy", original_filename="stuck.pdf",
+            storage_bucket="risklocker-nonmotor-pdfs", object_key="k1", sha256="1" * 64,
+            extraction_status="extracting", extraction_meta={"progress": {"stage": "extracting_details", "progress_pct": 58}},
+        )
+        d2 = NonMotorSessionDocument(
+            session_id=s2.id, slot="existing_policy", original_filename="prior_ready.pdf",
+            storage_bucket="risklocker-nonmotor-pdfs", object_key="k2", sha256="2" * 64,
+            extraction_status="extracting",
+            extracted_payload={"policy_summary": {"insured_name": "BCB BERHAD"}},
+            extraction_meta={"progress": {"stage": "queued", "progress_pct": 5}},
+        )
+        d3 = NonMotorSessionDocument(
+            session_id=s2.id, slot="renewal_quotation", original_filename="first_upload.pdf",
+            storage_bucket="risklocker-nonmotor-pdfs", object_key="k3", sha256="3" * 64,
+            extraction_status="extracting",
+            extracted_payload={},
+            extraction_meta={"progress": {"stage": "queued", "progress_pct": 5}},
+        )
+        db.add_all([d1, d2, d3])
+        db.commit()
+
+        # Activity marks orphaned extracting/running rows as stale
+        act = list_non_motor_activity(db, limit=20)
+        assert act["running_count"] == 4
+        assert act["stale_count"] == 4
+
+        # Single slot cancel restores prior 'ready' when payload existed, 'uploaded' when empty
+        cancel_slot_extraction(db, session_id=str(s2.id), slot="existing_policy")
+        db.refresh(d2)
+        assert d2.extraction_status == "ready"
+        cancel_slot_extraction(db, session_id=str(s2.id), slot="renewal_quotation")
+        db.refresh(d3)
+        assert d3.extraction_status == "uploaded"
+        assert "Cancelled" in (d3.extraction_error or "")
+
+        # Startup zombie reaper clears remaining stuck extraction & comparison
+        rec = recover_stale_nonmotor_jobs(db, force_all_on_startup=True, commit=True)
+        assert rec["recovered_extractions"] == 1
+        assert rec["recovered_comparisons"] == 1
+        db.refresh(d1)
+        db.refresh(s1)
+        assert d1.extraction_status == "failed"
+        assert s1.comparison_status == "failed"
+        assert "restart" in (d1.extraction_error or "").lower()
+
+        # Cancel-all clears newly stuck jobs across deals
+        d1.extraction_status = "extracting"
+        s1.comparison_status = "running"
+        db.commit()
+        res = cancel_all_running_activity(db)
+        assert res["cancelled_extractions"] == 1
+        assert res["cancelled_comparisons"] == 1
+        assert list_non_motor_activity(db, limit=20)["running_count"] == 0
+
+    nm_engine.dispose()
+
+
+def test_v36_2_endorsement_mortgagee_guard_piam_equiv_and_peril_title_matching():
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.blueprint_diff_engine import _evaluate_cell_state
+    from app.non_motor.comparison.semantic_matcher import (
+        are_peril_titles_semantically_aligned,
+        are_piam_codes_equivalent,
+    )
+    from app.non_motor.extraction.batch_merger import merge_extraction_batches
+    from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
+
+    # 1. Mortgagor insured header beats mortgagee-only bank name from another page
+    merged, _ = merge_extraction_batches(
+        [
+            {
+                "policy_summary": {"insured_name": "CIMB ISLAMIC BANK BERHAD AS MORTGAGEE F.T.R.R. & I."},
+                "field_evidence": {"insured_name": {"page_number": 2, "evidence_quote": "CIMB ISLAMIC BANK"}},
+            },
+            {
+                "policy_summary": {"insured_name": "BCB BERHAD AS MORTGAGOR AND VARIOUS FINANCIAL INSTITUTION AS MORTGAGEES F.T.R.R. & I."},
+                "field_evidence": {"insured_name": {"page_number": 1, "evidence_quote": "BCB BERHAD AS MORTGAGOR"}},
+            },
+        ],
+        page_count=46,
+        triage_meta={},
+    )
+    assert merged["policy_summary"]["insured_name"].startswith("BCB BERHAD AS MORTGAGOR")
+
+    # 2. PIAM 4-digit quote code <-> 6-digit zero-padded policy code equivalence
+    assert are_piam_codes_equivalent("1102", "110200") is True
+    assert are_piam_codes_equivalent("1102 (TG 2)", "110200") is True
+    assert are_piam_codes_equivalent("1102", "120400") is False
+    st, rsn, _ = _evaluate_cell_state(
+        field_key="piam_code", compare_mode="exact", base_slot="existing_policy", slot="renewal_quotation",
+        base_val="110200", target_val="1102", target_prov={"verification": "text_verified"},
+        base_prov={"verification": "text_verified"}, period_by_slot={}, ai_verdicts={},
+        has_manual_override=False, is_kept=False,
+    )
+    assert st == "match" and "PIAM" in (rsn or "")
+
+    # 3. Uncoded English quote perils align with coded bilingual policy perils
+    assert classify_clause_charge_type(None, "Storm, Tempest", category="peril", rules=DEFAULT_CHARGEABLE_RULES)["canonical_code"] == "FP003"
+    assert classify_clause_charge_type(None, "Explosion - Non-Industrial without boilers", category="peril", rules=DEFAULT_CHARGEABLE_RULES)["canonical_code"] == "FP005A"
+    assert classify_clause_charge_type(None, "Impact damage - including insured's own vehicle", category="peril", rules=DEFAULT_CHARGEABLE_RULES)["canonical_code"] == "FP006B"
+    assert classify_clause_charge_type(None, "Riot, strike & malicious damage (non-residential)", category="peril", rules=DEFAULT_CHARGEABLE_RULES)["canonical_code"] == "FP012B"
+    assert classify_clause_charge_type(None, "Excluding Flood", category="exclusion", rules=DEFAULT_CHARGEABLE_RULES)["rule_matched"] is False
+    assert are_peril_titles_semantically_aligned(
+        "STORM, TEMPEST ENDORSEMENT / PENGENDORSAN RIBUT, TAUFAN",
+        "Storm, Tempest",
+    ) is True
+
+    existing = {
+        "policy_summary": {"policy_or_quote_no": "P-1", "piam_code": "110200", "period_from": "24/05/2025", "period_to": "23/05/2026"},
+        "perils_covered": [
+            {"code": "P003", "title": "STORM, TEMPEST ENDORSEMENT / PENGENDORSAN RIBUT, TAUFAN"},
+            {"code": "P06B", "title": "IMPACT DAMAGE ENDORSEMENT"},
+            {"code": "P12B", "title": "RIOT, STRIKE AND MALICIOUS DAMAGE"},
+        ],
+    }
+    quote = {
+        "policy_summary": {"policy_or_quote_no": "Q-1", "piam_code": "1102", "period_from": "24/05/2026", "period_to": "23/05/2027"},
+        "perils_covered": [
+            {"code": None, "title": "Storm, Tempest"},
+            {"code": None, "title": "Impact damage - including insured's own vehicle"},
+            {"code": None, "title": "Riot, strike & malicious damage (non-residential)"},
+        ],
+    }
+    bundle = build_baseline_comparison_bundle({"existing_policy": existing, "renewal_quotation": quote, "renewal_policy": None}, DEFAULT_CHARGEABLE_RULES)
+    mc = {r["key"]: r for r in bundle["must_check_rows"]}
+    assert mc["piam_code"]["status"] == "match"
+    assert mc["chargeable_perils"]["status"] == "match"
+    assert not [p for p in bundle["peril_diffs"] if p["charge_type"] == "chargeable" and p["status"] == "dropped"]
+
 

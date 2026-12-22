@@ -76,6 +76,7 @@ class ConfirmAllIntakeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_ids: list[str] | None = None
+    trigger_extract: bool = False
 
 
 @intake_router.get("/batches")
@@ -191,6 +192,7 @@ def non_motor_confirm_all_intake_items(
         item_ids=payload.item_ids if payload else None,
         user_id=str(op.id),
         user_email=op.email,
+        trigger_extract=bool(payload.trigger_extract) if payload else False,
     )
 
 

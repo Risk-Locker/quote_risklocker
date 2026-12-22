@@ -16,6 +16,15 @@ from app.shared.gemini_parts import extract_json_object
 
 logger = logging.getLogger(__name__)
 
+
+class ExtractionCancelledError(Exception):
+    """Raised cooperatively when an operator cancels an active PDF extraction."""
+
+
+def _raise_if_cancelled(cancel_check: Callable[[], bool] | None) -> None:
+    if cancel_check is not None and cancel_check():
+        raise ExtractionCancelledError("Cancelled by user.")
+
 DIRECT_NATIVE_PAGE_LIMIT = 8
 MIN_TRIAGE_PAGES = 9
 TRIAGE_BATCH_SIZE = 10
@@ -231,8 +240,10 @@ def triage_operative_pages(
     actor_user_id: str | None = None, telemetry: list[dict[str, Any]] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None, skip_triage: bool = False,
     fingerprint: dict[str, Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Visually + textually scout large PDFs (> 8p) in parallel while pinning front/tail pages."""
+    _raise_if_cancelled(cancel_check)
     total_pages = count_pdf_pages(pdf_bytes)
     if total_pages < 1:
         raise ValueError("PDF contains zero readable pages for AI extraction.")
@@ -258,6 +269,7 @@ def triage_operative_pages(
     })
     if len(chunks) <= 1:
         for idx, chunk in enumerate(chunks):
+            _raise_if_cancelled(cancel_check)
             for entry in _classify_visual_triage_chunk(
                 chunk, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=tel_log,
             ):
@@ -267,6 +279,7 @@ def triage_operative_pages(
         tel_lock = threading.Lock()
 
         def _run_chunk(ch: list[tuple[int, str]]) -> list[dict[str, Any]]:
+            _raise_if_cancelled(cancel_check)
             local_tel: list[dict[str, Any]] = []
             res = _classify_visual_triage_chunk(
                 ch, page_texts=page_texts, filename=filename, slot=slot, total_pages=total_pages, actor_user_id=actor_user_id, telemetry=local_tel,
@@ -277,6 +290,7 @@ def triage_operative_pages(
 
         with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
             for done_idx, entries in enumerate(pool.map(_run_chunk, chunks), start=1):
+                _raise_if_cancelled(cancel_check)
                 for entry in entries:
                     classified[entry["page_number"]] = entry
                 emit_extraction_progress(on_progress, {
