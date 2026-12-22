@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { Route } from "next";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowsClockwise, CheckCircle, MagnifyingGlass, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, CheckCircle, MagnifyingGlass, SpinnerGap, Stop, WarningCircle } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,8 @@ export function NonMotorActivityView() {
   const [filter, setFilter] = useState<"all" | "ready" | "failed">("all");
   const [search, setSearch] = useState("");
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [cancellingAll, setCancellingAll] = useState(false);
 
   const loadActivity = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -92,6 +94,52 @@ export function NonMotorActivityView() {
     }
   }
 
+  async function handleCancelItem(item: NonMotorActivityItem) {
+    setCancellingId(item.id);
+    try {
+      const path = item.slot
+        ? `/non-motor/sessions/${encodeURIComponent(item.session_id)}/documents/${item.slot}/cancel`
+        : `/non-motor/sessions/${encodeURIComponent(item.session_id)}/cancel-all`;
+      await api(path, { method: "POST" });
+      toast(`Cancelled ${item.filename}.`, "info");
+      pingNonMotorActivity();
+      await loadActivity(true);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not cancel task.", "error");
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  async function handleCancelAll() {
+    setCancellingAll(true);
+    try {
+      const res = await api<{
+        cancelled_extractions: number;
+        cancelled_comparisons: number;
+        activity?: NonMotorActivityResponse;
+      }>("/non-motor/activity/cancel-all", { method: "POST" });
+      toast(`Stopped ${res.cancelled_extractions + res.cancelled_comparisons} background task(s).`, "info");
+      pingNonMotorActivity();
+      if (res.activity) {
+        setData({
+          running: res.activity.running || [],
+          recent: res.activity.recent || [],
+          running_count: res.activity.running_count || 0,
+          active_reading_count: res.activity.active_reading_count,
+          queued_count: res.activity.queued_count,
+          stale_count: res.activity.stale_count,
+        });
+      } else {
+        await loadActivity(true);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not stop running tasks.", "error");
+    } finally {
+      setCancellingAll(false);
+    }
+  }
+
   const filteredRecent = useMemo(() => {
     const q = search.trim().toLowerCase();
     return data.recent.filter((item) => {
@@ -128,11 +176,25 @@ export function NonMotorActivityView() {
       </div>
 
       <div className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[14px] font-bold text-[var(--rl-text-strong)]">Running Now</h2>
-          <Badge variant={data.running.length > 0 ? "warning" : "default"}>
-            {data.running.length > 0 ? `${data.running.length} active` : "Idle"}
-          </Badge>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-[14px] font-bold text-[var(--rl-text-strong)]">Running Now</h2>
+            <Badge variant={data.running.length > 0 ? "warning" : "default"}>
+              {data.running.length > 0 ? `${data.running.length} active` : "Idle"}
+            </Badge>
+          </div>
+          {data.running.length > 0 && (
+            <Button
+              size="sm"
+              variant="danger"
+              data-testid="nm-activity-cancel-all"
+              icon={<Stop size={12} weight="fill" />}
+              loading={cancellingAll}
+              onClick={() => void handleCancelAll()}
+            >
+              Cancel All
+            </Button>
+          )}
         </div>
 
         {data.running.length === 0 ? (
@@ -144,27 +206,48 @@ export function NonMotorActivityView() {
             {data.running.map((item) => (
               <div key={item.id} className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#fafafa] p-3.5 space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[13px] font-bold text-[var(--rl-text-strong)] truncate">
-                      <SpinnerGap size={14} weight="bold" className="animate-spin text-[var(--rl-red)] shrink-0" />
+                      {item.queue_state === "stale" ? (
+                        <WarningCircle size={14} weight="fill" className="text-amber-600 shrink-0" />
+                      ) : (
+                        <SpinnerGap size={14} weight="bold" className="animate-spin text-[var(--rl-red)] shrink-0" />
+                      )}
                       <span className="truncate">{item.session_title}</span>
+                      <Badge variant={item.queue_state === "stale" ? "danger" : item.queue_state === "queued" ? "default" : "warning"}>
+                        {item.queue_state === "stale" ? "Stuck" : item.queue_state === "queued" ? "Queued" : "Reading"}
+                      </Badge>
                     </div>
                     <div className="text-[11.5px] text-[var(--rl-text-muted)] truncate">
                       {item.slot_label} · {item.filename}
                     </div>
                   </div>
-                  <Link href={`/non-motor/sessions/${item.session_id}` as Route}>
-                    <Button size="sm" variant="secondary">Open Policy</Button>
-                  </Link>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon={<Stop size={11} weight="fill" />}
+                      loading={cancellingId === item.id}
+                      disabled={cancellingAll}
+                      onClick={() => void handleCancelItem(item)}
+                    >
+                      Cancel
+                    </Button>
+                    <Link href={`/non-motor/sessions/${item.session_id}` as Route}>
+                      <Button size="sm" variant="secondary">Open</Button>
+                    </Link>
+                  </div>
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-[var(--rl-text-muted)]">
-                    <span>{item.stage_label}</span>
-                    <span className="font-mono font-bold text-[var(--rl-text-strong)] tabular-nums">{item.progress_pct}%</span>
+                    <span className="truncate">{item.stage_label}</span>
+                    <span className="font-mono font-bold text-[var(--rl-text-strong)] tabular-nums shrink-0 ml-2">{item.progress_pct}%</span>
                   </div>
                   <div className="h-2 w-full rounded-full bg-[var(--rl-border)]/70 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-[var(--rl-red)] transition-all duration-300"
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        item.queue_state === "stale" ? "bg-amber-500" : "bg-[var(--rl-red)]"
+                      }`}
                       style={{ width: `${Math.max(8, item.progress_pct)}%` }}
                     />
                   </div>

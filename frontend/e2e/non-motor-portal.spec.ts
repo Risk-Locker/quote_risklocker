@@ -1307,9 +1307,11 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByText(/Swapped into 01 Existing Policy/i)).toBeVisible();
 
     // 2c. Activity page shows Running Now + Past Activity + Retry
+    // 2b. Cancel All button on Activity page
     await page.goto("/non-motor/activity");
     await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
     await expect(page.getByText("Running Now")).toBeVisible();
+    await expect(page.getByTestId("nm-activity-cancel-all")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Past Activity", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
     await snap(page, "v36-1-activity-page.png");
@@ -1329,13 +1331,14 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await snap(page, "v36-quick-settings.png");
     await page.keyboard.press("Escape");
 
-    // 5. Ctrl + Scroll PDF zoom IN & OUT (smooth 60fps CSS scaling, NOT browser viewport)
+    // 5. Ctrl + Scroll PDF zoom IN & OUT + true left-edge reachability (scrollLeft = 0)
     await page.getByTestId("nm-cell-status-mismatch").first().click();
     const pdfPane = page.getByTestId("pdf-pane-renewal_quotation");
     await expect(pdfPane).toBeVisible();
     await expect(page.getByTestId("pdf-page-1").first()).toBeVisible();
     const beforeScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
     const zoomBtn = pdfPane.getByRole("button", { name: /^(Fit|\d+%)$/ });
+    const zoomInBtn = pdfPane.getByRole("button", { name: "Zoom in" });
     await pdfPane.getByTestId("pdf-page-1").first().dispatchEvent("wheel", {
       deltaY: -120,
       ctrlKey: true,
@@ -1343,14 +1346,33 @@ test.describe("Non-Motor Portal E2E Verification", () => {
       cancelable: true,
     });
     await expect(zoomBtn).toHaveText(/\d+%/);
-    const zoomedInPct = parseInt((await zoomBtn.innerText()).replace("%", ""), 10);
+    // Zoom way in and verify scrollLeft=0 reaches the true left margin (never clipped by flex items-center)
+    for (let i = 0; i < 6; i++) await zoomInBtn.click();
+    await page.waitForTimeout(150);
+    const peakPct = parseInt((await zoomBtn.innerText()).replace("%", ""), 10);
+    const leftEdgeCheck = await pdfPane.evaluate((pane) => {
+      const pageEl = pane.querySelector('[data-testid="pdf-page-1"]') as HTMLElement | null;
+      const stage = pageEl?.parentElement as HTMLElement | null;
+      if (!pageEl || !stage) return { ok: false, reason: "missing" };
+      stage.scrollLeft = 0;
+      const sr = stage.getBoundingClientRect();
+      const pr = pageEl.getBoundingClientRect();
+      return {
+        ok: pr.left >= sr.left - 2 && stage.scrollWidth > stage.clientWidth,
+        prLeft: pr.left,
+        srLeft: sr.left,
+        sw: stage.scrollWidth,
+        cw: stage.clientWidth,
+      };
+    });
+    expect(leftEdgeCheck.ok, JSON.stringify(leftEdgeCheck)).toBe(true);
     await pdfPane.getByTestId("pdf-page-1").first().dispatchEvent("wheel", {
       deltaY: 120,
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
-    await expect.poll(async () => parseInt((await zoomBtn.innerText()).replace("%", ""), 10)).toBeLessThan(zoomedInPct);
+    await expect.poll(async () => parseInt((await zoomBtn.innerText()).replace("%", ""), 10)).toBeLessThan(peakPct);
     const afterScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
     expect(afterScale).toBe(beforeScale);
     await snap(page, "v36-workspace-pdf-zoom.png");

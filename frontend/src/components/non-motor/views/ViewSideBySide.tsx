@@ -21,6 +21,7 @@ export function ViewSideBySide({
   swappingSlot,
   extractingSlot,
   extractingAll,
+  cancellingSlot,
   removingSlot,
   inspectedSlot,
   focusedLabel,
@@ -35,6 +36,7 @@ export function ViewSideBySide({
   onSwapSlot,
   onTriggerExtract,
   onTriggerExtractAll,
+  onCancelExtract,
   onRemoveDocument,
   onInspectPage,
   onResolveWarning,
@@ -150,6 +152,7 @@ export function ViewSideBySide({
               sampleMode={sampleMode}
               uploadingSlot={uploadingSlot}
               extractingSlot={extractingSlot}
+              cancellingSlot={cancellingSlot}
               removingSlot={removingSlot}
               locked={Boolean(session.final_locked_at)}
               inspectedSlot={inspectedSlot}
@@ -157,6 +160,7 @@ export function ViewSideBySide({
               onUploadFile={onUploadFile}
               onSwapSlot={onSwapSlot}
               onTriggerExtract={onTriggerExtract}
+              onCancelExtract={onCancelExtract}
               onRemoveDocument={onRemoveDocument}
               onInspectPage={onInspectPage}
             />

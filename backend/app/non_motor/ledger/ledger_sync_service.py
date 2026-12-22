@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
 from app.non_motor.comparison.formatters import evaluate_quote_policy_period, values_semantically_equal
+from app.non_motor.comparison.semantic_matcher import are_piam_codes_equivalent
 from app.non_motor.domain.flexible_dates import parse_flexible_policy_date
 from app.non_motor.domain.policy_identifiers import extract_primary_policy_identifier, normalize_policy_no
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
@@ -212,6 +213,8 @@ def _evaluate_identity_and_quote_warnings(
             ("piam_code", "PIAM Code", qt_ps.get("piam_code"), rn_ps.get("piam_code")),
         ):
             if a_val and b_val and not values_semantically_equal(a_val, b_val):
+                if fkey == "piam_code" and are_piam_codes_equivalent(a_val, b_val):
+                    continue
                 if not _semantic_field_is_suppressed(comp, fkey, pair_key="quote_vs_policy"):
                     diffs_qp.append(f"{lbl}: Quote '{a_val}' vs Policy '{b_val}'")
     if diffs_qp:

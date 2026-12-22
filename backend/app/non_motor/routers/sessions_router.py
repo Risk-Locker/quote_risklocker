@@ -33,6 +33,8 @@ from app.non_motor.extraction import get_non_motor_ai_status
 from app.non_motor.extraction.page_telemetry import render_pdf_page_jpeg
 from app.non_motor.models import NonMotorPortalMeta
 from app.non_motor.sessions import (
+    cancel_all_running_activity,
+    cancel_slot_extraction,
     create_session,
     delete_session,
     fetch_slot_pdf_bytes,
@@ -119,6 +121,15 @@ def non_motor_activity_feed(
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
     return list_non_motor_activity(db, limit=limit)
+
+
+@sessions_router.post("/activity/cancel-all")
+def non_motor_cancel_all_activity(
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    counts = cancel_all_running_activity(db)
+    return {**counts, "activity": list_non_motor_activity(db, limit=80)}
 
 
 @sessions_router.post("/sessions")
@@ -322,6 +333,26 @@ def non_motor_extract_document(
         actor_user_id=str(op.id),
         skip_triage=skip_triage,
     )
+
+
+@sessions_router.post("/sessions/{session_id}/documents/{slot}/cancel")
+def non_motor_cancel_document_extraction(
+    session_id: str,
+    slot: str,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return cancel_slot_extraction(db, session_id=session_id, slot=slot)
+
+
+@sessions_router.post("/sessions/{session_id}/cancel-all")
+def non_motor_cancel_session_activity(
+    session_id: str,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    cancel_all_running_activity(db, session_id=session_id)
+    return get_session_detail(db, session_id)
 
 
 @sessions_router.post("/sessions/{session_id}/extract-all")

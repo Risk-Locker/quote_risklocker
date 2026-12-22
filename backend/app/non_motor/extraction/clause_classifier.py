@@ -70,6 +70,70 @@ def normalize_clause_category(raw: str | None, *, title: str | None = None) -> s
     return "clause"
 
 
+_TITLE_STOPWORDS = frozenset({"of", "to", "for", "the", "in", "on", "at", "by", "with", "and", "or", "a", "an", "as", "is", "be", "from", "per"})
+_TITLE_GENERIC_WORDS = frozenset({"endorsement", "peril", "perils", "clause", "extension", "damage", "cover", "coverage", "benefit", "warranty", "fire", "rsmd"})
+_TITLE_NEGATIONS = frozenset({"excluding", "excluded", "exclude", "not"})
+
+
+def _title_core_tokens(raw: str | None) -> set[str]:
+    txt = str(raw or "").strip()
+    if "/" in txt:
+        head = txt.split("/", 1)[0].strip()
+        if any(ch.isalpha() for ch in head) and len(head) >= 4:
+            txt = head
+    tokens: list[str] = []
+    buf: list[str] = []
+    for ch in txt.lower():
+        if ch.isalnum():
+            buf.append(ch)
+        elif buf:
+            tokens.append("".join(buf))
+            buf = []
+    if buf:
+        tokens.append("".join(buf))
+    filtered = {t for t in tokens if t not in _TITLE_STOPWORDS and t not in _TITLE_GENERIC_WORDS}
+    return filtered if filtered else {t for t in tokens if t not in _TITLE_STOPWORDS}
+
+
+def _match_rule_by_title(title: str | None, active_rules: list[dict[str, Any]], *, category: str | None = None) -> dict[str, Any] | None:
+    t_str = str(title or "").strip()
+    if not t_str:
+        return None
+    t_low = t_str.lower()
+    if any(f" {neg} " in f" {t_low} " for neg in _TITLE_NEGATIONS) or t_low.startswith(("excluding", "not covered")):
+        return None
+    t_core = _title_core_tokens(t_str)
+    if not t_core:
+        return None
+    is_peril = str(category or "").strip().lower() == "peril"
+    best: tuple[float, int, dict[str, Any]] | None = None
+    for rule in active_rules:
+        r_title = str(rule.get("title") or "").strip()
+        r_norm = normalize_clause_code(rule.get("normalized_code") or rule.get("code"))
+        if not r_title or not r_norm:
+            continue
+        r_core = _title_core_tokens(r_title)
+        if not r_core:
+            continue
+        inter = t_core & r_core
+        if not inter:
+            continue
+        needed = min(2, len(r_core))
+        ratio = len(inter) / len(r_core)
+        if len(r_core) == 1:
+            tok = next(iter(r_core))
+            if tok not in t_core:
+                continue
+            if not is_peril and tok == "explosion" and not t_low.startswith("explosion"):
+                continue
+        elif len(inter) < needed or ratio < 0.65:
+            continue
+        cand = (ratio, len(inter), rule)
+        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+            best = cand
+    return best[2] if best is not None else None
+
+
 def _match_result(charge_type: str, norm: str, canonical: str, matched_by: str, family_prefix: str, *, matched: bool = True) -> dict[str, Any]:
     return {
         "charge_type": charge_type,
@@ -106,6 +170,18 @@ def classify_clause_charge_type(
             r_norm = normalize_clause_code(rule.get("normalized_code") or rule.get("code"))
             if r_norm and extract_clause_family_prefix(r_norm) == family_prefix:
                 return _match_result(str(rule.get("charge_type") or "chargeable"), norm, r_norm, "base_prefix", family_prefix)
+
+    if not norm and title:
+        title_rule = _match_rule_by_title(title, active_rules, category=category)
+        if title_rule is not None:
+            r_norm = normalize_clause_code(title_rule.get("normalized_code") or title_rule.get("code"))
+            return _match_result(
+                str(title_rule.get("charge_type") or "chargeable"),
+                "",
+                r_norm,
+                "title_rule",
+                extract_clause_family_prefix(r_norm),
+            )
 
     ai_ct = str(ai_charge_type or "").strip().lower()
     if ai_ct in ("chargeable", "warranty", "exclusion", "free"):

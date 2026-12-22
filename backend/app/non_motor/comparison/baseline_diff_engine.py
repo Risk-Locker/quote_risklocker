@@ -18,7 +18,9 @@ from app.non_motor.comparison.formatters import (
     values_semantically_equal,
 )
 from app.non_motor.comparison.semantic_matcher import (
+    are_peril_titles_semantically_aligned,
     are_peril_titles_trivially_equivalent,
+    are_piam_codes_equivalent,
     classify_soft_text_match,
 )
 from app.non_motor.comparison.verdict_reconciler import compute_unified_issue_counts, reconcile_comparison_verdicts
@@ -141,7 +143,10 @@ def diff_perils_and_clauses(
                 for ex_key, ex_row in list(peril_map.items()):
                     if ex_row["values"].get(slot):
                         continue
-                    if (not canon or not ex_row.get("canonical_code")) and are_peril_titles_trivially_equivalent(ex_row["title"], title):
+                    if (not canon or not ex_row.get("canonical_code")) and (
+                        are_peril_titles_trivially_equivalent(ex_row["title"], title)
+                        or are_peril_titles_semantically_aligned(ex_row["title"], title)
+                    ):
                         ex_row["merged_keys"] = sorted({*ex_row.get("merged_keys", [ex_key]), key})
                         if canon and not ex_row.get("canonical_code"):
                             ex_row["canonical_code"] = canon
@@ -198,6 +203,15 @@ def _build_field_diffs(
                     verdict = "minor_wording"
                     is_mat = False
                     reason = "Minor rounding difference only (<= RM 0.05) — quick check recommended"
+                else:
+                    verdict = "material_diff"
+                    is_mat = True
+            elif fkey == "piam_code":
+                if others and all(are_piam_codes_equivalent(base_val, v) for v in others):
+                    verdict = "equivalent"
+                    is_mat = False
+                    changed = False
+                    reason = "Equivalent PIAM trade code"
                 else:
                     verdict = "material_diff"
                     is_mat = True
@@ -282,7 +296,10 @@ def build_ten_must_check_rows(
         elif (base is not None and not all(values_semantically_equal(v, base) for v in others)) or (base is None and any(v is not None for v in others)):
             diff_others = [v for v in others if v is not None and base is not None and not values_semantically_equal(v, base)]
             if base is not None and all(v is not None for v in others) and diff_others:
-                if is_money and all(classify_money_rounding_diff(base, v)[0] for v in diff_others):
+                if key == "piam_code" and all(are_piam_codes_equivalent(base, v) for v in diff_others):
+                    status, sem_verdict = "match", "equivalent"
+                    sem_reason = "Equivalent PIAM trade code"
+                elif is_money and all(classify_money_rounding_diff(base, v)[0] for v in diff_others):
                     status, sem_verdict = "review", "minor_wording"
                     sem_reason = "Minor rounding difference only (<= RM 0.05) — quick check recommended"
                 elif not is_money and all(classify_soft_text_match(base, v, field_key=key, compare_mode=compare_mode)[0] == "review" for v in diff_others):

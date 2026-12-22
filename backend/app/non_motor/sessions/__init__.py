@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from app.non_motor.sessions.activity_service import list_non_motor_activity
 from app.non_motor.sessions.comparison_orchestrator import start_session_ai_comparison
-from app.non_motor.sessions.extraction_orchestrator import start_all_slots_extraction, start_slot_extraction
+from app.non_motor.sessions.extraction_orchestrator import (
+    cancel_all_running_activity,
+    cancel_slot_extraction,
+    recover_stale_nonmotor_jobs,
+    start_all_slots_extraction,
+    start_slot_extraction,
+)
 from app.non_motor.sessions.smart_slot_service import smart_upload_session_documents, swap_or_move_slot_document
 from app.non_motor.ledger import (
     assign_session_pic,
@@ -37,6 +43,8 @@ __all__ = [
     "NON_MOTOR_MAX_PDF_BYTES",
     "assign_session_pic",
     "bulk_update_sessions",
+    "cancel_all_running_activity",
+    "cancel_slot_extraction",
     "chain_next_renewal",
     "create_session",
     "delete_session",
@@ -48,6 +56,7 @@ __all__ = [
     "list_sessions",
     "list_sessions_ledger",
     "quick_upload_existing_policy",
+    "recover_stale_nonmotor_jobs",
     "remove_slot_document",
     "smart_upload_session_documents",
     "swap_or_move_slot_document",

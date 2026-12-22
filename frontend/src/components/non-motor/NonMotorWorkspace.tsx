@@ -46,6 +46,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     swappingSlot: ctrl.swappingSlot,
     extractingSlot: ctrl.extractingSlot,
     extractingAll: ctrl.extractingAll,
+    cancellingSlot: ctrl.cancellingSlot,
+    cancellingAll: ctrl.cancellingAll,
     removingSlot: ctrl.removingSlot,
     runningCompare: ctrl.runningCompare,
     verifyingStage: ctrl.verifyingStage,
@@ -66,6 +68,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     onSwapSlot: ctrl.handleSwapSlot,
     onTriggerExtract: ctrl.handleTriggerExtract,
     onTriggerExtractAll: ctrl.handleTriggerExtractAll,
+    onCancelExtract: ctrl.handleCancelExtract,
+    onCancelAll: ctrl.handleCancelAllInSession,
     onRemoveDocument: ctrl.handleRemoveDocument,
     onRunCompare: ctrl.handleRunCompare,
     onInspectPage: ctrl.handleInspectPage,
@@ -172,7 +176,13 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         />
       )}
 
-      {!ctrl.sampleMode && <NonMotorProgressBanner session={activeSession} />}
+      {!ctrl.sampleMode && (
+        <NonMotorProgressBanner
+          session={activeSession}
+          cancelling={ctrl.cancellingAll}
+          onCancelAll={() => void ctrl.handleCancelAllInSession()}
+        />
+      )}
 
       <GreenLightReadinessBar
         summary={activeSession.comparison_summary?.green_light_summary}

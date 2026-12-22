@@ -14,6 +14,7 @@ from app.non_motor.extraction.page_grounder import (
     normalize_tokens_str,
 )
 from app.non_motor.extraction.page_telemetry import render_cropped_region_jpeg
+from app.non_motor.extraction.page_triage import ExtractionCancelledError
 
 _CRITICAL_CORE_KEYS = (
     "insured_name",
@@ -236,8 +237,11 @@ def run_blind_consensus_verification(
     call_gemini_fn: Callable[..., dict[str, Any] | None],
     build_media_fn: Callable[..., list[dict[str, Any]]],
     blueprint: dict[str, Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Blind second read on high-stakes fields with high-DPI crop tie-breaker & strict abstention."""
+    if cancel_check is not None and cancel_check():
+        raise ExtractionCancelledError("Cancelled by user.")
     target_keys: list[str] = list(_CRITICAL_CORE_KEYS)
     for k in (blueprint or {}).get("must_check_keys") or []:
         if k not in _SKIP_LIST_KEYS and k not in target_keys:
@@ -258,7 +262,7 @@ def run_blind_consensus_verification(
         f"BLIND INDEPENDENT CONSENSUS READ for `{filename}` (slot: {slot}, pages {selected}).\n"
         "You have NOT been shown any previous extraction. Read these exact fields freshly from the page images and text above.\n"
         f"Fields to read: {checked_keys}\n"
-        "Rules: Copy exact printed values (dates, RM amounts, names). Use `null` if not printed on these pages. Never guess.\n"
+        "Rules: Copy exact printed values (dates, RM amounts, names). If a Physical Page 1 Endorsement Schedule amends Insured Name or Sum Insured, use the amended value (never substitute a single mortgagee bank from a later page). Use `null` if not printed on these pages. Never guess.\n"
         'Return strict JSON: {"values": {field_key: string|null}, "field_evidence": {field_key: {"page_number": int, "evidence_quote": string}}, "chargeable_peril_count": int|null}'
     )
     tel_before = len(telemetry)
@@ -306,6 +310,8 @@ def run_blind_consensus_verification(
     tie_broken = 0
     abstained_fields: list[str] = []
     if disputes:
+        if cancel_check is not None and cancel_check():
+            raise ExtractionCancelledError("Cancelled by user.")
         tie_broken, abstained_fields = _resolve_disputes_with_tiebreaker(
             merged, disputes, pdf_bytes=pdf_bytes, slot=slot, filename=filename,
             operative_pages=operative_pages, total_pages=total_pages, page_texts=page_texts,

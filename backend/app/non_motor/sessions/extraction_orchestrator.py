@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import gc
 import inspect
 import logging
 import threading
@@ -16,21 +18,252 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.db import get_nonmotor_engine
 from app.non_motor.extraction import OPERATIVE_BATCH_SIZE, TRIAGE_BATCH_SIZE, extract_non_motor_pdf_with_vision
+from app.non_motor.extraction.page_triage import ExtractionCancelledError
 from app.non_motor.ledger.benchmarks import get_historical_benchmarks, load_clause_rules
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
-from app.non_motor.models import NonMotorSessionDocument, utcnow
-from app.non_motor.sessions.comparison_orchestrator import _run_background_ai_comparison, start_session_ai_comparison
+from app.non_motor.models import NonMotorSession, NonMotorSessionDocument, utcnow
+from app.non_motor.sessions.comparison_orchestrator import (
+    _run_background_ai_comparison,
+    is_compare_active,
+    mark_compare_cancelled,
+)
 from app.non_motor.sessions.serializers import serialize_session_detail
 from app.non_motor.sessions.session_crud_service import get_active_session, validate_slot
 from app.shared.text_utils import strip_nul_bytes
 from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger(__name__)
-# Enterprise concurrency cap: allow 2 PDFs extracting simultaneously while additional clicked PDFs queue safely
-_DOC_EXTRACTION_SEMAPHORE = threading.BoundedSemaphore(2)
+# Strictly 1 heavy PDF actively running Gemini Vision per worker to prevent AI stampedes & OOM crashes.
+_DOC_EXTRACTION_SEMAPHORE = threading.BoundedSemaphore(1)
+_STATE_LOCK = threading.Lock()
+_ACTIVE_DOC_IDS: set[str] = set()
+_RUNNING_DOC_IDS: set[str] = set()
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
 
 
-def _update_doc_progress(factory: sessionmaker, document_id: str, fields: dict[str, Any]) -> None:
+def is_doc_active(doc_id: str) -> bool:
+    with _STATE_LOCK:
+        return str(doc_id) in _ACTIVE_DOC_IDS
+
+
+def is_doc_running(doc_id: str) -> bool:
+    with _STATE_LOCK:
+        return str(doc_id) in _RUNNING_DOC_IDS
+
+
+def _register_doc_job(doc_id: str) -> threading.Event:
+    did = str(doc_id)
+    ev = threading.Event()
+    with _STATE_LOCK:
+        _ACTIVE_DOC_IDS.add(did)
+        _CANCEL_EVENTS[did] = ev
+    return ev
+
+
+def _is_doc_cancelled(doc_id: str, cancel_event: threading.Event | None = None) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return True
+    with _STATE_LOCK:
+        ev = _CANCEL_EVENTS.get(str(doc_id))
+        return bool(ev is not None and ev.is_set())
+
+
+def _doc_age_minutes(dt: datetime | None) -> float:
+    if dt is None:
+        return 0.0
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - aware).total_seconds() / 60.0)
+
+
+def _restore_cancelled_doc(doc: NonMotorSessionDocument, now: datetime) -> None:
+    payload = doc.extracted_payload if isinstance(doc.extracted_payload, dict) else {}
+    has_prior_read = isinstance(payload.get("policy_summary"), dict) and bool(payload["policy_summary"])
+    meta = dict(doc.extraction_meta or {}) if isinstance(doc.extraction_meta, dict) else {}
+    meta["progress"] = {
+        "stage": "cancelled",
+        "stage_label": "Cancelled by user",
+        "progress_pct": 100 if has_prior_read else 0,
+        "completed_at": now.isoformat(),
+    }
+    doc.extraction_meta = meta
+    doc.extraction_status = "ready" if has_prior_read else "uploaded"
+    doc.extraction_error = None if has_prior_read else "Cancelled by user."
+    doc.updated_at = now
+    flag_modified(doc, "extraction_meta")
+
+
+def _restore_cancelled_comparison(sess: NonMotorSession, now: datetime) -> None:
+    payload = sess.comparison_payload if isinstance(sess.comparison_payload, dict) else {}
+    has_prior_cmp = bool(payload)
+    meta = dict(sess.comparison_meta or {}) if isinstance(sess.comparison_meta, dict) else {}
+    meta["progress"] = {
+        "stage": "cancelled",
+        "stage_label": "Cancelled by user",
+        "progress_pct": 100 if has_prior_cmp else 0,
+        "completed_at": now.isoformat(),
+    }
+    sess.comparison_meta = meta
+    sess.comparison_status = "ready" if has_prior_cmp else "idle"
+    sess.comparison_error = None if has_prior_cmp else "Cancelled by user."
+    sess.updated_at = now
+    flag_modified(sess, "comparison_meta")
+
+
+def recover_stale_nonmotor_jobs(
+    db: Session,
+    *,
+    force_all_on_startup: bool = False,
+    stale_minutes: int = 20,
+    commit: bool = True,
+) -> dict[str, int]:
+    """Reset orphaned extracting/comparing rows left behind by server restarts or timeouts."""
+    now = utcnow()
+    rec_docs = 0
+    rec_cmps = 0
+    doc_rows = list(
+        db.scalars(
+            select(NonMotorSessionDocument).where(
+                NonMotorSessionDocument.deleted_at.is_(None),
+                NonMotorSessionDocument.extraction_status == "extracting",
+            )
+        ).all()
+    )
+    msg_doc = (
+        "Interrupted by server restart — click Retry or Re-detect."
+        if force_all_on_startup
+        else "Stopped after timing out in background — click Retry or Re-detect."
+    )
+    for doc in doc_rows:
+        did = str(doc.id)
+        if force_all_on_startup or (not is_doc_active(did) and _doc_age_minutes(doc.updated_at) >= stale_minutes):
+            meta = dict(doc.extraction_meta or {}) if isinstance(doc.extraction_meta, dict) else {}
+            meta["progress"] = {
+                "stage": "failed",
+                "stage_label": "Interrupted",
+                "progress_pct": 0,
+                "completed_at": now.isoformat(),
+            }
+            doc.extraction_meta = meta
+            doc.extraction_status = "failed"
+            doc.extraction_error = msg_doc
+            doc.updated_at = now
+            flag_modified(doc, "extraction_meta")
+            rec_docs += 1
+
+    cmp_rows = list(
+        db.scalars(
+            select(NonMotorSession).where(
+                NonMotorSession.deleted_at.is_(None),
+                NonMotorSession.comparison_status == "running",
+            )
+        ).all()
+    )
+    msg_cmp = (
+        "Interrupted by server restart — click Refresh AI Review."
+        if force_all_on_startup
+        else "Stopped after timing out in background — click Refresh AI Review."
+    )
+    for sess in cmp_rows:
+        sid = str(sess.id)
+        if force_all_on_startup or (not is_compare_active(sid) and _doc_age_minutes(sess.updated_at) >= stale_minutes):
+            sess.comparison_status = "failed"
+            sess.comparison_error = msg_cmp
+            sess.updated_at = now
+            rec_cmps += 1
+
+    if commit and (rec_docs or rec_cmps):
+        db.commit()
+    return {"recovered_extractions": rec_docs, "recovered_comparisons": rec_cmps}
+
+
+def cancel_slot_extraction(db: Session, *, session_id: str, slot: str) -> dict[str, Any]:
+    """Cancel an active or stuck PDF extraction for a single slot and restore safe status."""
+    clean_slot = validate_slot(slot)
+    session_obj = get_active_session(db, session_id)
+    doc = db.scalar(
+        select(NonMotorSessionDocument).where(
+            NonMotorSessionDocument.session_id == session_obj.id,
+            NonMotorSessionDocument.slot == clean_slot,
+            NonMotorSessionDocument.deleted_at.is_(None),
+        )
+    )
+    if doc is None:
+        raise AppError("No PDF found in this column.", 404)
+    did = str(doc.id)
+    with _STATE_LOCK:
+        ev = _CANCEL_EVENTS.get(did)
+        if ev is not None:
+            ev.set()
+        else:
+            ev = threading.Event()
+            ev.set()
+            _CANCEL_EVENTS[did] = ev
+        _RUNNING_DOC_IDS.discard(did)
+        _ACTIVE_DOC_IDS.discard(did)
+    if doc.extraction_status == "extracting":
+        _restore_cancelled_doc(doc, utcnow())
+        db.flush()
+        sync_session_ledger_fields(db, session_obj)
+        db.commit()
+    return serialize_session_detail(get_active_session(db, session_id))
+
+
+def cancel_all_running_activity(db: Session, *, session_id: str | None = None) -> dict[str, Any]:
+    """Cancel all active/queued/stuck Non-Motor extractions and comparisons."""
+    now = utcnow()
+    doc_q = select(NonMotorSessionDocument).where(
+        NonMotorSessionDocument.deleted_at.is_(None),
+        NonMotorSessionDocument.extraction_status == "extracting",
+    )
+    cmp_q = select(NonMotorSession).where(
+        NonMotorSession.deleted_at.is_(None),
+        NonMotorSession.comparison_status == "running",
+    )
+    if session_id:
+        doc_q = doc_q.where(NonMotorSessionDocument.session_id == session_id)
+        cmp_q = cmp_q.where(NonMotorSession.id == session_id)
+
+    docs = list(db.scalars(doc_q).all())
+    cmps = list(db.scalars(cmp_q).all())
+    touched_sessions: set[str] = set()
+
+    for doc in docs:
+        did = str(doc.id)
+        with _STATE_LOCK:
+            ev = _CANCEL_EVENTS.get(did)
+            if ev is not None:
+                ev.set()
+            else:
+                ev = threading.Event()
+                ev.set()
+                _CANCEL_EVENTS[did] = ev
+            _RUNNING_DOC_IDS.discard(did)
+            _ACTIVE_DOC_IDS.discard(did)
+        _restore_cancelled_doc(doc, now)
+        touched_sessions.add(str(doc.session_id))
+
+    for sess in cmps:
+        mark_compare_cancelled(str(sess.id))
+        _restore_cancelled_comparison(sess, now)
+        touched_sessions.add(str(sess.id))
+
+    db.flush()
+    for sid in touched_sessions:
+        sess_obj = db.get(NonMotorSession, sid)
+        if sess_obj is not None and sess_obj.deleted_at is None:
+            sync_session_ledger_fields(db, sess_obj)
+    db.commit()
+    return {"cancelled_extractions": len(docs), "cancelled_comparisons": len(cmps)}
+
+
+def _update_doc_progress(
+    factory: sessionmaker,
+    document_id: str,
+    fields: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+) -> None:
+    if _is_doc_cancelled(document_id, cancel_event):
+        return
     try:
         with factory() as prog_db:
             doc = prog_db.get(NonMotorSessionDocument, document_id)
@@ -57,6 +290,7 @@ def _build_extract_kwargs(
     progress_cb: Any,
     skip_triage: bool = False,
     archive_fast_mode: bool = False,
+    cancel_check: Any = None,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"filename": filename, "slot": slot, "actor_user_id": actor_user_id}
     try:
@@ -67,6 +301,8 @@ def _build_extract_kwargs(
             kwargs["skip_triage"] = bool(skip_triage)
         if "archive_fast_mode" in sig_params:
             kwargs["archive_fast_mode"] = bool(archive_fast_mode)
+        if "cancel_check" in sig_params and cancel_check is not None:
+            kwargs["cancel_check"] = cancel_check
         if any(k in sig_params for k in ("historical_benchmarks", "clause_rules", "studio_context")):
             with factory() as prep_db:
                 if "historical_benchmarks" in sig_params:
@@ -74,7 +310,6 @@ def _build_extract_kwargs(
                 if "clause_rules" in sig_params:
                     kwargs["clause_rules"] = load_clause_rules(prep_db)
                 if "studio_context" in sig_params:
-                    from app.non_motor.models import NonMotorSession
                     from app.non_motor.studio.studio_service import get_studio_bootstrap
 
                     boot = get_studio_bootstrap(prep_db)
@@ -120,11 +355,14 @@ def _persist_extraction_success(
     meta: dict[str, Any] | None,
     duration_seconds: float,
     auto_compare: bool,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
+    if _is_doc_cancelled(document_id, cancel_event):
+        return False
     should_compare = False
     with factory() as bg_db:
         doc = bg_db.get(NonMotorSessionDocument, document_id)
-        if doc is not None and doc.deleted_at is None:
+        if doc is not None and doc.deleted_at is None and doc.extraction_status == "extracting":
             prev_prog = (doc.extraction_meta or {}).get("progress") if isinstance(doc.extraction_meta, dict) else {}
             started_at = prev_prog.get("started_at") if isinstance(prev_prog, dict) else None
             final_meta = dict(meta or {})
@@ -154,11 +392,18 @@ def _persist_extraction_success(
     return should_compare
 
 
-def _persist_extraction_failure(factory: sessionmaker, document_id: str, exc: Exception) -> None:
+def _persist_extraction_failure(
+    factory: sessionmaker,
+    document_id: str,
+    exc: Exception,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    if _is_doc_cancelled(document_id, cancel_event):
+        return
     try:
         with factory() as bg_db:
             doc = bg_db.get(NonMotorSessionDocument, document_id)
-            if doc is not None and doc.deleted_at is None:
+            if doc is not None and doc.deleted_at is None and doc.extraction_status == "extracting":
                 doc.extraction_status = "failed"
                 doc.extraction_error = strip_nul_bytes(str(exc)[:600]) or "AI Vision extraction failed."
                 doc.updated_at = utcnow()
@@ -185,24 +430,59 @@ def _run_background_extraction(
     if engine is None:
         logger.error("Non-Motor engine unavailable for background extraction of doc %s", document_id)
         return
+    did = str(document_id)
+    with _STATE_LOCK:
+        cancel_event = _CANCEL_EVENTS.get(did)
+        if cancel_event is None:
+            cancel_event = threading.Event()
+            _CANCEL_EVENTS[did] = cancel_event
+        _ACTIVE_DOC_IDS.add(did)
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-    started_mono = time.monotonic()
-    progress_cb = lambda fields: _update_doc_progress(factory, document_id, fields)
+    progress_cb = lambda fields: _update_doc_progress(factory, document_id, fields, cancel_event=cancel_event)
+    should_compare = False
 
     try:
-        progress_cb({"stage": "queued", "stage_label": "Queued — waiting for an open reading slot...", "progress_pct": 8})
+        if cancel_event.is_set():
+            return
         with _DOC_EXTRACTION_SEMAPHORE:
+            if cancel_event.is_set():
+                return
+            with _STATE_LOCK:
+                _RUNNING_DOC_IDS.add(did)
             started_mono = time.monotonic()
-            progress_cb({"stage": "downloading", "stage_label": "Preparing PDF from secure storage...", "progress_pct": 12})
+            progress_cb({
+                "stage": "preparing",
+                "stage_label": "Starting AI reader...",
+                "progress_pct": 10,
+                "started_at": utcnow().isoformat(),
+            })
             pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
-            kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage, archive_fast_mode=archive_fast_mode)
+            if cancel_event.is_set():
+                return
+            kwargs = _build_extract_kwargs(
+                factory, session_id, filename, slot, actor_user_id, progress_cb,
+                skip_triage=skip_triage, archive_fast_mode=archive_fast_mode,
+                cancel_check=cancel_event.is_set,
+            )
             payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
             duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
-            should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)
+            should_compare = _persist_extraction_success(
+                factory, session_id, document_id, payload, meta, duration_seconds, auto_compare, cancel_event=cancel_event
+            )
+    except ExtractionCancelledError:
+        logger.info("Non-Motor Vision extraction cancelled by user for doc %s (%s)", document_id, filename)
+        return
     except Exception as exc:
         logger.warning("Non-Motor Vision extraction failed for doc %s (%s): %s", document_id, filename, exc)
-        _persist_extraction_failure(factory, document_id, exc)
+        _persist_extraction_failure(factory, document_id, exc, cancel_event=cancel_event)
         return
+    finally:
+        with _STATE_LOCK:
+            _RUNNING_DOC_IDS.discard(did)
+            _ACTIVE_DOC_IDS.discard(did)
+            if _CANCEL_EVENTS.get(did) is cancel_event:
+                _CANCEL_EVENTS.pop(did, None)
+        gc.collect()
 
     if should_compare:
         _run_background_ai_comparison(settings, session_id=session_id, actor_user_id=actor_user_id)
@@ -223,13 +503,19 @@ def _mark_doc_extracting(db: Session, session_obj: NonMotorSession, doc: NonMoto
     est_seconds = _estimate_extraction_seconds(db, pages_total, skip_triage=skip_triage)
     existing_meta = dict(doc.extraction_meta or {}) if isinstance(doc.extraction_meta, dict) else {}
     existing_meta["progress"] = {
-        "stage": "queued", "stage_label": "Starting PDF extraction...", "progress_pct": 5,
-        "started_at": now.isoformat(), "pages_total": pages_total,
-        "estimated_total_seconds": est_seconds, "estimated_remaining_seconds": est_seconds,
+        "stage": "queued",
+        "stage_label": "Queued — waiting its turn (1 PDF runs at a time)",
+        "progress_pct": 5,
+        "queued_at": now.isoformat(),
+        "started_at": None,
+        "pages_total": pages_total,
+        "estimated_total_seconds": est_seconds,
+        "estimated_remaining_seconds": est_seconds,
     }
     doc.extraction_status, doc.extraction_error, doc.extraction_meta, doc.updated_at = "extracting", None, existing_meta, now
     session_obj.updated_at = now
     flag_modified(doc, "extraction_meta")
+    _register_doc_job(str(doc.id))
     db.commit()
 
 
@@ -245,6 +531,7 @@ def start_slot_extraction(
     archive_fast_mode: bool = False,
 ) -> dict[str, Any]:
     clean_slot = validate_slot(slot)
+    recover_stale_nonmotor_jobs(db, force_all_on_startup=False, stale_minutes=20, commit=False)
     session_obj = get_active_session(db, session_id)
     _assert_session_unlocked_for_extract(session_obj)
     doc = db.scalar(select(NonMotorSessionDocument).where(NonMotorSessionDocument.session_id == session_obj.id, NonMotorSessionDocument.slot == clean_slot, NonMotorSessionDocument.deleted_at.is_(None)))
@@ -271,6 +558,7 @@ def start_all_slots_extraction(
     """Extract unextracted PDFs or re-detect all active uploaded PDF slots on an unlocked deal."""
     from app.non_motor.sessions.session_crud_service import get_session_detail
 
+    recover_stale_nonmotor_jobs(db, force_all_on_startup=False, stale_minutes=20, commit=False)
     session_obj = get_active_session(db, session_id)
     _assert_session_unlocked_for_extract(session_obj)
     active_docs = [d for d in (session_obj.documents or []) if d.deleted_at is None]

@@ -11,7 +11,7 @@ from app.non_motor.comparison.formatters import (
     slot_location_no,
     values_semantically_equal,
 )
-from app.non_motor.comparison.semantic_matcher import classify_soft_text_match
+from app.non_motor.comparison.semantic_matcher import are_piam_codes_equivalent, classify_soft_text_match
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.models import VALID_SLOTS
 
@@ -188,6 +188,12 @@ def _evaluate_cell_state(
         is_round, _diff = classify_money_rounding_diff(base_val, target_val)
         if is_round:
             return "review", f"Minor rounding difference ({delta_txt}) — looks okay, quick check recommended", delta_txt
+
+    # PIAM 4-digit vs 6-digit zero-padded subcode equivalence (e.g. 1102 <-> 110200)
+    if field_key.lower() == "piam_code" and are_piam_codes_equivalent(base_val, target_val):
+        if not has_manual_override and (t_ver == "unverified" or b_ver == "unverified"):
+            return "review", "Unverified AI read — inspect PDF to confirm", delta_txt
+        return "match", "Equivalent PIAM trade code", delta_txt
 
     is_exact = str(base_val).strip() == str(target_val).strip()
     is_equal = is_exact if compare_mode == "exact" else values_semantically_equal(base_val, target_val)
