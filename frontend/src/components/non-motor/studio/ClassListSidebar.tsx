@@ -37,7 +37,7 @@ export function ClassListSidebar({
   }
 
   return (
-    <Card className="p-3 space-y-2.5 h-fit">
+    <Card className="p-3 space-y-2.5 h-fit lg:sticky lg:top-4 lg:max-h-[calc(100dvh-96px)] lg:overflow-y-auto overscroll-contain">
       <div className="flex items-center justify-between px-1">
         <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--rl-text-muted)]">
           Insurance Types ({classes.length})

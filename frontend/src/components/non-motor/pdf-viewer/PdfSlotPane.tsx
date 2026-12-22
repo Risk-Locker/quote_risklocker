@@ -72,7 +72,9 @@ export function PdfSlotPane({
   const [scrollNonce, setScrollNonce] = useState<number>(0);
   const [pageDraft, setPageDraft] = useState<string>(String(Math.max(1, target.page || 1)));
   const [fitWidth, setFitWidth] = useState(true);
-  const [zoomPct, setZoomPct] = useState(110);
+  const [zoomPct, setZoomPct] = useState(100);
+  const fitBasePctRef = useRef<number>(100);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const [searchDraft, setSearchDraft] = useState("");
   const [activeSearch, setActiveSearch] = useState<{
     q: string;
@@ -95,7 +97,12 @@ export function PdfSlotPane({
 
   const docCacheKey = doc ? doc.sha256 || doc.id : "";
   const fullDocKey = `${sessionId}:${slot}:${docCacheKey}`;
-  const autoTargets = useMemo(() => collectAutoHighlightTargets(session, slot), [session, slot]);
+  const autoTargetsKey = `${session?.id || ""}:${slot}:${session?.comparison_status || ""}:${session?.updated_at || ""}:${session?.comparison_summary?.material_diff_count ?? 0}:${session?.comparison_summary?.minor_wording_count ?? 0}`;
+  const autoTargets = useMemo(
+    () => collectAutoHighlightTargets(session, slot),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [autoTargetsKey],
+  );
 
   const clampPage = useCallback(
     (p: number, maxLimit?: number) => Math.max(1, Math.min(Math.max(1, maxLimit ?? totalPagesRef.current), Math.round(p || 1))),
@@ -241,10 +248,38 @@ export function PdfSlotPane({
     setPageDraft(String(p));
   }, []);
 
-  const handleWheelZoom = useCallback((deltaPct: number) => {
-    setFitWidth(false);
-    setZoomPct((z) => Math.max(50, Math.min(300, z + deltaPct)));
+  const applyZoomDelta = useCallback((deltaPct: number) => {
+    setFitWidth((prevFit) => {
+      if (prevFit) {
+        setZoomPct(Math.max(50, Math.min(300, Math.round(fitBasePctRef.current + deltaPct))));
+        return false;
+      }
+      setZoomPct((z) => Math.max(50, Math.min(300, Math.round(z + deltaPct))));
+      return false;
+    });
   }, []);
+
+  const handleFitZoomPctChange = useCallback((pct: number) => {
+    fitBasePctRef.current = pct;
+  }, []);
+
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rawStep = -e.deltaY * 0.25;
+      const step =
+        rawStep > 0
+          ? Math.max(5, Math.min(20, Math.round(rawStep)))
+          : Math.min(-5, Math.max(-20, Math.round(rawStep)));
+      applyZoomDelta(step);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [applyZoomDelta]);
 
   function runManualSearch() {
     const q = searchDraft.trim();
@@ -283,16 +318,16 @@ export function PdfSlotPane({
   const matchIdx = Math.max(0, matches.findIndex((m) => m.page === viewPage));
 
   return (
-    <div data-testid={`pdf-pane-${slot}`} className="flex h-full min-h-0 flex-col bg-white overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--rl-border)] bg-[#f8f9fa] px-2.5 py-1.5 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
+    <div ref={paneRef} data-testid={`pdf-pane-${slot}`} className="flex h-full min-h-0 flex-col bg-white overflow-hidden">
+      <div className="flex flex-col gap-1.5 border-b border-[var(--rl-border)] bg-[#f8f9fa] px-2.5 py-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 w-full min-w-0">
           {pinnedMaster ? (
-            <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shrink-0">
+            <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white whitespace-nowrap shrink-0">
               <PushPin size={10} weight="fill" />
               {meta.shortLabel} · Master Key
             </span>
           ) : switchableSlots && switchableSlots.length > 0 && onSwitchSlot ? (
-            <div className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-0.5 gap-0.5">
+            <div className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-0.5 gap-0.5 shrink-0">
               {switchableSlots.map((s) => {
                 const sDoc = documents?.[s];
                 const active = s === slot;
@@ -302,7 +337,7 @@ export function PdfSlotPane({
                     type="button"
                     disabled={!sDoc}
                     onClick={() => onSwitchSlot(s)}
-                    className={`rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    className={`rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       active
                         ? "bg-[var(--rl-black)] text-white"
                         : "text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
@@ -319,7 +354,7 @@ export function PdfSlotPane({
             </span>
           )}
           {doc && (
-            <span className="truncate text-[10.5px] text-[var(--rl-text-muted)] max-w-[120px]" title={doc.original_filename}>
+            <span className="truncate min-w-0 flex-1 text-[10.5px] text-[var(--rl-text-muted)]" title={doc.original_filename}>
               {doc.original_filename}
             </span>
           )}
@@ -331,9 +366,9 @@ export function PdfSlotPane({
               href={annotatedDownloadUrl}
               download={`highlighted_${doc.original_filename}`}
               title="Download PDF with all differences automatically highlighted"
-              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-black)] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-black)] bg-[var(--rl-black)] px-1.5 py-0.5 text-[10.5px] font-semibold text-white whitespace-nowrap shrink-0 hover:opacity-90"
             >
-              <DownloadSimple size={11} weight="bold" />
+              <DownloadSimple size={11} weight="bold" className="shrink-0" />
               Download
             </a>
             <a
@@ -341,17 +376,18 @@ export function PdfSlotPane({
               target="_blank"
               rel="noopener noreferrer"
               title="Open PDF with highlighted differences in a new tab"
-              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)] whitespace-nowrap shrink-0 hover:border-[var(--rl-black)]"
             >
-              <Highlighter size={11} weight="bold" className="text-[var(--rl-red)]" />
+              <Highlighter size={11} weight="bold" className="text-[var(--rl-red)] shrink-0" />
               Highlighted PDF
             </a>
             <a
               href={rawPdfUrl}
               target="_blank"
               rel="noopener noreferrer"
+              aria-label="Open original PDF in a new tab"
               title="Open original PDF in a new tab"
-              className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-1 text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+              className="inline-flex items-center rounded-[4px] border border-[var(--rl-border)] bg-white p-1 shrink-0 text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
             >
               <ArrowSquareOut size={11} weight="bold" />
             </a>
@@ -399,10 +435,7 @@ export function PdfSlotPane({
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => {
-                  setFitWidth(false);
-                  setZoomPct((z) => Math.max(50, z - 15));
-                }}
+                onClick={() => applyZoomDelta(-15)}
                 aria-label="Zoom out"
                 title="Zoom out (or hold Ctrl + Scroll)"
                 className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
@@ -411,7 +444,12 @@ export function PdfSlotPane({
               </button>
               <button
                 type="button"
-                onClick={() => setFitWidth((v) => !v)}
+                onClick={() => {
+                  setFitWidth((v) => {
+                    if (v) setZoomPct(Math.max(50, Math.min(300, fitBasePctRef.current)));
+                    return !v;
+                  });
+                }}
                 title="Fit Width (or hold Ctrl + Scroll to zoom 50%–300%)"
                 className="rounded-[4px] border border-[var(--rl-border)] px-1.5 py-0.2 font-mono text-[10px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
               >
@@ -419,10 +457,7 @@ export function PdfSlotPane({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setFitWidth(false);
-                  setZoomPct((z) => Math.min(300, z + 15));
-                }}
+                onClick={() => applyZoomDelta(15)}
                 aria-label="Zoom in"
                 title="Zoom in (or hold Ctrl + Scroll)"
                 className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
@@ -431,7 +466,7 @@ export function PdfSlotPane({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 flex-1 min-w-[95px] max-w-[160px]">
+            <div className="flex items-center gap-1 flex-1 min-w-[100px] max-w-[160px]">
               <input
                 type="text"
                 value={searchDraft}
@@ -511,7 +546,7 @@ export function PdfSlotPane({
             onTotalPages={setDetectedPages}
             onVisiblePageChange={handleVisiblePageChange}
             onPdfLoaded={handlePdfLoaded}
-            onWheelZoom={handleWheelZoom}
+            onFitZoomPctChange={handleFitZoomPctChange}
           />
         </>
       ) : (

@@ -92,11 +92,22 @@ def build_core_risk_prompt(*, slot: str, batch_pages: list[int], total_pages: in
         "1. RENEWAL PERIOD: For a Renewal Quotation, extract the NEW / PROPOSED renewal Period of Insurance (`period_from`, `period_to`), NEVER the expiring prior policy period.\n"
         "2. STACKED ENDORSEMENTS: Record every endorsement (`*001`, `*003`, etc.) in `endorsements` chronologically and reflect the LATEST amended truth (risk address, plots, insured, mortgagees) in `policy_summary`.\n"
         "3. INSURED VS INTERESTED PARTIES: Keep `insured_name` clean and place bank/mortgagee/chargee/leasing lists in `interested_parties` when printed separately.\n"
-        "4. CORE FIELDS: Extract `insurer`, `policy_or_quote_no`, `document_type`, `date_of_issue`, `invoice_no`, `replacing_policy_no`, `policy_class`, `scope_of_cover`, `location_no`, `risk_location`, `construction_class`, `occupied_as`, `piam_code`, `tariff_group`, `basic_rate`, `currency`, `total_sum_insured`, `total_payable`. Use `null` if not printed.\n"
+        "4. CORE FIELDS: Populate ALL of these in `policy_summary` whenever printed on these pages (use `null` only if truly absent): "
+        "`insured_name`, `insured_brn`, `correspondence_address`, `interested_parties`, `period_from`, `period_to`, "
+        "`insurer`, `policy_or_quote_no`, `document_type`, `date_of_issue`, `invoice_no`, `replacing_policy_no`, "
+        "`policy_class`, `scope_of_cover`, `location_no`, `risk_location`, `construction_class`, `occupied_as`, "
+        "`piam_code`, `tariff_group`, `basic_rate`, `currency`, `total_sum_insured`, `total_payable`. "
+        "Format all money fields as 2-decimal strings (e.g. \"1,000,000.00\", \"690.40\"), never bare numbers.\n"
         "5. `custom_fields`: Extract every class-specific / template row key listed above into `custom_fields: {field_key: value}`.\n"
         "6. `field_evidence`: Map each populated `policy_summary` or `custom_fields` key to `{page_number: int, evidence_quote: string}`.\n"
         "7. `page_logs`: Emit one entry per Physical page shown above (`page_number`, `page_role`, `detected_summary`, `items_found`).\n\n"
-        'Return strict JSON: {"policy_summary": {...}, "custom_fields": {...}, "field_evidence": {field_key: {"page_number": int, "evidence_quote": string}}, '
+        'Return strict JSON: {"policy_summary": {"insured_name": string|null, "insured_brn": string|null, "correspondence_address": string|null, '
+        '"interested_parties": string|null, "period_from": string|null, "period_to": string|null, "insurer": string|null, '
+        '"policy_or_quote_no": string|null, "document_type": string|null, "date_of_issue": string|null, "invoice_no": string|null, '
+        '"replacing_policy_no": string|null, "policy_class": string|null, "scope_of_cover": string|null, "location_no": string|null, '
+        '"risk_location": string|null, "construction_class": string|null, "occupied_as": string|null, "piam_code": string|null, '
+        '"tariff_group": string|null, "basic_rate": string|null, "currency": string|null, "total_sum_insured": string|null, '
+        '"total_payable": string|null}, "custom_fields": {...}, "field_evidence": {field_key: {"page_number": int, "evidence_quote": string}}, '
         '"locations_and_risks": [{"location_no": string|null, "address_or_site": string, "occupancy_or_business": string|null, "construction_or_spec": string|null, "codes_or_rates": string|null, "evidence_quote": string, "page_number": int}], '
         '"endorsements": [{"endorsement_no": string|null, "effective_date": string|null, "additional_or_refund_due": string|null, "summary": string, "evidence_quote": string, "page_number": int}], '
         '"page_logs": [{"page_number": int, "page_role": string, "detected_summary": string, "items_found": int}]}'

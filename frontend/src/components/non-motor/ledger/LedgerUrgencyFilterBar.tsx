@@ -38,8 +38,8 @@ export function LedgerUrgencyFilterBar({
 }: LedgerUrgencyFilterBarProps) {
   return (
     <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white px-3.5 py-2.5 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e2e4ea]">
-        <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#e2e4ea]">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#64748b] mr-1 shrink-0">
             <CalendarBlank size={13} weight="bold" />
             Expiry Timeline
@@ -66,7 +66,7 @@ export function LedgerUrgencyFilterBar({
             </button>
           ))}
           <span className="h-4 w-px bg-[#d8dae0] mx-1 shrink-0" />
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {monthsOfYear.map((m) => {
               const active = selectedMonth === m.month;
               return (
@@ -146,8 +146,8 @@ export function LedgerUrgencyFilterBar({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-          <div className="relative w-full sm:w-72">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative w-full sm:w-56 xl:w-64">
             <MagnifyingGlass size={14} weight="bold" className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#64748b]" />
             <Input
               value={search}
@@ -173,7 +173,7 @@ export function LedgerUrgencyFilterBar({
               aria-label="Filter by insurer"
               value={insurerFilter}
               onChange={(e) => onInsurerFilterChange(e.target.value)}
-              className="h-8 rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
+              className="h-8 max-w-[155px] rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
             >
               <option value="all">All Insurers</option>
               {insurerOptions.map((ins) => <option key={ins} value={ins}>{ins}</option>)}
@@ -183,7 +183,7 @@ export function LedgerUrgencyFilterBar({
               aria-label="Filter by policy class"
               value={classFilter}
               onChange={(e) => onClassFilterChange(e.target.value)}
-              className="h-8 rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
+              className="h-8 max-w-[155px] rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
             >
               <option value="all">All Classes</option>
               {classOptions.map((cls) => <option key={cls} value={cls}>{cls}</option>)}

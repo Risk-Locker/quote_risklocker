@@ -1,10 +1,10 @@
 "use client";
 
+import { WarningCircle, X } from "@phosphor-icons/react";
 import { CreateNonMotorDealModal } from "./ledger/CreateNonMotorDealModal";
 import { LedgerBulkActionBar } from "./ledger/LedgerBulkActionBar";
 import { LedgerDealsTable } from "./ledger/LedgerDealsTable";
 import { LedgerKpiAndAiStrip } from "./ledger/LedgerKpiAndAiStrip";
-import { LedgerQuickDropCard } from "./ledger/LedgerQuickDropCard";
 import { LedgerUrgencyFilterBar } from "./ledger/LedgerUrgencyFilterBar";
 import { useNonMotorLedgerState } from "./ledger/useNonMotorLedgerState";
 
@@ -12,35 +12,33 @@ export function NonMotorSessionsView() {
   const st = useNonMotorLedgerState();
 
   return (
-    <section className="w-full max-w-full min-w-0 space-y-3.5 pb-16">
+    <section className="w-full max-w-full min-w-0 space-y-3.5 pb-24">
       <LedgerKpiAndAiStrip
         health={st.health}
         counts={st.counts}
         activeTab={st.activeTab}
-        quickUploading={st.quickUploading}
         loading={st.loading}
-        quickDropInputRef={st.quickDropInputRef}
         onSelectTab={st.setActiveTab}
         onRefresh={() => {
           void st.refresh();
         }}
-        onQuickDropFiles={(files) => {
-          void st.handleQuickDropFiles(files);
-        }}
         onOpenCreate={() => st.setCreateOpen(true)}
       />
 
-      <LedgerQuickDropCard
-        quickUploading={st.quickUploading}
-        dragActive={st.dragActive}
-        errorBanner={st.errorBanner}
-        quickDropInputRef={st.quickDropInputRef}
-        onDragActiveChange={st.setDragActive}
-        onDropFiles={(files) => {
-          void st.handleQuickDropFiles(files);
-        }}
-        onDismissError={st.clearErrorBanner}
-      />
+      {st.errorBanner && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-[var(--rl-radius-sm)] border border-[var(--rl-red)]/35 bg-[var(--rl-red-light)] px-3.5 py-2 text-[12px] text-[var(--rl-red)]"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <WarningCircle size={15} weight="fill" />
+            <span>{st.errorBanner}</span>
+          </div>
+          <button type="button" onClick={st.clearErrorBanner} aria-label="Dismiss error" className="rounded p-1 hover:bg-white/60 cursor-pointer">
+            <X size={13} weight="bold" />
+          </button>
+        </div>
+      )}
 
       <LedgerUrgencyFilterBar
         availableYears={st.availableYears}
@@ -102,10 +100,17 @@ export function NonMotorSessionsView() {
 
       <CreateNonMotorDealModal
         createOpen={st.createOpen}
+        clientOptions={st.clientOptions}
+        newClientName={st.newClientName}
+        newClientId={st.newClientId}
         newTitle={st.newTitle}
         newClass={st.newClass}
         creating={st.creating}
         onCreateOpenChange={st.setCreateOpen}
+        onNewClientChange={(name, id) => {
+          st.setNewClientName(name);
+          st.setNewClientId(id);
+        }}
         onNewTitleChange={st.setNewTitle}
         onNewClassChange={st.setNewClass}
         onConfirmCreate={() => {

@@ -141,21 +141,22 @@ def render_page_images_for_extraction(
     page_numbers: list[int],
     *,
     scanned_pages: set[int] | None = None,
-    max_bytes_per_page: int = 900_000,
+    max_bytes_per_page: int = 420_000,
 ) -> dict[int, str]:
-    """Render high-resolution base64 JPEG images for selected 1-based physical pages."""
+    """Render base64 JPEG images tuned for fast upload (crisp 1.65x digital, 2.5x scanned)."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     scanned = scanned_pages or set()
     try:
         images: dict[int, str] = {}
         for pno in sorted({int(p) for p in page_numbers if 1 <= int(p) <= doc.page_count}):
             is_sc = pno in scanned
-            scale = 2.9 if is_sc else 2.2
-            quality = 88 if is_sc else 85
+            scale = 2.5 if is_sc else 1.65
+            quality = 85 if is_sc else 80
+            cap = 750_000 if is_sc else max_bytes_per_page
             page = doc[pno - 1]
             jpeg_bytes = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("jpeg", jpg_quality=quality)
             for _ in range(2):
-                if len(jpeg_bytes) <= max_bytes_per_page:
+                if len(jpeg_bytes) <= cap:
                     break
                 scale *= 0.8
                 jpeg_bytes = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("jpeg", jpg_quality=quality)

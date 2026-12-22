@@ -42,7 +42,7 @@ export function LedgerDealsTable({
       <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white p-10 text-center space-y-2.5">
         <h2 className="text-[17px] font-bold text-[#111318]">No Non-Motor deals yet</h2>
         <p className="text-[13px] text-[#64748b] max-w-lg mx-auto">
-          Drop an Existing Policy PDF above or click <strong>New Deal</strong> to initiate a Policy-No.-anchored renewal tracker.
+          Click <strong>New Policy Deal</strong> above to create a policy, drop its PDFs, and run AI checks.
         </p>
       </div>
     );
@@ -64,11 +64,11 @@ export function LedgerDealsTable({
   const allChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
 
   return (
-    <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-x-auto">
-      <table className="w-full text-left border-collapse text-[12px] tabular-nums">
+    <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white max-h-[calc(100dvh-260px)] min-h-[360px] overflow-auto overscroll-contain scroll-pt-10">
+      <table className="w-full text-left border-collapse text-[11.5px] tabular-nums">
         <thead>
-          <tr className="border-b border-[#d8dae0] bg-[#f2f3f6] text-[10.5px] font-bold uppercase tracking-wider text-[#475569]">
-            <th className="py-2.5 px-2 border-r border-[#dcdce2] w-8 text-center">
+          <tr className="text-[10px] font-bold uppercase tracking-wider text-[#475569]">
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2] w-7 text-center">
               <input
                 type="checkbox"
                 aria-label="Select all visible deals"
@@ -77,14 +77,14 @@ export function LedgerDealsTable({
                 className="h-3.5 w-3.5 accent-[#111318] cursor-pointer"
               />
             </th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">Policy No. &amp; Cycle</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">Insured &amp; Interested</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">Insurer</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">Period &amp; Expiry</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">Situation of Risk &amp; PIAM</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2] text-right">Sum Insured / Due</th>
-            <th className="py-2.5 px-2.5 border-r border-[#dcdce2]">3-Doc Pipeline &amp; Audit</th>
-            <th className="py-2.5 px-2.5 text-right">Actions</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Policy No. &amp; Cycle</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Insured</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Insurer</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Period &amp; Expiry</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Situation of Risk</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2] text-right">Sum / Due</th>
+            <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2 px-1.5 border-r border-[#dcdce2]">Docs &amp; Stage</th>
+            <th className="sticky top-0 right-0 z-20 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0,-4px_0_8px_-4px_rgba(0,0,0,0.06)] py-2 px-1.5 text-right">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#e2e4ea]">
@@ -95,7 +95,7 @@ export function LedgerDealsTable({
 
             return (
               <tr key={item.id} className="group hover:bg-[#f8f9fb] transition-colors align-top">
-                <td className="py-3 px-2 border-r border-[#e5e7eb] text-center">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] text-center">
                   <input
                     type="checkbox"
                     aria-label={`Select ${item.insured_name || item.title}`}
@@ -105,18 +105,19 @@ export function LedgerDealsTable({
                   />
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb] space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] space-y-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {item.existing_policy_no ? (
                       <Link
                         href={`/non-motor/sessions/${item.id}` as Route}
-                        className="inline-flex items-center gap-1 rounded-[4px] border border-[#111318]/30 bg-[#f4f5f7] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#111318] hover:border-[#111318] break-all"
+                        className="inline-flex items-center gap-1 max-w-[112px] rounded-[4px] border border-[#111318]/30 bg-[#f4f5f7] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[#111318] hover:border-[#111318]"
+                        title={item.existing_policy_no}
                       >
-                        <FileText size={11} weight="bold" className="text-[#475569] shrink-0" />
-                        <span>{item.existing_policy_no}</span>
+                        <FileText size={10} weight="bold" className="text-[#475569] shrink-0" />
+                        <span className="truncate">{item.existing_policy_no}</span>
                       </Link>
                     ) : (
-                      <span className="rounded-[4px] border border-dashed border-[#cbd5e1] px-1.5 py-0.5 font-mono text-[10.5px] text-[#64748b]">
+                      <span className="rounded-[4px] border border-dashed border-[#cbd5e1] px-1.5 py-0.5 font-mono text-[10.5px] text-[#64748b] whitespace-nowrap">
                         Pending Policy No.
                       </span>
                     )}
@@ -124,7 +125,7 @@ export function LedgerDealsTable({
                   </div>
 
                   {(item.renewal_quote_no || item.renewal_policy_no) && (
-                    <div className="font-mono text-[10.5px] text-[#475569] space-y-0.5 break-all">
+                    <div className="font-mono text-[10.5px] text-[#475569] space-y-0.5 break-words">
                       {item.renewal_quote_no && <div>Quote: {item.renewal_quote_no}</div>}
                       {item.renewal_policy_no && <div className="font-semibold text-[#111318]">New Pol: {item.renewal_policy_no}</div>}
                     </div>
@@ -146,10 +147,10 @@ export function LedgerDealsTable({
                   )}
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb] space-y-1 min-w-0">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] space-y-1 min-w-0 max-w-[124px]">
                   <Link
                     href={`/non-motor/sessions/${item.id}` as Route}
-                    className="block font-bold text-[12px] text-[#111318] hover:underline line-clamp-2 break-words"
+                    className="block font-bold text-[11.5px] text-[#111318] hover:underline line-clamp-2 break-words"
                     title={item.insured_name || item.title}
                   >
                     {item.insured_name || item.title}
@@ -169,20 +170,21 @@ export function LedgerDealsTable({
                   )}
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb]">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb]">
                   <span
                     title={item.insurer_name || "Pending Insurer"}
-                    className="inline-flex items-center gap-1 rounded-[4px] border border-[#d8dae0] bg-[#f8f9fb] px-2 py-0.5 text-[11px] font-semibold text-[#111318]"
+                    className="inline-flex items-center gap-1 max-w-[92px] rounded-[4px] border border-[#d8dae0] bg-[#f8f9fb] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#111318]"
                   >
-                    <Buildings size={12} weight="bold" className="text-[#64748b] shrink-0" />
-                    <span>{shortInsurerLabel(item.insurer_name)}</span>
+                    <Buildings size={11} weight="bold" className="text-[#64748b] shrink-0" />
+                    <span className="truncate">{shortInsurerLabel(item.insurer_name)}</span>
                   </span>
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb] space-y-1">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] space-y-1 max-w-[100px]">
                   {item.existing_period_from || item.existing_period_to ? (
-                    <div className="font-mono text-[11px] font-semibold text-[#111318]">
-                      {item.existing_period_from || "?"} → {item.existing_period_to || "?"}
+                    <div className="font-mono text-[10.5px] font-semibold text-[#111318] leading-tight">
+                      <div className="whitespace-nowrap">{item.existing_period_from || "?"}</div>
+                      <div className="whitespace-nowrap">→ {item.existing_period_to || "?"}</div>
                     </div>
                   ) : (
                     <span className="text-[#64748b]">—</span>
@@ -203,8 +205,8 @@ export function LedgerDealsTable({
                   </div>
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb] space-y-1 min-w-0">
-                  <div className="flex items-start gap-1 text-[11.5px] text-[#111318]" title={item.risk_location_short || undefined}>
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] space-y-1 min-w-0 max-w-[120px]">
+                  <div className="flex items-start gap-1 text-[11px] text-[#111318]" title={item.risk_location_short || undefined}>
                     <MapPin size={12} weight="bold" className="text-[#64748b] shrink-0 mt-0.5" />
                     <span className="line-clamp-2 break-words">
                       {item.location_no ? <span className="font-mono font-bold mr-1">Loc {item.location_no} ·</span> : null}
@@ -223,13 +225,13 @@ export function LedgerDealsTable({
                   )}
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb] text-right font-mono text-[11px] space-y-0.5">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb] text-right font-mono text-[10.5px] space-y-0.5">
                   <div className="text-[#111318] font-semibold whitespace-nowrap">{item.existing_total_sum_insured || "—"}</div>
                   <div className="text-[#64748b] whitespace-nowrap">{item.existing_total_due || "—"}</div>
                   {totalDueDiff && <div className="text-[#111318] font-bold whitespace-nowrap">→ {item.renewal_total_due}</div>}
                 </td>
 
-                <td className="py-3 px-2.5 border-r border-[#e5e7eb]">
+                <td className="py-2.5 px-1.5 border-r border-[#e5e7eb]">
                   <div className="flex flex-col items-start gap-1.5">
                     <div className="inline-flex items-center gap-1 rounded-[4px] border border-[#d8dae0] bg-[#f4f5f7] p-0.5">
                       {SLOT_ORDER.map((slot) => {
@@ -241,7 +243,7 @@ export function LedgerDealsTable({
                           <span
                             key={slot}
                             title={`${meta.label}: ${d ? `${d.original_filename} (${d.extraction_status})` : "Empty"}`}
-                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold ${
                               ready
                                 ? "bg-white text-[#111318] border border-[#cbd5e1]"
                                 : busy
@@ -278,28 +280,28 @@ export function LedgerDealsTable({
                   </div>
                 </td>
 
-                <td className="py-3 px-2.5 text-right whitespace-nowrap">
+                <td className="sticky right-0 z-10 bg-white group-hover:bg-[#f8f9fb] shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.06)] py-2.5 px-1.5 text-right whitespace-nowrap">
                   <div className="inline-flex items-center gap-0.5">
                     <button
                       type="button"
                       aria-label={`Rename ${item.insured_name || item.title}`}
                       title="Rename deal"
                       onClick={() => onRename(item)}
-                      className="rounded p-1.5 text-[#64748b] hover:bg-[#f4f5f7] hover:text-[#111318] cursor-pointer"
+                      className="rounded p-1 text-[#64748b] hover:bg-[#f4f5f7] hover:text-[#111318] cursor-pointer"
                     >
-                      <PencilSimple size={14} weight="bold" />
+                      <PencilSimple size={13} weight="bold" />
                     </button>
                     <button
                       type="button"
                       aria-label={`Move ${item.insured_name || item.title} to Trash`}
                       title="Move to Non-Motor Trash"
                       onClick={() => onDelete(item)}
-                      className="rounded p-1.5 text-[#64748b] hover:bg-[var(--rl-bg)] hover:text-[#ed1c24] cursor-pointer"
+                      className="rounded p-1 text-[#64748b] hover:bg-[var(--rl-bg)] hover:text-[#ed1c24] cursor-pointer"
                     >
-                      <Trash size={14} weight="bold" />
+                      <Trash size={13} weight="bold" />
                     </button>
                     <Link href={`/non-motor/sessions/${item.id}` as Route}>
-                      <Button variant="primary" size="sm" icon={<ArrowRight size={13} weight="bold" />}>Open</Button>
+                      <Button variant="primary" size="sm" className="min-h-[28px] px-2 text-[11.5px]" icon={<ArrowRight size={11} weight="bold" />}>Open</Button>
                     </Link>
                   </div>
                 </td>

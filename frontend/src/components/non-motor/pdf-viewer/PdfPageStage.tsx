@@ -29,7 +29,7 @@ type PdfPageStageProps = {
   onTotalPages?: (total: number) => void;
   onVisiblePageChange?: (page: number) => void;
   onPdfLoaded?: (pdfDoc: PDFDocumentProxy) => void;
-  onWheelZoom?: (deltaPct: number) => void;
+  onFitZoomPctChange?: (pct: number) => void;
 };
 
 export function PdfPageStage({
@@ -49,7 +49,7 @@ export function PdfPageStage({
   onTotalPages,
   onVisiblePageChange,
   onPdfLoaded,
-  onWheelZoom,
+  onFitZoomPctChange,
 }: PdfPageStageProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -64,32 +64,19 @@ export function PdfPageStage({
 
   const onTotalPagesRef = useRef(onTotalPages);
   const onPdfLoadedRef = useRef(onPdfLoaded);
-  const onWheelZoomRef = useRef(onWheelZoom);
+  const onFitZoomPctChangeRef = useRef(onFitZoomPctChange);
   useEffect(() => {
     onTotalPagesRef.current = onTotalPages;
     onPdfLoadedRef.current = onPdfLoaded;
-    onWheelZoomRef.current = onWheelZoom;
-  }, [onTotalPages, onPdfLoaded, onWheelZoom]);
+    onFitZoomPctChangeRef.current = onFitZoomPctChange;
+  }, [onTotalPages, onPdfLoaded, onFitZoomPctChange]);
 
-  // Smooth Ctrl + Scroll (and trackpad pinch) zoom strictly inside the PDF viewer
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const rawStep = -e.deltaY * 0.25;
-      const step = rawStep > 0 ? Math.max(4, Math.min(18, Math.round(rawStep))) : Math.min(-4, Math.max(-18, Math.round(rawStep)));
-      onWheelZoomRef.current?.(step);
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    const initW = el.clientWidth;
+    if (initW > 80) setContainerWidth(Math.floor(initW));
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width;
       if (w && w > 80) {
@@ -99,6 +86,25 @@ export function PdfPageStage({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const displayCssWidth = fitWidth
+    ? Math.max(160, containerWidth - 24)
+    : Math.max(160, Math.round((zoomPct / 100) * 680));
+
+  const [renderCssWidth, setRenderCssWidth] = useState<number>(displayCssWidth);
+
+  useEffect(() => {
+    const fitPct = Math.max(40, Math.min(200, Math.round(((containerWidth - 28) / 680) * 100)));
+    onFitZoomPctChangeRef.current?.(fitPct);
+  }, [containerWidth]);
+
+  // Debounce heavy PDF.js canvas redraws by 200ms while CSS scales instantaneously at 60fps
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setRenderCssWidth((prev) => (Math.abs(prev - displayCssWidth) >= 2 ? displayCssWidth : prev));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [displayCssWidth]);
 
   useEffect(() => {
     let alive = true;
@@ -187,16 +193,12 @@ export function PdfPageStage({
     if (pno === focusPage) setRenderedTick((n) => n + 1);
   }, [focusPage]);
 
-  const targetCssWidth = fitWidth
-    ? Math.max(240, containerWidth - 28)
-    : Math.max(240, Math.round((zoomPct / 100) * 680));
-
   const pageNumbers = pdfDoc ? Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1) : [];
 
   return (
     <div
       ref={scrollContainerRef}
-      className="flex-1 min-h-0 overflow-auto bg-[#f0f1f4] p-3 flex flex-col items-center gap-3"
+      className="flex-1 min-h-0 overflow-auto overscroll-contain bg-[#f0f1f4] p-3 flex flex-col items-center gap-3"
     >
       {loadState === "loading" && (
         <div className="min-h-[360px] w-full flex items-center justify-center text-[11.5px] font-mono text-[var(--rl-text-muted)]">
@@ -227,7 +229,8 @@ export function PdfPageStage({
             pdfDoc={pdfDoc}
             docKey={`${sessionId}:${slot}:${docCacheKey}`}
             pageNumber={pno}
-            targetCssWidth={targetCssWidth}
+            displayCssWidth={displayCssWidth}
+            renderCssWidth={renderCssWidth}
             aspectRatio={aspectRatio}
             focusBoxes={pno === focusPage ? boxes : []}
             activeBoxIndex={activeBoxIndex}

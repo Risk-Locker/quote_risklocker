@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, EyeSlash, PencilSimple, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +33,13 @@ export function RowOverridePopover({
   const [drafts, setDrafts] = useState<Partial<Record<NonMotorSlotKey, string>>>({});
   const [note, setNote] = useState(row.override_note || "");
   const [autoLearn, setAutoLearn] = useState(true);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   if (locked) return null;
 
@@ -108,13 +115,14 @@ export function RowOverridePopover({
         >
           <div
             role="dialog"
+            aria-modal="true"
             aria-label={`Override ${row.label}`}
-            className="w-full max-w-md rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white p-4 shadow-[var(--rl-shadow-lift)] space-y-3"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white p-4 shadow-[var(--rl-shadow-lift)] space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--rl-border)] pb-2">
               <div className="text-[13.5px] font-bold text-[var(--rl-text-strong)]">Edit / Accept: {row.label}</div>
-              <button type="button" onClick={() => setOpen(false)} className="text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] cursor-pointer">
+              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] cursor-pointer">
                 <X size={14} weight="bold" />
               </button>
             </div>

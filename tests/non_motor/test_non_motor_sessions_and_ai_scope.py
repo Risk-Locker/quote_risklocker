@@ -1550,6 +1550,7 @@ def _setup_phase2_env(monkeypatch):
             bucket_store.pop((self._bucket, object_key), None)
 
     monkeypatch.setattr("app.non_motor.sessions.slot_document_service.SupabaseStorage", FakeStorage)
+    monkeypatch.setattr("app.non_motor.sessions.smart_slot_service.SupabaseStorage", FakeStorage)
     monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.SupabaseStorage", FakeStorage)
     monkeypatch.setattr("app.non_motor.trash.trash_service.SupabaseStorage", FakeStorage)
     monkeypatch.setattr("app.non_motor.trash.trash_bulk_service.SupabaseStorage", FakeStorage)
@@ -2622,4 +2623,222 @@ def test_nonmotor_phase3_pdf_page_render_and_bbox_locator():
     assert res_none["page"] == 2
     assert res_none["match_kind"] == "page_only"
     assert res_none["boxes"] == []
+
+
+def test_v36_1_sanitize_pdf_strips_javascript_and_keeps_password_rejected() -> None:
+    import io
+    import pikepdf
+    import pytest
+    from app.services.document_security import sanitize_pdf_bytes
+    from app.non_motor.extraction.vision_runner import _all_present_core_text_verified
+
+    base_pdf = _make_sample_pdf(["ALLIANZ FIRE SCHEDULE — RM 1,250.00"])
+    with pikepdf.open(io.BytesIO(base_pdf)) as pdf:
+        pdf.Root["/OpenAction"] = pikepdf.Dictionary(S=pikepdf.Name("/JavaScript"), JS="app.alert(1)")
+        pdf.Root["/Names"] = pikepdf.Dictionary(
+            JavaScript=pikepdf.Dictionary(
+                Names=pikepdf.Array(["print", pikepdf.Dictionary(S=pikepdf.Name("/JavaScript"), JS="this.print(true)")])
+            )
+        )
+        pdf.pages[0]["/Annots"] = pikepdf.Array([
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Annot"),
+                Subtype=pikepdf.Name("/Link"),
+                Rect=pikepdf.Array([0, 0, 50, 20]),
+                A=pikepdf.Dictionary(S=pikepdf.Name("/JavaScript"), JS="void(0)"),
+            )
+        ])
+        buf = io.BytesIO()
+        pdf.save(buf)
+        dirty_pdf = buf.getvalue()
+
+    clean_bytes, info = sanitize_pdf_bytes(dirty_pdf)
+    assert info["pages"] == 1
+    assert info["structure"] == "sanitized_clean"
+    assert "javascript" in info["stripped_markers"]
+    assert "open_action" in info["stripped_markers"]
+    assert b"/JavaScript" not in clean_bytes
+    assert b"/OpenAction" not in clean_bytes
+
+    # Encrypted PDF still raises clear plain-English error
+    with pikepdf.open(io.BytesIO(base_pdf)) as pdf:
+        enc_buf = io.BytesIO()
+        pdf.save(enc_buf, encryption=pikepdf.Encryption(owner="own", user="usr", R=4))
+        encrypted_pdf = enc_buf.getvalue()
+    with pytest.raises(ValueError, match="password-protected"):
+        sanitize_pdf_bytes(encrypted_pdf)
+
+    # Fast deterministic consensus guard skips only when all present critical fields are text_verified
+    verified_payload = {
+        "policy_summary": {"insured_name": "BCB", "period_from": "2026-01-01", "period_to": "2026-12-31", "total_sum_insured": "1000000.00"},
+        "premium_breakdown": {"gross_premium": "100.00", "total_payable": "118.00"},
+        "policy_summary_provenance": {
+            "insured_name": {"verification": "text_verified"},
+            "period_from": {"verification": "text_verified"},
+            "period_to": {"verification": "text_verified"},
+            "total_sum_insured": {"verification": "text_verified"},
+        },
+        "premium_breakdown_provenance": {
+            "gross_premium": {"verification": "text_verified"},
+            "total_payable": {"verification": "text_verified"},
+        },
+    }
+    assert _all_present_core_text_verified(verified_payload) is True
+    unverified_payload = {**verified_payload, "policy_summary_provenance": {**verified_payload["policy_summary_provenance"], "insured_name": {"verification": "visual"}}}
+    assert _all_present_core_text_verified(unverified_payload) is False
+
+
+def test_v36_1_smart_upload_slot_swap_activity_and_single_active_rollover(monkeypatch):
+    from app.non_motor.studio import ensure_studio_seeded
+
+    primary_engine, primary_db, nm_engine, nm_factory, _nm_admin, _nm_staff, _motor_only = _setup_phase2_env(monkeypatch)
+    with nm_factory() as seed_db:
+        ensure_studio_seeded(seed_db)
+
+    pdf_existing = _make_sample_pdf(["POLICY SCHEDULE", "Policy No: FR-2025-01", "Period: 01/01/2025 to 31/12/2025"])
+    pdf_quote = _make_sample_pdf(["RENEWAL INVITATION QUOTATION", "Quotation No: QTN-2026-88", "Period: 01/01/2026 to 31/12/2026"])
+    pdf_renewal = _make_sample_pdf(["POLICY SCHEDULE", "Policy No: FR-2026-01", "Period: 01/01/2026 to 31/12/2026"])
+
+    try:
+        client = TestClient(app)
+        created = client.post(
+            "/api/non-motor/sessions",
+            json={
+                "client_name": "Sunrise Bakery Sdn Bhd",
+                "policy_class": "Fire & Property",
+                "title": "",
+            },
+        )
+        assert created.status_code == 200
+        sess = created.json()
+        sid = sess["id"]
+        assert sess["client_id"] is not None
+        assert sess["program_id"] is not None
+        assert "fire" in (sess["class_ids"] or [])
+        assert "Sunrise Bakery Sdn Bhd" in sess["title"]
+
+        # Smart upload places 3 mixed PDFs into exact right boxes WITHOUT auto-starting AI extraction
+        up_res = client.post(
+            f"/api/non-motor/sessions/{sid}/documents/smart-upload",
+            files=[
+                ("files", ("new_policy.pdf", pdf_renewal, "application/pdf")),
+                ("files", ("offer_letter.pdf", pdf_quote, "application/pdf")),
+                ("files", ("old_policy.pdf", pdf_existing, "application/pdf")),
+            ],
+        )
+        assert up_res.status_code == 200
+        up_body = up_res.json()
+        docs = up_body["session"]["documents"]
+        assert docs["existing_policy"]["original_filename"] == "old_policy.pdf"
+        assert docs["renewal_quotation"]["original_filename"] == "offer_letter.pdf"
+        assert docs["renewal_policy"]["original_filename"] == "new_policy.pdf"
+        for slot in ("existing_policy", "renewal_quotation", "renewal_policy"):
+            assert docs[slot]["extraction_status"] == "uploaded"
+
+        # Atomic swap exchanges existing_policy <-> renewal_policy cleanly
+        sw_res = client.post(
+            f"/api/non-motor/sessions/{sid}/documents/swap",
+            json={"from_slot": "existing_policy", "to_slot": "renewal_policy"},
+        )
+        assert sw_res.status_code == 200
+        sw_docs = sw_res.json()["documents"]
+        assert sw_docs["existing_policy"]["original_filename"] == "new_policy.pdf"
+        assert sw_docs["renewal_policy"]["original_filename"] == "old_policy.pdf"
+
+        # Swap back & verify Activity feed + only_unextracted filter
+        client.post(
+            f"/api/non-motor/sessions/{sid}/documents/swap",
+            json={"from_slot": "existing_policy", "to_slot": "renewal_policy"},
+        )
+        from app.non_motor.models import NonMotorSessionDocument
+
+        with nm_factory() as ddb:
+            ex_doc = ddb.query(NonMotorSessionDocument).filter_by(session_id=sid, slot="existing_policy", deleted_at=None).first()
+            qt_doc = ddb.query(NonMotorSessionDocument).filter_by(session_id=sid, slot="renewal_quotation", deleted_at=None).first()
+            assert ex_doc is not None and qt_doc is not None
+            ex_doc.extraction_status = "ready"
+            qt_doc.extraction_status = "extracting"
+            qt_doc.extraction_meta = {"progress": {"stage": "reading", "progress_pct": 42}}
+            ddb.commit()
+
+        act = client.get("/api/non-motor/activity").json()
+        assert act["running_count"] == 1
+        assert act["running"][0]["slot"] == "renewal_quotation"
+        assert act["running"][0]["progress_pct"] == 42
+        assert any(r["slot"] == "existing_policy" and r["status"] == "ready" for r in act["recent"])
+
+        # only_unextracted=true skips ready slot (existing_policy) and never re-extracts it
+        monkeypatch.setattr("app.non_motor.sessions.extraction_orchestrator.threading.Thread", lambda **kw: SimpleNamespace(start=lambda: None))
+        with nm_factory() as ddb:
+            qt_doc = ddb.query(NonMotorSessionDocument).filter_by(session_id=sid, slot="renewal_quotation", deleted_at=None).first()
+            qt_doc.extraction_status = "uploaded"
+            ddb.commit()
+        ex_res = client.post(f"/api/non-motor/sessions/{sid}/extract-all?only_unextracted=true")
+        assert ex_res.status_code == 200
+        ex_docs = ex_res.json()["documents"]
+        assert ex_docs["existing_policy"]["extraction_status"] == "ready"
+        assert ex_docs["renewal_quotation"]["extraction_status"] == "extracting"
+        assert ex_docs["renewal_policy"]["extraction_status"] == "extracting"
+
+        # Single-active-row rollover: approving issued policy archives current cycle so ONLY 1 active row exists!
+        ap_res = client.post(
+            f"/api/non-motor/sessions/{sid}/verify-stage",
+            json={"stage": "verified_complete", "auto_chain_next_renewal": True},
+        )
+        assert ap_res.status_code == 200
+        approved = ap_res.json()
+        assert approved["is_historical_archive"] is True
+        assert approved["archive_reason"] == "superseded_by_renewal"
+        assert approved["next_session_id"] is not None
+        active_ledger = client.get("/api/non-motor/ledger").json()["sessions"]
+        assert len(active_ledger) == 1
+        assert active_ledger[0]["id"] == approved["next_session_id"]
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+def test_v36_1_extraction_prompt_grounder_self_corrector_and_verified_guard():
+    from app.non_motor.extraction.extraction_prompts import build_core_risk_prompt
+    from app.non_motor.extraction.page_grounder import build_page_token_index, find_quote_pages
+    from app.non_motor.extraction.self_corrector import _apply_patches, _find_proof_failures
+    from app.non_motor.extraction.vision_runner import _all_present_core_text_verified
+
+    # 1. Core prompt explicitly requests identity, dates & formatted money strings
+    prompt = build_core_risk_prompt(slot="existing_policy", batch_pages=[1], total_pages=4, filename="qbe.pdf")
+    for key in ("insured_name", "insured_brn", "correspondence_address", "interested_parties", "period_from", "period_to"):
+        assert key in prompt
+
+    # 2. Grounder matches numeric floats & Malaysian date formats without regex
+    norm_by_page, _, _ = build_page_token_index({
+        1: {"text": "Period: 23 Dec 2026 to 22 Dec 2027\nTotal Sum Insured: RM 1,000,000.00\nTotal Payable: RM 690.40"}
+    })
+    assert find_quote_pages(norm_by_page, 690.4) == [1]
+    assert find_quote_pages(norm_by_page, 1000000.0) == [1]
+    assert find_quote_pages(norm_by_page, "23/12/2026") == [1]
+    assert find_quote_pages(norm_by_page, "22/12/2027") == [1]
+
+    # 3. Self-corrector flags missing identity/dates on cycle 1 & never wipes text_verified via __NULL__
+    sample_merged = {
+        "policy_summary": {"insured_name": None, "period_from": None, "period_to": None, "total_sum_insured": "1,000,000.00", "total_payable": "690.40"},
+        "premium_breakdown": {"gross_premium": "630.00", "total_payable": "690.40"},
+        "policy_summary_provenance": {"total_sum_insured": {"verification": "text_verified"}},
+        "premium_breakdown_provenance": {"total_payable": {"verification": "text_verified"}},
+    }
+    _, unv_c1, _ = _find_proof_failures(sample_merged, blueprint=None, math_audit={"verified": True}, cycle=1)
+    assert "insured_name" in unv_c1 and "period_from" in unv_c1 and "period_to" in unv_c1
+    _apply_patches(sample_merged, {"policy_summary_patch": {"total_sum_insured": "__NULL__"}})
+    assert sample_merged["policy_summary"]["total_sum_insured"] == "1,000,000.00"
+
+    # 4. Verified guard requires insured_name, period_from, and period_to to be present & verified
+    assert _all_present_core_text_verified(sample_merged) is False
+    full_ok = {
+        "policy_summary": {"insured_name": "RAMACON", "period_from": "23/12/2026", "period_to": "22/12/2027", "total_sum_insured": "300,000.00"},
+        "premium_breakdown": {"gross_premium": "5,250.00", "total_payable": "5,680.00"},
+        "policy_summary_provenance": {k: {"verification": "text_verified"} for k in ("insured_name", "period_from", "period_to", "total_sum_insured")},
+        "premium_breakdown_provenance": {k: {"verification": "text_verified"} for k in ("gross_premium", "total_payable")},
+    }
+    assert _all_present_core_text_verified(full_ok) is True
 

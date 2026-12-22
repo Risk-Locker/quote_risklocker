@@ -41,6 +41,13 @@ export function GlobalNonMotorCopilot() {
     };
   }, [setDrawerWidth]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setIsOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, setIsOpen]);
+
   if (!user || !hasPortalAccess(user, "non_motor") || pathname === "/non-motor/copilot") {
     return null;
   }
@@ -70,7 +77,12 @@ export function GlobalNonMotorCopilot() {
             if (e.target === e.currentTarget) setDrawerMode("compact");
           }}
         >
-          <aside className="w-[92vw] max-w-[1400px] h-[90vh] rounded-2xl bg-white shadow-2xl border border-[var(--rl-border)] overflow-hidden">
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Non-Motor AI Copilot"
+            className="w-[92vw] max-w-[1400px] h-[90dvh] rounded-2xl bg-white shadow-2xl border border-[var(--rl-border)] overflow-hidden overscroll-contain"
+          >
             <NonMotorCopilotWorkspace variant="sidecar" onCloseDrawer={() => setIsOpen(false)} />
           </aside>
         </div>
@@ -78,8 +90,11 @@ export function GlobalNonMotorCopilot() {
 
       {isOpen && drawerMode !== "modal" && (
         <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label="Non-Motor AI Copilot"
           style={{ width: `min(94vw, ${effectiveWidth}px)` }}
-          className="fixed top-0 right-0 z-50 h-screen bg-white shadow-2xl border-l border-[var(--rl-border)] flex flex-col"
+          className="fixed top-0 right-0 z-50 h-dvh bg-white shadow-2xl border-l border-[var(--rl-border)] flex flex-col overscroll-contain"
         >
           <div
             onMouseDown={() => {
@@ -93,6 +108,7 @@ export function GlobalNonMotorCopilot() {
             <button
               type="button"
               onClick={() => setDrawerMode("modal")}
+              aria-label="Expand to full modal"
               title="Expand to full modal"
               className="p-1.5 rounded hover:bg-neutral-200 text-[var(--rl-text-muted)] cursor-pointer"
             >

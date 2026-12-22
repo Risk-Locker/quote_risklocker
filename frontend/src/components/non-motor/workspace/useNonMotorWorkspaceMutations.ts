@@ -4,6 +4,7 @@ import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
+import { pingNonMotorActivity } from "../activity/NonMotorActivityTray";
 import { formatStageVerifyToast } from "./pair-summary-utils";
 import { SLOT_META, SLOT_ORDER, type NonMotorSessionDetail, type NonMotorSlotKey, type NonMotorWorkflowStage } from "../types";
 
@@ -28,6 +29,8 @@ export function useNonMotorWorkspaceMutations({
 }) {
   const router = useRouter();
   const [uploadingSlot, setUploadingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [smartUploading, setSmartUploading] = useState(false);
+  const [swappingSlot, setSwappingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingSlot, setExtractingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingAll, setExtractingAll] = useState(false);
   const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
@@ -57,6 +60,59 @@ export function useNonMotorWorkspaceMutations({
     }
   }
 
+  async function handleSmartUploadFiles(files: File[]) {
+    if (!session || sampleMode || files.length === 0) return;
+    if (files.length > 3) {
+      toast("Upload up to 3 PDFs at a time (Existing, Quote, and Renewal).", "error");
+      return;
+    }
+    setSmartUploading(true);
+    try {
+      const form = new FormData();
+      for (const f of files) form.append("files", f);
+      const res = await api<{
+        session: NonMotorSessionDetail;
+        placements: Array<{ filename: string; slot: NonMotorSlotKey; slot_label: string; reason: string }>;
+      }>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/smart-upload`, {
+        method: "POST",
+        body: form,
+      });
+      setSession(res.session);
+      const firstPlaced = res.placements?.[0]?.slot;
+      if (firstPlaced) {
+        setInspectedSlot(firstPlaced);
+        setInspectedPage(1);
+      }
+      toast(
+        res.placements.length === 1
+          ? `Placed in ${res.placements[0].slot_label}. Check box, then click Extract with AI.`
+          : `Sorted ${res.placements.length} PDFs into boxes. Check placement, then click Extract with AI.`,
+        "success",
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not upload PDFs.", "error");
+    } finally {
+      setSmartUploading(false);
+    }
+  }
+
+  async function handleSwapSlot(fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) {
+    if (!session || sampleMode || fromSlot === toSlot) return;
+    setSwappingSlot(fromSlot);
+    try {
+      const updated = await api<NonMotorSessionDetail>(
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/swap`,
+        { method: "POST", body: JSON.stringify({ from_slot: fromSlot, to_slot: toSlot }) },
+      );
+      setSession(updated);
+      toast(`Moved to ${SLOT_META[toSlot].label}.`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not move PDF to that box.", "error");
+    } finally {
+      setSwappingSlot(null);
+    }
+  }
+
   async function handleTriggerExtract(slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) {
     if (!session || sampleMode) return;
     setExtractingSlot(slot);
@@ -64,24 +120,36 @@ export function useNonMotorWorkspaceMutations({
       const qs = options?.skipTriage ? "?skip_triage=true" : "";
       const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/extract${qs}`, { method: "POST" });
       setSession(updated);
-      toast(options?.skipTriage ? `Deep re-detecting ALL pages of ${SLOT_META[slot].label} PDF…` : `Re-detecting ${SLOT_META[slot].label} PDF…`, "info");
+      pingNonMotorActivity();
+      toast(options?.skipTriage ? `Deep reading all pages of ${SLOT_META[slot].label} in background…` : `Reading ${SLOT_META[slot].label} in the background…`, "info");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not start re-detect.", "error");
+      toast(err instanceof Error ? err.message : "Could not start reading PDF.", "error");
     } finally {
       setExtractingSlot(null);
     }
   }
 
-  async function handleTriggerExtractAll(options?: { skipTriage?: boolean }) {
+  async function handleTriggerExtractAll(options?: { skipTriage?: boolean; onlyUnextracted?: boolean }) {
     if (!session || sampleMode) return;
     setExtractingAll(true);
     try {
-      const qs = options?.skipTriage ? "?skip_triage=true" : "";
+      const params = new URLSearchParams();
+      if (options?.skipTriage) params.set("skip_triage", "true");
+      if (options?.onlyUnextracted) params.set("only_unextracted", "true");
+      const qs = params.toString() ? `?${params.toString()}` : "";
       const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/extract-all${qs}`, { method: "POST" });
       setSession(updated);
-      toast(options?.skipTriage ? "Deep re-detecting ALL pages across uploaded PDFs…" : "Re-detecting all uploaded PDFs…", "info");
+      pingNonMotorActivity();
+      toast(
+        options?.onlyUnextracted
+          ? "Reading PDFs in the background — track progress anytime in the bottom-right corner."
+          : options?.skipTriage
+            ? "Deep reading all pages across PDFs in the background…"
+            : "Re-detecting all uploaded PDFs in the background…",
+        "info",
+      );
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not start Re-detect All.", "error");
+      toast(err instanceof Error ? err.message : "Could not start AI reading.", "error");
     } finally {
       setExtractingAll(false);
     }
@@ -115,6 +183,7 @@ export function useNonMotorWorkspaceMutations({
         { method: "POST" },
       );
       setSession(updated);
+      pingNonMotorActivity();
       openReviewPane();
       toast("Running AI Review…", "info");
     } catch (err) {
@@ -298,8 +367,8 @@ export function useNonMotorWorkspaceMutations({
   }
 
   return {
-    uploadingSlot, extractingSlot, extractingAll, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
-    handleUploadFile, handleTriggerExtract, handleTriggerExtractAll, handleRemoveDocument, handleRunCompare,
+    uploadingSlot, smartUploading, swappingSlot, extractingSlot, extractingAll, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
+    handleUploadFile, handleSmartUploadFiles, handleSwapSlot, handleTriggerExtract, handleTriggerExtractAll, handleRemoveDocument, handleRunCompare,
     handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleDeleteCurrentSession, handleCopyQuoteInputSheet,
     handlePatchRowOverride, handleUpdateSessionClasses, handleToggleLock, handleSaveDiscoveredClass,
   };

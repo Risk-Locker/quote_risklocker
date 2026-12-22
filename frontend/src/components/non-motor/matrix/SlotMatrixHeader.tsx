@@ -1,17 +1,17 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { ArrowsClockwise, CaretDown, DownloadSimple, EyeSlash, FilePdf, SpinnerGap, Trash, UploadSimple } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowsClockwise, ArrowsLeftRight, DotsThree, DownloadSimple, EyeSlash, FilePdf, Trash, UploadSimple } from "@phosphor-icons/react";
 import { API_BASE } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import {
   SLOT_META,
+  SLOT_ORDER,
   type NonMotorDocumentDetail,
   type NonMotorPdfInspectOptions,
   type NonMotorSlotKey,
 } from "../types";
-import { ExtractionDoneBadge } from "../workspace/progress-primitives";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 KB";
@@ -34,6 +34,7 @@ function SlotHeaderCell({
   canHide,
   onHideSlot,
   onUploadFile,
+  onSwapSlot,
   onTriggerExtract,
   onRemoveDocument,
   onInspectPage,
@@ -52,18 +53,25 @@ function SlotHeaderCell({
   canHide: boolean;
   onHideSlot: () => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
+  onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
   const meta = SLOT_META[slot];
   const isExtracting = document?.extraction_status === "extracting" || extractingRequest;
   const rev = document?.revision_number ?? 1;
 
   return (
-    <div className={`${compact ? "px-2 py-2" : "px-3 py-2.5"} border-l border-[var(--rl-border)]/70 min-w-0 space-y-1.5 ${isInspected ? "bg-[#f8f9fa]" : "bg-white"}`}>
+    <div className={`${compact ? "px-2.5 py-2" : "px-3 py-2.5"} border-l border-[var(--rl-border)]/70 min-w-0 space-y-1.5 ${isInspected ? "bg-[#f8f9fa]" : "bg-white"}`}>
       <input
         ref={inputRef}
         type="file"
@@ -76,10 +84,10 @@ function SlotHeaderCell({
         }}
       />
 
-      <div className="flex items-center justify-between gap-1 min-w-0">
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
           <span className="font-mono text-[10px] font-bold text-[var(--rl-text-muted)] shrink-0">{meta.step}</span>
-          <span className="text-[12px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] truncate" title={meta.label}>
+          <span className="text-[12.5px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] truncate" title={meta.label}>
             {meta.shortLabel}
           </span>
           {isBaseline && (
@@ -93,133 +101,143 @@ function SlotHeaderCell({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {document && (
-            <Badge variant={document.extraction_status === "ready" ? "success" : document.extraction_status === "failed" ? "danger" : "warning"}>
-              {document.extraction_status === "ready" ? "Ready" : document.extraction_status === "failed" ? "Failed" : isExtracting ? "Reading" : "Uploaded"}
-            </Badge>
-          )}
-          {canHide && (
-            <button type="button" onClick={onHideSlot} aria-label={`Hide ${meta.label} column`} title={`Hide ${meta.label}`} className="rounded-[4px] p-0.5 text-[var(--rl-text-muted)] hover:bg-[var(--rl-bg)] hover:text-[var(--rl-text-strong)] cursor-pointer">
-              <EyeSlash size={12} weight="bold" />
-            </button>
-          )}
-        </div>
+        {document && (
+          <Badge variant={document.extraction_status === "ready" ? "success" : document.extraction_status === "failed" ? "danger" : "warning"}>
+            {document.extraction_status === "ready" ? "Ready" : document.extraction_status === "failed" ? "Failed" : isExtracting ? "Reading" : "Waiting"}
+          </Badge>
+        )}
       </div>
 
       {document ? (
         <div className="space-y-1 min-w-0">
-          <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--rl-text-muted)] min-w-0">
-            <span className="truncate font-medium text-[var(--rl-text-strong)]" title={document.original_filename}>{document.original_filename}</span>
-            <span className="font-mono text-[10px] shrink-0 tabular-nums whitespace-nowrap">
-              {document.page_count}p · {formatBytes(document.file_size_bytes)}
+          <div className={`flex ${compact ? "flex-col items-start" : "flex-wrap items-center justify-between"} gap-1 min-w-0`}>
+            <span className={`truncate text-[11px] font-medium text-[var(--rl-text-muted)] ${compact ? "w-full" : "min-w-0 flex-1"}`} title={`${document.original_filename} (${document.page_count}p · ${formatBytes(document.file_size_bytes)})`}>
+              {document.original_filename}
             </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
-            {document.extraction_status === "ready" && <ExtractionDoneBadge doc={document} />}
             {!sampleMode && (
-              <>
-                <div className="relative inline-flex items-stretch">
-                  <button
-                    type="button"
-                    disabled={isExtracting || locked}
-                    onClick={() => onTriggerExtract(slot)}
-                    title={locked ? "Unlock policy before re-detecting this PDF" : "Re-detect values from this PDF"}
-                    className="inline-flex items-center gap-1 rounded-l-[4px] border border-[var(--rl-black)] bg-white px-1.5 py-0.5 font-semibold text-[var(--rl-text-strong)] hover:bg-[#f4f5f7] disabled:opacity-45 cursor-pointer whitespace-nowrap"
-                  >
-                    {isExtracting ? <SpinnerGap size={11} className="animate-spin shrink-0" /> : <ArrowsClockwise size={11} weight="bold" className="shrink-0" />}
-                    {isExtracting ? "Reading…" : "Re-detect"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isExtracting || locked}
-                    onClick={() => setMenuOpen((v) => !v)}
-                    aria-label={`More re-detect options for ${meta.label}`}
-                    title="More re-detect options"
-                    className="inline-flex items-center rounded-r-[4px] border border-l-0 border-[var(--rl-black)] bg-white px-1 py-0.5 text-[var(--rl-text-strong)] hover:bg-[#f4f5f7] disabled:opacity-45 cursor-pointer"
-                  >
-                    <CaretDown size={10} weight="bold" />
-                  </button>
-                  {menuOpen && !locked && (
-                    <>
-                      <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                      <div className="absolute left-0 top-full z-40 mt-1 w-52 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white py-1 shadow-[var(--rl-shadow-lift)] text-[11.5px]">
-                        <button
-                          type="button"
-                          onClick={() => { setMenuOpen(false); onTriggerExtract(slot); }}
-                          className="w-full px-3 py-1.5 text-left hover:bg-[var(--rl-bg)] cursor-pointer"
-                        >
-                          <div className="font-semibold text-[var(--rl-text-strong)]">Re-detect</div>
-                          <div className="text-[10px] text-[var(--rl-text-muted)]">Fast read of key schedule pages</div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setMenuOpen(false); onTriggerExtract(slot, { skipTriage: true }); }}
-                          className="w-full px-3 py-1.5 text-left hover:bg-[var(--rl-bg)] border-t border-[var(--rl-border)]/60 cursor-pointer"
-                        >
-                          <div className="font-semibold text-[var(--rl-text-strong)]">Deep Re-detect All Pages</div>
-                          <div className="text-[10px] text-[var(--rl-text-muted)]">Reads every single page (no skipping)</div>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={uploading || locked}
-                  onClick={() => inputRef.current?.click()}
-                  title="Replace PDF"
-                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] disabled:opacity-45 cursor-pointer whitespace-nowrap"
-                >
-                  <UploadSimple size={11} weight="bold" className="shrink-0" />
-                  Replace
-                </button>
+              <div className="relative flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => onInspectPage(slot, 1)}
                   title="View PDF"
-                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <FilePdf size={11} weight="bold" className="text-[var(--rl-red)] shrink-0" />
                   PDF
                 </button>
-                <a
-                  href={`${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated?download=1`}
-                  download={`highlighted_${document.original_filename}`}
-                  title="Download highlighted PDF"
-                  aria-label={`Download highlighted ${meta.label} PDF`}
-                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
-                >
-                  <DownloadSimple size={11} weight="bold" />
-                </a>
                 <button
                   type="button"
-                  disabled={removing || locked}
-                  onClick={() => onRemoveDocument(slot)}
-                  aria-label={`Remove ${meta.label}`}
-                  title={`Remove ${meta.label}`}
-                  className="rounded-[4px] p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] disabled:opacity-45 cursor-pointer"
+                  onClick={() => setMenuOpen((v) => !v)}
+                  aria-label={`${meta.label} actions`}
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  title={`${meta.label} options`}
+                  className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
                 >
-                  <Trash size={12} weight="bold" />
+                  <DotsThree size={14} weight="bold" />
                 </button>
-              </>
+                {menuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
+                    <div role="menu" className="absolute right-0 top-full z-40 mt-1 max-h-[65dvh] w-52 overflow-y-auto overscroll-contain rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white py-1 shadow-[var(--rl-shadow-lift)] text-[11.5px]">
+                      <div className="px-3 py-1 text-[10px] font-mono text-[var(--rl-text-muted)] border-b border-[var(--rl-border)]/60">
+                        {document.page_count}p · {formatBytes(document.file_size_bytes)}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isExtracting || locked}
+                        onClick={() => { setMenuOpen(false); onTriggerExtract(slot); }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)] disabled:opacity-45 cursor-pointer"
+                      >
+                        <ArrowsClockwise size={12} weight="bold" />
+                        Re-detect
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isExtracting || locked}
+                        onClick={() => { setMenuOpen(false); onTriggerExtract(slot, { skipTriage: true }); }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)] disabled:opacity-45 cursor-pointer"
+                      >
+                        <ArrowsClockwise size={12} weight="bold" />
+                        Deep Re-detect All Pages
+                      </button>
+                      {onSwapSlot && !locked && (
+                        <div className="border-t border-[var(--rl-border)]/60 mt-1 pt-1">
+                          {SLOT_ORDER.filter((t) => t !== slot).map((target) => (
+                            <button
+                              key={target}
+                              type="button"
+                              disabled={isExtracting}
+                              onClick={() => { setMenuOpen(false); onSwapSlot(slot, target); }}
+                              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)] disabled:opacity-45 cursor-pointer"
+                            >
+                              <ArrowsLeftRight size={12} weight="bold" />
+                              Move / Swap → {SLOT_META[target].step} {SLOT_META[target].shortLabel}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="border-t border-[var(--rl-border)]/60 mt-1 pt-1">
+                        <button
+                          type="button"
+                          disabled={uploading || locked}
+                          onClick={() => { setMenuOpen(false); inputRef.current?.click(); }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)] disabled:opacity-45 cursor-pointer"
+                        >
+                          <UploadSimple size={12} weight="bold" />
+                          Replace PDF
+                        </button>
+                        <a
+                          href={`${API_BASE}/non-motor/sessions/${encodeURIComponent(sessionId)}/documents/${slot}/pdf/annotated?download=1`}
+                          download={`highlighted_${document.original_filename}`}
+                          onClick={() => setMenuOpen(false)}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)]"
+                        >
+                          <DownloadSimple size={12} weight="bold" />
+                          Download Highlighted
+                        </a>
+                        {canHide && (
+                          <button
+                            type="button"
+                            onClick={() => { setMenuOpen(false); onHideSlot(); }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-muted)] hover:bg-[var(--rl-bg)] hover:text-[var(--rl-text-strong)] cursor-pointer"
+                          >
+                            <EyeSlash size={12} weight="bold" />
+                            Hide Column
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={removing || locked}
+                          onClick={() => { setMenuOpen(false); onRemoveDocument(slot); }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] disabled:opacity-45 cursor-pointer"
+                        >
+                          <Trash size={12} weight="bold" />
+                          Remove PDF
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
-          {isExtracting && document.extraction_meta?.progress?.stage_label && (
-            <div className="flex items-center gap-1.5 text-[10px] font-mono text-[var(--rl-text-muted)]">
+          {isExtracting && (
+            <div className="flex items-center gap-1.5 text-[10px] text-[var(--rl-text-muted)]">
               <Spinner size={10} className="text-[var(--rl-red)]" />
-              <span className="truncate">{document.extraction_meta.progress.stage_label}</span>
+              <span className="truncate">Reading in background…</span>
             </div>
           )}
         </div>
       ) : (
         <button
           type="button"
-          disabled={sampleMode || uploading}
+          disabled={sampleMode || uploading || locked}
+          title={`Upload ${meta.label}`}
           onClick={() => inputRef.current?.click()}
-          className="w-full rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-1.5 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
+          className="w-full rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-1 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] hover:bg-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
         >
-          {uploading ? "Uploading…" : `+ Upload ${meta.shortLabel} PDF`}
+          {uploading ? "Uploading…" : compact ? "+ Upload" : `+ Upload ${meta.shortLabel}`}
         </button>
       )}
     </div>
@@ -241,6 +259,7 @@ export function SlotMatrixHeader({
   inspectedSlot,
   onToggleSlot,
   onUploadFile,
+  onSwapSlot,
   onTriggerExtract,
   onRemoveDocument,
   onInspectPage,
@@ -259,17 +278,18 @@ export function SlotMatrixHeader({
   inspectedSlot: NonMotorSlotKey;
   onToggleSlot: (slot: NonMotorSlotKey) => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
+  onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
   return (
-    <div style={{ gridTemplateColumns }} className="grid sticky top-0 z-10 border-b border-[var(--rl-border)] bg-white">
+    <div style={{ gridTemplateColumns }} className="grid sticky top-0 z-20 border-b border-[var(--rl-border)] bg-white shadow-[0_1px_0_var(--rl-border)]">
       <div className="px-3.5 py-2.5 flex flex-col justify-between bg-[#f8f9fa]">
         <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--rl-text-muted)]">
           Schedule Field
         </span>
-        <span className="text-[11px] text-[var(--rl-text-muted)]">Click value or p.X to highlight</span>
+        <span className="text-[11px] text-[var(--rl-text-muted)]">Click any row to view in PDF</span>
       </div>
       {shownSlots.map((slot) => (
         <SlotHeaderCell
@@ -288,6 +308,7 @@ export function SlotMatrixHeader({
           canHide={shownSlots.length > 1}
           onHideSlot={() => onToggleSlot(slot)}
           onUploadFile={onUploadFile}
+          onSwapSlot={onSwapSlot}
           onTriggerExtract={onTriggerExtract}
           onRemoveDocument={onRemoveDocument}
           onInspectPage={onInspectPage}

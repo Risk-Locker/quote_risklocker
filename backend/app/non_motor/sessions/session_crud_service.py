@@ -165,6 +165,39 @@ def list_sessions_ledger(
     return {"sessions": filtered, "counts": counts, "thresholds": thresholds}
 
 
+def _match_studio_class_slug(db: Session, policy_class: str | None) -> str | None:
+    """Match a human policy class label against active Studio classes (no regex)."""
+    raw = (policy_class or "").strip().lower()
+    if not raw:
+        return None
+    from app.non_motor.studio.studio_service import list_studio_classes
+
+    def _tokens(txt: str) -> set[str]:
+        cleaned = "".join(ch if ch.isalnum() else " " for ch in txt.lower())
+        return {t for t in cleaned.split() if len(t) >= 2 and t not in ("and", "of", "the", "for")}
+
+    classes = [c for c in list_studio_classes(db) if c.get("is_active", True)]
+    raw_norm = " ".join("".join(ch if ch.isalnum() else " " for ch in raw).split())
+    for c in classes:
+        slug = str(c.get("slug") or "").strip().lower()
+        name = str(c.get("name") or "").strip().lower()
+        if raw == slug or raw == name or raw_norm == " ".join(slug.split("_")):
+            return slug
+    raw_tokens = _tokens(raw)
+    if not raw_tokens:
+        return None
+    best_slug: str | None = None
+    best_score = 0
+    for c in classes:
+        slug = str(c.get("slug") or "").strip().lower()
+        cand_tokens = _tokens(f"{c.get('name') or ''} {slug.replace('_', ' ')}")
+        overlap = len(raw_tokens & cand_tokens)
+        if overlap > best_score:
+            best_score = overlap
+            best_slug = slug
+    return best_slug if best_score > 0 else None
+
+
 def create_session(
     db: Session,
     *,
@@ -173,10 +206,58 @@ def create_session(
     notes: str | None,
     user_id: str | None,
     user_email: str | None,
+    client_id: str | None = None,
+    client_name: str | None = None,
 ) -> dict[str, Any]:
+    from app.non_motor.clients.client_portfolio_service import find_or_create_client, find_or_create_program
+    from app.non_motor.models import NonMotorClient
+
+    clean_class = (policy_class or "").strip()[:80] or None
+    matched_slug = _match_studio_class_slug(db, clean_class)
+
+    linked_client: NonMotorClient | None = None
+    clean_client_id = (client_id or "").strip() or None
+    clean_client_name = (client_name or "").strip() or None
+    if clean_client_id:
+        linked_client = db.scalar(
+            select(NonMotorClient).where(
+                NonMotorClient.id == clean_client_id,
+                NonMotorClient.deleted_at.is_(None),
+            )
+        )
+        if linked_client is None:
+            raise AppError("Selected client account was not found.", 404)
+    elif clean_client_name:
+        linked_client, _ = find_or_create_client(db, display_name=clean_client_name)
+
+    clean_title = (title or "").strip()[:200]
+    if not clean_title and linked_client is not None:
+        clean_title = (
+            f"{linked_client.display_name} — {clean_class}" if clean_class else linked_client.display_name
+        )[:200]
+    if not clean_title:
+        clean_title = "Untitled Session"
+
+    program_id: str | None = None
+    if linked_client is not None:
+        prog, _ = find_or_create_program(
+            db,
+            client_id=str(linked_client.id),
+            class_slug=(matched_slug or clean_class),
+            master_policy_no_norm=None,
+            insurer_name=None,
+            risk_location_short=None,
+            fallback_name=(clean_class or clean_title),
+        )
+        program_id = str(prog.id)
+
     session_obj = NonMotorSession(
-        title=(title or "").strip()[:200] or "Untitled Session",
-        policy_class=(policy_class or "").strip()[:80] or None,
+        title=clean_title,
+        policy_class=clean_class,
+        class_ids=[matched_slug] if matched_slug else [],
+        client_id=str(linked_client.id) if linked_client is not None else None,
+        program_id=program_id,
+        insured_name=linked_client.display_name[:255] if linked_client is not None else None,
         notes=(notes or "").strip(),
         status="draft",
         comparison_status="idle",
@@ -186,7 +267,7 @@ def create_session(
     db.add(session_obj)
     db.commit()
     db.refresh(session_obj)
-    return serialize_session_detail(get_active_session(db, str(session_obj.id)))
+    return get_session_detail(db, str(session_obj.id))
 
 
 def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:

@@ -100,7 +100,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-match"
         aria-label="Matched"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#a7f3d0] bg-[#ecfdf5] text-[#15803d]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#a7f3d0] bg-[#ecfdf5] text-[#15803d]"
       >
         <Check size={14} weight="bold" />
       </span>
@@ -111,7 +111,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-mismatch"
         aria-label="Mismatch"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#fecaca] bg-[#fef2f2] text-[#dc2626]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#fecaca] bg-[#fef2f2] text-[#dc2626]"
       >
         <X size={14} weight="bold" />
       </span>
@@ -122,7 +122,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-missing"
         aria-label="Missing / Not printed"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#cbd5e1] bg-[#f8fafc] text-[#475569]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#cbd5e1] bg-[#f8fafc] text-[#475569]"
       >
         <Minus size={14} weight="bold" />
       </span>
@@ -133,7 +133,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-added"
         aria-label="Added in renewal"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8]"
       >
         <Plus size={14} weight="bold" />
       </span>
@@ -144,7 +144,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-expected_diff"
         aria-label="Expected to differ"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f4f4f5] text-[#52525b]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f4f4f5] text-[#52525b]"
       >
         <ArrowsLeftRight size={13} weight="bold" />
       </span>
@@ -155,7 +155,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-review"
         aria-label="Minor Review"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
       >
         <Warning size={14} weight="bold" />
       </span>
@@ -166,7 +166,7 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       <span
         data-testid="nm-cell-status-info"
         aria-label="Info only"
-        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f8f9fa] text-[#64748b]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f8f9fa] text-[#64748b]"
       >
         <Info size={13} weight="bold" />
       </span>
@@ -270,7 +270,7 @@ export function MatrixRow({
     <div
       data-row-key={dataRowKey}
       style={{ gridTemplateColumns }}
-      className={`grid border-b border-[var(--rl-border)] ${edgeClass} ${
+      className={`group grid scroll-mt-[84px] border-b border-[var(--rl-border)] ${edgeClass} ${
         highlighted ? "bg-[#fffbeb]/70 ring-1 ring-inset ring-amber-400/60" : "bg-white hover:bg-[#fafafa]"
       } transition-colors`}
     >
@@ -292,7 +292,11 @@ export function MatrixRow({
                 <Info size={12} weight="regular" />
               </span>
             )}
-            {rowActions}
+            {rowActions && (
+              <div className={subLabel ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"}>
+                {rowActions}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -306,10 +310,13 @@ export function MatrixRow({
           return (
             <div
               key={cell.slot}
+              role={clickable ? "button" : undefined}
+              tabIndex={clickable ? 0 : undefined}
               onClick={clickable ? () => inspectCell(cell) : undefined}
+              onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspectCell(cell); } } : undefined}
               title={tip || undefined}
               className={`px-2 py-2 border-l border-[var(--rl-border)]/70 flex items-center justify-center min-w-0 ${
-                clickable ? "cursor-pointer hover:bg-[#f5f5f7]" : ""
+                clickable ? "cursor-pointer hover:bg-[#f5f5f7] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--rl-red)]/50" : ""
               }`}
             >
               {renderQuickSymbol(cell.status)}
@@ -325,10 +332,13 @@ export function MatrixRow({
           <div
             key={cell.slot}
             data-testid={valStyle.testId}
+            role={clickable ? "button" : undefined}
+            tabIndex={clickable ? 0 : undefined}
             onClick={clickable ? () => inspectCell(cell) : undefined}
+            onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspectCell(cell); } } : undefined}
             title={clickable ? [cell.statusReason, `Inspect ${label} in PDF`].filter(Boolean).join(" · ") : undefined}
             className={`px-3.5 py-2.5 border-l border-[var(--rl-border)]/70 min-w-0 transition-colors ${valStyle.cellBg} ${
-              clickable ? "cursor-pointer" : ""
+              clickable ? "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--rl-red)]/50" : ""
             }`}
           >
             <div className="flex items-start justify-between gap-2">

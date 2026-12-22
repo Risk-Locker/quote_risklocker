@@ -61,6 +61,9 @@ export function useNonMotorLedgerState() {
   const [dragActive, setDragActive] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [newClientName, setNewClientName] = useState("");
+  const [newClientId, setNewClientId] = useState<string | null>(null);
+  const [clientOptions, setClientOptions] = useState<Array<{ id: string; display_name: string }>>([]);
   const [newTitle, setNewTitle] = useState("");
   const [newClass, setNewClass] = useState("");
   const [creating, setCreating] = useState(false);
@@ -112,6 +115,19 @@ export function useNonMotorLedgerState() {
     const t = setTimeout(() => { void loadSessions(activeTab, search); }, 150);
     return () => clearTimeout(t);
   }, [activeTab, search, loadSessions]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    let alive = true;
+    void api<{ clients?: Array<{ id: string; display_name: string }> }>("/non-motor/clients")
+      .then((res) => {
+        if (alive && Array.isArray(res.clients)) {
+          setClientOptions(res.clients.map((c) => ({ id: c.id, display_name: c.display_name })));
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [createOpen]);
 
   const { availableYears, insurerOptions, classOptions, classCounts, monthsOfYear, visibleSessions } = useMemo(() => {
     const now = new Date();
@@ -230,16 +246,26 @@ export function useNonMotorLedgerState() {
     setCreating(true);
     setErrorBanner(null);
     try {
+      const cleanClient = newClientName.trim();
+      const cleanClass = newClass.trim();
+      const cleanTitle = newTitle.trim();
       const created = await api<NonMotorSessionDetail>("/non-motor/sessions", {
         method: "POST",
-        body: JSON.stringify({ title: newTitle.trim() || "Untitled Session", policy_class: newClass.trim() || null }),
+        body: JSON.stringify({
+          title: cleanTitle || (cleanClient ? `${cleanClient}${cleanClass ? ` — ${cleanClass}` : ""}` : "Untitled Policy"),
+          policy_class: cleanClass || null,
+          client_id: newClientId || null,
+          client_name: newClientId ? null : (cleanClient || null),
+        }),
       });
       setCreateOpen(false);
+      setNewClientName("");
+      setNewClientId(null);
       setNewTitle("");
       setNewClass("");
       router.push(`/non-motor/sessions/${created.id}` as Route);
     } catch (err) {
-      reportError(err, "Could not create session.");
+      reportError(err, "Could not create policy deal.");
       setCreating(false);
     }
   }
@@ -369,7 +395,8 @@ export function useNonMotorLedgerState() {
     quickUploading, dragActive, setDragActive, hasAny,
     selectedIds, toggleSelect, toggleSelectAll, clearSelection: () => setSelectedIds(new Set()),
     assigningPicId, bulkBusy, handleAssignPic, handleBulkAction,
-    createOpen, setCreateOpen, newTitle, setNewTitle, newClass, setNewClass, creating,
+    createOpen, setCreateOpen, newClientName, setNewClientName, newClientId, setNewClientId, clientOptions,
+    newTitle, setNewTitle, newClass, setNewClass, creating,
     renameTarget, setRenameTarget, renameTitle, setRenameTitle, renameClass, setRenameClass, renaming,
     deleteTarget, setDeleteTarget, deleting,
     handleQuickDropFiles, handleCreateSession, handleRenameSession, handleDeleteSession,

@@ -6,7 +6,73 @@ from typing import Any
 
 import fitz
 
+from app.non_motor.domain.flexible_dates import parse_flexible_policy_date
+from app.non_motor.extraction.batch_merger import parse_decimal_amount
+
 _STOPWORDS = frozenset({"the", "of", "to", "for", "and", "in", "on", "or", "a", "an", "by", "with", "as", "at", "is", "be"})
+
+
+def _expand_grounding_candidates(*candidates: Any) -> list[str]:
+    """Expand raw candidates with normalized money/decimal & Malaysian date variants (zero regex)."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str) -> None:
+        clean = " ".join(val.split())
+        low = clean.lower()
+        if len(clean) >= 2 and low not in seen:
+            seen.add(low)
+            expanded.append(clean)
+
+    for raw in candidates:
+        if raw is None:
+            continue
+        term = " ".join(str(raw).split())
+        if len(term) < 2:
+            continue
+        _push(term)
+        upper_t = term.upper()
+        if upper_t.startswith(("RM ", "MYR ")):
+            parts = term.split(" ", 1)
+            if len(parts) == 2 and parts[1].strip():
+                num_part = parts[1].strip()
+                _push(f"{parts[0]}{num_part}")
+                _push(num_part)
+        elif upper_t.startswith(("RM", "MYR")) and len(term) > 3 and any(ch.isdigit() for ch in term[2:4]):
+            prefix_len = 3 if upper_t.startswith("MYR") else 2
+            num_part = term[prefix_len:].strip()
+            if num_part:
+                _push(f"{term[:prefix_len]} {num_part}")
+                _push(num_part)
+
+        # Pure-number / money candidate expansion (e.g. 690.4 -> "690.40", 1000000.0 -> "1,000,000.00")
+        has_alpha_other = any(ch.isalpha() for ch in term.upper().replace("RM", "").replace("MYR", ""))
+        if not has_alpha_other and any(ch.isdigit() for ch in term):
+            dec = parse_decimal_amount(term)
+            if dec is not None:
+                _push(f"{dec:,.2f}")
+                _push(f"{dec:.2f}")
+                if dec == dec.to_integral_value():
+                    _push(f"{int(dec):,}")
+                    _push(str(int(dec)))
+
+        # Flexible Malaysian date expansion (e.g. "23/12/2026" <-> "23 Dec 2026")
+        dt = parse_flexible_policy_date(term)
+        if dt is not None:
+            for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%Y-%m-%d"):
+                formatted = dt.strftime(fmt)
+                _push(formatted)
+                if formatted.startswith("0"):
+                    _push(formatted[1:])
+            day_no_zero = str(dt.day)
+            _push(f"{day_no_zero} {dt.strftime('%b %Y')}")
+            _push(f"{day_no_zero} {dt.strftime('%B %Y')}")
+            _push(f"{day_no_zero}-{dt.strftime('%b-%Y')}")
+
+        words = term.split()
+        if len(words) >= 5:
+            _push(" ".join(words[:4]))
+    return expanded
 
 
 def _compute_normalized_boxes(page: fitz.Page | None, *candidates: Any, max_boxes: int = 4) -> list[dict[str, float]]:
@@ -15,32 +81,7 @@ def _compute_normalized_boxes(page: fitz.Page | None, *candidates: Any, max_boxe
         return []
     w, h = float(page.rect.width or 1.0), float(page.rect.height or 1.0)
     flags = getattr(fitz, "TEXT_DEHYPHENATE", 0)
-    expanded: list[str] = []
-    seen_exp: set[str] = set()
-    for raw in candidates:
-        term = " ".join(str(raw or "").split())
-        if len(term) < 2:
-            continue
-        variants = [term]
-        upper_t = term.upper()
-        if upper_t.startswith(("RM ", "MYR ")):
-            parts = term.split(" ", 1)
-            if len(parts) == 2 and parts[1].strip():
-                num_part = parts[1].strip()
-                variants.extend([f"{parts[0]}{num_part}", num_part])
-        elif upper_t.startswith(("RM", "MYR")) and len(term) > 3 and any(ch.isdigit() for ch in term[2:4]):
-            prefix_len = 3 if upper_t.startswith("MYR") else 2
-            num_part = term[prefix_len:].strip()
-            if num_part:
-                variants.extend([f"{term[:prefix_len]} {num_part}", num_part])
-        words = term.split()
-        if len(words) >= 5:
-            variants.append(" ".join(words[:4]))
-        for v in variants:
-            low_v = v.lower()
-            if len(v) >= 2 and low_v not in seen_exp:
-                seen_exp.add(low_v)
-                expanded.append(v)
+    expanded = _expand_grounding_candidates(*candidates)
 
     for term in expanded:
         rects = sorted(page.search_for(term, flags=flags), key=lambda r: (round(r.y0, 1), r.x0))
@@ -111,10 +152,8 @@ def _find_window_hits(norm_by_page: dict[int, str], words: list[str]) -> list[in
 def find_quote_pages(norm_by_page: dict[int, str], *candidates: Any) -> list[int]:
     """Return sorted 1-based physical page numbers matching any non-trivial candidate quote/value."""
     compact_pages: dict[str, str] | None = None
-    for cand in candidates:
-        if cand is None:
-            continue
-        nq = normalize_tokens_str(str(cand))
+    for cand in _expand_grounding_candidates(*candidates):
+        nq = normalize_tokens_str(cand)
         if len(nq) < 2:
             continue
         tokens = nq.split()

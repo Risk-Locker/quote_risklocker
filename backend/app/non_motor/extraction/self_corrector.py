@@ -61,11 +61,15 @@ def _find_proof_failures(
 
     unverified: list[str] = []
     scanned_visual: list[str] = []
+    required_core_present = ("insured_name", "period_from", "period_to", "total_sum_insured", "total_payable")
     for k in targets:
         prov = _collect_prov(merged, k)
         ver = str(prov.get("verification") or "").lower()
         has_val = (ps.get(k) not in (None, "", "null")) or (pb.get(k) not in (None, "", "null")) or (cf.get(k) not in (None, "", "null"))
         if has_val and ver == "unverified":
+            if cycle == 1 or k in _CRITICAL_CORE_KEYS:
+                unverified.append(k)
+        elif not has_val and cycle == 1 and k in required_core_present:
             unverified.append(k)
         elif not has_val and math_failed and k in ("total_sum_insured", "gross_premium", "service_tax_amount", "stamp_duty", "total_payable"):
             unverified.append(k)
@@ -163,12 +167,19 @@ def _apply_patches(merged: dict[str, Any], patch: dict[str, Any]) -> list[str]:
     cf = merged.setdefault("custom_fields", {}) if isinstance(merged.get("custom_fields"), dict) else {}
     healed: list[str] = []
 
-    def _apply_bucket(bucket: dict[str, Any], updates: dict[str, Any], allow_new: bool = False) -> None:
+    ps_prov_cur = merged.get("policy_summary_provenance") if isinstance(merged.get("policy_summary_provenance"), dict) else {}
+    pb_prov_cur = merged.get("premium_breakdown_provenance") if isinstance(merged.get("premium_breakdown_provenance"), dict) else {}
+    cf_prov_cur = merged.get("custom_fields_provenance") if isinstance(merged.get("custom_fields_provenance"), dict) else {}
+
+    def _apply_bucket(bucket: dict[str, Any], updates: dict[str, Any], prov_cur: dict[str, Any], allow_new: bool = False) -> None:
         for k, v in (updates or {}).items():
             clean_k = str(k or "").strip()
             if not clean_k or (not allow_new and clean_k not in bucket):
                 continue
             if v == _NULL_SENTINEL:
+                ver_state = str((prov_cur.get(clean_k) or {}).get("verification") or "").lower()
+                if ver_state in ("text_verified", "consensus_verified"):
+                    continue
                 if bucket.get(clean_k) is not None:
                     bucket[clean_k] = None
                     healed.append(clean_k)
@@ -177,9 +188,9 @@ def _apply_patches(merged: dict[str, Any], patch: dict[str, Any]) -> list[str]:
                     bucket[clean_k] = v
                     healed.append(clean_k)
 
-    _apply_bucket(ps, patch.get("policy_summary_patch") or {})
-    _apply_bucket(pb, patch.get("premium_breakdown_patch") or {})
-    _apply_bucket(cf, patch.get("custom_fields_patch") or {}, allow_new=True)
+    _apply_bucket(ps, patch.get("policy_summary_patch") or {}, ps_prov_cur)
+    _apply_bucket(pb, patch.get("premium_breakdown_patch") or {}, pb_prov_cur)
+    _apply_bucket(cf, patch.get("custom_fields_patch") or {}, cf_prov_cur, allow_new=True)
     if cf:
         merged["custom_fields"] = cf
 
@@ -238,10 +249,7 @@ def run_self_correction_loop(
         math_audit = merged.get("math_audit") or run_decimal_math_audit(merged)
         merged["math_audit"] = math_audit
         math_failed, unverified, scanned_visual = _find_proof_failures(merged, blueprint=blueprint, math_audit=math_audit, cycle=cycle)
-        endorsement_check = cycle == 1 and (
-            bool(merged.get("endorsements"))
-            or (slot == "renewal_quotation" and bool((merged.get("policy_summary") or {}).get("period_from")))
-        )
+        endorsement_check = cycle == 1 and bool(merged.get("endorsements"))
         if not math_failed and not unverified and not scanned_visual and not endorsement_check:
             break
 

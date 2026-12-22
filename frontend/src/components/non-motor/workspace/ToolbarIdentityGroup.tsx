@@ -30,7 +30,7 @@ export function ToolbarIdentityGroup({
 }) {
   const stageInfo = WORKFLOW_STAGE_META[session.workflow_stage || "draft"] || WORKFLOW_STAGE_META.draft;
   return (
-    <div className="flex items-center gap-2 min-w-0">
+    <div className="flex items-center gap-2 min-w-0 flex-1">
       <Link
         href={"/non-motor" as Route}
         className="inline-flex items-center gap-1 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[var(--rl-bg)] px-2 py-1 text-[11.5px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] shrink-0"
@@ -40,7 +40,7 @@ export function ToolbarIdentityGroup({
       </Link>
       {session.existing_policy_no && (
         <span
-          className="hidden sm:inline-block rounded-[4px] border border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--rl-text-strong)] shrink-0"
+          className="hidden 2xl:inline-block rounded-[4px] border border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--rl-text-strong)] shrink-0"
           title="Baseline Existing Policy No."
         >
           {session.existing_policy_no}
@@ -69,9 +69,9 @@ export function ToolbarIdentityGroup({
           type="button"
           disabled={sampleMode}
           onClick={onStartEditTitle}
-          className="group flex items-center gap-1 text-left cursor-pointer disabled:cursor-default min-w-0"
+          className="group flex items-center gap-1 text-left cursor-pointer disabled:cursor-default min-w-0 flex-1"
         >
-          <h1 className="text-[16px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] truncate max-w-[280px] tracking-[-0.015em]">
+          <h1 className="text-[16px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] truncate tracking-[-0.015em]">
             {session.title}
           </h1>
           {!sampleMode && (

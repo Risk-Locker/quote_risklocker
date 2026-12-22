@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.non_motor.ledger.cycle_and_stage_helper import auto_archive_superseded_previous_session
+from app.non_motor.ledger.cycle_and_stage_helper import archive_session_record, auto_archive_superseded_previous_session
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import VALID_WORKFLOW_STAGES, NonMotorSession, NonMotorSessionDocument, utcnow
 
@@ -65,6 +65,9 @@ def verify_session_stage(
         session_obj.workflow_stage = "quote_uploaded"
     elif clean_stage == "policy_uploaded":
         session_obj.policy_verified_by, session_obj.policy_verified_at = None, None
+        session_obj.is_historical_archive = False
+        session_obj.archive_reason = None
+        session_obj.archived_at = None
         session_obj.workflow_stage, session_obj.status = "policy_uploaded", "in_progress"
     elif clean_stage == "verified_complete":
         session_obj.policy_verified_by, session_obj.policy_verified_at = actor_email, now
@@ -72,7 +75,11 @@ def verify_session_stage(
         auto_archive_superseded_previous_session(db, session_obj)
         if auto_chain_next_renewal:
             _ensure_next_renewal_cycle(db, session_obj, user_id=actor_user_id, user_email=actor_email)
+            archive_session_record(session_obj, reason="superseded_by_renewal", now=now)
     elif clean_stage == "not_renewing":
+        session_obj.is_historical_archive = False
+        session_obj.archive_reason = None
+        session_obj.archived_at = None
         session_obj.workflow_stage, session_obj.status = "not_renewing", "archived"
     elif clean_stage == "reactivate":
         session_obj.is_historical_archive = False

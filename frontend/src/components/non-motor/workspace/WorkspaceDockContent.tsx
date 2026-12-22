@@ -90,7 +90,7 @@ export function WorkspaceDockPaneContent({
 }) {
   if (paneId === "workspace") {
     return (
-      <div className="h-full overflow-y-auto pr-0.5 space-y-3">
+      <div className="h-full min-h-0 flex flex-col overflow-hidden">
         <ViewSideBySide {...layoutProps} />
       </div>
     );

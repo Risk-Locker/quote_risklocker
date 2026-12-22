@@ -76,7 +76,7 @@ export function NonMotorStudioShell() {
   const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0] || null;
 
   return (
-    <div className="space-y-5 pb-14">
+    <div className="space-y-5 pb-24">
       <div>
         <h1 className="text-[28px] font-semibold tracking-tight text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
           Non-Motor Studio
@@ -96,7 +96,7 @@ export function NonMotorStudioShell() {
             key={item.key}
             type="button"
             onClick={() => setTab(item.key)}
-            className={`border-b-2 py-3 text-[13px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+            className={`border-b-2 py-3 text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               tab === item.key
                 ? "border-[var(--rl-red)] text-[var(--rl-text-strong)]"
                 : "border-transparent text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)]"
@@ -127,7 +127,7 @@ export function NonMotorStudioShell() {
       )}
 
       {tab === "templates" && classes.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[216px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)] gap-4">
           <ClassListSidebar
             classes={classes}
             selectedClassId={selectedClass?.id || null}

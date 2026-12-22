@@ -37,7 +37,8 @@ type PdfContinuousPageProps = {
   pdfDoc: PDFDocumentProxy;
   docKey: string;
   pageNumber: number;
-  targetCssWidth: number;
+  displayCssWidth: number;
+  renderCssWidth: number;
   aspectRatio: number;
   focusBoxes: NonMotorPdfLocateBox[];
   activeBoxIndex: number;
@@ -53,7 +54,8 @@ export function PdfContinuousPage({
   pdfDoc,
   docKey,
   pageNumber,
-  targetCssWidth,
+  displayCssWidth,
+  renderCssWidth,
   aspectRatio,
   focusBoxes,
   activeBoxIndex,
@@ -67,14 +69,15 @@ export function PdfContinuousPage({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(pageNumber <= 3 || focusBoxes.length > 0);
-  const [pageSize, setPageSize] = useState<{ width: number; height: number; scale: number }>({
-    width: targetCssWidth,
-    height: Math.round(targetCssWidth * aspectRatio),
-    scale: 1,
-  });
+  const [inView, setInView] = useState(pageNumber <= 2 || focusBoxes.length > 0);
+  const [renderedAspect, setRenderedAspect] = useState<number>(aspectRatio);
+  const [renderedScale, setRenderedScale] = useState<number>(1);
   const [rendered, setRendered] = useState(false);
   const [autoBoxes, setAutoBoxes] = useState<AutoHighlightBox[]>([]);
+
+  useEffect(() => {
+    setRenderedAspect(aspectRatio);
+  }, [aspectRatio]);
 
   useEffect(() => {
     if (focusBoxes.length > 0) setInView(true);
@@ -90,7 +93,7 @@ export function PdfContinuousPage({
       (entries) => {
         if (entries[0]?.isIntersecting) setInView(true);
       },
-      { rootMargin: "900px 0px" },
+      { rootMargin: "320px 0px" },
     );
     io.observe(el);
     return () => io.disconnect();
@@ -108,17 +111,18 @@ export function PdfContinuousPage({
         if (cancelled) return;
 
         const baseVp = page.getViewport({ scale: 1 });
-        const scale = targetCssWidth / Math.max(1, baseVp.width);
+        const scale = renderCssWidth / Math.max(1, baseVp.width);
         const viewport = page.getViewport({ scale });
-        setPageSize({ width: viewport.width, height: viewport.height, scale: viewport.scale });
+        if (baseVp.width > 0) setRenderedAspect(baseVp.height / baseVp.width);
+        setRenderedScale(viewport.scale);
 
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
-        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
+        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 1.75) : 1;
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
 
         const task = page.render({
           canvas,
@@ -159,7 +163,7 @@ export function PdfContinuousPage({
       try { renderTask?.cancel(); } catch {}
       try { textLayerTask?.cancel(); } catch {}
     };
-  }, [inView, pdfDoc, docKey, pageNumber, targetCssWidth, onRenderedPage]);
+  }, [inView, pdfDoc, docKey, pageNumber, renderCssWidth, onRenderedPage]);
 
   useEffect(() => {
     if (!inView || !autoTargets.length) {
@@ -185,8 +189,8 @@ export function PdfContinuousPage({
       data-testid={`pdf-page-${pageNumber}`}
       className="relative bg-white border border-[var(--rl-border)] shadow-[var(--rl-shadow)] shrink-0"
       style={{
-        width: `${pageSize.width}px`,
-        height: `${pageSize.height}px`,
+        width: `${displayCssWidth}px`,
+        height: `${Math.round(displayCssWidth * renderedAspect)}px`,
         ["--scale-round-x" as string]: "1px",
         ["--scale-round-y" as string]: "1px",
       }}
@@ -201,7 +205,7 @@ export function PdfContinuousPage({
           <div
             ref={textLayerRef}
             className="rl-pdf-text-layer"
-            style={{ ["--total-scale-factor" as string]: String(pageSize.scale) }}
+            style={{ ["--total-scale-factor" as string]: String(renderedScale * (displayCssWidth / Math.max(1, renderCssWidth))) }}
           />
         </>
       ) : (

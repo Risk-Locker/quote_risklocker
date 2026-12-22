@@ -98,10 +98,10 @@ export function ClientsDirectoryView() {
   }
 
   return (
-    <section className="w-full max-w-full min-w-0 space-y-4 pb-16">
+    <section className="w-full max-w-full min-w-0 space-y-4 pb-24">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <h1 className="text-[22px] font-bold tracking-tight text-[#111318] font-[var(--font-manrope)]">
+          <h1 className="text-[22px] font-bold tracking-tight text-[#111318] font-[var(--font-manrope)] text-balance">
             Non-Motor Clients
           </h1>
           <p className="text-[12.5px] text-[#64748b]">
@@ -172,16 +172,16 @@ export function ClientsDirectoryView() {
           </p>
         </div>
       ) : (
-        <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white overflow-x-auto">
+        <div className="rounded-[var(--rl-radius)] border border-[#d8dae0] bg-white max-h-[calc(100dvh-260px)] min-h-[320px] overflow-auto overscroll-contain">
           <table className="w-full text-left border-collapse text-[12px] tabular-nums">
             <thead>
-              <tr className="border-b border-[#d8dae0] bg-[#f2f3f6] text-[10.5px] font-bold uppercase tracking-wider text-[#475569]">
-                <th className="py-2.5 px-3 border-r border-[#e2e4ea]">Client / Company</th>
-                <th className="py-2.5 px-3 border-r border-[#e2e4ea]">Insurance Types</th>
-                <th className="py-2.5 px-3 border-r border-[#e2e4ea]">Active / Archive</th>
-                <th className="py-2.5 px-3 border-r border-[#e2e4ea]">Next Expiry</th>
-                <th className="py-2.5 px-3 border-r border-[#e2e4ea] text-right">Active Sum Insured</th>
-                <th className="py-2.5 px-3 text-right">Active Total Due</th>
+              <tr className="text-[10.5px] font-bold uppercase tracking-wider text-[#475569]">
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 border-r border-[#e2e4ea]">Client / Company</th>
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 border-r border-[#e2e4ea]">Insurance Types</th>
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 border-r border-[#e2e4ea]">Active / Archive</th>
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 border-r border-[#e2e4ea]">Next Expiry</th>
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 border-r border-[#e2e4ea] text-right">Active Sum Insured</th>
+                <th className="sticky top-0 z-10 bg-[#f2f3f6] shadow-[inset_0_-1px_0_#d8dae0] py-2.5 px-3 text-right">Active Total Due</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#e2e4ea]">
