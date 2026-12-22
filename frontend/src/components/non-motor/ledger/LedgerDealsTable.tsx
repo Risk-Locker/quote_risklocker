@@ -159,6 +159,14 @@ export function LedgerDealsTable({
                       Interested: {item.interested_parties}
                     </div>
                   )}
+                  {item.client_id && (
+                    <Link
+                      href={`/non-motor/clients?client=${encodeURIComponent(item.client_id)}` as Route}
+                      className="inline-block text-[10.5px] font-semibold text-[#64748b] hover:text-[#111318] underline"
+                    >
+                      View Client History
+                    </Link>
+                  )}
                 </td>
 
                 <td className="py-3 px-2.5 border-r border-[#e5e7eb]">
@@ -185,7 +193,13 @@ export function LedgerDealsTable({
                         {item.existing_duration_label}
                       </span>
                     )}
-                    {item.urgency_label && item.urgency !== "unknown" && <Badge variant={urgVar}>{item.urgency_label}</Badge>}
+                    {item.is_historical_archive || item.urgency === "archived" ? (
+                      <span className="rounded-[4px] border border-[#d8dae0] bg-[#f4f5f7] px-1.5 py-0.5 text-[10px] font-semibold text-[#64748b]">
+                        {item.cycle_year ? `Archived · ${item.cycle_year}` : "Archived"}
+                      </span>
+                    ) : (
+                      item.urgency_label && item.urgency !== "unknown" && <Badge variant={urgVar}>{item.urgency_label}</Badge>
+                    )}
                   </div>
                 </td>
 

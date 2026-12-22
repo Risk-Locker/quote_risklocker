@@ -10,13 +10,17 @@ from app.non_motor.comparison.formatters import (
     FIELD_DIFF_SPECS,
     FIELD_KEY_BY_LABEL,
     build_quote_input_sheet,
+    classify_money_rounding_diff,
     evaluate_period_continuity_by_slot,
     evaluate_quote_policy_period,
     format_policy_period,
     slot_location_no,
     values_semantically_equal,
 )
-from app.non_motor.comparison.semantic_matcher import are_peril_titles_trivially_equivalent
+from app.non_motor.comparison.semantic_matcher import (
+    are_peril_titles_trivially_equivalent,
+    classify_soft_text_match,
+)
 from app.non_motor.comparison.verdict_reconciler import compute_unified_issue_counts, reconcile_comparison_verdicts
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
@@ -164,9 +168,15 @@ def diff_perils_and_clauses(
     return diffs
 
 
-def _build_field_diffs(slot_payloads: dict[str, dict[str, Any]], *, any_period_gap: bool = False) -> list[dict[str, Any]]:
+def _build_field_diffs(
+    slot_payloads: dict[str, dict[str, Any]],
+    *,
+    any_period_gap: bool = False,
+    insurer_profiles: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     diffs: list[dict[str, Any]] = []
     for section, label, getter in FIELD_DIFF_SPECS:
+        fkey = FIELD_KEY_BY_LABEL.get(label, label.lower().replace(" ", "_"))
         values = {slot: (str(getter(slot_payloads[slot])).strip() or None) if slot in slot_payloads and getter(slot_payloads[slot]) is not None else None for slot in VALID_SLOTS}
         if not any(values.values()):
             continue
@@ -174,13 +184,56 @@ def _build_field_diffs(slot_payloads: dict[str, dict[str, Any]], *, any_period_g
         base_val = ready_vals[0] if ready_vals else None
         changed = len(ready_vals) >= 2 and any(not values_semantically_equal(v, base_val) for v in ready_vals[1:])
         expected_diff = label in EXPECTED_TO_DIFFER_LABELS
-        is_mat = any_period_gap if label == "Policy Period" else (False if expected_diff else changed)
-        diffs.append({
-            "key": FIELD_KEY_BY_LABEL.get(label, label.lower().replace(" ", "_")),
+        verdict = "expected_diff" if expected_diff else "equivalent"
+        reason: str | None = None
+        is_mat = False
+        if label == "Policy Period":
+            is_mat = any_period_gap
+            verdict = "material_diff" if is_mat else "equivalent"
+        elif not expected_diff and changed:
+            others = [v for v in ready_vals[1:] if v and base_val and not values_semantically_equal(v, base_val)]
+            if section == "pricing" or fkey == "sum_insured_totals":
+                round_hits = [classify_money_rounding_diff(base_val, v) for v in others]
+                if others and len(others) == len(ready_vals) - 1 and all(hit for hit, _ in round_hits):
+                    verdict = "minor_wording"
+                    is_mat = False
+                    reason = "Minor rounding difference only (<= RM 0.05) — quick check recommended"
+                else:
+                    verdict = "material_diff"
+                    is_mat = True
+            elif fkey == "insurer":
+                states = [classify_soft_text_match(base_val, v, field_key="insurer", compare_mode="party", insurer_profiles=insurer_profiles) for v in others]
+                if states and all(st == "match" for st, _ in states):
+                    verdict = "equivalent"
+                    is_mat = False
+                    changed = False
+                elif any(st == "mismatch" for st, _ in states):
+                    verdict = "material_diff"
+                    is_mat = True
+                    reason = next((r for st, r in states if st == "mismatch" and r), None)
+                else:
+                    verdict = "minor_wording"
+                    is_mat = False
+                    reason = next((r for _, r in states if r), None)
+            else:
+                mode = "address" if fkey == "situation_of_risk" else ("party" if fkey in ("insured_name", "interested_parties") else "semantic")
+                states = [classify_soft_text_match(base_val, v, field_key=fkey, compare_mode=mode, insurer_profiles=insurer_profiles) for v in others]
+                if others and all(st == "review" for st, _ in states):
+                    verdict = "minor_wording"
+                    is_mat = False
+                    reason = next((r for _, r in states if r), None)
+                else:
+                    verdict = "material_diff"
+                    is_mat = True
+        row_d: dict[str, Any] = {
+            "key": fkey,
             "section": section, "label": label, "values": values, "changed": changed,
             "expected_to_differ": expected_diff, "is_material": is_mat,
-            "semantic_verdict": "expected_diff" if expected_diff else ("material_diff" if is_mat else "equivalent"),
-        })
+            "semantic_verdict": verdict,
+        }
+        if reason:
+            row_d["semantic_reason"] = reason
+        diffs.append(row_d)
     return diffs
 
 
@@ -217,18 +270,35 @@ def build_ten_must_check_rows(
     period_delta, period_gap = _pick_period_summary_text(period_by_slot, slot_payloads)
     base_slot = _anchor_slot(slot_payloads)
 
-    def _scalar_row(key: str, label: str, getter: Any, *, delta_text: str | None = None, delta_by_slot: dict[str, str | None] | None = None) -> dict[str, Any]:
+    def _scalar_row(key: str, label: str, getter: Any, *, delta_text: str | None = None, delta_by_slot: dict[str, str | None] | None = None, is_money: bool = False, compare_mode: str = "semantic") -> dict[str, Any]:
         vals = {s: (str(getter(slot_payloads[s])).strip() or None) if s in slot_payloads and getter(slot_payloads[s]) is not None else None for s in VALID_SLOTS}
         base, others = vals.get(base_slot), [vals[s] for s in VALID_SLOTS if s in slot_payloads and s != base_slot]
+        sem_verdict: str | None = None
+        sem_reason: str | None = None
         if not base and not others:
             status = "pending"
         elif not others:
             status = "baseline"
         elif (base is not None and not all(values_semantically_equal(v, base) for v in others)) or (base is None and any(v is not None for v in others)):
-            status = "mismatch"
+            diff_others = [v for v in others if v is not None and base is not None and not values_semantically_equal(v, base)]
+            if base is not None and all(v is not None for v in others) and diff_others:
+                if is_money and all(classify_money_rounding_diff(base, v)[0] for v in diff_others):
+                    status, sem_verdict = "review", "minor_wording"
+                    sem_reason = "Minor rounding difference only (<= RM 0.05) — quick check recommended"
+                elif not is_money and all(classify_soft_text_match(base, v, field_key=key, compare_mode=compare_mode)[0] == "review" for v in diff_others):
+                    status, sem_verdict = "review", "minor_wording"
+                    sem_reason = classify_soft_text_match(base, diff_others[0], field_key=key, compare_mode=compare_mode)[1]
+                else:
+                    status = "mismatch"
+            else:
+                status = "mismatch"
         else:
             status = "match"
         row: dict[str, Any] = {"key": key, "label": label, "values": vals, "status": status, "delta_text": delta_text}
+        if sem_verdict:
+            row["semantic_verdict"] = sem_verdict
+        if sem_reason:
+            row["semantic_reason"] = sem_reason
         if delta_by_slot is not None:
             row["delta_by_slot"] = delta_by_slot
         return row
@@ -246,15 +316,15 @@ def build_ten_must_check_rows(
     has_peril_diff = any(r["charge_type"] == "chargeable" and r["status"] in ("dropped", "added") for r in peril_diffs)
     return [
         period_row,
-        _scalar_row("location_no", "Location No.", slot_location_no),
-        _scalar_row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location")),
+        _scalar_row("location_no", "Location No.", slot_location_no, compare_mode="exact"),
+        _scalar_row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location"), compare_mode="address"),
         _scalar_row("construction_class", "Construction", lambda p: (p.get("policy_summary") or {}).get("construction_class")),
         _scalar_row("occupied_as", "Occupied As", lambda p: (p.get("policy_summary") or {}).get("occupied_as")),
-        _scalar_row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group"))),
+        _scalar_row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group")), compare_mode="exact"),
         {"key": "property_insured_items", "label": "Property Insured Items", "values": {s: (f"{len(slot_payloads[s].get('coverage_items') or [])} item(s)" if s in slot_payloads else None) for s in VALID_SLOTS}, "status": "mismatch" if has_prop_diff else ("match" if len(slot_payloads) >= 2 else "baseline"), "delta_text": f"{len(prop_diffs)} item(s)"},
-        _scalar_row("sum_insured_totals", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured"), delta_text=fin["deltas"]["sum_insured_totals"]["delta_text"], delta_by_slot=fin["deltas"]["sum_insured_totals"]["delta_by_slot"]),
-        _scalar_row("gross_premium", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium"), delta_text=fin["deltas"]["gross_premium"]["delta_text"], delta_by_slot=fin["deltas"]["gross_premium"]["delta_by_slot"]),
-        _scalar_row("total_due", "Total Due", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"), delta_text=fin["deltas"]["total_due"]["delta_text"], delta_by_slot=fin["deltas"]["total_due"]["delta_by_slot"]),
+        _scalar_row("sum_insured_totals", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured"), delta_text=fin["deltas"]["sum_insured_totals"]["delta_text"], delta_by_slot=fin["deltas"]["sum_insured_totals"]["delta_by_slot"], is_money=True),
+        _scalar_row("gross_premium", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium"), delta_text=fin["deltas"]["gross_premium"]["delta_text"], delta_by_slot=fin["deltas"]["gross_premium"]["delta_by_slot"], is_money=True),
+        _scalar_row("total_due", "Total Due", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"), delta_text=fin["deltas"]["total_due"]["delta_text"], delta_by_slot=fin["deltas"]["total_due"]["delta_by_slot"], is_money=True),
         {"key": "chargeable_perils", "label": "Chargeable Perils", "values": {s: (f"{sum(1 for r in peril_diffs if r['charge_type'] == 'chargeable' and r['values'].get(s))} chargeable" if s in slot_payloads else None) for s in VALID_SLOTS}, "status": "mismatch" if has_peril_diff else ("match" if len(slot_payloads) >= 2 else "baseline"), "delta_text": "Mismatch!" if has_peril_diff else ("Aligned" if len(slot_payloads) >= 2 else None)},
     ]
 
@@ -264,19 +334,20 @@ def _compute_pair_views(
     clause_rules: list[dict[str, Any]] | None,
     period_by_slot: dict[str, dict[str, Any]],
     ai_comp: dict[str, Any] | None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from app.non_motor.comparison.pair_diff_helper import build_focused_pair_view
 
     views: dict[str, Any] = {}
     if "existing_policy" in slot_payloads and "renewal_quotation" in slot_payloads:
         eq_p = period_by_slot["renewal_quotation"]
-        views["existing_vs_quote"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_quotation", period_delta=eq_p["text"], period_mismatch=bool(eq_p["is_mismatch"]), ai_comparison=ai_comp)
+        views["existing_vs_quote"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_quotation", period_delta=eq_p["text"], period_mismatch=bool(eq_p["is_mismatch"]), ai_comparison=ai_comp, insurer_profiles=insurer_profiles)
     if "existing_policy" in slot_payloads and "renewal_policy" in slot_payloads:
         ep_p = period_by_slot["renewal_policy"]
-        views["existing_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_policy", period_delta=ep_p["text"], period_mismatch=bool(ep_p["is_mismatch"]), ai_comparison=ai_comp)
+        views["existing_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="existing_policy", target_slot="renewal_policy", period_delta=ep_p["text"], period_mismatch=bool(ep_p["is_mismatch"]), ai_comparison=ai_comp, insurer_profiles=insurer_profiles)
     if "renewal_quotation" in slot_payloads and "renewal_policy" in slot_payloads:
         qp = evaluate_quote_policy_period(slot_payloads)
-        views["quote_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="renewal_quotation", target_slot="renewal_policy", period_delta=qp["text"], period_mismatch=bool(qp["is_mismatch"]), ai_comparison=ai_comp)
+        views["quote_vs_policy"] = build_focused_pair_view(slot_payloads, clause_rules, base_slot="renewal_quotation", target_slot="renewal_policy", period_delta=qp["text"], period_mismatch=bool(qp["is_mismatch"]), ai_comparison=ai_comp, insurer_profiles=insurer_profiles)
     return views
 
 
@@ -288,9 +359,13 @@ def build_baseline_comparison_bundle(
     blueprint: dict[str, Any] | None = None,
     row_overrides: dict[str, Any] | None = None,
     learned_equivalences: list[dict[str, Any]] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Single source of truth comparison bundle reconciled with Studio blueprints & AI Semantic Review."""
-    from app.non_motor.comparison.blueprint_diff_engine import build_blueprint_comparison_sections
+    from app.non_motor.comparison.blueprint_diff_engine import (
+        build_blueprint_comparison_sections,
+        compute_green_light_summary,
+    )
 
     slot_payloads = _extract_ready_slot_payloads(slot_docs)
     fin = diff_financial_totals(slot_payloads)
@@ -300,7 +375,7 @@ def build_baseline_comparison_bundle(
     peril_diffs = diff_perils_and_clauses(slot_payloads, clause_rules)
     must_check_rows = build_ten_must_check_rows(slot_payloads, clause_rules, _precomputed=(fin, property_item_diffs, peril_diffs, period_by_slot))
     available = len(slot_payloads) >= 2
-    field_diffs = _build_field_diffs(slot_payloads, any_period_gap=any_period_gap) if available else []
+    field_diffs = _build_field_diffs(slot_payloads, any_period_gap=any_period_gap, insurer_profiles=insurer_profiles) if available else []
     ai_comp = saved_ai_comparison if (available and isinstance(saved_ai_comparison, dict) and saved_ai_comparison) else None
     active_slots = list(slot_payloads.keys())
     base_slot = "existing_policy" if "existing_policy" in slot_payloads else (active_slots[0] if active_slots else "existing_policy")
@@ -312,9 +387,17 @@ def build_baseline_comparison_bundle(
         build_blueprint_comparison_sections(
             slot_payloads, blueprint, period_by_slot=period_by_slot, ai_comp=ai_comp,
             row_overrides=row_overrides, learned_equivalences=learned_equivalences,
+            insurer_profiles=insurer_profiles,
         )
         if (blueprint and blueprint.get("sections"))
         else []
+    )
+    green_light = compute_green_light_summary(
+        ready_slots=active_slots,
+        blueprint_sections=blueprint_sections or None,
+        must_check_rows=must_check_rows,
+        property_item_diffs=property_item_diffs,
+        peril_diffs=peril_diffs,
     )
     quote_input_sheet = build_quote_input_sheet(slot_payloads, peril_diffs)
     counts = (
@@ -333,11 +416,12 @@ def build_baseline_comparison_bundle(
         "period_continuity_by_slot": period_by_slot,
         "blueprint_sections": blueprint_sections,
         "blueprint_classes": list((blueprint or {}).get("classes") or []),
+        "green_light_summary": green_light,
         "material_diff_count": counts["material_diff_count"],
         "critical_alert_count": counts["critical_alert_count"],
         "minor_wording_count": counts["minor_wording_count"],
         "issue_counts": counts,
-        "pair_views": _compute_pair_views(slot_payloads, clause_rules, period_by_slot, ai_comp),
+        "pair_views": _compute_pair_views(slot_payloads, clause_rules, period_by_slot, ai_comp, insurer_profiles=insurer_profiles),
     }
     return {
         "comparison_summary": comparison_summary, "must_check_rows": must_check_rows,

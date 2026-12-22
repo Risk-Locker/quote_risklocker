@@ -2048,16 +2048,22 @@ def test_nonmotor_phase2_period_continuity_and_per_slot_deltas():
     eq_mc = {r["key"]: r for r in bundle["comparison_summary"]["pair_views"]["existing_vs_quote"]["must_check_rows"]}
     assert eq_mc["policy_period"]["status"] == "mismatch"
 
-    # Expected-to-differ fields must NOT inflate material_diff_count; continuous policy_period is match
+    # Policy / Quote No. must NOT inflate material_diff_count; continuous policy_period is match.
+    # Owner v36 rule: Insurer MUST match across renewal (different insurer IS a material mismatch).
     qt_ok = {**qt_wrong_year, "policy_summary": {**qt_wrong_year["policy_summary"], "period_from": "24/05/2026", "period_to": "23/05/2027", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85"}, "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"}}
-    rn_same = {**rn_ok, "policy_summary": {**rn_ok["policy_summary"], "construction_class": "C1A", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85"}, "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"}}
+    rn_same = {**rn_ok, "policy_summary": {**rn_ok["policy_summary"], "insurer": "Liberty", "construction_class": "C1A", "total_sum_insured": "13,400,618.47", "total_payable": "17,810.85"}, "premium_breakdown": {"gross_premium": "16,482.26", "total_payable": "17,810.85"}}
     clean = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt_ok, "renewal_policy": rn_same})
     clean_mc = {r["key"]: r for r in clean["must_check_rows"]}
     assert clean_mc["policy_period"]["status"] == "match"
     assert clean["comparison_summary"]["material_diff_count"] == 0
     fd = {r["label"]: r for r in clean["field_diffs"]}
-    assert fd["Insurer"]["expected_to_differ"] is True and fd["Insurer"]["is_material"] is False
+    assert fd["Insurer"]["expected_to_differ"] is False and fd["Insurer"]["is_material"] is False
     assert fd["Policy / Quote No."]["expected_to_differ"] is True and fd["Policy / Quote No."]["is_material"] is False
+
+    rn_diff_ins = {**rn_same, "policy_summary": {**rn_same["policy_summary"], "insurer": "Allianz"}}
+    diff_ins = build_baseline_comparison_bundle({"existing_policy": ex, "renewal_quotation": qt_ok, "renewal_policy": rn_diff_ins})
+    diff_fd = {r["label"]: r for r in diff_ins["field_diffs"]}
+    assert diff_fd["Insurer"]["expected_to_differ"] is False and diff_fd["Insurer"]["is_material"] is True
 
 
 def test_nonmotor_phase2_semantic_matcher_peril_merge_and_text_equiv():

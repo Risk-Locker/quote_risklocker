@@ -23,7 +23,7 @@ export function ClassBlueprintPicker({
   const selectedNames = availableClasses
     .filter((c) => selectedClassIds.includes(c.slug) || selectedClassIds.includes(c.id))
     .map((c) => c.name);
-  const label = selectedNames.length ? selectedNames.join(" + ") : "Auto-detect Class";
+  const label = selectedNames.length ? selectedNames.join(" + ") : "Auto-Detect Type";
 
   async function toggleSlug(slug: string) {
     const exists = selectedClassIds.includes(slug);
@@ -39,7 +39,7 @@ export function ClassBlueprintPicker({
         type="button"
         disabled={locked || busy}
         onClick={() => setOpen((v) => !v)}
-        title={locked ? "Unlock session to change insurance class template" : "Switch or combine insurance class templates"}
+        title={locked ? "Unlock policy to change insurance type" : "Switch or combine insurance types"}
         className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--rl-border)] bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] disabled:opacity-55 cursor-pointer max-w-[220px]"
       >
         <Stack size={11} weight="bold" className="shrink-0" />
@@ -50,7 +50,7 @@ export function ClassBlueprintPicker({
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div className="absolute left-0 top-full z-50 mt-1 w-64 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white p-1.5 shadow-[var(--rl-shadow-lift)]">
             <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-              Insurance Class Blueprint(s)
+              Insurance Type(s)
             </div>
             {availableClasses.map((c) => {
               const active = selectedClassIds.includes(c.slug) || selectedClassIds.includes(c.id);

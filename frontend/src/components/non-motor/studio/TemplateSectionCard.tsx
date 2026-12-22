@@ -6,6 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  COMPARE_MODE_OPTIONS,
+  getSectionKindLabel,
+  VALUE_TYPE_OPTIONS,
+} from "./studio-labels";
 import type {
   StudioCompareMode,
   StudioTemplateRow,
@@ -33,17 +38,6 @@ interface TemplateSectionCardProps {
   onRequestDeleteRow: (row: StudioTemplateRow) => void;
   onReorderRows: (orderedIds: string[]) => Promise<void>;
 }
-
-const VALUE_TYPES: StudioValueType[] = ["text", "money", "date_period", "percentage", "list"];
-const COMPARE_MODES: Array<{ value: StudioCompareMode; label: string }> = [
-  { value: "semantic", label: "Semantic" },
-  { value: "money_delta", label: "Money ±RM" },
-  { value: "period_continuity", label: "Period (+1d)" },
-  { value: "address", label: "Address" },
-  { value: "party", label: "Party/Name" },
-  { value: "expected_diff", label: "Expected Diff" },
-  { value: "exact", label: "Exact" },
-];
 
 export function TemplateSectionCard({
   section,
@@ -96,8 +90,8 @@ export function TemplateSectionCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rl-border)] bg-[#f8f9fa] px-3.5 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[13px] font-bold text-[var(--rl-text-strong)] truncate">{section.title}</span>
-          <Badge variant="default">{section.section_kind.replace("_", " ")}</Badge>
-          <span className="font-mono text-[10.5px] text-[var(--rl-text-muted)]">{section.rows.length} rows</span>
+          <Badge variant="default">{getSectionKindLabel(section.section_kind)}</Badge>
+          <span className="text-[11px] text-[var(--rl-text-muted)]">{section.rows.length} {section.rows.length === 1 ? "field" : "fields"}</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <label className="inline-flex items-center gap-1 text-[11px] text-[var(--rl-text-muted)] mr-1.5 cursor-pointer">
@@ -127,7 +121,7 @@ export function TemplateSectionCard({
             <ArrowDown size={11} weight="bold" />
           </button>
           <Button size="sm" variant="secondary" icon={<Plus size={11} weight="bold" />} onClick={() => setAddingRow((v) => !v)}>
-            Add Row
+            Add Field
           </Button>
           <button
             type="button"
@@ -142,32 +136,47 @@ export function TemplateSectionCard({
       </div>
 
       {addingRow && (
-        <div className="border-b border-[var(--rl-border)] bg-[#fcfcfd] px-3.5 py-3 space-y-2">
+        <div className="border-b border-[var(--rl-border)] bg-[#fcfcfd] px-3.5 py-3 space-y-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Row label (e.g. Retroactive Date)" className="h-8 text-[12px]" />
-            <select value={valueType} onChange={(e) => setValueType(e.target.value as StudioValueType)} className="h-8 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[12px]">
-              {VALUE_TYPES.map((vt) => <option key={vt} value={vt}>{vt}</option>)}
-            </select>
-            <select value={compareMode} onChange={(e) => setCompareMode(e.target.value as StudioCompareMode)} className="h-8 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[12px]">
-              {COMPARE_MODES.map((cm) => <option key={cm.value} value={cm.value}>{cm.label}</option>)}
-            </select>
+            <label className="space-y-1">
+              <span className="text-[10.5px] font-semibold text-[var(--rl-text-muted)]">Field Name</span>
+              <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Retroactive Date" className="h-8 text-[12px]" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10.5px] font-semibold text-[var(--rl-text-muted)]">Kind of Info</span>
+              <select value={valueType} onChange={(e) => setValueType(e.target.value as StudioValueType)} className="h-8 w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[12px]">
+                {VALUE_TYPE_OPTIONS.map((vt) => <option key={vt.value} value={vt.value}>{vt.label}</option>)}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10.5px] font-semibold text-[var(--rl-text-muted)]">How to Check</span>
+              <select value={compareMode} onChange={(e) => setCompareMode(e.target.value as StudioCompareMode)} className="h-8 w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[12px]">
+                {COMPARE_MODE_OPTIONS.map((cm) => <option key={cm.value} value={cm.value}>{cm.label}</option>)}
+              </select>
+            </label>
           </div>
-          <Input value={aiHint} onChange={(e) => setAiHint(e.target.value)} placeholder="AI reading hint (what to look for on the PDF & what to ignore)" className="h-8 text-[12px]" />
+          <p className="text-[11px] text-[var(--rl-text-muted)]">
+            {COMPARE_MODE_OPTIONS.find((cm) => cm.value === compareMode)?.helper}
+          </p>
+          <label className="block space-y-1">
+            <span className="text-[10.5px] font-semibold text-[var(--rl-text-muted)]">Note for AI</span>
+            <Input value={aiHint} onChange={(e) => setAiHint(e.target.value)} placeholder="Tell the AI where to look on the PDF or what to ignore" className="h-8 text-[12px]" />
+          </label>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-4 text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-4 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={mustCheck} onChange={(e) => setMustCheck(e.target.checked)} />
-                Must-Check row
+                Required for Green Light
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={hideEmpty} onChange={(e) => setHideEmpty(e.target.checked)} />
-                Hide when absent on PDF
+                Hide When Blank
               </label>
             </div>
             <div className="flex items-center gap-1.5">
               <Button size="sm" variant="ghost" onClick={() => setAddingRow(false)}>Cancel</Button>
               <Button size="sm" variant="primary" loading={busy} disabled={!label.trim()} onClick={() => void submitNewRow()}>
-                Save Row
+                Save Field
               </Button>
             </div>
           </div>
@@ -178,45 +187,46 @@ export function TemplateSectionCard({
         <table className="w-full text-left border-collapse text-[12px]">
           <thead>
             <tr className="border-b border-[var(--rl-border)]/70 bg-white text-[10px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-              <th className="py-2 px-3">Row Label</th>
-              <th className="py-2 px-2">Type</th>
-              <th className="py-2 px-2">Compare</th>
-              <th className="py-2 px-2 text-center">Must</th>
-              <th className="py-2 px-2 text-center">Hide Empty</th>
-              <th className="py-2 px-2">AI Reading Hint</th>
-              <th className="py-2 px-3 text-right">Order / Del</th>
+              <th className="py-2 px-3" title="What you see on the comparison table">Field Name</th>
+              <th className="py-2 px-2" title="Helps format and compare this info properly">Kind of Info</th>
+              <th className="py-2 px-2" title="How strictly to compare last year vs renewal">How to Check</th>
+              <th className="py-2 px-2 text-center" title="Must pass before policy gets a Green Light">Required for Green Light</th>
+              <th className="py-2 px-2 text-center" title="Auto-hide when not printed on the PDF">Hide When Blank</th>
+              <th className="py-2 px-2" title="Tell the AI where to look or what to ignore">Note for AI</th>
+              <th className="py-2 px-3 text-right">Move / Remove</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--rl-border)]/60">
             {section.rows.map((r, rIdx) => (
               <tr key={r.id} className={!r.is_active ? "opacity-50 bg-[#f8f9fa]" : ""}>
-                <td className="py-2 px-3 font-medium text-[var(--rl-text-strong)]">
+                <td className="py-2 px-3 font-medium text-[var(--rl-text-strong)]" title={`Field Name: ${r.label}`}>
                   <div>{r.label}</div>
-                  <div className="font-mono text-[10px] text-[var(--rl-text-muted)]">{r.field_key}</div>
                 </td>
                 <td className="py-2 px-2">
                   <select
+                    aria-label={`Kind of Info for ${r.label}`}
                     value={r.value_type}
                     onChange={(e) => void onUpdateRow(r.id, { value_type: e.target.value as StudioValueType })}
                     className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[11px]"
                   >
-                    {VALUE_TYPES.map((vt) => <option key={vt} value={vt}>{vt}</option>)}
+                    {VALUE_TYPE_OPTIONS.map((vt) => <option key={vt.value} value={vt.value} title={vt.helper}>{vt.label}</option>)}
                   </select>
                 </td>
                 <td className="py-2 px-2">
                   <select
+                    aria-label={`How to Check for ${r.label}`}
                     value={r.compare_mode}
                     onChange={(e) => void onUpdateRow(r.id, { compare_mode: e.target.value as StudioCompareMode })}
                     className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[11px]"
                   >
-                    {COMPARE_MODES.map((cm) => <option key={cm.value} value={cm.value}>{cm.label}</option>)}
+                    {COMPARE_MODE_OPTIONS.map((cm) => <option key={cm.value} value={cm.value} title={cm.helper}>{cm.label}</option>)}
                   </select>
                 </td>
                 <td className="py-2 px-2 text-center">
-                  <input type="checkbox" checked={r.is_must_check} onChange={() => void onUpdateRow(r.id, { is_must_check: !r.is_must_check })} />
+                  <input type="checkbox" aria-label={`Required for Green Light: ${r.label}`} checked={r.is_must_check} onChange={() => void onUpdateRow(r.id, { is_must_check: !r.is_must_check })} />
                 </td>
                 <td className="py-2 px-2 text-center">
-                  <input type="checkbox" checked={r.hide_when_empty} onChange={() => void onUpdateRow(r.id, { hide_when_empty: !r.hide_when_empty })} />
+                  <input type="checkbox" aria-label={`Hide When Blank: ${r.label}`} checked={r.hide_when_empty} onChange={() => void onUpdateRow(r.id, { hide_when_empty: !r.hide_when_empty })} />
                 </td>
                 <td className="py-2 px-2 max-w-[260px]">
                   <span className="text-[11px] text-[var(--rl-text-muted)] line-clamp-2" title={r.ai_extraction_hint}>
@@ -225,9 +235,9 @@ export function TemplateSectionCard({
                 </td>
                 <td className="py-2 px-3 text-right whitespace-nowrap">
                   <div className="inline-flex items-center gap-1">
-                    <button type="button" disabled={busy || rIdx === 0} onClick={() => moveRow(rIdx, -1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowUp size={10} weight="bold" /></button>
-                    <button type="button" disabled={busy || rIdx === section.rows.length - 1} onClick={() => moveRow(rIdx, 1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowDown size={10} weight="bold" /></button>
-                    <button type="button" disabled={busy} onClick={() => onRequestDeleteRow(r)} aria-label={`Delete row ${r.label}`} className="p-0.5 text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] cursor-pointer"><Trash size={12} weight="bold" /></button>
+                    <button type="button" title="Move up" aria-label={`Move ${r.label} up`} disabled={busy || rIdx === 0} onClick={() => moveRow(rIdx, -1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowUp size={10} weight="bold" /></button>
+                    <button type="button" title="Move down" aria-label={`Move ${r.label} down`} disabled={busy || rIdx === section.rows.length - 1} onClick={() => moveRow(rIdx, 1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowDown size={10} weight="bold" /></button>
+                    <button type="button" title="Remove field" disabled={busy} onClick={() => onRequestDeleteRow(r)} aria-label={`Remove ${r.label}`} className="p-0.5 text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] cursor-pointer"><Trash size={12} weight="bold" /></button>
                   </div>
                 </td>
               </tr>
@@ -235,7 +245,7 @@ export function TemplateSectionCard({
             {section.rows.length === 0 && (
               <tr>
                 <td colSpan={7} className="py-4 px-3 text-center text-[11.5px] text-[var(--rl-text-muted)]">
-                  No rows yet — click <strong>Add Row</strong> to add a custom field.
+                  No fields yet — click <strong>Add Field</strong> to add one.
                 </td>
               </tr>
             )}

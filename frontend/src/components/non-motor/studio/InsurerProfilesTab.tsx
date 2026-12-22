@@ -60,21 +60,21 @@ export function InsurerProfilesTab(props: InsurerProfilesTabProps) {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div className="space-y-3">
         <Card className="p-4 space-y-2.5">
-          <div className="text-[13.5px] font-bold text-[var(--rl-text-strong)]">Add / Update Insurer Profile</div>
+          <div className="text-[13.5px] font-bold text-[var(--rl-text-strong)]">Add / Update Insurer</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <Input value={insName} onChange={(e) => setInsName(e.target.value)} placeholder="Insurer name" className="h-8 text-[12px]" />
-            <Input value={insAliases} onChange={(e) => setInsAliases(e.target.value)} placeholder="Aliases (comma sep)" className="h-8 text-[12px]" />
+            <Input value={insAliases} onChange={(e) => setInsAliases(e.target.value)} placeholder="Other names for this insurer (comma-separated)" className="h-8 text-[12px]" />
           </div>
-          <Input value={insProducers} onChange={(e) => setInsProducers(e.target.value)} placeholder="PDF generators (e.g. PDFium, PyPDF2, OpenText Exstream)" className="h-8 text-[12px]" />
+          <Input value={insProducers} onChange={(e) => setInsProducers(e.target.value)} placeholder="Document style hints (optional — helps spot layout automatically)" className="h-8 text-[12px]" />
           <textarea
             rows={2}
             value={insNotes}
             onChange={(e) => setInsNotes(e.target.value)}
-            placeholder="Key layout notes (where invoices sit, wording quirks, checkbox grids)…"
+            placeholder="Helpful reading notes (e.g. where invoices sit, special checkbox tables)…"
             className="w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] p-2 text-[12px]"
           />
           <Button size="sm" variant="primary" loading={props.busy} disabled={!insName.trim()} icon={<Plus size={12} weight="bold" />} onClick={() => void submitProfile()}>
-            Save Profile
+            Save Insurer
           </Button>
         </Card>
 
@@ -84,7 +84,9 @@ export function InsurerProfilesTab(props: InsurerProfilesTabProps) {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[13px] font-bold text-[var(--rl-text-strong)]">{p.name}</span>
-                  <span className="ml-2 font-mono text-[10.5px] text-[var(--rl-text-muted)]">{p.slug}</span>
+                  {p.aliases.length > 0 && (
+                    <span className="ml-2 text-[10.5px] text-[var(--rl-text-muted)]">Also: {p.aliases.join(", ")}</span>
+                  )}
                 </div>
                 <button type="button" disabled={props.busy} onClick={() => void props.onDeleteProfile(p.id)} aria-label={`Delete profile ${p.name}`} className="p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] cursor-pointer"><Trash size={12} /></button>
               </div>

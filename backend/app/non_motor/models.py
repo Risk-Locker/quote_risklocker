@@ -95,6 +95,10 @@ class NonMotorSession(NonMotorBase):
             name="nm_sessions_workflow_stage_check",
         ),
         CheckConstraint("risk_locations_count >= 1", name="nm_sessions_risk_locations_count_check"),
+        CheckConstraint(
+            "archive_reason IS NULL OR archive_reason IN ('expired_past_year', 'superseded_by_renewal', 'manual_archive')",
+            name="nm_sessions_archive_reason_check",
+        ),
         Index(
             "uq_nm_sessions_existing_policy_cycle",
             "existing_policy_no_norm",
@@ -111,6 +115,9 @@ class NonMotorSession(NonMotorBase):
         Index("idx_nm_sessions_active_updated", "updated_at", postgresql_where=text("deleted_at IS NULL")),
         Index("idx_nm_sessions_existing_period_to", "existing_period_to", postgresql_where=text("deleted_at IS NULL")),
         Index("idx_nm_sessions_workflow_stage", "workflow_stage", postgresql_where=text("deleted_at IS NULL")),
+        Index("idx_nm_sessions_client_id", "client_id", postgresql_where=text("deleted_at IS NULL AND client_id IS NOT NULL")),
+        Index("idx_nm_sessions_program_id", "program_id", postgresql_where=text("deleted_at IS NULL AND program_id IS NOT NULL")),
+        Index("idx_nm_sessions_historical_archive", "is_historical_archive", postgresql_where=text("deleted_at IS NULL")),
     )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=new_nm_id)
@@ -164,6 +171,20 @@ class NonMotorSession(NonMotorBase):
     row_overrides: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     final_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     final_locked_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    client_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    program_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("nm_policy_programs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    cycle_year: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    is_historical_archive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    archive_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_by_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -466,6 +487,17 @@ class NonMotorCopilotSkill(NonMotorBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
+from app.non_motor.ams_models import (  # noqa: E402, F401
+    VALID_ARCHIVE_REASONS,
+    VALID_INTAKE_BATCH_STATUSES,
+    VALID_INTAKE_DOC_ROLES,
+    VALID_INTAKE_ITEM_STATUSES,
+    VALID_MATCH_CONFIDENCES,
+    NonMotorClient,
+    NonMotorIntakeBatch,
+    NonMotorIntakeItem,
+    NonMotorPolicyProgram,
+)
 from app.non_motor.studio_models import (  # noqa: E402, F401
     VALID_COMPARE_MODES,
     VALID_PATTERN_STATUSES,

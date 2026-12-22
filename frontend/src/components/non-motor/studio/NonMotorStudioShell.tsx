@@ -82,15 +82,15 @@ export function NonMotorStudioShell() {
           Non-Motor Studio
         </h1>
         <p className="mt-1 text-[13.5px] text-[var(--rl-text-muted)]">
-          Separate every insurance class, build custom section & row templates, manage per-class perils, and curate insurer reading hints.
+          Set up checklists for each insurance type, manage paid perils and clauses, and teach the AI helpful insurer notes in plain English.
         </p>
       </div>
 
       <nav className="flex max-w-full gap-6 overflow-x-auto border-b border-[var(--rl-border)]" aria-label="Studio sections">
         {([
-          { key: "templates", label: `Classes & Templates (${classes.length})` },
-          { key: "clauses", label: `Per-Class Perils & Clauses (${data?.clause_rules.length || 0})` },
-          { key: "insurers", label: `Insurer Profiles & Patterns (${data?.insurer_profiles.length || 0})` },
+          { key: "templates", label: `Insurance Types & Checklists (${classes.length})` },
+          { key: "clauses", label: `Perils & Clauses (${data?.clause_rules.length || 0})` },
+          { key: "insurers", label: `Insurers & Learned Rules (${data?.insurer_profiles.length || 0})` },
         ] as const).map((item) => (
           <button
             key={item.key}
@@ -109,18 +109,18 @@ export function NonMotorStudioShell() {
 
       {tab === "templates" && classes.length === 0 && (
         <Card className="p-6 max-w-xl space-y-3">
-          <div className="text-[15px] font-bold text-[var(--rl-text-strong)]">No insurance class templates initialized yet</div>
+          <div className="text-[15px] font-bold text-[var(--rl-text-strong)]">No insurance checklists set up yet</div>
           <p className="text-[13px] text-[var(--rl-text-muted)]">
-            Initialize the 9 separated Malaysian commercial Non-Motor classes, default section/row templates, insurer profiles, and learned patterns.
+            Load the 9 standard Malaysian commercial Non-Motor insurance types, ready-to-use checklists, insurer notes, and starter rules.
           </p>
           <div>
             <Button
               size="sm"
               variant="primary"
               loading={busy}
-              onClick={() => void mutate("/non-motor/studio/seed", "POST", undefined, "Default Non-Motor templates initialized.")}
+              onClick={() => void mutate("/non-motor/studio/seed", "POST", undefined, "Starter Non-Motor checklists loaded.")}
             >
-              Initialize Default Templates
+              Load Starter Checklists
             </Button>
           </div>
         </Card>

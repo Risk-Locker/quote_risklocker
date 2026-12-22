@@ -241,6 +241,11 @@ export function PdfSlotPane({
     setPageDraft(String(p));
   }, []);
 
+  const handleWheelZoom = useCallback((deltaPct: number) => {
+    setFitWidth(false);
+    setZoomPct((z) => Math.max(50, Math.min(300, z + deltaPct)));
+  }, []);
+
   function runManualSearch() {
     const q = searchDraft.trim();
     if (!q) return;
@@ -396,9 +401,10 @@ export function PdfSlotPane({
                 type="button"
                 onClick={() => {
                   setFitWidth(false);
-                  setZoomPct((z) => Math.max(70, z - 15));
+                  setZoomPct((z) => Math.max(50, z - 15));
                 }}
                 aria-label="Zoom out"
+                title="Zoom out (or hold Ctrl + Scroll)"
                 className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
               >
                 <MagnifyingGlassMinus size={11} weight="bold" />
@@ -406,6 +412,7 @@ export function PdfSlotPane({
               <button
                 type="button"
                 onClick={() => setFitWidth((v) => !v)}
+                title="Fit Width (or hold Ctrl + Scroll to zoom 50%–300%)"
                 className="rounded-[4px] border border-[var(--rl-border)] px-1.5 py-0.2 font-mono text-[10px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] cursor-pointer"
               >
                 {fitWidth ? "Fit" : `${zoomPct}%`}
@@ -414,9 +421,10 @@ export function PdfSlotPane({
                 type="button"
                 onClick={() => {
                   setFitWidth(false);
-                  setZoomPct((z) => Math.min(200, z + 15));
+                  setZoomPct((z) => Math.min(300, z + 15));
                 }}
                 aria-label="Zoom in"
+                title="Zoom in (or hold Ctrl + Scroll)"
                 className="rounded-[4px] border border-[var(--rl-border)] p-0.5 hover:border-[var(--rl-black)] cursor-pointer"
               >
                 <MagnifyingGlassPlus size={11} weight="bold" />
@@ -503,6 +511,7 @@ export function PdfSlotPane({
             onTotalPages={setDetectedPages}
             onVisiblePageChange={handleVisiblePageChange}
             onPdfLoaded={handlePdfLoaded}
+            onWheelZoom={handleWheelZoom}
           />
         </>
       ) : (

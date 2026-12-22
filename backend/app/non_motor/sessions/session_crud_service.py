@@ -40,12 +40,31 @@ def validate_slot(slot: str) -> str:
 _validate_slot = validate_slot
 
 
-def _apply_urgency_filter(items: list[dict[str, Any]], urgency: str | None, thresholds: dict[str, int]) -> list[dict[str, Any]]:
+def _is_historical_archive_item(item: dict[str, Any]) -> bool:
+    if bool(item.get("is_historical_archive")):
+        return True
+    return item.get("status") == "archived" and item.get("workflow_stage") != "not_renewing"
+
+
+def _apply_urgency_filter(
+    items: list[dict[str, Any]],
+    urgency: str | None,
+    thresholds: dict[str, int],
+    *,
+    has_query: bool = False,
+) -> list[dict[str, Any]]:
     urg = (urgency or "").strip().lower()
     if urg == "not_renewing":
         return [i for i in items if i["workflow_stage"] == "not_renewing"]
-    active = [i for i in items if i["workflow_stage"] != "not_renewing"]
+    if urg == "archive":
+        return [i for i in items if _is_historical_archive_item(i)]
+    active = [
+        i for i in items
+        if i["workflow_stage"] != "not_renewing" and not _is_historical_archive_item(i)
+    ]
     if not urg or urg == "all":
+        if has_query:
+            return active + [i for i in items if _is_historical_archive_item(i)]
         return active
     prep_d = int(thresholds.get("prepare_days", 90))
     issue_d = int(thresholds.get("issue_window_days", 60))
@@ -109,7 +128,7 @@ def list_sessions(
     items = [serialize_session_list_item(r, thresholds=thresholds, next_session_id=next_map.get(str(r.id))) for r in rows]
     if stage and stage.strip().lower() == "not_renewing" and not urgency:
         return items
-    return _apply_urgency_filter(items, urgency, thresholds)
+    return _apply_urgency_filter(items, urgency, thresholds, has_query=bool(q))
 
 
 def list_sessions_ledger(
@@ -120,7 +139,12 @@ def list_sessions_ledger(
     stage: str | None = None,
 ) -> dict[str, Any]:
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
-    all_raw = list_sessions(db, query=query, urgency="all", stage=None)
+    q_clean = (query or "").strip()
+    all_raw = list_sessions(db, query=None, urgency="all", stage=None) if not q_clean else [
+        i for i in list_sessions(db, query=query, urgency="all", stage=None)
+        if not _is_historical_archive_item(i)
+    ]
+    archive_items = list_sessions(db, query=query, urgency="archive", stage=None)
     not_renewing_items = list_sessions(db, query=query, urgency="not_renewing", stage=None)
     filtered = list_sessions(db, query=query, urgency=urgency, stage=stage)
     prep_d = int(thresholds.get("prepare_days", 90))
@@ -135,6 +159,7 @@ def list_sessions_ledger(
         "quote_check": sum(1 for i in all_raw if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
         "policy_check": sum(1 for i in all_raw if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
         "verified": sum(1 for i in all_raw if i["workflow_stage"] == "verified_complete"),
+        "archive": len(archive_items),
         "not_renewing": len(not_renewing_items),
     }
     return {"sessions": filtered, "counts": counts, "thresholds": thresholds}
@@ -166,6 +191,7 @@ def create_session(
 
 def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
     from app.non_motor.studio.auto_learning_service import load_approved_equivalences
+    from app.non_motor.studio.studio_patterns_service import list_insurer_profiles
     from app.non_motor.studio.studio_service import list_studio_classes
     from app.non_motor.studio.template_resolver import resolve_blueprint_from_loaded_classes
 
@@ -195,6 +221,7 @@ def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
         blueprint=blueprint,
         available_classes=available_classes,
         learned_equivalences=equivalences,
+        insurer_profiles=list_insurer_profiles(db),
     )
 
 

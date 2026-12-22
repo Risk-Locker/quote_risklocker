@@ -9,6 +9,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.auth.rbac import list_portal_staff_directory, resolve_portal_user_name
 from app.core.errors import AppError
+from app.non_motor.ledger.cycle_and_stage_helper import (
+    archive_session_record,
+    restore_archived_session_record,
+)
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSession, utcnow
 from app.non_motor.sessions.session_crud_service import get_active_session, get_session_detail
@@ -75,7 +79,18 @@ def _apply_bulk_action_to_session(
     elif action == "mark_not_renewing":
         sess.workflow_stage = "not_renewing"
         sess.status = "archived"
+    elif action == "archive":
+        archive_session_record(sess, reason="manual_archive", now=now)
+    elif action == "restore_from_archive":
+        restore_archived_session_record(sess)
+        if (sess.workflow_stage or "") == "not_renewing":
+            sess.workflow_stage = "draft"
+            db.flush()
+            sync_session_ledger_fields(db, sess)
     elif action == "reactivate":
+        sess.is_historical_archive = False
+        sess.archive_reason = None
+        sess.archived_at = None
         sess.workflow_stage = "draft"
         sess.status = "in_progress"
         db.flush()
@@ -94,7 +109,7 @@ def bulk_update_sessions(
 ) -> dict[str, Any]:
     """Execute bulk Non-Motor Ledger action across selected deals."""
     clean_action = (action or "").strip().lower()
-    if clean_action not in ("move_to_trash", "assign_pic", "mark_not_renewing", "reactivate"):
+    if clean_action not in ("move_to_trash", "assign_pic", "mark_not_renewing", "reactivate", "archive", "restore_from_archive"):
         raise AppError(f"Unsupported bulk action '{action}'.", 400)
     clean_ids = [str(x).strip() for x in session_ids if str(x).strip()]
     if not clean_ids:

@@ -5,7 +5,13 @@ from __future__ import annotations
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from app.non_motor.comparison.formatters import format_policy_period, slot_location_no, values_semantically_equal
+from app.non_motor.comparison.formatters import (
+    classify_money_rounding_diff,
+    format_policy_period,
+    slot_location_no,
+    values_semantically_equal,
+)
+from app.non_motor.comparison.semantic_matcher import classify_soft_text_match
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.models import VALID_SLOTS
 
@@ -139,19 +145,22 @@ def _matches_learned_equivalence(
 
 def _evaluate_cell_state(
     *,
-    field_key: str, compare_mode: str, base_slot: str, slot: str,
+    field_key: str, compare_mode: str, value_type: str = "text", base_slot: str, slot: str,
     base_val: str | None, target_val: str | None, target_prov: dict[str, Any],
     base_prov: dict[str, Any] | None = None,
     period_by_slot: dict[str, dict[str, Any]], ai_verdicts: dict[tuple[str, str], dict[str, Any]],
     has_manual_override: bool, is_kept: bool,
     learned_equivalences: list[dict[str, Any]] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str | None, str | None]:
     if slot == base_slot:
         return "baseline", None, None
     if is_kept:
         return "match", "Accepted by reviewer", None
     if compare_mode == "expected_diff":
-        return "expected_diff", "Expected to differ across documents", None
+        return "expected_diff", "Always changes across documents", None
+    if compare_mode == "info_only":
+        return "info", "Shown for reference only", None
     if not base_val and not target_val:
         return "empty", "Not printed in either document", None
     if base_val and not target_val:
@@ -159,11 +168,12 @@ def _evaluate_cell_state(
     if not base_val and target_val:
         return "added", "Added in renewal document", None
 
-    # Strict Hospital Abstention Gate: NEVER show Green ✓ when either read disagreed or is unverified
+    # Strict Abstention Gate: NEVER show Green ✓ when either read disagreed
     bp = base_prov or {}
     t_ver = str(target_prov.get("verification") or "").lower()
     b_ver = str(bp.get("verification") or "").lower()
-    delta_txt = _money_delta_text(base_val, target_val) if compare_mode == "money_delta" else None
+    is_money = compare_mode == "money_delta" or value_type == "money"
+    delta_txt = _money_delta_text(base_val, target_val) if is_money else None
     if not has_manual_override and (t_ver == "disputed_abstain" or b_ver == "disputed_abstain"):
         reason = str(target_prov.get("abstain_reason") or bp.get("abstain_reason") or "Two independent AI reads disagreed — click to inspect PDF")
         return "review", reason, delta_txt
@@ -173,28 +183,58 @@ def _evaluate_cell_state(
         if isinstance(p_info.get("is_mismatch"), bool):
             return ("mismatch", p_info.get("text") or "Policy period gap/overlap", p_info.get("text")) if p_info["is_mismatch"] else ("match", p_info.get("text") or "Continuous renewal", p_info.get("text"))
 
+    # 5-sen money rounding rule (e.g. 170.68 vs 170.70 -> Amber Minor Review)
+    if is_money:
+        is_round, _diff = classify_money_rounding_diff(base_val, target_val)
+        if is_round:
+            return "review", f"Minor rounding difference ({delta_txt}) — looks okay, quick check recommended", delta_txt
+
     is_exact = str(base_val).strip() == str(target_val).strip()
     is_equal = is_exact if compare_mode == "exact" else values_semantically_equal(base_val, target_val)
     equiv_reason: str | None = None
     if not is_equal and _matches_learned_equivalence(field_key, base_val, target_val, learned_equivalences):
         is_equal = True
-        equiv_reason = "Matched via learned equivalence rule"
+        equiv_reason = "Matched via saved equivalence rule"
     if not is_equal:
+        # Owner rule: Insurer MUST match; deterministic DB profile mismatch always flags Red unless accepted
+        if field_key.lower() == "insurer":
+            ins_st, ins_reason = classify_soft_text_match(
+                base_val, target_val, field_key="insurer", compare_mode="party", insurer_profiles=insurer_profiles,
+            )
+            if ins_st == "match":
+                if not has_manual_override and (t_ver == "unverified" or b_ver == "unverified"):
+                    return "review", "Unverified AI read — inspect PDF to confirm", delta_txt
+                return "match", ins_reason or "Same insurer", delta_txt
+            if ins_st == "mismatch":
+                return "mismatch", ins_reason or "Different insurer from Existing Policy", delta_txt
+            if ins_st == "review":
+                return "review", ins_reason or "Slightly different insurer wording — quick check recommended", delta_txt
+
         pk = _pair_key_for(base_slot, slot)
         fv = ai_verdicts.get((field_key.lower(), pk)) or ai_verdicts.get((field_key.lower(), "")) or ai_verdicts.get((_SUMMARY_ALIAS_MAP.get(field_key, field_key).lower(), pk))
         if fv:
             v = str(fv.get("verdict") or "").lower()
             reason = str(fv.get("reason") or "").strip() or None
             if v == "equivalent":
-                return "match", reason or "Semantically equivalent", delta_txt
+                return "match", reason or "Same meaning", delta_txt
             if v == "minor_wording":
-                return "review", reason or "Minor wording nuance — review recommended", delta_txt
-            return "mismatch", reason or "Differs from Master Key", delta_txt
-        return "mismatch", "Differs from Master Key", delta_txt
+                return "review", reason or "Minor wording difference — quick check recommended", delta_txt
+            return "mismatch", reason or "Differs from Existing Policy", delta_txt
+
+        soft_st, soft_reason = classify_soft_text_match(
+            base_val, target_val, field_key=field_key, compare_mode=compare_mode, insurer_profiles=insurer_profiles,
+        )
+        if soft_st == "review":
+            return "review", soft_reason, delta_txt
+        if soft_st == "match":
+            if not has_manual_override and (t_ver == "unverified" or b_ver == "unverified"):
+                return "review", "Unverified AI read — inspect PDF to confirm", delta_txt
+            return "match", soft_reason, delta_txt
+        return "mismatch", "Differs from Existing Policy", delta_txt
 
     if not has_manual_override and (t_ver == "unverified" or b_ver == "unverified"):
         return "review", "Unverified AI read — inspect PDF to confirm", delta_txt
-    return "match", equiv_reason or "Matched with Master Key", delta_txt
+    return "match", equiv_reason or "Matched with Existing Policy", delta_txt
 
 
 def _build_blueprint_row(
@@ -202,6 +242,7 @@ def _build_blueprint_row(
     base_slot: str, period_by_slot: dict[str, dict[str, Any]],
     ai_verdicts: dict[tuple[str, str], dict[str, Any]], row_overrides: dict[str, Any],
     learned_equivalences: list[dict[str, Any]] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     fk = str(row_spec["field_key"])
     ov = row_overrides.get(fk) if isinstance(row_overrides.get(fk), dict) else {}
@@ -209,6 +250,7 @@ def _build_blueprint_row(
     is_kept = bool(ov.get("kept"))
     is_user_hidden = bool(ov.get("hidden"))
     cmp_mode = str(row_spec.get("compare_mode") or "semantic")
+    val_type = str(row_spec.get("value_type") or "text")
 
     values: dict[str, str | None] = {}
     provenance: dict[str, dict[str, Any]] = {}
@@ -232,12 +274,13 @@ def _build_blueprint_row(
             delta_by_slot[s] = None
             continue
         st, rsn, dt = _evaluate_cell_state(
-            field_key=fk, compare_mode=cmp_mode, base_slot=base_slot, slot=s,
+            field_key=fk, compare_mode=cmp_mode, value_type=val_type, base_slot=base_slot, slot=s,
             base_val=base_val, target_val=values.get(s), target_prov=provenance.get(s) or {},
             base_prov=provenance.get(base_slot) or {},
             period_by_slot=period_by_slot, ai_verdicts=ai_verdicts,
             has_manual_override=(s in fixed_map), is_kept=is_kept,
             learned_equivalences=learned_equivalences,
+            insurer_profiles=insurer_profiles,
         )
         cell_statuses[s] = st
         cell_reasons[s] = rsn
@@ -247,16 +290,20 @@ def _build_blueprint_row(
     auto_hidden = bool(row_spec.get("hide_when_empty", True)) and all_empty and not fixed_map and not ov.get("note")
     active_non_base = [cell_statuses[s] for s in VALID_SLOTS if s in slot_payloads and s != base_slot]
     row_status = (
-        "pending" if (all_empty or not active_non_base)
-        else ("mismatch" if "mismatch" in active_non_base
-              else ("missing" if "missing" in active_non_base
-                    else ("review" if "review" in active_non_base
-                          else ("added" if "added" in active_non_base
-                                else ("expected_diff" if all(st == "expected_diff" for st in active_non_base) else "match")))))
+        "info" if cmp_mode == "info_only"
+        else ("pending" if (all_empty or not active_non_base)
+              else ("mismatch" if "mismatch" in active_non_base
+                    else ("missing" if "missing" in active_non_base
+                          else ("review" if "review" in active_non_base
+                                else ("added" if "added" in active_non_base
+                                      else ("expected_diff" if all(st == "expected_diff" for st in active_non_base) else "match"))))))
     )
     return {
+        "row_id": str(row_spec["row_id"]) if row_spec.get("row_id") else None,
+        "section_id": str(row_spec["section_id"]) if row_spec.get("section_id") else None,
+        "ai_extraction_hint": str(row_spec.get("ai_extraction_hint") or ""),
         "field_key": fk, "label": str(row_spec["label"]),
-        "value_type": str(row_spec.get("value_type") or "text"),
+        "value_type": val_type,
         "is_must_check": bool(row_spec.get("is_must_check")),
         "compare_mode": cmp_mode, "hide_when_empty": bool(row_spec.get("hide_when_empty", True)),
         "values": values, "provenance": provenance,
@@ -275,8 +322,9 @@ def build_blueprint_comparison_sections(
     ai_comp: dict[str, Any] | None = None,
     row_overrides: dict[str, Any] | None = None,
     learned_equivalences: list[dict[str, Any]] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build dynamic blueprint-driven comparison sections with 6-state markers & trailing extra fields."""
+    """Build dynamic comparison sections with 6-state markers, custom rows & trailing extra fields."""
     if not blueprint or not blueprint.get("sections"):
         return []
     base_slot = "existing_policy" if "existing_policy" in slot_payloads else next((s for s in VALID_SLOTS if s in slot_payloads), "existing_policy")
@@ -287,22 +335,23 @@ def build_blueprint_comparison_sections(
     out_sections: list[dict[str, Any]] = []
 
     for sec in blueprint.get("sections") or []:
-        if sec.get("section_kind") in ("itemized_table", "perils_clauses", "excesses", "endorsements"):
-            continue
         rows_out: list[dict[str, Any]] = []
         for r_spec in sec.get("rows") or []:
             fk = str(r_spec.get("field_key") or "")
             if not fk or fk in _LIST_SECTION_KEYS:
                 continue
             seen_keys.add(fk.lower())
+            spec_with_sec = {**r_spec, "section_id": r_spec.get("section_id") or sec.get("section_id")}
             rows_out.append(_build_blueprint_row(
-                r_spec, slot_payloads, base_slot=base_slot, period_by_slot=p_by_slot,
+                spec_with_sec, slot_payloads, base_slot=base_slot, period_by_slot=p_by_slot,
                 ai_verdicts=ai_verdicts, row_overrides=overrides,
                 learned_equivalences=learned_equivalences,
+                insurer_profiles=insurer_profiles,
             ))
         if rows_out:
             diff_cnt = sum(1 for r in rows_out if not r["is_hidden"] and r["status"] in ("mismatch", "missing", "added"))
             out_sections.append({
+                "section_id": str(sec["section_id"]) if sec.get("section_id") else None,
                 "slug": str(sec.get("slug") or "section"), "title": str(sec.get("title") or "Details"),
                 "section_kind": str(sec.get("section_kind") or "scalar_fields"),
                 "default_collapsed": bool(sec.get("default_collapsed")),
@@ -310,7 +359,6 @@ def build_blueprint_comparison_sections(
                 "diff_count": diff_cnt, "rows": rows_out,
             })
 
-    # Append unmapped dynamic_sections so zero extracted non-Fire details are ever lost
     extra_specs: dict[str, dict[str, Any]] = {}
     for payload in slot_payloads.values():
         for sec in payload.get("dynamic_sections") or []:
@@ -329,13 +377,111 @@ def build_blueprint_comparison_sections(
                 spec, slot_payloads, base_slot=base_slot, period_by_slot=p_by_slot,
                 ai_verdicts=ai_verdicts, row_overrides=overrides,
                 learned_equivalences=learned_equivalences,
+                insurer_profiles=insurer_profiles,
             )
             for spec in extra_specs.values()
         ]
         out_sections.append({
+            "section_id": None,
             "slug": "dynamic_extra", "title": "Additional Detected Details",
             "section_kind": "scalar_fields", "default_collapsed": False, "class_slug": "dynamic",
             "diff_count": sum(1 for r in extra_rows if not r["is_hidden"] and r["status"] in ("mismatch", "missing", "added")),
             "rows": extra_rows,
         })
     return out_sections
+
+
+def compute_green_light_summary(
+    *,
+    ready_slots: list[str],
+    blueprint_sections: list[dict[str, Any]] | None,
+    must_check_rows: list[dict[str, Any]],
+    property_item_diffs: list[dict[str, Any]],
+    peril_diffs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Single source of truth for the Green Light Readiness Bar (never computed in React)."""
+    awaiting = len([s for s in ready_slots if s != "existing_policy"]) == 0
+    if awaiting:
+        return {
+            "required_total": 0, "required_green": 0, "mismatch_count": 0,
+            "missing_count": 0, "review_count": 0, "attention_count": 0,
+            "attention_keys": [], "attention_labels": [],
+            "ready_to_send": False, "awaiting_renewal_doc": True,
+        }
+    req_total = req_green = mis_c = miss_c = rev_c = 0
+    att_keys: list[str] = []
+    att_labels: list[str] = []
+
+    if blueprint_sections:
+        for sec in blueprint_sections:
+            for r in sec.get("rows") or []:
+                if not r.get("is_must_check") or r.get("is_hidden"):
+                    continue
+                st = str(r.get("status") or "pending")
+                if st in ("expected_diff", "info", "pending"):
+                    continue
+                req_total += 1
+                if st == "match":
+                    req_green += 1
+                elif st == "missing":
+                    miss_c += 1
+                    att_keys.append(str(r["field_key"]))
+                    att_labels.append(str(r["label"]))
+                elif st == "review":
+                    rev_c += 1
+                    att_keys.append(str(r["field_key"]))
+                    att_labels.append(str(r["label"]))
+                elif st in ("mismatch", "added"):
+                    mis_c += 1
+                    att_keys.append(str(r["field_key"]))
+                    att_labels.append(str(r["label"]))
+    else:
+        for r in must_check_rows:
+            rk = str(r.get("key") or "")
+            if rk in ("property_insured_items", "chargeable_perils"):
+                continue
+            st = str(r.get("status") or "pending")
+            if st in ("baseline", "pending", "expected_diff", "info"):
+                continue
+            req_total += 1
+            if st == "match":
+                req_green += 1
+            elif st in ("review", "attention", "warning") or r.get("semantic_verdict") == "minor_wording":
+                rev_c += 1
+                att_keys.append(rk)
+                att_labels.append(str(r.get("label") or rk))
+            else:
+                mis_c += 1
+                att_keys.append(rk)
+                att_labels.append(str(r.get("label") or rk))
+
+    if any(p.get("status") == "changed" for p in property_item_diffs):
+        req_total += 1
+        mis_c += 1
+        att_keys.append("property_insured_items")
+        att_labels.append("Property Insured Items")
+    elif property_item_diffs:
+        req_total += 1
+        req_green += 1
+
+    dropped_chargeable = [
+        p for p in peril_diffs
+        if p.get("charge_type") == "chargeable" and p.get("status") in ("dropped", "added")
+    ]
+    if dropped_chargeable:
+        req_total += 1
+        mis_c += 1
+        att_keys.append("chargeable_perils")
+        att_labels.append("Chargeable Perils")
+    elif any(p.get("charge_type") == "chargeable" for p in peril_diffs):
+        req_total += 1
+        req_green += 1
+
+    att_total = mis_c + miss_c + rev_c
+    return {
+        "required_total": req_total, "required_green": req_green,
+        "mismatch_count": mis_c, "missing_count": miss_c, "review_count": rev_c,
+        "attention_count": att_total, "attention_keys": att_keys, "attention_labels": att_labels,
+        "ready_to_send": req_total > 0 and att_total == 0,
+        "awaiting_renewal_doc": False,
+    }

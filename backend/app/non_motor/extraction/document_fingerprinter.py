@@ -183,13 +183,21 @@ def fingerprint_non_motor_pdf(
         and (m["numeric_lines"] >= 4 or m["digit_ratio"] >= 0.08)
     ]
     middle_candidates.sort(key=lambda m: (-m["density_score"], m["page_number"]))
-    high_density_pages = [m["page_number"] for m in middle_candidates[:6]]
+    pin_budget = 4 if total_pages <= 10 else (6 if total_pages <= 25 else 8)
+    scores_sorted = sorted(float(m["density_score"]) for m in page_metrics if not m["is_scanned"])
+    median_density = scores_sorted[len(scores_sorted) // 2] if scores_sorted else 0.0
+    spike_pages = [
+        m["page_number"] for m in middle_candidates
+        if median_density > 0 and m["density_score"] >= (1.5 * median_density) and m["numeric_lines"] >= 4
+    ]
+    high_density_pages = [m["page_number"] for m in middle_candidates[: max(6, pin_budget)]]
 
     pinned: set[int] = {1} if total_pages >= 1 else set()
     if total_pages >= 2 and page_metrics[1]["char_count"] >= 40:
         pinned.add(2)
     pinned.update(tail_set)
-    pinned.update(high_density_pages[:4])
+    pinned.update(high_density_pages[:pin_budget])
+    pinned.update(spike_pages[:4])
 
     return {
         "total_pages": total_pages,

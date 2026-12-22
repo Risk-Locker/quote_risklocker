@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import { SECTION_KIND_OPTIONS } from "./studio-labels";
 import { TemplatePreviewTable } from "./TemplatePreviewTable";
 import { TemplateSectionCard } from "./TemplateSectionCard";
 import type {
@@ -80,14 +81,10 @@ export function TemplateBuilderPane(props: TemplateBuilderPaneProps) {
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-[18px] font-semibold text-[var(--rl-text-strong)]">{cls.name}</h2>
-            <span className="font-mono text-[11px] rounded border border-[var(--rl-border)] bg-[#f8f9fa] px-1.5 py-0.5 text-[var(--rl-text-muted)]">
-              {cls.slug}
-            </span>
           </div>
-          <p className="text-[12.5px] text-[var(--rl-text-muted)]">{cls.description || "Custom Non-Motor insurance class template."}</p>
+          <p className="text-[12.5px] text-[var(--rl-text-muted)]">{cls.description || "Custom Non-Motor insurance checklist."}</p>
           <div className="text-[11px] text-[var(--rl-text-muted)] pt-0.5">
-            {cls.sections.length} section{cls.sections.length === 1 ? "" : "s"} · {activeRowsCount} active row{activeRowsCount === 1 ? "" : "s"}
-            {cls.detection_hints.length > 0 && ` · Hints: ${cls.detection_hints.slice(0, 4).join(", ")}`}
+            {cls.sections.length} section{cls.sections.length === 1 ? "" : "s"} · {activeRowsCount} active field{activeRowsCount === 1 ? "" : "s"}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -112,12 +109,9 @@ export function TemplateBuilderPane(props: TemplateBuilderPaneProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <Input value={secTitle} onChange={(e) => setSecTitle(e.target.value)} placeholder="Section title (e.g. Voyage & Transit Route)" className="h-8 text-[12px]" />
             <select value={secKind} onChange={(e) => setSecKind(e.target.value as StudioSectionKind)} className="h-8 rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white px-2 text-[12px]">
-              <option value="scalar_fields">Scalar Fields</option>
-              <option value="itemized_table">Itemized Schedule Table</option>
-              <option value="perils_clauses">Perils & Clauses</option>
-              <option value="excesses">Excesses & Deductibles</option>
-              <option value="financials">Financial Breakdown</option>
-              <option value="endorsements">Endorsements</option>
+              {SECTION_KIND_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div className="flex justify-end gap-1.5">
@@ -169,9 +163,9 @@ export function TemplateBuilderPane(props: TemplateBuilderPaneProps) {
       <ConfirmDialog
         open={Boolean(pendingDeleteRow)}
         onOpenChange={(o) => { if (!o) setPendingDeleteRow(null); }}
-        title="Delete template row?"
-        message={`Remove "${pendingDeleteRow?.label || ""}" (${pendingDeleteRow?.field_key || ""}) from this insurance template?`}
-        confirmLabel="Delete Row"
+        title="Remove field?"
+        message={`Remove "${pendingDeleteRow?.label || ""}" from this insurance checklist?`}
+        confirmLabel="Remove Field"
         loading={busy}
         onConfirm={() => {
           const id = pendingDeleteRow?.id;

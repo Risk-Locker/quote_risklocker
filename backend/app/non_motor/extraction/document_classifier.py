@@ -143,22 +143,31 @@ def classify_non_motor_document(
         studio_classes=classes_list,
         insurer_profiles=profiles_list,
     )
-    try:
-        raw = call_gemini_fn(
-            media_parts,
-            prompt,
-            stage="document_classifier",
-            filename=filename,
-            actor_user_id=actor_user_id,
-            telemetry=telemetry,
-            telemetry_lock=telemetry_lock,
-            max_tokens=1024,
-        )
-    except Exception:
-        return updated
+    raw: dict[str, Any] | None = None
+    for attempt in range(2):
+        try:
+            raw = call_gemini_fn(
+                media_parts,
+                prompt,
+                stage="document_classifier" if attempt == 0 else "document_classifier_retry",
+                filename=filename,
+                actor_user_id=actor_user_id,
+                telemetry=telemetry,
+                telemetry_lock=telemetry_lock,
+                max_tokens=1024,
+            )
+            if isinstance(raw, dict) and "document_category" in raw:
+                break
+        except Exception:
+            raw = None
 
     if not isinstance(raw, dict) or "document_category" not in raw:
+        updated["classifier_status"] = "fallback_unverified"
+        updated["classifier_warning"] = "Could not automatically check document type — please confirm this is a Non-Motor policy."
         return updated
+
+    updated["classifier_status"] = "verified"
+    updated["classifier_warning"] = None
 
     category = str(raw.get("document_category") or "").strip().lower()
     if category not in _VALID_CATEGORIES:

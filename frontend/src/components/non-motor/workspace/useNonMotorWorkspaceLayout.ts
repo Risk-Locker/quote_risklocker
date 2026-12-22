@@ -57,7 +57,7 @@ export function useNonMotorWorkspaceLayout(
   const [isDesktopXl, setIsDesktopXl] = useState(true);
   const viewMode: NonMotorLayoutVariant = "side_by_side";
   const [matrixDisplayMode, setMatrixDisplayMode] = useState<NonMotorMatrixDisplayMode>("check");
-  const [pdfDualMode, setPdfDualMode] = useState<boolean>(true);
+  const [pdfDualMode, setPdfDualMode] = useState<boolean>(false);
   const [checkPair, setCheckPair] = useState<NonMotorCheckPair>("all");
   const [issueSortMode, setIssueSortMode] = useState<NonMotorIssueSortMode>("issues_first");
   const [openPanes, setOpenPanes] = useState<Record<NonMotorDockPaneId, boolean>>({ review: false, pdf: false });
@@ -78,7 +78,9 @@ export function useNonMotorWorkspaceLayout(
     try {
       setMatrixDisplayMode(normalizeMatrixMode(window.localStorage.getItem(MATRIX_MODE_STORAGE_KEY)));
       const rawDual = window.localStorage.getItem(PDF_DUAL_STORAGE_KEY);
-      if (rawDual === "false") setPdfDualMode(false);
+      if (rawDual === "true") setPdfDualMode(true);
+      else if (rawDual === "false") setPdfDualMode(false);
+      else setPdfDualMode(window.innerWidth >= 1500);
       setIssueSortMode(normalizeSortKey(window.localStorage.getItem(SORT_STORAGE_KEY)));
       const rawPanes = window.localStorage.getItem(PANES_STORAGE_KEY);
       const parsedPanes = rawPanes ? JSON.parse(rawPanes) : null;
@@ -121,10 +123,10 @@ export function useNonMotorWorkspaceLayout(
     if (showPdf) {
       if (pdfDualMode) {
         return matrixDisplayMode === "check"
-          ? [{ id: "workspace", defaultWeight: 40 }, { id: "pdf", defaultWeight: 60 }]
-          : [{ id: "workspace", defaultWeight: 46 }, { id: "pdf", defaultWeight: 54 }];
+          ? [{ id: "workspace", defaultWeight: 48 }, { id: "pdf", defaultWeight: 52 }]
+          : [{ id: "workspace", defaultWeight: 50 }, { id: "pdf", defaultWeight: 50 }];
       }
-      return [{ id: "workspace", defaultWeight: 62 }, { id: "pdf", defaultWeight: 38 }];
+      return [{ id: "workspace", defaultWeight: 58 }, { id: "pdf", defaultWeight: 42 }];
     }
     return [{ id: "workspace", defaultWeight: 100 }];
   }, [openPanes.review, openPanes.pdf, sampleMode, pdfDualMode, matrixDisplayMode]);

@@ -32,6 +32,10 @@ export function useNonMotorWorkspaceController(sessionId: string) {
   const [inspectedPage, setInspectedPage] = useState<number>(1);
   const [inspectTarget, setInspectTarget] = useState<PdfInspectTarget>({ nonce: 0 });
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
+  const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
+  const [scrollTargetKey, setScrollTargetKey] = useState<string | null>(null);
+  const [scrollTargetNonce, setScrollTargetNonce] = useState(0);
+  const [issueJumpIdx, setIssueJumpIdx] = useState(0);
 
   const layout = useNonMotorWorkspaceLayout(sampleMode, toast);
 
@@ -175,11 +179,26 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     });
   }
 
+  function handleJumpNextIssue() {
+    const keys = activeSession?.comparison_summary?.green_light_summary?.attention_keys || [];
+    if (!keys.length) return;
+    const idx = issueJumpIdx % keys.length;
+    setScrollTargetKey(keys[idx]);
+    setScrollTargetNonce((n) => n + 1);
+    setIssueJumpIdx(idx + 1);
+  }
+
+  const refreshSession = useCallback(async () => {
+    await fetchSession(true);
+  }, [fetchSession]);
+
   return {
     ...layout, ...mutations,
     session, activeSession, loading, loadError, sampleMode, setSampleMode,
     editingTitle, setEditingTitle, titleDraft, setTitleDraft, savingTitle,
     notesOpen, setNotesOpen, notesDraft, setNotesDraft, savingNotes,
+    quickSettingsOpen, setQuickSettingsOpen,
+    scrollTargetKey, scrollTargetNonce, handleJumpNextIssue, refreshSession,
     inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage,
     inspectTarget, clearInspectTargetAndSelectSlot, focusedLabel, setFocusedLabel,
     handleSaveTitle, handleSaveNotes, handleInspectPage, handleOpenCopilot,

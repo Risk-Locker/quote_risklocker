@@ -15,7 +15,19 @@ _MY_TOKEN_ALIASES: dict[str, str] = {
     "psrn": "persiaran",
     "bdr": "bandar",
     "kg": "kampung",
+    "bhd": "berhad",
+    "blk": "block",
+    "flr": "floor",
+    "lvl": "level",
+    "kl": "kuala lumpur",
+    "jb": "johor bahru",
+    "pj": "petaling jaya",
 }
+_LEGAL_SUFFIX_TOKENS = frozenset({
+    "sdn", "bhd", "berhad", "m", "malaysia", "general", "insurance",
+    "takaful", "am", "co", "company", "limited", "ltd",
+})
+_PARTY_SUFFIX_TOKENS = frozenset({"sdn", "bhd", "berhad", "m", "malaysia", "co", "company", "limited", "ltd"})
 _STOPWORDS = frozenset({"of", "to", "for", "the", "in", "on", "at", "by", "with", "and", "or", "a", "an", "as", "is", "be", "from", "per"})
 _GENERIC_PERIL_WORDS = frozenset({"endorsement", "peril", "perils", "clause", "extension", "damage", "cover", "coverage", "benefit", "warranty", "fire"})
 _NEGATION_WORDS = frozenset({"no", "not", "without", "exclude", "excludes", "excluded", "excluding", "except", "exempt", "nil", "none", "non", "never", "neither", "nor", "unless", "other"})
@@ -98,6 +110,97 @@ def are_peril_titles_trivially_equivalent(left: Any, right: Any) -> bool:
     core_l = [t for t in full_l if t not in _STOPWORDS]
     core_r = [t for t in full_r if t not in _STOPWORDS]
     return bool(core_l) and core_l == core_r
+
+
+def _match_insurer_profile_slug(raw: Any, insurer_profiles: list[dict[str, Any]] | None) -> str | None:
+    if not insurer_profiles:
+        return None
+    tokens = normalize_compare_tokens(raw, drop_stopwords=True)
+    if not tokens:
+        return None
+    blob = f" {' '.join(tokens)} "
+    for prof in insurer_profiles:
+        slug = str(prof.get("slug") or "").strip().lower()
+        if not slug or not prof.get("is_active", True):
+            continue
+        candidates = [prof.get("name"), slug, *(prof.get("aliases") or [])]
+        for cand in candidates:
+            c_toks = normalize_compare_tokens(cand, drop_stopwords=True)
+            if not c_toks:
+                continue
+            if c_toks == tokens:
+                return slug
+            c_phrase = f" {' '.join(c_toks)} "
+            if len(c_toks) >= 2 and c_phrase in blob:
+                return slug
+            if len(c_toks) == 1 and len(c_toks[0]) >= 3 and c_toks[0] in tokens:
+                return slug
+    return None
+
+
+def classify_soft_text_match(
+    left: Any,
+    right: Any,
+    *,
+    field_key: str = "",
+    compare_mode: str = "semantic",
+    insurer_profiles: list[dict[str, Any]] | None = None,
+) -> tuple[str | None, str | None]:
+    """Classify Insurer identity & minor wording differences without regex (never softens numbers or negations)."""
+    s_left, s_right = str(left or "").strip(), str(right or "").strip()
+    if not s_left or not s_right:
+        return None, None
+    fk_low = (field_key or "").strip().lower()
+    if fk_low == "insurer":
+        slug_l = _match_insurer_profile_slug(s_left, insurer_profiles)
+        slug_r = _match_insurer_profile_slug(s_right, insurer_profiles)
+        if slug_l and slug_r:
+            if slug_l == slug_r:
+                return "match", "Same insurer"
+            return "mismatch", "Different insurer from Existing Policy — confirm whether the insurer changed"
+        core_l = [t for t in normalize_compare_tokens(s_left, drop_stopwords=True) if t not in _LEGAL_SUFFIX_TOKENS]
+        core_r = [t for t in normalize_compare_tokens(s_right, drop_stopwords=True) if t not in _LEGAL_SUFFIX_TOKENS]
+        if core_l and core_r:
+            if core_l == core_r:
+                return "match", "Same insurer"
+            set_l, set_r = set(core_l), set(core_r)
+            inter = set_l & set_r
+            if not inter:
+                return "mismatch", "Different insurer from Existing Policy — confirm whether the insurer changed"
+            jaccard = len(inter) / len(set_l | set_r)
+            containment = len(inter) / min(len(set_l), len(set_r))
+            if jaccard >= 0.65 or containment >= 0.80:
+                return "review", "Slightly different insurer name wording — quick check recommended"
+        return "mismatch", "Different insurer from Existing Policy — confirm whether the insurer changed"
+
+    if compare_mode not in ("semantic", "address", "party"):
+        return None, None
+    t_left = normalize_compare_tokens(s_left, drop_stopwords=False)
+    t_right = normalize_compare_tokens(s_right, drop_stopwords=False)
+    if not t_left or not t_right:
+        return None, None
+    # Hard safety lock: never soften changed numbers or negation flips
+    if _numbers_and_negations(t_left) != _numbers_and_negations(t_right):
+        return None, None
+
+    core_l = [t for t in t_left if t not in _STOPWORDS]
+    core_r = [t for t in t_right if t not in _STOPWORDS]
+    if compare_mode == "party":
+        p_l = [t for t in core_l if t not in _PARTY_SUFFIX_TOKENS]
+        p_r = [t for t in core_r if t not in _PARTY_SUFFIX_TOKENS]
+        if p_l and p_r and p_l == p_r:
+            return "review", "Minor company name wording difference — looks like the same party"
+    set_l, set_r = set(core_l), set(core_r)
+    if not set_l or not set_r:
+        return None, None
+    inter = set_l & set_r
+    if not inter:
+        return None, None
+    jaccard = len(inter) / len(set_l | set_r)
+    containment = len(inter) / min(len(set_l), len(set_r))
+    if jaccard >= 0.65 or (min(len(set_l), len(set_r)) >= 2 and containment >= 0.80):
+        return "review", "Minor wording difference — core details look the same"
+    return None, None
 
 
 def _code_digits(code: str | None) -> str:

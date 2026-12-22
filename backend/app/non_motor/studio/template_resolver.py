@@ -38,12 +38,15 @@ def resolve_blueprint_from_loaded_classes(
             rows = sorted([r for r in (s.get("rows") or []) if r.get("is_active", True)], key=lambda r: (int(r.get("display_order") or 0), str(r.get("field_key") or "")))
             s_rows = [
                 {
+                    "row_id": str(r["id"]) if r.get("id") else None,
+                    "section_id": str(s["id"]) if s.get("id") else None,
                     "field_key": str(r["field_key"]), "label": str(r["label"]),
                     "value_type": str(r.get("value_type") or "text"),
                     "is_must_check": bool(r.get("is_must_check")),
                     "compare_mode": str(r.get("compare_mode") or "semantic"),
                     "hide_when_empty": bool(r.get("hide_when_empty", True)),
                     "ai_extraction_hint": str(r.get("ai_extraction_hint") or ""),
+                    "is_active": bool(r.get("is_active", True)),
                     "class_slug": str(c["slug"]),
                 }
                 for r in rows
@@ -53,6 +56,7 @@ def resolve_blueprint_from_loaded_classes(
                 if s_slug not in seen_universal:
                     seen_universal.add(s_slug)
                     universal_sections.append({
+                        "section_id": str(s["id"]) if s.get("id") else None,
                         "slug": s_slug, "title": str(s["title"]),
                         "section_kind": str(s.get("section_kind") or "scalar_fields"),
                         "default_collapsed": bool(s.get("default_collapsed")),
@@ -63,6 +67,7 @@ def resolve_blueprint_from_loaded_classes(
                             must_check_keys.append(r["field_key"])
                 continue
             class_sections.append({
+                "section_id": str(s["id"]) if s.get("id") else None,
                 "slug": f"{c['slug']}:{s_slug}",
                 "title": f"{c['name']} — {s['title']}" if len(matched) > 1 else str(s["title"]),
                 "section_kind": str(s.get("section_kind") or "scalar_fields"),
@@ -117,6 +122,8 @@ def resolve_blueprint_for_classes(
             )
             serialized_rows = [
                 {
+                    "row_id": str(r.id),
+                    "section_id": str(sec.id),
                     "field_key": r.field_key,
                     "label": r.label,
                     "value_type": r.value_type,
@@ -124,6 +131,7 @@ def resolve_blueprint_for_classes(
                     "compare_mode": r.compare_mode,
                     "hide_when_empty": bool(r.hide_when_empty),
                     "ai_extraction_hint": r.ai_extraction_hint or "",
+                    "is_active": bool(r.is_active),
                     "class_slug": cls_obj.slug,
                 }
                 for r in active_rows
@@ -132,6 +140,7 @@ def resolve_blueprint_for_classes(
                 if sec.slug not in seen_universal_keys:
                     seen_universal_keys.add(sec.slug)
                     universal_sections.append({
+                        "section_id": str(sec.id),
                         "slug": sec.slug, "title": sec.title, "section_kind": sec.section_kind,
                         "default_collapsed": bool(sec.default_collapsed), "class_slug": "universal",
                         "rows": serialized_rows,
@@ -141,6 +150,7 @@ def resolve_blueprint_for_classes(
                             must_check_keys.append(r["field_key"])
                 continue
             class_sections.append({
+                "section_id": str(sec.id),
                 "slug": f"{cls_obj.slug}:{sec.slug}",
                 "title": f"{cls_obj.name} — {sec.title}" if len(matched) > 1 else sec.title,
                 "section_kind": sec.section_kind,

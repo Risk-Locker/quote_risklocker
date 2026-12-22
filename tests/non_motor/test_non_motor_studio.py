@@ -761,3 +761,195 @@ def test_upgrade_4_auto_learning_option_a_and_option_b_coach_api(monkeypatch) ->
         app.dependency_overrides.clear()
         app.dependency_overrides.update(prev_overrides)
         primary_db.close()
+
+
+def test_v36_rounding_minor_wording_insurer_match_and_green_light() -> None:
+    from decimal import Decimal
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.blueprint_diff_engine import build_blueprint_comparison_sections, compute_green_light_summary
+    from app.non_motor.comparison.formatters import classify_money_rounding_diff
+    from app.non_motor.comparison.semantic_matcher import classify_soft_text_match
+
+    # 1. 5-sen money rounding -> Amber Minor Review (170.68 vs 170.70); big diff -> Red mismatch
+    is_rnd, diff = classify_money_rounding_diff("RM 170.68", "RM 170.70")
+    assert is_rnd is True and diff == Decimal("0.02")
+    is_rnd_big, diff_big = classify_money_rounding_diff("RM 170.68", "RM 175.00")
+    assert is_rnd_big is False and diff_big == Decimal("4.32")
+
+    # 2. Minor wording -> review; changed numbers or negation flip -> NOT softened
+    st_minor, _ = classify_soft_text_match("ABC TRADING (M) SDN BHD", "ABC TRADING SDN BHD", field_key="insured_name", compare_mode="party")
+    assert st_minor == "review"
+    st_num, _ = classify_soft_text_match("Lot 12, Jalan Industri", "Lot 19, Jalan Industri", field_key="situation_of_risk", compare_mode="address")
+    assert st_num is None
+    st_neg, _ = classify_soft_text_match("Including flood damage", "Excluding flood damage", field_key="occupied_as", compare_mode="semantic")
+    assert st_neg is None
+
+    # 3. Insurer must match (DB alias OK, different insurer -> mismatch!)
+    profiles = [
+        {"slug": "liberty", "name": "Liberty General Insurance", "aliases": ["AmGeneral", "Kurnia"], "is_active": True},
+        {"slug": "qbe", "name": "QBE Insurance (Malaysia)", "aliases": ["QBE"], "is_active": True},
+    ]
+    assert classify_soft_text_match("Liberty General Insurance Berhad", "AmGeneral Insurance", field_key="insurer", insurer_profiles=profiles)[0] == "match"
+    assert classify_soft_text_match("Liberty General Insurance", "QBE Insurance (Malaysia)", field_key="insurer", insurer_profiles=profiles)[0] == "mismatch"
+
+    # 4. Blueprint diff: rounding -> review, info_only -> info (excluded from Green Light), custom row in non-scalar section renders!
+    bp = {
+        "classes": [{"id": "c1", "slug": "fire", "name": "Fire / Property"}],
+        "sections": [
+            {
+                "section_id": "s1", "slug": "identity", "title": "Policy Identity", "section_kind": "scalar_fields",
+                "default_collapsed": False, "class_slug": "universal",
+                "rows": [
+                    {"row_id": "r1", "field_key": "insurer", "label": "Insurer", "value_type": "text", "is_must_check": True, "compare_mode": "party", "hide_when_empty": False},
+                    {"row_id": "r2", "field_key": "total_due", "label": "Total Due", "value_type": "money", "is_must_check": True, "compare_mode": "money_delta", "hide_when_empty": False},
+                    {"row_id": "r3", "field_key": "internal_memo", "label": "Internal Memo", "value_type": "text", "is_must_check": True, "compare_mode": "info_only", "hide_when_empty": False},
+                ],
+            },
+            {
+                "section_id": "s2", "slug": "fire:perils", "title": "Perils", "section_kind": "perils_clauses",
+                "default_collapsed": False, "class_slug": "fire",
+                "rows": [
+                    {"row_id": "r4", "field_key": "custom_peril_note", "label": "Special Peril Note", "value_type": "text", "is_must_check": False, "compare_mode": "semantic", "hide_when_empty": False},
+                    {"row_id": "r5", "field_key": "perils_covered", "label": "Perils List", "value_type": "list", "is_must_check": True, "compare_mode": "semantic", "hide_when_empty": False},
+                ],
+            },
+        ],
+    }
+    payloads = {
+        "existing_policy": {
+            "policy_summary": {"insurer": "Liberty General Insurance", "total_payable": "170.70"},
+            "premium_breakdown": {"total_payable": "170.70"},
+            "custom_fields": {"internal_memo": "Ref A", "custom_peril_note": "Note 1"},
+        },
+        "renewal_quotation": {
+            "policy_summary": {"insurer": "Liberty General Insurance", "total_payable": "170.68"},
+            "premium_breakdown": {"total_payable": "170.68"},
+            "custom_fields": {"internal_memo": "Ref B", "custom_peril_note": "Note 1"},
+        },
+    }
+    secs = build_blueprint_comparison_sections(payloads, bp, insurer_profiles=profiles)
+    rows_map = {r["field_key"]: r for s in secs for r in s["rows"]}
+    assert rows_map["insurer"]["status"] == "match"
+    assert rows_map["total_due"]["status"] == "review"
+    assert rows_map["internal_memo"]["status"] == "info"
+    assert "custom_peril_note" in rows_map  # custom row inside perils_clauses section now renders!
+
+    gl = compute_green_light_summary(
+        ready_slots=["existing_policy", "renewal_quotation"],
+        blueprint_sections=secs,
+        must_check_rows=[],
+        property_item_diffs=[],
+        peril_diffs=[],
+    )
+    assert gl["required_total"] == 2  # info_only excluded
+    assert gl["required_green"] == 1
+    assert gl["review_count"] == 1
+    assert gl["ready_to_send"] is False
+
+    # Accepting the rounding diff turns Green Light ON!
+    secs_kept = build_blueprint_comparison_sections(payloads, bp, row_overrides={"total_due": {"kept": True}}, insurer_profiles=profiles)
+    gl_ok = compute_green_light_summary(
+        ready_slots=["existing_policy", "renewal_quotation"],
+        blueprint_sections=secs_kept,
+        must_check_rows=[],
+        property_item_diffs=[],
+        peril_diffs=[],
+    )
+    assert gl_ok["required_green"] == 2 and gl_ok["ready_to_send"] is True
+
+    # Different insurer blocks Green Light even when price matches exactly
+    diff_ins_payloads = {
+        **payloads,
+        "renewal_quotation": {
+            "policy_summary": {"insurer": "QBE Insurance (Malaysia)", "total_payable": "170.70"},
+            "premium_breakdown": {"total_payable": "170.70"},
+        },
+    }
+    secs_qbe = build_blueprint_comparison_sections(diff_ins_payloads, bp, insurer_profiles=profiles)
+    rows_qbe = {r["field_key"]: r for s in secs_qbe for r in s["rows"]}
+    assert rows_qbe["insurer"]["status"] == "mismatch"
+    gl_qbe = compute_green_light_summary(
+        ready_slots=["existing_policy", "renewal_quotation"],
+        blueprint_sections=secs_qbe,
+        must_check_rows=[],
+        property_item_diffs=[],
+        peril_diffs=[],
+    )
+    assert gl_qbe["mismatch_count"] == 1 and gl_qbe["ready_to_send"] is False
+
+    # Baseline bundle emits green_light_summary cleanly with 0 material_diff_count on rounding only
+    bundle = build_baseline_comparison_bundle(payloads, insurer_profiles=profiles)
+    assert bundle["comparison_summary"]["green_light_summary"]["review_count"] >= 1
+    assert bundle["comparison_summary"]["material_diff_count"] == 0
+
+
+def test_v36_studio_new_row_types_and_extract_lock_guard() -> None:
+    import threading
+    from unittest.mock import patch
+    from app.core.errors import AppError
+    from app.non_motor.extraction.consensus_verifier import run_blind_consensus_verification
+    from app.non_motor.extraction.document_classifier import classify_non_motor_document
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument, utcnow
+    from app.non_motor.sessions.extraction_orchestrator import start_all_slots_extraction, start_slot_extraction
+
+    factory = _make_nm_db()
+    with factory() as db:
+        boot = create_insurance_class(db, name="Cyber Risk", category_group="commercial", description="Cyber policy")
+        cyber = next(c for c in boot["classes"] if c["slug"] == "cyber_risk")
+        boot = create_template_section(db, class_id=cyber["id"], title="Details", section_kind="scalar_fields")
+        sec = next(s for s in next(c for c in boot["classes"] if c["slug"] == "cyber_risk")["sections"] if s["slug"] == "details")
+        create_template_row(db, section_id=sec["id"], label="Office Address", value_type="address", compare_mode="address")
+        create_template_row(db, section_id=sec["id"], label="Extra Perils", value_type="clauses_perils", compare_mode="info_only")
+
+        sess = NonMotorSession(title="Locked Deal", status="in_progress", final_locked_at=utcnow(), final_locked_by="admin@test.local")
+        db.add(sess)
+        db.flush()
+        db.add(NonMotorSessionDocument(
+            session_id=sess.id, slot="existing_policy", original_filename="a.pdf",
+            storage_bucket="b", object_key="k", file_size_bytes=10, sha256="a" * 64, page_count=1,
+            extraction_status="ready",
+        ))
+        db.commit()
+        sid = str(sess.id)
+
+    with factory() as db2:
+        boot2 = get_studio_bootstrap(db2)
+        cyber2 = next(c for c in boot2["classes"] if c["slug"] == "cyber_risk")
+        rows2 = {r["field_key"]: r for s in cyber2["sections"] for r in s["rows"]}
+        assert rows2["office_address"]["value_type"] == "address"
+        assert rows2["extra_perils"]["value_type"] == "clauses_perils"
+        assert rows2["extra_perils"]["compare_mode"] == "info_only"
+
+        # Locked deal blocks both single-slot extract and extract-all with 409
+        for fn in (
+            lambda: start_slot_extraction(db2, object(), session_id=sid, slot="existing_policy", actor_user_id="u1"),
+            lambda: start_all_slots_extraction(db2, object(), session_id=sid, actor_user_id="u1"),
+        ):
+            try:
+                fn()
+                raise AssertionError("Expected 409 on locked session")
+            except AppError as exc:
+                assert exc.status_code == 409
+
+    # Honest unavailable statuses when AI fails
+    def _boom(*_a, **_kw):
+        raise RuntimeError("offline")
+
+    _, cons_meta = run_blind_consensus_verification(
+        {"policy_summary": {"insured_name": "ABC"}, "premium_breakdown": {}},
+        pdf_bytes=None, slot="existing_policy", filename="t.pdf",
+        operative_pages=[1], total_pages=1, page_texts={1: {"text": "ABC", "is_scanned": False}},
+        page_images={}, actor_user_id=None, telemetry=[], telemetry_lock=threading.Lock(),
+        call_gemini_fn=_boom, build_media_fn=lambda *_a, **_kw: [],
+    )
+    assert cons_meta["status"] == "skipped_unavailable"
+
+    with patch("app.non_motor.extraction.document_classifier.render_page_thumbnails", return_value={1: "abc"}), \
+         patch("app.non_motor.extraction.document_classifier.extract_page_texts_and_tables", return_value={1: {"text": "Test"}}):
+        fp = classify_non_motor_document(
+            b"%PDF-1.4", fingerprint={"total_pages": 1, "page_metrics": [{"char_count": 100}]},
+            studio_classes=[], insurer_profiles=[], filename="t.pdf", slot="existing_policy",
+            actor_user_id=None, telemetry=[], telemetry_lock=threading.Lock(), call_gemini_fn=_boom,
+        )
+    assert fp["classifier_status"] == "fallback_unverified"
+    assert fp["classifier_warning"]

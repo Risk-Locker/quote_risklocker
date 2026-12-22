@@ -58,27 +58,27 @@ export function RenewalThresholdsTab({ thresholds, onUpdated }: Props) {
   return (
     <Card className="p-5 space-y-4 max-w-xl">
       <div>
-        <h2 className="text-[15px] font-bold text-[var(--rl-text-strong)]">Non-Motor Renewal Alert Windows</h2>
+        <h2 className="text-[15px] font-bold text-[var(--rl-text-strong)]">Non-Motor Renewal Reminder Windows</h2>
         <p className="text-[12px] text-[var(--rl-text-muted)] mt-0.5">
-          Controls expiry urgency badges and smart tabs on the Non-Motor Renewal Ledger. Works across any policy duration (days, weeks, months, or annual).
+          Controls when policies appear under Prepare, Due Soon, and Urgent on the Renewal Ledger. Works for any policy length (days, weeks, months, or yearly).
         </p>
       </div>
       <div className="grid grid-cols-3 gap-3">
         <div className="space-y-1">
-          <label className="text-[11.5px] font-semibold">Prepare Window (days)</label>
+          <label className="text-[11.5px] font-semibold">Prepare Early (days)</label>
           <Input type="number" value={prepDays} onChange={(e) => setPrepDays(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <label className="text-[11.5px] font-semibold">Issue Window (days)</label>
+          <label className="text-[11.5px] font-semibold">Renewal Window (days)</label>
           <Input type="number" value={issueDays} onChange={(e) => setIssueDays(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <label className="text-[11.5px] font-semibold">Urgent Window (days)</label>
+          <label className="text-[11.5px] font-semibold">Urgent Reminder (days)</label>
           <Input type="number" value={urgentDays} onChange={(e) => setUrgentDays(e.target.value)} />
         </div>
       </div>
       <Button size="sm" variant="primary" loading={saving} icon={<Check size={13} weight="bold" />} onClick={() => void handleSave()}>
-        Save Thresholds
+        Save Reminder Windows
       </Button>
     </Card>
   );

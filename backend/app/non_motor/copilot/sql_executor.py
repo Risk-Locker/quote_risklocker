@@ -25,6 +25,12 @@ NM_ALLOWED_TABLES: frozenset[str] = frozenset(
     {
         "nm_sessions",
         "nm_session_documents",
+        "nm_clients",
+        "nm_policy_programs",
+        "nm_intake_batches",
+        "nm_intake_items",
+        "nm_insurance_classes",
+        "nm_insurer_profiles",
         "nm_clause_rules",
         "nm_settings",
         "nm_verification_warnings",

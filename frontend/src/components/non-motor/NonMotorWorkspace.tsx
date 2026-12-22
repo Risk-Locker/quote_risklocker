@@ -3,11 +3,13 @@
 import { Fragment, useEffect } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { PageLoading } from "@/components/ui/page-loading";
+import { GreenLightReadinessBar } from "./workspace/GreenLightReadinessBar";
 import { NonMotorProgressBanner } from "./workspace/NonMotorProgressBanner";
 import { NonMotorToolbar } from "./workspace/NonMotorToolbar";
+import { QuickSettingsDrawer } from "./workspace/QuickSettingsDrawer";
 import { useNonMotorWorkspaceController } from "./workspace/useNonMotorWorkspaceController";
 import { SessionNotesDrawer, UnavailableSessionState, WorkspaceDockPaneContent } from "./workspace/WorkspaceDockContent";
-import type { WorkspaceLayoutProps } from "./types";
+import { SLOT_ORDER, type WorkspaceLayoutProps } from "./types";
 
 export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const ctrl = useNonMotorWorkspaceController(sessionId);
@@ -41,11 +43,14 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     sectionCollapsed: ctrl.sectionCollapsed,
     uploadingSlot: ctrl.uploadingSlot,
     extractingSlot: ctrl.extractingSlot,
+    extractingAll: ctrl.extractingAll,
     removingSlot: ctrl.removingSlot,
     runningCompare: ctrl.runningCompare,
     verifyingStage: ctrl.verifyingStage,
     inspectedSlot: ctrl.inspectedSlot,
     focusedLabel: ctrl.focusedLabel,
+    scrollTargetKey: ctrl.scrollTargetKey,
+    scrollTargetNonce: ctrl.scrollTargetNonce,
     onSetMatrixDisplayMode: ctrl.selectMatrixDisplayMode,
     onSetCheckPair: ctrl.setCheckPair,
     onSetIssueSortMode: ctrl.selectIssueSortMode,
@@ -54,6 +59,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     onToggleSlot: ctrl.toggleSlot,
     onUploadFile: ctrl.handleUploadFile,
     onTriggerExtract: ctrl.handleTriggerExtract,
+    onTriggerExtractAll: ctrl.handleTriggerExtractAll,
     onRemoveDocument: ctrl.handleRemoveDocument,
     onRunCompare: ctrl.handleRunCompare,
     onInspectPage: ctrl.handleInspectPage,
@@ -95,8 +101,13 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       ? "w-[min(96vw,960px)]"
       : "w-[min(94vw,540px)]";
 
+  const anyExtracting = SLOT_ORDER.some((s) => activeSession.documents[s]?.extraction_status === "extracting");
+  const canApprovePolicy =
+    activeSession.documents.renewal_policy?.extraction_status === "ready" &&
+    activeSession.workflow_stage !== "verified_complete";
+
   return (
-    <section className="flex flex-col gap-2 lg:h-[calc(100vh-76px)] lg:min-h-[600px]">
+    <section className="flex flex-col gap-2 lg:h-[calc(100vh-72px)] lg:min-h-[560px]">
       <NonMotorToolbar
         session={activeSession}
         sampleMode={ctrl.sampleMode}
@@ -109,6 +120,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         titleDraft={ctrl.titleDraft}
         savingTitle={ctrl.savingTitle}
         runningCompare={ctrl.runningCompare}
+        extractingAll={ctrl.extractingAll}
+        anyExtracting={anyExtracting}
         verifyingStage={ctrl.verifyingStage}
         notesOpen={ctrl.notesOpen}
         hasNotes={Boolean(session.notes?.trim())}
@@ -119,6 +132,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onSaveTitle={ctrl.handleSaveTitle}
         onToggleSample={() => ctrl.setSampleMode((v) => !v)}
         onRunCompare={ctrl.handleRunCompare}
+        onTriggerExtractAll={ctrl.handleTriggerExtractAll}
+        onOpenQuickSettings={() => ctrl.setQuickSettingsOpen(true)}
         onToggleNotes={() => {
           if (!ctrl.notesOpen) ctrl.setNotesDraft(session.notes || "");
           ctrl.setNotesOpen((v) => !v);
@@ -151,6 +166,17 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
 
       {!ctrl.sampleMode && <NonMotorProgressBanner session={activeSession} />}
 
+      <GreenLightReadinessBar
+        summary={activeSession.comparison_summary?.green_light_summary}
+        locked={Boolean(activeSession.final_locked_at)}
+        canApprovePolicy={canApprovePolicy}
+        busy={Boolean(ctrl.mutatingOverride || ctrl.verifyingStage)}
+        onJumpNextIssue={ctrl.handleJumpNextIssue}
+        onApproveAndLock={() => {
+          if (!ctrl.sampleMode) void ctrl.handleToggleLock(true);
+        }}
+      />
+
       {ctrl.isDesktopXl ? (
         <div className="flex-1 min-h-0">
           <Group
@@ -174,7 +200,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
                 <Panel
                   id={pane.id}
                   defaultSize={`${ctrl.activeLayout[pane.id]}%`}
-                  minSize={pane.id === "workspace" ? "32%" : pane.id === "pdf" ? "28%" : "22%"}
+                  minSize={pane.id === "workspace" ? "36%" : pane.id === "pdf" ? "26%" : "22%"}
                   className="min-w-0 h-full"
                 >
                   {renderPane(pane.id)}
@@ -195,6 +221,16 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
           </div>
         </>
       )}
+
+      <QuickSettingsDrawer
+        open={ctrl.quickSettingsOpen}
+        onClose={() => ctrl.setQuickSettingsOpen(false)}
+        session={activeSession}
+        sampleMode={ctrl.sampleMode}
+        busy={Boolean(ctrl.mutatingOverride)}
+        onPatchRowOverride={ctrl.sampleMode ? undefined : ctrl.handlePatchRowOverride}
+        onRefreshSession={ctrl.refreshSession}
+      />
     </section>
   );
 }

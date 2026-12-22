@@ -38,6 +38,7 @@ from app.non_motor.sessions import (
     fetch_slot_pdf_bytes,
     get_session_detail,
     remove_slot_document,
+    start_all_slots_extraction,
     start_session_ai_comparison,
     start_slot_extraction,
     update_session,
@@ -252,6 +253,23 @@ def non_motor_extract_document(
         settings,
         session_id=session_id,
         slot=slot,
+        actor_user_id=str(op.id),
+        skip_triage=skip_triage,
+    )
+
+
+@sessions_router.post("/sessions/{session_id}/extract-all")
+def non_motor_extract_all_documents(
+    session_id: str,
+    skip_triage: bool = Query(default=False),
+    op: Any = Depends(require_nonmotor_operator),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return start_all_slots_extraction(
+        db,
+        settings,
+        session_id=session_id,
         actor_user_id=str(op.id),
         skip_triage=skip_triage,
     )

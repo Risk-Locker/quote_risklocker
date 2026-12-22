@@ -102,9 +102,9 @@ export function PerClassClausesTab({
             {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code (e.g. BG008, E001)" className="h-9 text-[12px]" />
-          <Input value={aliases} onChange={(e) => setAliases(e.target.value)} placeholder="Aliases (comma sep)" className="h-9 text-[12px]" />
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title / Description" className="h-9 text-[12px]" />
-          <Input value={insurerSlug} onChange={(e) => setInsurerSlug(e.target.value)} placeholder="Insurer slug (optional)" className="h-9 text-[12px]" />
+          <Input value={aliases} onChange={(e) => setAliases(e.target.value)} placeholder="Other spellings (comma-separated)" className="h-9 text-[12px]" />
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Name / Description" className="h-9 text-[12px]" />
+          <Input value={insurerSlug} onChange={(e) => setInsurerSlug(e.target.value)} placeholder="Insurer Name (optional)" className="h-9 text-[12px]" />
           <select
             value={chargeType}
             onChange={(e) => setChargeType(e.target.value as StudioClauseRule["charge_type"])}
@@ -119,7 +119,7 @@ export function PerClassClausesTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2 text-[12px] text-[var(--rl-text)] cursor-pointer">
             <input type="checkbox" checked={matchPrefix} onChange={(e) => setMatchPrefix(e.target.checked)} />
-            Match base family suffix variants (e.g. FP006 ↔ FP006B)
+            Match similar code endings (e.g. FP006 = FP006B)
           </label>
           <Button size="sm" variant="primary" loading={busy} disabled={!code.trim()} icon={<Plus size={12} weight="bold" />} onClick={() => void submitRule()}>
             Save Rule
@@ -131,12 +131,12 @@ export function PerClassClausesTab({
         <table className="w-full text-left border-collapse text-[12px]">
           <thead>
             <tr className="border-b border-[var(--rl-border)] bg-[#f8f9fa] text-[10.5px] font-bold uppercase text-[var(--rl-text-muted)]">
-              <th className="py-2.5 px-3">Class</th>
+              <th className="py-2.5 px-3">Insurance Type</th>
               <th className="py-2.5 px-3">Code</th>
-              <th className="py-2.5 px-3">Aliases</th>
-              <th className="py-2.5 px-3">Title</th>
-              <th className="py-2.5 px-3">Type</th>
-              <th className="py-2.5 px-3">Family</th>
+              <th className="py-2.5 px-3">Other Spellings</th>
+              <th className="py-2.5 px-3">Name</th>
+              <th className="py-2.5 px-3">Paid or Free</th>
+              <th className="py-2.5 px-3">Match Endings</th>
               <th className="py-2.5 px-3 text-right">Remove</th>
             </tr>
           </thead>

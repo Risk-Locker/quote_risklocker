@@ -113,6 +113,8 @@ const nonMotorNavSections: NavSection[] = [
     title: "NON-MOTOR OPERATIONS",
     items: [
       { href: "/non-motor" as Route, label: "Renewal Ledger", icon: CalendarBlank },
+      { href: "/non-motor/intake" as Route, label: "Upload Policies", icon: Upload },
+      { href: "/non-motor/clients" as Route, label: "Clients", icon: Users },
       { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },
       { href: "/non-motor/copilot" as Route, label: "AI Copilot", icon: Robot },
     ],
@@ -140,8 +142,15 @@ const nonMotorNavSections: NavSection[] = [
 
 function isNavItemActive(itemHref: Route, pathname: string, isNonMotor = false): boolean {
   if (isNonMotor) {
-    if (itemHref === "/non-motor") return pathname === "/non-motor";
-    if (itemHref === "/non-motor/compare") {
+    const hrefStr = String(itemHref);
+    if (hrefStr === "/non-motor") return pathname === "/non-motor";
+    if (hrefStr === "/non-motor/intake") {
+      return pathname === "/non-motor/intake" || pathname.startsWith("/non-motor/intake/");
+    }
+    if (hrefStr === "/non-motor/clients") {
+      return pathname === "/non-motor/clients" || pathname.startsWith("/non-motor/clients/");
+    }
+    if (hrefStr === "/non-motor/compare") {
       return (
         pathname === "/non-motor/compare" ||
         pathname.startsWith("/non-motor/compare/") ||

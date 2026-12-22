@@ -1,16 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { Prohibit, Trash, X } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Prohibit, Trash, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { NonMotorPicOption } from "../types";
 
 type LedgerBulkActionBarProps = {
   selectedCount: number;
+  isArchiveView?: boolean;
   pics?: NonMotorPicOption[];
   busy: boolean;
   onAssignPic?: (picUserId: string | null, picName: string | null) => void;
+  onArchive?: () => void;
+  onRestoreFromArchive?: () => void;
   onMarkNotRenewing: () => void;
   onMoveToTrash: () => void;
   onClear: () => void;
@@ -18,7 +21,10 @@ type LedgerBulkActionBarProps = {
 
 export function LedgerBulkActionBar({
   selectedCount,
+  isArchiveView = false,
   busy,
+  onArchive,
+  onRestoreFromArchive,
   onMarkNotRenewing,
   onMoveToTrash,
   onClear,
@@ -34,16 +40,42 @@ export function LedgerBulkActionBar({
           <span className="rounded bg-[#111318] px-2 py-0.5 font-mono tabular-nums text-[11.5px] font-bold text-white">
             {selectedCount} selected
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            icon={<Prohibit size={12} weight="bold" />}
-            onClick={onMarkNotRenewing}
-          >
-            Mark Not Renewing
-          </Button>
+          {isArchiveView && onRestoreFromArchive && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              icon={<ArrowCounterClockwise size={12} weight="bold" />}
+              onClick={onRestoreFromArchive}
+            >
+              Restore to Active
+            </Button>
+          )}
+          {!isArchiveView && onArchive && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              icon={<Archive size={12} weight="bold" />}
+              onClick={onArchive}
+            >
+              Move to Archive
+            </Button>
+          )}
+          {!isArchiveView && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              icon={<Prohibit size={12} weight="bold" />}
+              onClick={onMarkNotRenewing}
+            >
+              Mark Not Renewing
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"

@@ -99,6 +99,13 @@ def _serialize_session_common(
     next_session_id: str | None = None,
 ) -> dict[str, Any]:
     expiry_info = compute_expiry_info(session_obj.existing_period_to, thresholds)
+    if bool(getattr(session_obj, "is_historical_archive", False)):
+        cycle_yr = getattr(session_obj, "cycle_year", None)
+        expiry_info = {
+            "days_until_expiry": None,
+            "urgency": "archived",
+            "urgency_label": f"Archived · {cycle_yr}" if cycle_yr else "Archived",
+        }
     dur_days = compute_duration_days(session_obj.existing_period_from, session_obj.existing_period_to)
     return {
         "id": str(session_obj.id), "title": session_obj.title, "policy_class": session_obj.policy_class,
@@ -112,6 +119,12 @@ def _serialize_session_common(
         "interested_parties": session_obj.interested_parties,
         "risk_locations_count": int(getattr(session_obj, "risk_locations_count", 1) or 1),
         "class_ids": list(getattr(session_obj, "class_ids", None) or []),
+        "client_id": str(session_obj.client_id) if getattr(session_obj, "client_id", None) else None,
+        "program_id": str(session_obj.program_id) if getattr(session_obj, "program_id", None) else None,
+        "cycle_year": getattr(session_obj, "cycle_year", None),
+        "is_historical_archive": bool(getattr(session_obj, "is_historical_archive", False)),
+        "archive_reason": getattr(session_obj, "archive_reason", None),
+        "archived_at": session_obj.archived_at.isoformat() if getattr(session_obj, "archived_at", None) else None,
         "final_locked_at": session_obj.final_locked_at.isoformat() if getattr(session_obj, "final_locked_at", None) else None,
         "final_locked_by": getattr(session_obj, "final_locked_by", None),
         "existing_period_from": session_obj.existing_period_from.isoformat() if session_obj.existing_period_from else None,
@@ -164,6 +177,7 @@ def serialize_session_detail(
     blueprint: dict[str, Any] | None = None,
     available_classes: list[dict[str, Any]] | None = None,
     learned_equivalences: list[dict[str, Any]] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     slot_map = _active_docs_by_slot(session_obj)
     open_warnings = [
@@ -192,6 +206,7 @@ def serialize_session_detail(
             blueprint=blueprint,
             row_overrides=row_overrides,
             learned_equivalences=learned_equivalences,
+            insurer_profiles=insurer_profiles,
         )["comparison_summary"],
     })
     return base

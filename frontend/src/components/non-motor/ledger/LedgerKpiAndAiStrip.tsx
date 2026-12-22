@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { Route } from "next";
 import type { RefObject } from "react";
-import { ArrowsClockwise, CloudArrowUp, Cpu, Plus } from "@phosphor-icons/react";
+import { ArrowsClockwise, CloudArrowUp, Cpu, Plus, UploadSimple } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { NonMotorHealthResponse } from "../types";
 import type { LedgerCounts, UrgencyTab } from "./useNonMotorLedgerState";
@@ -30,6 +30,7 @@ const SMART_VIEWS: Array<{ key: UrgencyTab; label: string; critical?: boolean }>
   { key: "quote_check", label: "Quote Check" },
   { key: "policy_check", label: "Policy Check" },
   { key: "verified", label: "Verified" },
+  { key: "archive", label: "Archive" },
   { key: "not_renewing", label: "Not Renewing" },
 ];
 
@@ -94,6 +95,11 @@ export function LedgerKpiAndAiStrip({
             <ArrowsClockwise size={14} weight="bold" className={loading ? "animate-spin" : ""} />
             <span className="hidden sm:inline">Sync</span>
           </button>
+          <Link href={"/non-motor/intake" as Route}>
+            <Button type="button" variant="secondary" size="sm" icon={<UploadSimple size={15} weight="bold" />}>
+              Upload Policies
+            </Button>
+          </Link>
           <Button
             type="button"
             variant="secondary"

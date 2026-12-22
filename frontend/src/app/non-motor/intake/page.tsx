@@ -1,19 +1,12 @@
 "use client";
 
-import type { Route } from "next";
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
-import { PageLoading } from "@/components/ui/page-loading";
+import { NonMotorIntakeShell } from "@/components/non-motor/intake/NonMotorIntakeShell";
 
-export default function NonMotorLegacyIntakeRedirect() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/non-motor" as Route);
-  }, [router]);
+export default function NonMotorIntakePage() {
   return (
     <AppShell>
-      <PageLoading />
+      <NonMotorIntakeShell />
     </AppShell>
   );
 }

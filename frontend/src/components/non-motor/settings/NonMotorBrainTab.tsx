@@ -79,17 +79,17 @@ export function NonMotorBrainTab() {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <Card className="p-4 space-y-3">
-        <div className="text-[13.5px] font-bold">Non-Motor Copilot Memories ({memories.length})</div>
-        <Input value={memTitle} onChange={(e) => setMemTitle(e.target.value)} placeholder="Memory title" />
+        <div className="text-[13.5px] font-bold">Saved Notes for AI Copilot ({memories.length})</div>
+        <Input value={memTitle} onChange={(e) => setMemTitle(e.target.value)} placeholder="Short title" />
         <textarea
           rows={2}
           value={memContent}
           onChange={(e) => setMemContent(e.target.value)}
-          placeholder="Persistent instruction for Non-Motor Copilot…"
+          placeholder="Write a standing rule for the Non-Motor AI assistant…"
           className="w-full rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] p-2 text-[12px]"
         />
         <Button size="sm" variant="primary" loading={savingMemory} disabled={!memTitle.trim() || !memContent.trim()} onClick={() => void handleSaveMemory()}>
-          Save Memory
+          Save Note
         </Button>
         <div className="space-y-2 pt-2">
           {memories.map((m) => (

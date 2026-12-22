@@ -5,6 +5,7 @@ export * from "./types-blueprint";
 import type {
   NonMotorBlueprintClassOption,
   NonMotorBlueprintSection,
+  NonMotorGreenLightSummary,
   NonMotorPdfLocateBox,
   NonMotorRowOverride,
 } from "./types-blueprint";
@@ -136,6 +137,12 @@ export interface NonMotorSessionListItem {
   title: string;
   policy_class: string | null;
   class_ids?: string[];
+  client_id?: string | null;
+  program_id?: string | null;
+  cycle_year?: number | null;
+  is_historical_archive?: boolean;
+  archive_reason?: "expired_past_year" | "superseded_by_renewal" | "manual_archive" | null;
+  archived_at?: string | null;
   final_locked_at?: string | null;
   final_locked_by?: string | null;
   status: "draft" | "in_progress" | "completed" | "archived";
@@ -169,7 +176,7 @@ export interface NonMotorSessionListItem {
   critical_alert_count?: number;
   open_warnings_count?: number;
   days_until_expiry?: number | null;
-  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "unknown";
+  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "archived" | "unknown";
   urgency_label?: string;
   previous_session_id?: string | null;
   next_session_id?: string | null;
@@ -255,7 +262,7 @@ export interface NonMotorMustCheckRow {
   key: string;
   label: string;
   values: Record<NonMotorSlotKey, string | null>;
-  status: "match" | "mismatch" | "changed" | "critical" | "baseline" | "pending";
+  status: "match" | "mismatch" | "changed" | "critical" | "review" | "baseline" | "pending";
   delta_text?: string | null;
   delta_by_slot?: Partial<Record<NonMotorSlotKey, string | null>>;
   period_continuity_by_slot?: Partial<Record<NonMotorSlotKey, { text: string | null; is_mismatch: boolean }>>;
@@ -384,6 +391,12 @@ export interface NonMotorSessionDetail {
   title: string;
   policy_class: string | null;
   class_ids?: string[];
+  client_id?: string | null;
+  program_id?: string | null;
+  cycle_year?: number | null;
+  is_historical_archive?: boolean;
+  archive_reason?: "expired_past_year" | "superseded_by_renewal" | "manual_archive" | null;
+  archived_at?: string | null;
   row_overrides?: Record<string, NonMotorRowOverride>;
   final_locked_at?: string | null;
   final_locked_by?: string | null;
@@ -430,7 +443,7 @@ export interface NonMotorSessionDetail {
   mismatch_count?: number;
   critical_alert_count?: number;
   days_until_expiry?: number | null;
-  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "unknown";
+  urgency?: "expired" | "urgent_30" | "issue_window_60" | "prepare_90" | "healthy" | "archived" | "unknown";
   urgency_label?: string;
   quote_verified_by?: string | null;
   quote_verified_at?: string | null;
@@ -463,6 +476,7 @@ export interface NonMotorComparisonSummary {
   period_continuity_by_slot?: Partial<Record<NonMotorSlotKey, { text: string | null; is_mismatch: boolean }>>;
   blueprint_sections?: NonMotorBlueprintSection[];
   blueprint_classes?: Array<{ id: string; slug: string; name: string }>;
+  green_light_summary?: NonMotorGreenLightSummary;
   material_diff_count?: number;
   critical_alert_count?: number;
   minor_wording_count?: number;
@@ -486,11 +500,14 @@ export interface WorkspaceLayoutProps {
   sectionCollapsed: Record<string, boolean>;
   uploadingSlot: NonMotorSlotKey | null;
   extractingSlot: NonMotorSlotKey | null;
+  extractingAll?: boolean;
   removingSlot: NonMotorSlotKey | null;
   runningCompare: boolean;
   verifyingStage?: boolean;
   inspectedSlot: NonMotorSlotKey;
   focusedLabel: string | null;
+  scrollTargetKey?: string | null;
+  scrollTargetNonce?: number;
   onSetMatrixDisplayMode: (mode: NonMotorMatrixDisplayMode) => void;
   onSetCheckPair: (pair: NonMotorCheckPair) => void;
   onSetIssueSortMode: (mode: NonMotorIssueSortMode) => void;
@@ -499,6 +516,7 @@ export interface WorkspaceLayoutProps {
   onToggleSlot: (slot: NonMotorSlotKey) => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
+  onTriggerExtractAll?: (options?: { skipTriage?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;

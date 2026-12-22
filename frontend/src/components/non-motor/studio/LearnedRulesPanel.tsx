@@ -5,6 +5,7 @@ import { CaretDown, CaretRight, ChatCircleText, Check, Sparkle, Trash, X } from 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { PATTERN_TYPE_LABELS } from "./studio-labels";
 import type { StudioInsuranceClass, StudioInsurerProfile, StudioLearnedPattern, StudioPatternStatus } from "./types";
 
 type RuleFilter = "all" | "active" | "auto" | "disabled";
@@ -182,7 +183,7 @@ export function LearnedRulesPanel(props: LearnedRulesPanelProps) {
                     {isAuto && <Badge variant="info">Auto-Learned</Badge>}
                     {hitCount > 0 && <span className="font-mono text-[10px] text-[var(--rl-text-muted)]">Used {hitCount}x</span>}
                   </div>
-                  <div className="text-[10.5px] text-[var(--rl-text-muted)]">{pt.insurer_name} · {pt.class_name} · {pt.pattern_type}</div>
+                  <div className="text-[10.5px] text-[var(--rl-text-muted)]">{pt.insurer_name} · {pt.class_name} · {PATTERN_TYPE_LABELS[pt.pattern_type] || "Saved Rule"}</div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <Badge variant={pt.status === "approved" ? "success" : pt.status === "rejected" ? "danger" : "default"}>

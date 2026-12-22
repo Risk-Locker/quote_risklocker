@@ -251,17 +251,17 @@ def run_blind_consensus_verification(
 
     selected = _select_consensus_pages(merged, checked_keys, operative_pages)
     if not selected or not checked_keys:
-        return merged, {"ran": False, "skipped_reason": "no_pages", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
+        return merged, {"ran": False, "status": "skipped_no_pages", "skipped_reason": "no_pages", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
 
     pass1_slots = {str(t["slot_id"]) for t in telemetry if t.get("slot_id") and str(t.get("stage") or "").startswith(("core_", "property_", "perils_"))}
     blind_prompt = (
-        f"BLIND INDEPENDENT CONSUSUS READ — BLIND INDEPENDENT CONSENSUS READ for `{filename}` (slot: {slot}, pages {selected}).\n"
+        f"BLIND INDEPENDENT CONSENSUS READ for `{filename}` (slot: {slot}, pages {selected}).\n"
         "You have NOT been shown any previous extraction. Read these exact fields freshly from the page images and text above.\n"
         f"Fields to read: {checked_keys}\n"
         "Rules: Copy exact printed values (dates, RM amounts, names). Use `null` if not printed on these pages. Never guess.\n"
         'Return strict JSON: {"values": {field_key: string|null}, "field_evidence": {field_key: {"page_number": int, "evidence_quote": string}}, "chargeable_peril_count": int|null}'
     )
-    blind_prompt = blind_prompt.replace("BLIND INDEPENDENT CONSUSUS READ — ", "")
+    tel_before = len(telemetry)
     try:
         blind_res = call_gemini_fn(
             build_media_fn(selected, total_pages, page_texts, page_images), blind_prompt,
@@ -269,10 +269,13 @@ def run_blind_consensus_verification(
             telemetry=telemetry, telemetry_lock=telemetry_lock, exclude_slot_ids=pass1_slots or None, max_tokens=2048,
         )
     except Exception:
-        return merged, {"ran": False, "skipped_reason": "blind_read_unavailable", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
+        return merged, {"ran": False, "status": "skipped_unavailable", "skipped_reason": "blind_read_unavailable", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
 
     if not isinstance(blind_res, dict) or not isinstance(blind_res.get("values"), dict):
-        return merged, {"ran": False, "skipped_reason": "blind_read_unstructured", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
+        return merged, {"ran": False, "status": "skipped_unavailable", "skipped_reason": "blind_read_unstructured", "checked_count": 0, "agreed_count": 0, "tie_broken_count": 0, "abstained_count": 0, "abstained_fields": []}
+
+    blind_slots = {str(t["slot_id"]) for t in telemetry[tel_before:] if t.get("slot_id") and t.get("stage") == "consensus_blind_read"}
+    used_same_key = bool(blind_slots and pass1_slots and blind_slots.issubset(pass1_slots))
 
     blind_vals = blind_res["values"]
     agreed = 0
@@ -312,6 +315,7 @@ def run_blind_consensus_verification(
 
     return merged, {
         "ran": True,
+        "status": "same_key_fallback" if used_same_key else "verified",
         "checked_count": len(checked_keys),
         "agreed_count": agreed,
         "tie_broken_count": tie_broken,

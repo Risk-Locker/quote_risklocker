@@ -50,6 +50,8 @@ export function MatrixCoreSection({
   perilDiffs,
   issueSortMode,
   focusedLabel,
+  scrollTargetKey,
+  scrollTargetNonce,
   locked = false,
   busy = false,
   onInspectPage,
@@ -66,6 +68,8 @@ export function MatrixCoreSection({
   perilDiffs: NonMotorPerilDiffRow[];
   issueSortMode: NonMotorIssueSortMode;
   focusedLabel?: string | null;
+  scrollTargetKey?: string | null;
+  scrollTargetNonce?: number;
   locked?: boolean;
   busy?: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -160,6 +164,8 @@ export function MatrixCoreSection({
           documents={documents}
           issueSortMode={issueSortMode}
           focusedLabel={focusedLabel}
+          scrollTargetKey={scrollTargetKey}
+          scrollTargetNonce={scrollTargetNonce}
           locked={locked}
           busy={busy}
           onInspectPage={onInspectPage}
@@ -186,6 +192,7 @@ export function MatrixCoreSection({
       {orderedRows.map(({ key, cfg, row, cells, hasHardDiff }) => (
         <MatrixRow
           key={key}
+          dataRowKey={key}
           label={cfg.label}
           gridTemplateColumns={gridTemplateColumns}
           cells={cells}
@@ -194,7 +201,7 @@ export function MatrixCoreSection({
           semanticVerdict={row?.semantic_verdict}
           semanticReason={row?.semantic_reason}
           mono={cfg.mono}
-          highlighted={Boolean(focusedLabel && focusedLabel.toLowerCase() === cfg.label.toLowerCase())}
+          highlighted={Boolean((focusedLabel && focusedLabel.toLowerCase() === cfg.label.toLowerCase()) || (scrollTargetKey && scrollTargetKey === key))}
           onInspectPage={onInspectPage}
         />
       ))}
