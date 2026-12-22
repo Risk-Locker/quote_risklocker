@@ -237,3 +237,154 @@ def test_fetch_slot_pdf_bytes_caches_by_sha256():
         b3, _ = slot_document_service.fetch_slot_pdf_bytes(_FakeDb(), SimpleNamespace(), session_id="s1", slot="existing_policy")
         assert b3 != b1
         assert downloads["count"] == 2
+
+
+def test_page_grounder_attaches_normalized_boxes_for_verified_matches():
+    from app.non_motor.extraction.page_grounder import ground_extracted_payload
+
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_text((72, 120), "Policy No: JKW000237/26-01", fontsize=12)
+    page.insert_text((72, 180), "FP012B Bursting or Overflowing of Water Tanks", fontsize=11)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    page_texts = {
+        1: {
+            "text": "Policy No: JKW000237/26-01\nFP012B Bursting or Overflowing of Water Tanks",
+            "table_markdown": "",
+            "is_scanned": False,
+        }
+    }
+    payload = {
+        "policy_summary": {
+            "policy_no": "JKW000237/26-01",
+            "source_pages": [1],
+        },
+        "premium_breakdown": {},
+        "_summary_field_evidence": {
+            "policy_no": {"page_number": 1, "evidence_quote": "JKW000237/26-01"},
+        },
+        "perils_covered": [
+            {"code": "FP012B", "title": "Bursting or Overflowing of Water Tanks", "page_number": 1, "evidence_quote": "FP012B"},
+        ],
+    }
+
+    grounded = ground_extracted_payload(
+        payload,
+        page_texts=page_texts,
+        operative_pages=[1],
+        total_pages=1,
+        pdf_bytes=pdf_bytes,
+    )
+    pol_prov = grounded["policy_summary_provenance"]["policy_no"]
+    assert pol_prov["verification"] == "text_verified"
+    assert pol_prov["page_number"] == 1
+    assert pol_prov.get("boxes")
+    for b in pol_prov["boxes"]:
+        assert 0.0 <= b["x0"] < b["x1"] <= 1.0
+        assert 0.0 <= b["y0"] < b["y1"] <= 1.0
+
+    peril_row = grounded["perils_covered"][0]
+    assert peril_row["verified"] == "text_verified"
+    assert peril_row.get("boxes")
+
+
+def test_reviewer_pass_preserves_unpatched_evidence_quotes_and_boxes():
+    import threading
+    from app.non_motor.extraction.reviewer_pass import maybe_run_reviewer_pass
+
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_text((72, 120), "Location No: Loc 01", fontsize=12)
+    page.insert_text((72, 160), "PIAM Code: 1204", fontsize=12)
+    page.insert_text((72, 200), "Gross Premium: RM 1,000.00", fontsize=12)
+    page.insert_text((72, 220), "Total Payable: RM 1,090.00", fontsize=12)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    page_texts = {
+        1: {
+            "text": "Location No: Loc 01\nPIAM Code: 1204\nGross Premium: RM 1,000.00\nTotal Payable: RM 1,090.00",
+            "table_markdown": "",
+            "is_scanned": False,
+        }
+    }
+    merged = {
+        "policy_summary": {
+            "location_no": "Loc 01",
+            "piam_code": None,
+            "period_from": "01/01/2026",
+            "period_to": "31/12/2026",
+            "risk_location": "Lot 1",
+            "construction_class": "C1A",
+            "occupied_as": "Warehouse",
+            "total_sum_insured": "1000000.00",
+            "source_pages": [1],
+        },
+        "premium_breakdown": {
+            "gross_premium": "1000.00",
+            "total_payable": "1090.00",
+            "page_number": 1,
+        },
+        "policy_summary_provenance": {
+            "location_no": {
+                "page_number": 1,
+                "all_pages": [1],
+                "evidence_quote": "Location No: Loc 01",
+                "verification": "text_verified",
+            }
+        },
+        "premium_breakdown_provenance": {
+            "gross_premium": {
+                "page_number": 1,
+                "all_pages": [1],
+                "evidence_quote": "Gross Premium: RM 1,000.00",
+                "verification": "text_verified",
+            }
+        },
+        "math_audit": {"verified": False},
+    }
+
+    def _fake_call(*_a, **_kw):
+        return {
+            "policy_summary_patch": {"piam_code": "1204"},
+            "premium_breakdown_patch": {},
+            "field_evidence_patch": {
+                "piam_code": {"page_number": 1, "evidence_quote": "PIAM Code: 1204"},
+            },
+            "reviewer_notes": ["Filled PIAM code"],
+        }
+
+    out, ran = maybe_run_reviewer_pass(
+        merged,
+        slot="existing_policy",
+        filename="sample.pdf",
+        operative_pages=[1],
+        total_pages=1,
+        page_texts=page_texts,
+        page_images={},
+        actor_user_id=None,
+        telemetry=[],
+        telemetry_lock=threading.Lock(),
+        call_gemini_fn=_fake_call,
+        build_media_fn=lambda *_a, **_kw: [],
+        pdf_bytes=pdf_bytes,
+    )
+    assert ran is True
+    # Unpatched evidence quotes must survive reviewer pass
+    loc_prov = out["policy_summary_provenance"]["location_no"]
+    assert loc_prov["evidence_quote"] == "Location No: Loc 01"
+    assert loc_prov["page_number"] == 1
+    assert loc_prov.get("boxes")
+
+    gp_prov = out["premium_breakdown_provenance"]["gross_premium"]
+    assert gp_prov["evidence_quote"] == "Gross Premium: RM 1,000.00"
+    assert gp_prov["page_number"] == 1
+    assert gp_prov.get("boxes")
+
+    # Patched field gets grounded + boxed too
+    piam_prov = out["policy_summary_provenance"]["piam_code"]
+    assert out["policy_summary"]["piam_code"] == "1204"
+    assert piam_prov["evidence_quote"] == "PIAM Code: 1204"
+    assert piam_prov.get("boxes")

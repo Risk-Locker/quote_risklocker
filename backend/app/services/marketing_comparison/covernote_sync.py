@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.domain.benefit_pricing import parse_money_decimal
+from app.domain.betterment_engine import resolve_quote_inception_date
 from app.models.tables import (
     InsuranceCompany,
     InsuranceTenure,
@@ -588,8 +589,9 @@ def sync_and_update_covernote(
                 from app.models.tables import BenefitConcept, DraftBenefitSelection
 
                 veh_yom = getattr(tv, "manufacture_year", None) if tv else None
-                q_year = (tenure.coverage_start_date.year if tenure.coverage_start_date else datetime.now(timezone.utc).year)
                 cn_f_now = cn_session.draft.fields if cn_session.draft and isinstance(cn_session.draft.fields, dict) else {}
+                eff_start_cn = resolve_quote_inception_date(session=cn_session, draft_fields=cn_f_now, tenure=tenure)
+                q_year = eff_start_cn.year if eff_start_cn else datetime.now(timezone.utc).year
                 cn_sels = (
                     list(db.scalars(select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == cn_session.draft.id)).all())
                     if cn_session.draft
@@ -611,7 +613,7 @@ def sync_and_update_covernote(
                     has_betterment_peril=has_p,
                     is_comprehensive_private=is_car_bet_cn,
                     registration_date=reg_dt_auto,
-                    coverage_start_date=tenure.coverage_start_date,
+                    coverage_start_date=eff_start_cn,
                     coverage_type=cov_cn_auto,
                     company_obj=comp_obj_cn,
                 )

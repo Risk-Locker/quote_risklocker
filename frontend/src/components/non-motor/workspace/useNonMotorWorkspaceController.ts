@@ -149,9 +149,11 @@ export function useNonMotorWorkspaceController(sessionId: string) {
       fallbackQuery: opts?.fallbackQuery ?? null,
       label: opts?.label ?? null,
       tone: opts?.tone ?? "diff",
+      boxes: opts?.boxes ?? null,
       baselinePage: opts?.baselinePage ?? null,
       baselineQuery: opts?.baselineQuery ?? null,
       baselineFallbackQuery: opts?.baselineFallbackQuery ?? null,
+      baselineBoxes: opts?.baselineBoxes ?? null,
       counterparts: opts?.counterparts,
       nonce: prev.nonce + 1,
     }));

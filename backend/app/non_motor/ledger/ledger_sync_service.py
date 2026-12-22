@@ -223,6 +223,84 @@ def _evaluate_identity_and_quote_warnings(
         close_auto_warning(db, sid, "policy_vs_quote_mismatch")
 
 
+def _sync_class_ids_and_gatekeeper(
+    db: Session,
+    session_obj: NonMotorSession,
+    ready_docs: dict[str, NonMotorSessionDocument],
+    anchor_doc: NonMotorSessionDocument | None,
+) -> None:
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.non_motor.studio_models import NonMotorInsuranceClass
+
+    sid = str(session_obj.id)
+    # 1. Auto-assign detected Studio classes if session has none set yet
+    existing_ids = list(getattr(session_obj, "class_ids", None) or [])
+    if not existing_ids and anchor_doc is not None:
+        detected = list((anchor_doc.extracted_payload or {}).get("detected_classes") or [])
+        if not detected and isinstance(anchor_doc.extraction_meta, dict):
+            detected = list(anchor_doc.extraction_meta.get("detected_class_slugs") or [])
+        if detected:
+            all_cls = list(db.scalars(select(NonMotorInsuranceClass).where(NonMotorInsuranceClass.is_active.is_(True))).all())
+            by_slug = {c.slug.lower(): c for c in all_cls}
+            matched = [by_slug[s.lower()] for s in detected if s.lower() in by_slug]
+            if matched:
+                session_obj.class_ids = [c.slug for c in matched]
+                flag_modified(session_obj, "class_ids")
+                if not session_obj.policy_class:
+                    session_obj.policy_class = " + ".join(c.name for c in matched)[:80]
+
+    # 2. Gatekeeper warning for misfiled Motor PDFs or Official Receipt-only uploads
+    flagged_doc: NonMotorSessionDocument | None = None
+    flagged_kind = ""
+    flagged_reason = ""
+    for slot in VALID_SLOTS:
+        d = ready_docs.get(slot)
+        if not d or not isinstance(d.extraction_meta, dict):
+            continue
+        fp = d.extraction_meta.get("structural_fingerprint") or {}
+        gk = str(fp.get("gatekeeper_flag") or "ok")
+        if gk in ("misfiled_motor", "receipt_or_invoice_only"):
+            flagged_doc, flagged_kind, flagged_reason = d, gk, str(fp.get("gatekeeper_reason") or "")
+            break
+    if flagged_doc is not None:
+        is_motor = flagged_kind == "misfiled_motor"
+        upsert_auto_warning(
+            db, session_id=sid, document_id=str(flagged_doc.id),
+            warning_type="document_type_alert",
+            severity="critical" if is_motor else "warning",
+            title="Misfiled Motor PDF Detected" if is_motor else "Receipt / Invoice Only PDF Detected",
+            detail=flagged_reason or "Please verify this document belongs in this Non-Motor renewal deal.",
+            payload={"gatekeeper_flag": flagged_kind, "slot": flagged_doc.slot},
+        )
+    else:
+        close_auto_warning(db, sid, "document_type_alert")
+
+    # 3. Notify when Vision discovers a valid Non-Motor insurance class not in Studio yet
+    unreg_name = ""
+    unreg_doc: NonMotorSessionDocument | None = None
+    if not list(getattr(session_obj, "class_ids", None) or []):
+        for slot in VALID_SLOTS:
+            d = ready_docs.get(slot)
+            if not d or not isinstance(d.extraction_meta, dict):
+                continue
+            fp = d.extraction_meta.get("structural_fingerprint") or {}
+            cand = str(fp.get("unregistered_class_name") or "").strip()
+            if cand:
+                unreg_name, unreg_doc = cand, d
+                break
+    if unreg_name and unreg_doc is not None:
+        upsert_auto_warning(
+            db, session_id=sid, document_id=str(unreg_doc.id),
+            warning_type="unregistered_insurance_class",
+            severity="warning",
+            title=f"New Insurance Class Discovered: {unreg_name}",
+            detail="This PDF's structure is not in Non-Motor Studio yet. Save its discovered fields as a reusable Studio class in 1 click.",
+            payload={"unregistered_class_name": unreg_name, "session_id": sid},
+        )
+    else:
+        close_auto_warning(db, sid, "unregistered_insurance_class")
+
+
 def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> None:
     """Populate typed Policy-No Ledger fields, evaluate verification warnings, and update workflow stage."""
     slot_map: dict[str, NonMotorSessionDocument | None] = {s: None for s in VALID_SLOTS}
@@ -233,11 +311,23 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
     ex_doc, qt_doc, rn_doc = ready_docs.get("existing_policy"), ready_docs.get("renewal_quotation"), ready_docs.get("renewal_policy")
     raw_ex_no = _sync_policy_identity_and_dup_check(db, session_obj, ex_doc, qt_doc, rn_doc)
     _sync_typed_metadata_and_amounts(session_obj, ex_doc or qt_doc or rn_doc, ex_doc, qt_doc, rn_doc, raw_ex_no)
+    _sync_class_ids_and_gatekeeper(db, session_obj, ready_docs, ex_doc or qt_doc or rn_doc)
 
+    from app.non_motor.studio.auto_learning_service import load_approved_equivalences
+    from app.non_motor.studio.studio_service import list_studio_classes
+    from app.non_motor.studio.template_resolver import resolve_blueprint_from_loaded_classes
+
+    sess_class_ids = list(getattr(session_obj, "class_ids", None) or [])
+    bp = resolve_blueprint_from_loaded_classes(list_studio_classes(db), sess_class_ids) if sess_class_ids else None
+    active_cls_uuids = [str(c["id"]) for c in ((bp or {}).get("classes") or []) if c.get("id")]
+    equivalences = load_approved_equivalences(db, class_ids=active_cls_uuids or None)
     comp = build_baseline_comparison_bundle(
         slot_map,
         load_clause_rules(db),
         saved_ai_comparison=session_obj.comparison_payload if isinstance(session_obj.comparison_payload, dict) else None,
+        blueprint=bp,
+        row_overrides=getattr(session_obj, "row_overrides", None),
+        learned_equivalences=equivalences,
     )
     _evaluate_slot_warnings(db, session_obj, ready_docs, comp)
     db.flush()

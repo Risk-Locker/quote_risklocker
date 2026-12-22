@@ -104,8 +104,10 @@ def _build_pair_must_checks(
         bv, tv = getter(base_p), getter(target_p)
         bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
-        bad = force_bad or (False if (bv_s is None and tv_s is None) else (not bv_s or not tv_s or not values_semantically_equal(bv_s, tv_s)))
         vals = {s: (bv_s if s == base_slot else (tv_s if s == target_slot else None)) for s in VALID_SLOTS}
+        if not force_bad and bv_s is None and tv_s is None:
+            return {"key": key, "label": label, "values": vals, "status": "pending", "delta_text": delta}
+        bad = force_bad or (not bv_s or not tv_s or not values_semantically_equal(bv_s, tv_s))
         return {"key": key, "label": label, "values": vals, "status": "mismatch" if bad else "match", "delta_text": delta}
 
     has_prop = any(r["status"] == "changed" for r in prop_diffs)

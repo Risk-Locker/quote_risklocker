@@ -18,6 +18,11 @@ from app.api.deps import (
 )
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.auth.rbac import resolve_user_portal_roles
+from app.non_motor.sessions.session_workspace_actions import (
+    patch_session_row_override,
+    set_session_final_lock,
+    update_session_classes,
+)
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.non_motor.comparison import build_amendment_report
@@ -272,3 +277,77 @@ def non_motor_run_ai_comparison(
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
     return start_session_ai_comparison(db, settings, session_id=session_id, actor_user_id=str(op.id))
+
+
+class SessionClassesPatchReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    class_ids: list[str] = Field(default_factory=list)
+
+
+class SessionRowOverrideReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    row_key: str = Field(..., min_length=1, max_length=80)
+    hidden: bool | None = None
+    kept: bool | None = None
+    fixed_values: dict[str, str | None] | None = None
+    note: str | None = Field(default=None, max_length=500)
+    clear: bool = False
+    save_as_studio_hint: bool = False
+    hint_instruction: str | None = Field(default=None, max_length=1500)
+    auto_learn: bool = True
+
+
+class SessionLockReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locked: bool = True
+
+
+@sessions_router.patch("/sessions/{session_id}/classes")
+def non_motor_update_session_classes(
+    session_id: str,
+    payload: SessionClassesPatchReq,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return update_session_classes(db, session_id, payload.class_ids)
+
+
+@sessions_router.patch("/sessions/{session_id}/row-overrides")
+def non_motor_patch_row_override(
+    session_id: str,
+    payload: SessionRowOverrideReq,
+    op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return patch_session_row_override(
+        db,
+        session_id,
+        row_key=payload.row_key,
+        hidden=payload.hidden,
+        kept=payload.kept,
+        fixed_values=payload.fixed_values,
+        note=payload.note,
+        clear=payload.clear,
+        save_as_studio_hint=payload.save_as_studio_hint,
+        hint_instruction=payload.hint_instruction,
+        auto_learn=payload.auto_learn,
+        actor_email=op.email,
+    )
+
+
+@sessions_router.post("/sessions/{session_id}/lock")
+def non_motor_set_session_lock(
+    session_id: str,
+    payload: SessionLockReq,
+    op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    portal_roles = resolve_user_portal_roles(op)
+    is_admin = str(getattr(op, "role", "")).lower() in ("admin", "dev") or portal_roles.get("non_motor") == "admin"
+    return set_session_final_lock(
+        db,
+        session_id,
+        locked=payload.locked,
+        actor_email=op.email,
+        is_admin=is_admin,
+    )

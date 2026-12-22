@@ -18,11 +18,12 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   SLOT_META,
   type NonMotorDocumentDetail,
+  type NonMotorPdfLocateBox,
   type NonMotorPdfLocateResult,
   type NonMotorSessionDetail,
   type NonMotorSlotKey,
 } from "../types";
-import { collectAutoHighlightTargets, locateTextInPdfDocument } from "./pdfClientSearch";
+import { collectAutoHighlightTargets, findAllMatchesInPdfDocument, locateTextInPdfDocument } from "./pdfClientSearch";
 import { getCachedPdfDocument } from "./pdfDocumentCache";
 import { PdfPageStage, type PdfHighlightTone } from "./PdfPageStage";
 
@@ -32,6 +33,7 @@ export type SlotSearchTarget = {
   label?: string | null;
   tone?: PdfHighlightTone;
   page?: number;
+  boxes?: NonMotorPdfLocateBox[] | null;
   nonce: number;
 };
 
@@ -82,15 +84,27 @@ export function PdfSlotPane({
   } | null>(null);
   const [locating, setLocating] = useState(false);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+  const totalPagesRef = useRef(totalPages);
+  const detectedPagesRef = useRef(detectedPages);
+  const onPageChangeRef = useRef(onPageChange);
+  useEffect(() => {
+    totalPagesRef.current = totalPages;
+    detectedPagesRef.current = detectedPages;
+    onPageChangeRef.current = onPageChange;
+  }, [totalPages, detectedPages, onPageChange]);
 
   const docCacheKey = doc ? doc.sha256 || doc.id : "";
   const fullDocKey = `${sessionId}:${slot}:${docCacheKey}`;
   const autoTargets = useMemo(() => collectAutoHighlightTargets(session, slot), [session, slot]);
 
   const clampPage = useCallback(
-    (p: number, maxLimit = totalPages) => Math.max(1, Math.min(Math.max(1, maxLimit), Math.round(p || 1))),
-    [totalPages],
+    (p: number, maxLimit?: number) => Math.max(1, Math.min(Math.max(1, maxLimit ?? totalPagesRef.current), Math.round(p || 1))),
+    [],
   );
+
+  const handlePdfLoaded = useCallback((d: PDFDocumentProxy) => {
+    pdfDocRef.current = d;
+  }, []);
 
   useEffect(() => {
     setLocateResult(null);
@@ -101,13 +115,28 @@ export function PdfSlotPane({
   useEffect(() => {
     const q = (target.query || "").trim();
     const fq = (target.fallbackQuery || "").trim();
-    const hasSearch = Boolean(q || fq);
-    const maxAllowed = hasSearch ? Math.max(totalPages, target.page || 1) : totalPages;
+    const preBoxes = Array.isArray(target.boxes) && target.boxes.length > 0 ? target.boxes : null;
+    const hasSearch = Boolean(q || fq || preBoxes);
+    const maxAllowed = hasSearch ? Math.max(totalPagesRef.current, target.page || 1) : totalPagesRef.current;
     const clamped = clampPage(target.page || 1, maxAllowed);
     setViewPage(clamped);
     setFocusPage(clamped);
     setScrollNonce((n) => n + 1);
     setPageDraft(String(clamped));
+    if (preBoxes && target.page && target.page >= 1) {
+      // Zero-latency path: pre-computed extraction bbox skips client/server text search completely.
+      setLocating(false);
+      setLocateResult({
+        page: clamped,
+        total_pages: Math.max(totalPagesRef.current, clamped),
+        match_kind: "exact",
+        query_used: q || fq || target.label || "",
+        boxes: preBoxes,
+        all_matches: [{ page: clamped, count: preBoxes.length, first_y: preBoxes[0].y0 }],
+      });
+      setActiveSearch(null);
+      return;
+    }
     if (q || fq) {
       setActiveSearch({
         q,
@@ -121,7 +150,7 @@ export function PdfSlotPane({
       setActiveSearch(null);
       setLocateResult(null);
     }
-  }, [target.query, target.fallbackQuery, target.label, target.tone, target.page, target.nonce, slot, totalPages, clampPage]);
+  }, [target.query, target.fallbackQuery, target.label, target.tone, target.page, target.boxes, target.nonce, slot, clampPage]);
 
   useEffect(() => {
     if (!doc || !activeSearch || (!activeSearch.q && !activeSearch.fq)) return;
@@ -149,8 +178,19 @@ export function PdfSlotPane({
           setFocusPage(nextP);
           setScrollNonce((n) => n + 1);
           setPageDraft(String(nextP));
-          onPageChange?.(nextP);
+          onPageChangeRef.current?.(nextP);
           setLocating(false);
+          if (clientRes.query_used) {
+            void findAllMatchesInPdfDocument(pdfDoc, fullDocKey, clientRes.query_used, nextP).then((hits) => {
+              if (alive && hits.length > 1) {
+                setLocateResult((prev) =>
+                  prev && prev.page === nextP && prev.query_used === clientRes.query_used
+                    ? { ...prev, all_matches: hits }
+                    : prev,
+                );
+              }
+            });
+          }
           return;
         }
       } catch {
@@ -167,13 +207,13 @@ export function PdfSlotPane({
         );
         if (!alive) return;
         setLocateResult(res);
-        const effTotal = Math.max(1, doc?.page_count || 0, detectedPages, res.total_pages || 0);
+        const effTotal = Math.max(1, doc?.page_count || 0, detectedPagesRef.current, res.total_pages || 0);
         const nextP = Math.max(1, Math.min(effTotal, Math.round(res.page || 1)));
         setViewPage(nextP);
         setFocusPage(nextP);
         setScrollNonce((n) => n + 1);
         setPageDraft(String(nextP));
-        onPageChange?.(nextP);
+        onPageChangeRef.current?.(nextP);
       } catch {
         if (alive) setLocateResult(null);
       } finally {
@@ -184,7 +224,7 @@ export function PdfSlotPane({
     return () => {
       alive = false;
     };
-  }, [doc, docCacheKey, fullDocKey, slot, activeSearch, sessionId, detectedPages, onPageChange]);
+  }, [doc, docCacheKey, fullDocKey, slot, activeSearch, sessionId]);
 
   function goToPage(next: number) {
     const clamped = clampPage(next);
@@ -462,9 +502,7 @@ export function PdfSlotPane({
             autoTargets={autoTargets}
             onTotalPages={setDetectedPages}
             onVisiblePageChange={handleVisiblePageChange}
-            onPdfLoaded={(d) => {
-              pdfDocRef.current = d;
-            }}
+            onPdfLoaded={handlePdfLoaded}
           />
         </>
       ) : (

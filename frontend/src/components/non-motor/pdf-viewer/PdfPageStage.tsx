@@ -60,6 +60,13 @@ export function PdfPageStage({
   const [retryTick, setRetryTick] = useState(0);
   const [renderedTick, setRenderedTick] = useState(0);
 
+  const onTotalPagesRef = useRef(onTotalPages);
+  const onPdfLoadedRef = useRef(onPdfLoaded);
+  useEffect(() => {
+    onTotalPagesRef.current = onTotalPages;
+    onPdfLoadedRef.current = onPdfLoaded;
+  }, [onTotalPages, onPdfLoaded]);
+
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -82,8 +89,8 @@ export function PdfPageStage({
     void getCachedPdfDocument(sessionId, slot, docCacheKey, retryTick)
       .then(async (doc) => {
         if (!alive) return;
-        onTotalPages?.(doc.numPages);
-        onPdfLoaded?.(doc);
+        onTotalPagesRef.current?.(doc.numPages);
+        onPdfLoadedRef.current?.(doc);
         try {
           const p1 = await doc.getPage(1);
           const vp = p1.getViewport({ scale: 1 });
@@ -100,7 +107,7 @@ export function PdfPageStage({
     return () => {
       alive = false;
     };
-  }, [sessionId, slot, docCacheKey, retryTick, onTotalPages, onPdfLoaded]);
+  }, [sessionId, slot, docCacheKey, retryTick]);
 
   // Track visible page while scrolling normally
   useEffect(() => {

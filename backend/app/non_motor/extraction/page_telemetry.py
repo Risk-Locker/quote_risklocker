@@ -189,3 +189,47 @@ def render_pdf_page_jpeg(
         return jpeg_bytes, total_pages, float(page.rect.width), float(page.rect.height)
     finally:
         doc.close()
+
+
+def render_cropped_region_jpeg(
+    pdf_bytes: bytes,
+    page_number: int,
+    box: dict[str, float] | None = None,
+    *,
+    band: str | None = None,
+    scale: float = 3.5,
+    pad: float = 0.05,
+    max_bytes: int = 700_000,
+) -> str:
+    """Render a high-DPI base64 JPEG crop around a normalized bbox, vertical band, or full page."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if page_number < 1 or page_number > doc.page_count:
+            raise ValueError(f"Page number {page_number} out of range (1..{doc.page_count}).")
+        page = doc[page_number - 1]
+        w, h = float(page.rect.width or 1.0), float(page.rect.height or 1.0)
+        clip: fitz.Rect | None = None
+        if isinstance(box, dict) and all(k in box for k in ("x0", "y0", "x1", "y1")):
+            x0 = max(0.0, float(box["x0"]) - pad)
+            y0 = max(0.0, float(box["y0"]) - pad)
+            x1 = min(1.0, float(box["x1"]) + pad)
+            y1 = min(1.0, float(box["y1"]) + pad)
+            if x1 > x0 and y1 > y0:
+                clip = fitz.Rect(x0 * w, y0 * h, x1 * w, y1 * h)
+        elif band in ("top", "middle", "bottom"):
+            y_ranges = {"top": (0.0, 0.42), "middle": (0.28, 0.72), "bottom": (0.58, 1.0)}
+            yb0, yb1 = y_ranges[band]
+            clip = fitz.Rect(0.0, yb0 * h, w, yb1 * h)
+
+        cur_scale = float(scale if clip is not None else min(scale, 3.0))
+        pix = page.get_pixmap(matrix=fitz.Matrix(cur_scale, cur_scale), clip=clip, alpha=False)
+        jpeg_bytes = pix.tobytes("jpeg", jpg_quality=88)
+        for _ in range(2):
+            if len(jpeg_bytes) <= max_bytes:
+                break
+            cur_scale = max(1.2, cur_scale * 0.75)
+            pix = page.get_pixmap(matrix=fitz.Matrix(cur_scale, cur_scale), clip=clip, alpha=False)
+            jpeg_bytes = pix.tobytes("jpeg", jpg_quality=85)
+        return base64.b64encode(jpeg_bytes).decode("ascii")
+    finally:
+        doc.close()

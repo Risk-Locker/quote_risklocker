@@ -66,6 +66,10 @@ export function NonMotorPdfDrawer({
         : inspectTarget?.baselineFallbackQuery ??
           inspectTarget?.counterparts?.existing_policy?.fallbackQuery ??
           null,
+    boxes:
+      activeSlot === "existing_policy"
+        ? inspectTarget?.boxes ?? null
+        : inspectTarget?.baselineBoxes ?? inspectTarget?.counterparts?.existing_policy?.boxes ?? null,
     label,
     tone: activeSlot === "existing_policy" ? inspectTarget?.tone || "info" : "info",
     page:
@@ -81,6 +85,7 @@ export function NonMotorPdfDrawer({
       ? {
           query: inspectTarget?.query ?? null,
           fallbackQuery: inspectTarget?.fallbackQuery ?? null,
+          boxes: inspectTarget?.boxes ?? null,
           label,
           tone: inspectTarget?.tone || "diff",
           page: pageNumber,
@@ -89,6 +94,7 @@ export function NonMotorPdfDrawer({
       : {
           query: rightCounterpart?.query ?? null,
           fallbackQuery: rightCounterpart?.fallbackQuery ?? null,
+          boxes: rightCounterpart?.boxes ?? null,
           label,
           tone: rightCounterpart?.tone || "info",
           page: rightCounterpart?.page ?? 1,
@@ -98,6 +104,7 @@ export function NonMotorPdfDrawer({
   const singleTarget: SlotSearchTarget = {
     query: inspectTarget?.query ?? null,
     fallbackQuery: inspectTarget?.fallbackQuery ?? null,
+    boxes: inspectTarget?.boxes ?? null,
     label,
     tone: inspectTarget?.tone || "diff",
     page: pageNumber,

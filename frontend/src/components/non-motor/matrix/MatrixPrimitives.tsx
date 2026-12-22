@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { CaretDown, CaretRight, Check, Info, Warning, X } from "@phosphor-icons/react";
+import { ArrowsLeftRight, CaretDown, CaretRight, Check, Info, Minus, Plus, Warning, X } from "@phosphor-icons/react";
 import type {
   NonMotorMatrixDisplayMode,
   NonMotorPdfInspectOptions,
@@ -88,6 +88,7 @@ export type MatrixRowCell = {
   page?: number | null;
   query?: string | null;
   fallbackQuery?: string | null;
+  boxes?: Array<{ x0: number; y0: number; x1: number; y1: number }> | null;
   hasDoc: boolean;
   status: MatrixCellStatus;
   statusReason?: string | null;
@@ -116,6 +117,39 @@ function renderQuickSymbol(status: MatrixCellStatus) {
       </span>
     );
   }
+  if (status === "missing") {
+    return (
+      <span
+        data-testid="nm-cell-status-missing"
+        aria-label="Missing / Not printed"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#cbd5e1] bg-[#f8fafc] text-[#475569]"
+      >
+        <Minus size={14} weight="bold" />
+      </span>
+    );
+  }
+  if (status === "added") {
+    return (
+      <span
+        data-testid="nm-cell-status-added"
+        aria-label="Added in renewal"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8]"
+      >
+        <Plus size={14} weight="bold" />
+      </span>
+    );
+  }
+  if (status === "expected_diff") {
+    return (
+      <span
+        data-testid="nm-cell-status-expected_diff"
+        aria-label="Expected to differ"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f4f4f5] text-[#52525b]"
+      >
+        <ArrowsLeftRight size={13} weight="bold" />
+      </span>
+    );
+  }
   if (status === "review") {
     return (
       <span
@@ -132,31 +166,24 @@ function renderQuickSymbol(status: MatrixCellStatus) {
 
 function getValueCellStyle(status: MatrixCellStatus) {
   if (status === "match") {
-    return {
-      cellBg: "bg-[#ecfdf5]/75 hover:bg-[#d1fae5]/75",
-      textClass: "text-[#166534]",
-      testId: "nm-cell-value-match",
-    };
+    return { cellBg: "bg-[#ecfdf5]/75 hover:bg-[#d1fae5]/75", textClass: "text-[#166534]", testId: "nm-cell-value-match" };
   }
   if (status === "mismatch") {
-    return {
-      cellBg: "bg-[#fef2f2]/85 hover:bg-[#fee2e2]/85",
-      textClass: "text-[#b91c1c] font-semibold",
-      testId: "nm-cell-value-mismatch",
-    };
+    return { cellBg: "bg-[#fef2f2]/85 hover:bg-[#fee2e2]/85", textClass: "text-[#b91c1c] font-semibold", testId: "nm-cell-value-mismatch" };
+  }
+  if (status === "missing") {
+    return { cellBg: "bg-[#f8fafc] hover:bg-[#f1f5f9]", textClass: "text-[#475569] italic", testId: "nm-cell-value-missing" };
+  }
+  if (status === "added") {
+    return { cellBg: "bg-[#eff6ff]/80 hover:bg-[#dbeafe]/80", textClass: "text-[#1e40af] font-medium", testId: "nm-cell-value-added" };
+  }
+  if (status === "expected_diff") {
+    return { cellBg: "bg-[#fafafa] hover:bg-[#f4f4f5]", textClass: "text-[#52525b]", testId: "nm-cell-value-expected_diff" };
   }
   if (status === "review") {
-    return {
-      cellBg: "bg-[#fffbeb]/85 hover:bg-[#fef3c7]/85",
-      textClass: "text-[#92400e]",
-      testId: "nm-cell-value-review",
-    };
+    return { cellBg: "bg-[#fffbeb]/85 hover:bg-[#fef3c7]/85", textClass: "text-[#92400e]", testId: "nm-cell-value-review" };
   }
-  return {
-    cellBg: "bg-white hover:bg-[#f5f5f7]/70",
-    textClass: "text-[var(--rl-text-strong)]",
-    testId: undefined,
-  };
+  return { cellBg: "bg-white hover:bg-[#f5f5f7]/70", textClass: "text-[var(--rl-text-strong)]", testId: undefined };
 }
 
 export function MatrixRow({
@@ -170,6 +197,7 @@ export function MatrixRow({
   semanticReason,
   mono = false,
   highlighted = false,
+  rowActions,
   onInspectPage,
 }: {
   label: string;
@@ -182,6 +210,7 @@ export function MatrixRow({
   semanticReason?: string | null;
   mono?: boolean;
   highlighted?: boolean;
+  rowActions?: ReactNode;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
 }) {
   const hasMismatch = isMaterial || cells.some((c) => c.status === "mismatch");
@@ -200,6 +229,7 @@ export function MatrixRow({
         page: c.page ?? null,
         query: c.query || c.fallbackQuery || null,
         fallbackQuery: c.fallbackQuery || null,
+        boxes: c.boxes ?? null,
         tone: (c.status === "mismatch" ? "diff" : c.status === "review" ? "review" : c.status === "match" ? "match" : "info") as NonMotorPdfInspectOptions["tone"],
       },
     ]),
@@ -209,11 +239,13 @@ export function MatrixRow({
     onInspectPage(cell.slot, cell.page || 1, {
       query: cell.query || cell.fallbackQuery || null,
       fallbackQuery: cell.fallbackQuery || null,
+      boxes: cell.boxes ?? null,
       label,
       tone: cell.status === "mismatch" ? "diff" : cell.status === "review" ? "review" : cell.status === "match" ? "match" : "info",
       baselinePage: baseCell?.page ?? null,
       baselineQuery: baseCell?.query || baseCell?.fallbackQuery || null,
       baselineFallbackQuery: baseCell?.fallbackQuery || null,
+      baselineBoxes: baseCell?.boxes ?? null,
       counterparts,
     });
   };
@@ -236,11 +268,14 @@ export function MatrixRow({
             <div className="mt-0.5 font-mono text-[10px] text-[var(--rl-text-muted)] truncate">{subLabel}</div>
           )}
         </div>
-        {hasReview && (
-          <span title={semanticReason || "Minor wording nuance — review recommended"} className="text-amber-600 shrink-0 mt-0.5">
-            <Info size={13} weight="regular" />
-          </span>
-        )}
+        <div className="flex items-center gap-1 shrink-0 mt-0.5">
+          {hasReview && (
+            <span title={semanticReason || "Minor wording nuance — review recommended"} className="text-amber-600 shrink-0">
+              <Info size={13} weight="regular" />
+            </span>
+          )}
+          {rowActions}
+        </div>
       </div>
 
       {cells.map((cell) => {

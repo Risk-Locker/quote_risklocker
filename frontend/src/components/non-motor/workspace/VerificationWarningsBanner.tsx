@@ -15,16 +15,19 @@ type VerificationWarningsBannerProps = {
   warnings: NonMotorVerificationWarning[];
   onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
   onDeleteSession?: () => void | Promise<void>;
+  onSaveDiscoveredClass?: (className?: string) => void | Promise<boolean>;
 };
 
 function WarningBannerCard({
   warning,
   onResolve,
   onDeleteSession,
+  onSaveDiscoveredClass,
 }: {
   warning: NonMotorVerificationWarning;
   onResolve?: (warningId: string, action: ResolveAction, overridePolicyNo?: string) => void | Promise<void>;
   onDeleteSession?: () => void | Promise<void>;
+  onSaveDiscoveredClass?: (className?: string) => void | Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
   const [refDraft, setRefDraft] = useState("");
@@ -33,6 +36,7 @@ function WarningBannerCard({
 
   const isCrit = warning.severity === "critical";
   const isDup = warning.warning_type === "duplicate_policy_no";
+  const isUnregClass = warning.warning_type === "unregistered_insurance_class";
 
   async function trigger(action: ResolveAction, overridePolicyNo?: string) {
     if (!onResolve) return;
@@ -93,6 +97,23 @@ function WarningBannerCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {isUnregClass && onSaveDiscoveredClass && (
+          <Button
+            size="sm"
+            variant="primary"
+            loading={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onSaveDiscoveredClass(String(warning.payload?.unregistered_class_name || ""));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Save as Studio Class
+          </Button>
+        )}
         {isDup && warning.conflicting_session_id && (
           <Link
             href={`/non-motor/sessions/${warning.conflicting_session_id}` as Route}
@@ -155,12 +176,18 @@ function WarningBannerCard({
   );
 }
 
-export function VerificationWarningsBanner({ warnings, onResolve, onDeleteSession }: VerificationWarningsBannerProps) {
+export function VerificationWarningsBanner({ warnings, onResolve, onDeleteSession, onSaveDiscoveredClass }: VerificationWarningsBannerProps) {
   if (!warnings || warnings.length === 0) return null;
   return (
     <div className="space-y-2">
       {warnings.map((w) => (
-        <WarningBannerCard key={w.id} warning={w} onResolve={onResolve} onDeleteSession={onDeleteSession} />
+        <WarningBannerCard
+          key={w.id}
+          warning={w}
+          onResolve={onResolve}
+          onDeleteSession={onDeleteSession}
+          onSaveDiscoveredClass={onSaveDiscoveredClass}
+        />
       ))}
     </div>
   );

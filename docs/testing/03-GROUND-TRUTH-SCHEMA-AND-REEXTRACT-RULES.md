@@ -114,3 +114,13 @@ Because staff are currently afraid to click **Re-detect** out of fear it will co
 | **Pass 1** | Fresh upload from scratch | Matches Ground-Truth Answer Key 100%; routes cleanly to Ledger & Comparison. |
 | **Pass 2** | Click **Re-detect** immediately without touching anything | Extracted fields, benefits, totals, and Ledger values remain **100% identical** to Pass 1. |
 | **Pass 3** | Staff changes **Road Tax / Runner Fee / Subagent / Discount** in Ledger/Review, then clicks **Re-detect** | Re-detect refreshes PDF facts **without** erasing/overwriting Road Tax, Runner Fee, Subagent, Discount, or verified Ledger identity — and still matches the Answer Key. |
+
+---
+
+## 5. Non-Motor Universal Extraction Safety Contract (`nm_v7_consensus_grounded`)
+
+The isolated Non-Motor portal (`rl_nonmotor`) enforces four hospital-grade invariants with **zero hardcoded insurer/class keyword lists** and **zero regex**:
+1. **Universal Geometry + Zero-Shot Vision Classifier:** `document_fingerprinter.py` computes pure language-agnostic density metrics & `layout_signature` (auto-pinning page 1, high-density middle pages, and tail pages); `document_classifier.py` identifies document category, insurer, multi-section Yes/No classes, and brand-new unregistered classes using live DB Studio classes/profiles.
+2. **Closed-Loop Cropped Self-Correction (`self_corrector.py`):** Up to 2 bounded retry cycles triggered automatically whenever decimal math fails, a critical quote is `"unverified"`, or a value came from a scanned page — attaching `3.5x` DPI `render_cropped_region_jpeg` crops and wiping confirmed hallucinations via `"__NULL__"`.
+3. **Blind Dual-Reader Consensus + Strict Abstention Gate (`consensus_verifier.py` -> `blueprint_diff_engine.py`):** High-stakes core + `is_must_check` fields are re-read blind (without Pass 1 values). Disagreements trigger a zoomed crop tie-breaker; unresolved disagreements set `verification="disputed_abstain"`, which **strictly blocks Green `✓`** and forces **Amber `⚠`** (`review`).
+4. **Option A Instant Auto-Learning + Option B Plain-English AI Rule Coach (`auto_learning_service.py`):** Staff `Fix` immediately records an active `correction_example` scoped to `layout_signature`, and staff `Keep` records an equivalence `clause_alias` pair that suppresses that false mismatch on future comparisons. Admins can trim/disable/delete any rule or explain changes in plain English (`POST /api/non-motor/studio/learned-patterns/{id}/coach` & `/coach-new`), keeping full `revision_history`.

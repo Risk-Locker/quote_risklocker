@@ -28,6 +28,9 @@ export function ViewSideBySide({
   onInspectPage,
   onResolveWarning,
   onDeleteSession,
+  onPatchRowOverride,
+  onSaveDiscoveredClass,
+  mutatingOverride,
 }: WorkspaceLayoutProps) {
   const shownSlots = visibleSlots.length > 0 ? visibleSlots : SLOT_ORDER;
   const hiddenSlots = SLOT_ORDER.filter((s) => !shownSlots.includes(s));
@@ -56,6 +59,7 @@ export function ViewSideBySide({
         warnings={openWarnings}
         onResolve={sampleMode ? undefined : (wid, act, ref) => onResolveWarning?.(wid, act, ref)}
         onDeleteSession={sampleMode ? undefined : onDeleteSession}
+        onSaveDiscoveredClass={sampleMode ? undefined : onSaveDiscoveredClass}
       />
 
       {hiddenSlots.length > 0 && (
@@ -107,7 +111,10 @@ export function ViewSideBySide({
             perilDiffs={summary?.peril_diffs || []}
             issueSortMode={issueSortMode}
             focusedLabel={focusedLabel}
+            locked={Boolean(session.final_locked_at)}
+            busy={Boolean(mutatingOverride)}
             onInspectPage={onInspectPage}
+            onPatchRowOverride={sampleMode ? undefined : onPatchRowOverride}
           />
           <MatrixSecondarySections
             shownSlots={shownSlots}

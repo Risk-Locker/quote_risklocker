@@ -118,25 +118,52 @@ const nonMotorNavSections: NavSection[] = [
     ],
   },
   {
-    title: "CONFIGURATION",
+    title: "NON-MOTOR STUDIO",
     staffRestricted: true,
     items: [
+      { href: "/non-motor/studio" as Route, label: "Non-Motor Studio", icon: Wrench, staffRestricted: true },
       { href: "/non-motor/settings" as Route, label: "Non-Motor Settings", icon: SlidersHorizontal, staffRestricted: true },
-      { href: "/settings/ai-engine" as Route, label: "AI Fleet", icon: Cpu, staffRestricted: true },
     ],
   },
   {
     title: "SYSTEM",
     staffRestricted: true,
     items: [
+      { href: "/settings/ai-engine" as Route, label: "AI Fleet", icon: Cpu, staffRestricted: true },
       { href: "/settings/security" as Route, label: "Security Monitor", icon: ShieldCheck, staffRestricted: true },
+      { href: "/settings/users" as Route, label: "Platform Settings", icon: Gear, staffRestricted: true },
       { href: "/inbox" as Route, label: "Inbox", icon: Bell, staffRestricted: true },
       { href: "/non-motor/trash" as Route, label: "Trash", icon: Trash, staffRestricted: true },
     ],
   },
 ];
 
-function isNavItemActive(itemHref: Route, pathname: string): boolean {
+function isNavItemActive(itemHref: Route, pathname: string, isNonMotor = false): boolean {
+  if (isNonMotor) {
+    if (itemHref === "/non-motor") return pathname === "/non-motor";
+    if (itemHref === "/non-motor/compare") {
+      return (
+        pathname === "/non-motor/compare" ||
+        pathname.startsWith("/non-motor/compare/") ||
+        pathname.startsWith("/non-motor/sessions/")
+      );
+    }
+    if (itemHref === "/non-motor/studio") {
+      return pathname === "/non-motor/studio" || pathname.startsWith("/non-motor/studio/");
+    }
+    if (itemHref === "/non-motor/settings") {
+      return pathname === "/non-motor/settings" || pathname.startsWith("/non-motor/settings/");
+    }
+    if (itemHref === "/settings/users") {
+      return (
+        pathname.startsWith("/settings/users") ||
+        pathname.startsWith("/settings/backups") ||
+        pathname.startsWith("/settings/system-checks") ||
+        pathname.startsWith("/settings/storage")
+      );
+    }
+    return pathname === itemHref || pathname.startsWith(`${itemHref}/`);
+  }
   const isSharedSettings = pathname.startsWith("/settings") && !pathname.startsWith("/settings/security");
   if (itemHref.startsWith("/builder")) return pathname.startsWith("/builder");
   if (itemHref.startsWith("/upload")) return pathname.startsWith("/upload");
@@ -148,15 +175,7 @@ function isNavItemActive(itemHref: Route, pathname: string): boolean {
       pathname.startsWith("/subagents")
     );
   }
-  if (itemHref === "/non-motor") return pathname === "/non-motor";
-  if (itemHref === "/non-motor/compare") {
-    return (
-      pathname === "/non-motor/compare" ||
-      pathname.startsWith("/non-motor/compare/") ||
-      pathname.startsWith("/non-motor/sessions/")
-    );
-  }
-  if (itemHref === "/non-motor/settings" || itemHref === "/settings/system-checks") {
+  if (itemHref === "/settings/system-checks") {
     return pathname === itemHref || pathname.startsWith(`${itemHref}/`) || isSharedSettings;
   }
   return pathname === itemHref || pathname.startsWith(`${itemHref}/`);
@@ -268,7 +287,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // 2) Portal-specific users cannot open a hidden portal (Motor vs Non-Motor)
   const isRestrictedPlatformRoute =
     Boolean(isStaff) &&
-    !(canNonMotorAdmin && (pathname.startsWith("/non-motor/settings") || pathname.startsWith("/settings/ai-engine"))) &&
+    !(canNonMotorAdmin && (pathname.startsWith("/non-motor/studio") || pathname.startsWith("/non-motor/settings") || pathname.startsWith("/settings/ai-engine"))) &&
     (pathname.startsWith("/builder") ||
       pathname.startsWith("/extraction") ||
       pathname.startsWith("/settings") ||
@@ -589,7 +608,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   const isSectionLocked =
                     Boolean(section.staffRestricted) &&
                     (useNonMotorSidebar
-                      ? section.title === "CONFIGURATION"
+                      ? section.title === "NON-MOTOR STUDIO"
                         ? !hasPortalAdmin(user, "non_motor")
                         : isStaff
                       : isStaff);
@@ -614,7 +633,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       )}
                       {section.items.map((item) => {
                         const Icon = item.icon;
-                        const active = !isSectionLocked && isNavItemActive(item.href, pathname);
+                        const active = !isSectionLocked && isNavItemActive(item.href, pathname, useNonMotorSidebar);
                         return (
                           <Link
                             key={item.href}
@@ -684,7 +703,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               const isSectionLocked =
                 Boolean(section.staffRestricted) &&
                 (useNonMotorSidebar
-                  ? section.title === "CONFIGURATION"
+                  ? section.title === "NON-MOTOR STUDIO"
                     ? !hasPortalAdmin(user, "non_motor")
                     : isStaff
                   : isStaff);
@@ -712,7 +731,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   )}
                   {section.items.map((item) => {
                     const Icon = item.icon;
-                    const active = !isSectionLocked && isNavItemActive(item.href, pathname);
+                    const active = !isSectionLocked && isNavItemActive(item.href, pathname, useNonMotorSidebar);
 
                     const navLink = (
                       <Link

@@ -459,7 +459,7 @@ def evaluate_betterment_rules(
     Third Party (TPO) and Third Party Fire & Theft (TPFT) policies do not cover Own Damage collision
     repair, so Betterment Waiver is strictly 'No' with rate=None.
     """
-    from app.domain.betterment_engine import calculate_exact_vehicle_age
+    from app.domain.betterment_engine import _to_date, calculate_exact_vehicle_age
     from app.services.marketing_comparison.company_rules import resolve_company_betterment_rule
 
     cov_raw = str(coverage_type or "").strip().lower()
@@ -489,7 +489,8 @@ def evaluate_betterment_rules(
     if is_non_od_third_party or not is_comprehensive_private or (max_waiver_years <= 0 and not auto_waive):
         return False, None, "Not Applicable"
 
-    quote_y = quote_year or datetime.now().year
+    dt_cov = _to_date(coverage_start_date)
+    quote_y = dt_cov.year if dt_cov is not None else (quote_year or datetime.now().year)
     veh_yom = yom if (yom and yom > 1900) else None
 
     if registration_date:

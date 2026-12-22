@@ -165,6 +165,11 @@ def create_session(
 
 
 def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
+    from app.non_motor.studio.auto_learning_service import load_approved_equivalences
+    from app.non_motor.studio.studio_service import list_studio_classes
+    from app.non_motor.studio.template_resolver import resolve_blueprint_from_loaded_classes
+
+    sess = get_active_session(db, session_id)
     rules = load_clause_rules(db)
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
     next_id = db.scalar(
@@ -172,11 +177,24 @@ def get_session_detail(db: Session, session_id: str) -> dict[str, Any]:
         .where(NonMotorSession.previous_session_id == session_id, NonMotorSession.deleted_at.is_(None))
         .limit(1)
     )
+    loaded_classes = list_studio_classes(db)
+    available_classes = [
+        {"id": c["id"], "slug": c["slug"], "name": c["name"], "category_group": c["category_group"]}
+        for c in loaded_classes
+        if c.get("is_active", True)
+    ]
+    class_ids = list(getattr(sess, "class_ids", None) or [])
+    blueprint = resolve_blueprint_from_loaded_classes(loaded_classes, class_ids) if class_ids else None
+    active_cls_uuids = [str(c["id"]) for c in ((blueprint or {}).get("classes") or []) if c.get("id")]
+    equivalences = load_approved_equivalences(db, class_ids=active_cls_uuids or None)
     return serialize_session_detail(
-        get_active_session(db, session_id),
+        sess,
         clause_rules=rules,
         thresholds=thresholds,
         next_session_id=str(next_id) if next_id else None,
+        blueprint=blueprint,
+        available_classes=available_classes,
+        learned_equivalences=equivalences,
     )
 
 

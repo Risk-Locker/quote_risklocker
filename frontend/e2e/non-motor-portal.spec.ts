@@ -356,12 +356,151 @@ async function installNonMotorMocks(
         }),
       });
     }
+    if (url.includes("/api/non-motor/sessions/sess-1/lock") && method === "POST") {
+      const body = JSON.parse(route.request().postData() || "{}") as { locked?: boolean };
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...MOCK_SESSION_DETAIL,
+          final_locked_at: body.locked ? "2026-12-21T08:00:00Z" : null,
+          final_locked_by: body.locked ? "nm.admin@risklocker.test" : null,
+        }),
+      });
+    }
     if (url.includes("/api/non-motor/sessions/sess-1")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_SESSION_DETAIL) });
     if (url.includes("/api/non-motor/settings/clause-rules/") && method === "PUT") {
       const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
       tracker.rulePutBodies.push(body);
       currentRule = { ...currentRule, match_base_prefix: Boolean(body.match_base_prefix) };
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ settings: { renewal_thresholds: { prepare_days: 90, issue_window_days: 60, urgent_days: 30 }, must_check_policy: { strict_char_diff_fields: [] } }, clause_rules: [currentRule], ai_engine: { ai_ready: true, mode: "dedicated", dedicated_keys_count: 1, shared_fallback_keys_count: 0, key_labels: ["NM-1"] } }) });
+    }
+    if (url.includes("/api/non-motor/studio/clause-rules/") && method === "PUT") {
+      const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
+      tracker.rulePutBodies.push(body);
+      currentRule = { ...currentRule, match_base_prefix: Boolean(body.match_base_prefix) };
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          classes: [
+            {
+              id: "cls-fire",
+              slug: "fire",
+              name: "Fire & Property",
+              category_group: "property",
+              description: "Fire & Industrial All Risks",
+              detection_hints: ["Fire Insurance"],
+              is_system: true,
+              is_active: true,
+              display_order: 10,
+              sections: [
+                {
+                  id: "sec-id",
+                  class_id: "cls-fire",
+                  slug: "identity",
+                  title: "Policy Identity",
+                  section_kind: "scalar_fields",
+                  is_core: true,
+                  is_active: true,
+                  default_collapsed: false,
+                  display_order: 10,
+                  rows: [
+                    {
+                      id: "row-pol",
+                      section_id: "sec-id",
+                      field_key: "policy_no",
+                      label: "Policy / Quote No.",
+                      value_type: "text",
+                      is_must_check: true,
+                      compare_mode: "exact",
+                      hide_when_empty: false,
+                      ai_extraction_hint: "Extract exact policy or quotation number.",
+                      is_active: true,
+                      display_order: 10,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          clause_rules: [{ ...currentRule, class_id: "cls-fire", class_slug: "fire", class_name: "Fire & Property", insurer_slug: null }],
+          insurer_profiles: [
+            {
+              id: "prof-liberty",
+              slug: "liberty",
+              name: "Liberty General",
+              aliases: ["Liberty"],
+              producer_hints: ["PDFium"],
+              layout_notes: "Base-14 Helvetica portal schedules.",
+              is_active: true,
+            },
+          ],
+          learned_patterns: [],
+        }),
+      });
+    }
+    if (url.includes("/api/non-motor/studio/bootstrap")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          classes: [
+            {
+              id: "cls-fire",
+              slug: "fire",
+              name: "Fire & Property",
+              category_group: "property",
+              description: "Fire & Industrial All Risks",
+              detection_hints: ["Fire Insurance"],
+              is_system: true,
+              is_active: true,
+              display_order: 10,
+              sections: [
+                {
+                  id: "sec-id",
+                  class_id: "cls-fire",
+                  slug: "identity",
+                  title: "Policy Identity",
+                  section_kind: "scalar_fields",
+                  is_core: true,
+                  is_active: true,
+                  default_collapsed: false,
+                  display_order: 10,
+                  rows: [
+                    {
+                      id: "row-pol",
+                      section_id: "sec-id",
+                      field_key: "policy_no",
+                      label: "Policy / Quote No.",
+                      value_type: "text",
+                      is_must_check: true,
+                      compare_mode: "exact",
+                      hide_when_empty: false,
+                      ai_extraction_hint: "Extract exact policy or quotation number.",
+                      is_active: true,
+                      display_order: 10,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          clause_rules: [{ ...currentRule, class_id: "cls-fire", class_slug: "fire", class_name: "Fire & Property", insurer_slug: null }],
+          insurer_profiles: [
+            {
+              id: "prof-liberty",
+              slug: "liberty",
+              name: "Liberty General",
+              aliases: ["Liberty"],
+              producer_hints: ["PDFium"],
+              layout_notes: "Base-14 Helvetica portal schedules.",
+              is_active: true,
+            },
+          ],
+          learned_patterns: [],
+        }),
+      });
     }
     if (url.includes("/api/non-motor/settings")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ settings: { renewal_thresholds: { prepare_days: 90, issue_window_days: 60, urgent_days: 30 }, must_check_policy: { strict_char_diff_fields: [] } }, clause_rules: [currentRule], ai_engine: { ai_ready: true, mode: "dedicated", dedicated_keys_count: 1, shared_fallback_keys_count: 0, key_labels: ["NM-1"] } }) });
     if (url.includes("/api/non-motor/trash/delete-forever")) {
@@ -409,19 +548,25 @@ test.describe("Non-Motor Portal E2E Verification", () => {
 
     await page.goto("/non-motor/settings");
     await expect(page.getByRole("heading", { name: "Non-Motor Settings" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Gemini AI Fleet" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Workflow" })).toHaveCount(0);
-    await expect(page.getByRole("cell", { name: "FP012B", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Exact only" }).click();
-    await expect.poll(() => tracker.rulePutBodies.length).toBe(1);
-    expect(tracker.rulePutBodies[0].match_base_prefix).toBe(true);
-    await page.getByRole("link", { name: "Renewal Windows" }).click();
-    await expect(page.getByText("Non-Motor Renewal Alert Windows")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Non-Motor Renewal Alert Windows" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Non-Motor Studio" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Gemini AI Fleet" })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Workflow" })).toHaveCount(0);
     await page.getByRole("link", { name: "AI & Brain" }).click();
     await expect(page.getByText(/Non-Motor Copilot Memories/)).toBeVisible();
-    await page.getByRole("link", { name: "Users" }).click();
-    await expect(page.getByText("NON-MOTOR OPERATIONS")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Perils & Clauses" })).toBeVisible();
+
+    await page.goto("/non-motor/studio");
+    await expect(page.getByRole("heading", { name: "Non-Motor Studio" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Classes & Templates/i })).toBeVisible();
+    await expect(page.getByText("Policy / Quote No.").first()).toBeVisible();
+    await page.getByRole("button", { name: /Per-Class Perils & Clauses/i }).click();
+    await expect(page.getByRole("cell", { name: "FP012B", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Exact", exact: true }).click();
+    await expect.poll(() => tracker.rulePutBodies.length).toBe(1);
+    expect(tracker.rulePutBodies[0].match_base_prefix).toBe(true);
+    await page.getByRole("button", { name: /Insurer Profiles & Patterns/i }).click();
+    await expect(page.getByText("Liberty General").first()).toBeVisible();
+    await expect(page.getByText("NON-MOTOR STUDIO", { exact: true })).toBeVisible();
 
     await page.goto("/non-motor/trash");
     await expect(page.getByText("Trashed Fire Deal")).toBeVisible();
@@ -512,6 +657,11 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByTestId("nm-cell-status-match").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-mismatch").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-review").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Lock Final" })).toBeVisible();
+    await page.getByRole("button", { name: "Lock Final" }).click();
+    await expect(page.getByRole("button", { name: "Locked" })).toBeVisible();
+    await page.getByRole("button", { name: "Locked" }).click();
+    await expect(page.getByRole("button", { name: "Lock Final" })).toBeVisible();
 
     const chromeHeight = await page.getByTestId("nm-top-chrome").evaluate((el) => el.getBoundingClientRect().height);
     expect(chromeHeight).toBeLessThanOrEqual(125);

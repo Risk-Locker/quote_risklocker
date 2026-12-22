@@ -63,6 +63,13 @@ export interface NonMotorDynamicSection {
   rows: Array<{ label: string; value: string; page_number?: number | null }>;
 }
 
+export interface NonMotorNormBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
 export interface NonMotorCoverageItem {
   item_no?: string | null;
   title: string;
@@ -73,7 +80,8 @@ export interface NonMotorCoverageItem {
   basis?: string | null;
   page_number?: number | null;
   evidence_quote?: string | null;
-  verified?: boolean;
+  verified?: boolean | string;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorPerilItem {
@@ -86,7 +94,8 @@ export interface NonMotorPerilItem {
   excess_note?: string | null;
   page_number?: number | null;
   evidence_quote?: string | null;
-  verified?: boolean;
+  verified?: boolean | string;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorPremiumBreakdown {
@@ -109,7 +118,8 @@ export interface NonMotorExcessItem {
   applies_to?: string | null;
   page_number?: number | null;
   evidence_quote?: string | null;
-  verified?: boolean;
+  verified?: boolean | string;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorClauseItem {
@@ -124,7 +134,8 @@ export interface NonMotorClauseItem {
   summary?: string | null;
   page_number?: number | null;
   evidence_quote?: string | null;
-  verified?: boolean;
+  verified?: boolean | string;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorMissingAuditItem {
@@ -145,7 +156,8 @@ export interface NonMotorEndorsementItem {
   summary: string;
   page_number?: number | null;
   evidence_quote?: string | null;
-  verified?: boolean;
+  verified?: boolean | string;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorFieldProvenance {
@@ -155,6 +167,7 @@ export interface NonMotorFieldProvenance {
   status?: "text_verified" | "visual" | "unverified" | string;
   verification?: string;
   verified?: boolean;
+  boxes?: NonMotorNormBox[];
 }
 
 export interface NonMotorPageLogEntry {
@@ -177,8 +190,11 @@ export interface NonMotorFleetCallLog {
 }
 
 export interface NonMotorExtractedPayload {
+  detected_classes?: string[];
   policy_summary?: NonMotorPolicySummary;
   policy_summary_provenance?: Record<string, NonMotorFieldProvenance>;
+  custom_fields?: Record<string, string | null>;
+  custom_fields_provenance?: Record<string, NonMotorFieldProvenance>;
   locations_and_risks?: NonMotorLocationRisk[];
   endorsements?: NonMotorEndorsementItem[];
   dynamic_sections?: NonMotorDynamicSection[];

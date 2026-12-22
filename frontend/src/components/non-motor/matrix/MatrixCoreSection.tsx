@@ -13,6 +13,7 @@ import type {
   NonMotorSlotKey,
 } from "../types";
 import { extractDisplayPayload } from "../columns/aligned-tracks";
+import { MatrixBlueprintSections } from "./MatrixBlueprintSections";
 import { MatrixRow, type MatrixRowCell } from "./MatrixPrimitives";
 import { MatrixPropertyAndBenefits } from "./MatrixPropertyAndBenefits";
 import {
@@ -49,7 +50,10 @@ export function MatrixCoreSection({
   perilDiffs,
   issueSortMode,
   focusedLabel,
+  locked = false,
+  busy = false,
   onInspectPage,
+  onPatchRowOverride,
 }: {
   shownSlots: NonMotorSlotKey[];
   baselineSlot: NonMotorSlotKey;
@@ -62,7 +66,20 @@ export function MatrixCoreSection({
   perilDiffs: NonMotorPerilDiffRow[];
   issueSortMode: NonMotorIssueSortMode;
   focusedLabel?: string | null;
+  locked?: boolean;
+  busy?: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
+  onPatchRowOverride?: (payload: {
+    row_key: string;
+    hidden?: boolean;
+    kept?: boolean;
+    fixed_values?: Partial<Record<NonMotorSlotKey, string | null>>;
+    note?: string | null;
+    clear?: boolean;
+    save_as_studio_hint?: boolean;
+    hint_instruction?: string | null;
+    auto_learn?: boolean;
+  }) => Promise<boolean>;
 }) {
   const payloads = Object.fromEntries(shownSlots.map((s) => [s, extractDisplayPayload(documents[s]).payload])) as Record<NonMotorSlotKey, NonMotorExtractedPayload | null>;
   const basePayload = extractDisplayPayload(documents.existing_policy).payload;
@@ -111,6 +128,7 @@ export function MatrixCoreSection({
         page: prov.page,
         query: prov.quote || val,
         fallbackQuery: val,
+        boxes: prov.boxes,
         hasDoc: Boolean(documents[slot]),
         status: resolved.status,
         statusReason: resolved.reason,
@@ -129,6 +147,39 @@ export function MatrixCoreSection({
       : issueSortMode === "issues_only"
         ? builtRows.filter((r) => r.hasAttention)
         : builtRows;
+
+  const blueprintSections = summary?.blueprint_sections;
+  if (blueprintSections && blueprintSections.length > 0) {
+    return (
+      <div>
+        <MatrixBlueprintSections
+          sections={blueprintSections}
+          shownSlots={shownSlots}
+          gridTemplateColumns={gridTemplateColumns}
+          displayMode={displayMode}
+          documents={documents}
+          issueSortMode={issueSortMode}
+          focusedLabel={focusedLabel}
+          locked={locked}
+          busy={busy}
+          onInspectPage={onInspectPage}
+          onPatchRowOverride={onPatchRowOverride}
+        />
+        <MatrixPropertyAndBenefits
+          shownSlots={shownSlots}
+          displayMode={displayMode}
+          documents={documents}
+          payloads={payloads}
+          summary={summary}
+          propertyItemDiffs={propertyItemDiffs}
+          perilDiffs={perilDiffs}
+          gridTemplateColumns={gridTemplateColumns}
+          issueSortMode={issueSortMode}
+          onInspectPage={onInspectPage}
+        />
+      </div>
+    );
+  }
 
   return (
     <div>

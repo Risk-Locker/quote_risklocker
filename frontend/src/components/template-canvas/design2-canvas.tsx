@@ -451,7 +451,18 @@ export function Design2CanvasView({
     const rawYear = getVal(fields, "vehicle_year", "") || getVal(fields, "manufacture_year", "");
     const yomNum = parseInt(rawYear, 10);
     if (!Number.isNaN(yomNum) && yomNum > 1900) {
-      const refYear = new Date().getFullYear();
+      let refYear = new Date().getFullYear();
+      const rawStart =
+        getVal(fields, "cover_start_date", "") ||
+        getVal(fields, "coverage_start_date", "") ||
+        getVal(fields, "inception_date", "");
+      const startCandidate = rawStart
+        ? rawStart
+        : (getVal(fields, "cover_period", "") || "").split(/\s+to\s+|\s+[-–—]\s+/i)[0] || "";
+      const yearMatch = startCandidate.match(/\b(19\d{2}|20\d{2})\b/);
+      if (yearMatch) {
+        refYear = parseInt(yearMatch[1], 10);
+      }
       if (refYear - yomNum > 10) return true;
     }
     return false;

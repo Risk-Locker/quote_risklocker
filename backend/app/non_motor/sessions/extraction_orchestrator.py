@@ -48,6 +48,7 @@ def _update_doc_progress(factory: sessionmaker, document_id: str, fields: dict[s
 
 def _build_extract_kwargs(
     factory: sessionmaker,
+    session_id: str,
     filename: str,
     slot: str,
     actor_user_id: str | None,
@@ -61,12 +62,24 @@ def _build_extract_kwargs(
             kwargs["on_progress"] = progress_cb
         if "skip_triage" in sig_params:
             kwargs["skip_triage"] = bool(skip_triage)
-        if "historical_benchmarks" in sig_params or "clause_rules" in sig_params:
+        if any(k in sig_params for k in ("historical_benchmarks", "clause_rules", "studio_context")):
             with factory() as prep_db:
                 if "historical_benchmarks" in sig_params:
                     kwargs["historical_benchmarks"] = get_historical_benchmarks(prep_db)
                 if "clause_rules" in sig_params:
                     kwargs["clause_rules"] = load_clause_rules(prep_db)
+                if "studio_context" in sig_params:
+                    from app.non_motor.models import NonMotorSession
+                    from app.non_motor.studio.studio_service import get_studio_bootstrap
+
+                    boot = get_studio_bootstrap(prep_db)
+                    sess_row = prep_db.get(NonMotorSession, session_id)
+                    kwargs["studio_context"] = {
+                        "studio_classes": boot.get("classes") or [],
+                        "insurer_profiles": boot.get("insurer_profiles") or [],
+                        "learned_patterns": boot.get("learned_patterns") or [],
+                        "session_class_ids": list(getattr(sess_row, "class_ids", None) or []),
+                    }
     except (TypeError, ValueError):
         pass
     return kwargs
@@ -170,7 +183,7 @@ def _run_background_extraction(
     try:
         progress_cb({"stage": "downloading", "stage_label": "Downloading PDF from secure storage...", "progress_pct": 10})
         pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
-        kwargs = _build_extract_kwargs(factory, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage)
+        kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage)
         payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
         duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)

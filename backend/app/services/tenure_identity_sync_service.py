@@ -24,9 +24,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.domain.betterment_engine import resolve_quote_inception_date
 from app.domain.motor.money import ZERO, q2, to_decimal
 from app.models.tables import (
     CustomerAccount,
+    InsuranceCompany,
     InsuranceTenure,
     Session as SessionModel,
     TenureComparisonEntry,
@@ -1369,6 +1371,21 @@ def _propagate_to_comparison_entries(
             if "waiver_betterment" not in overrides:
                 raw_w = draft_fields.get("waiver_of_betterment")
                 raw_w_val = raw_w.get("value") if isinstance(raw_w, dict) else raw_w
+                eff_start_id = resolve_quote_inception_date(
+                    session=getattr(ce, "session", None),
+                    draft_fields=draft_fields,
+                    tenure=tenure,
+                )
+                entry_cov_year = eff_start_id.year if eff_start_id else cov_year
+                reg_raw_id = draft_fields.get("registration_date") or draft_fields.get("reg_date")
+                reg_val_id = reg_raw_id.get("value") if isinstance(reg_raw_id, dict) else reg_raw_id
+                cov_raw_id = draft_fields.get("coverage_type")
+                entry_cov_type = (
+                    cov_raw_id.get("value")
+                    if isinstance(cov_raw_id, dict)
+                    else (cov_raw_id or getattr(getattr(ce, "session", None), "coverage_type", None))
+                ) or cov_type
+                comp_obj_id = db.get(InsuranceCompany, ce.company_id) if getattr(ce, "company_id", None) else None
                 ce_ea = dict(getattr(ce, "extra_addons", None) or {})
                 bet_text_parts = list(inc_perils)
                 if str(ce_ea.get("betterment") or "").strip().lower() in ("yes", "included", "true"):
@@ -1380,11 +1397,14 @@ def _propagate_to_comparison_entries(
                 )
                 waived, _, bet_disp = evaluate_betterment_rules(
                     yom=veh_yom_int,
-                    quote_year=cov_year,
+                    quote_year=entry_cov_year,
                     company_name=ce.company_name,
                     has_betterment_peril=has_peril,
                     is_comprehensive_private=is_comp_private,
-                    coverage_type=cov_type,
+                    registration_date=reg_val_id,
+                    coverage_start_date=eff_start_id,
+                    coverage_type=entry_cov_type,
+                    company_obj=comp_obj_id,
                 )
                 ce.waiver_betterment = bool(waived)
                 ce.betterment_rate = None

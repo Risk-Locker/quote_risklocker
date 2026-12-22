@@ -7,7 +7,15 @@ import type {
   NonMotorSlotKey,
 } from "../types";
 
-export type MatrixCellStatus = "baseline" | "match" | "mismatch" | "review" | "empty";
+export type MatrixCellStatus =
+  | "baseline"
+  | "match"
+  | "mismatch"
+  | "missing"
+  | "review"
+  | "added"
+  | "expected_diff"
+  | "empty";
 
 export type ResolvedCellStatus = {
   status: MatrixCellStatus;
@@ -71,7 +79,7 @@ export function resolveScalarCellStatus({
   if (!docReady) return { status: "empty" };
 
   if (expectedToDiffer || pairRow?.expected_to_differ) {
-    return { status: "match", reason: pairRow?.semantic_reason || "Expected per-document value" };
+    return { status: "expected_diff", reason: pairRow?.semantic_reason || "Expected per-document value" };
   }
 
   const fromVerdict = verdictToStatus(pairRow?.semantic_verdict, pairRow?.semantic_reason, expectedToDiffer);
@@ -83,15 +91,24 @@ export function resolveScalarCellStatus({
       : { status: "match", reason: periodContinuity.text || "Policy period aligned" };
   }
 
+  const hasBase = Boolean(baseValue && String(baseValue).trim());
+  const hasVal = Boolean(value && String(value).trim());
+  if (!hasBase && !hasVal) return { status: "empty", reason: "Not printed in either document" };
+  if (hasBase && !hasVal) return { status: "missing", reason: "Missing / Not printed in this document" };
+  if (!hasBase && hasVal) return { status: "added", reason: "Added in renewal document" };
+
   if (pairRow) {
     const st = pairRow.status;
+    if (st === "pending") return { status: "empty", reason: "Not printed" };
     if (st === "match" || pairRow.changed === false) {
       return { status: "match", reason: pairRow.semantic_reason || "Matched with Master Key" };
     }
     if (st === "attention" || st === "warning" || st === "review") {
       return { status: "review", reason: pairRow.semantic_reason || "Needs review" };
     }
-    if (st === "mismatch" || st === "changed" || st === "critical" || st === "dropped" || st === "added" || pairRow.changed) {
+    if (st === "missing") return { status: "missing", reason: pairRow.semantic_reason || "Missing / Not printed" };
+    if (st === "added") return { status: "added", reason: pairRow.semantic_reason || "Added in renewal" };
+    if (st === "mismatch" || st === "changed" || st === "critical" || st === "dropped" || pairRow.changed) {
       return { status: "mismatch", reason: pairRow.semantic_reason || "Differs from Master Key" };
     }
   }

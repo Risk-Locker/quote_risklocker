@@ -52,21 +52,22 @@ function isVerifiedProv(entry: NonMotorFieldProvenance | undefined): number | nu
 export function getFieldProvenance(
   payload: NonMotorExtractedPayload | null | undefined,
   fieldKey: string,
-): { page: number | null; quote: string | null } {
-  if (!payload) return { page: null, quote: null };
+): { page: number | null; quote: string | null; boxes: Array<{ x0: number; y0: number; x1: number; y1: number }> | null } {
+  if (!payload) return { page: null, quote: null, boxes: null };
   const specs = PROV_FIELD_MAP[fieldKey] || [];
   for (const spec of specs) {
     const provMap = spec.section === "premium_breakdown" ? payload.premium_breakdown_provenance : payload.policy_summary_provenance;
     const entry = provMap?.[spec.key];
     const page = isVerifiedProv(entry);
     const quote = (entry?.evidence_quote || entry?.quote || null) as string | null;
-    if (page || quote) return { page, quote };
+    const boxes = Array.isArray(entry?.boxes) && entry.boxes.length > 0 ? entry.boxes : null;
+    if (page || quote || boxes) return { page, quote, boxes };
   }
   if (fieldKey.startsWith("gross_") || fieldKey.includes("premium") || fieldKey === "total_due" || fieldKey === "stamp_duty" || fieldKey === "service_tax_amount") {
     const p = payload.premium_breakdown?.page_number;
-    if (typeof p === "number" && Number.isInteger(p) && p >= 1) return { page: p, quote: null };
+    if (typeof p === "number" && Number.isInteger(p) && p >= 1) return { page: p, quote: null, boxes: null };
   }
-  return { page: null, quote: null };
+  return { page: null, quote: null, boxes: null };
 }
 
 function normMatchKey(s: string | null | undefined): string {
@@ -78,8 +79,8 @@ export function findItemCitation(
   kind: "coverage" | "peril" | "clause",
   keyOrTitle: string,
   canonicalCode?: string | null,
-): { page: number | null; quote: string | null } {
-  if (!payload) return { page: null, quote: null };
+): { page: number | null; quote: string | null; boxes: Array<{ x0: number; y0: number; x1: number; y1: number }> | null } {
+  if (!payload) return { page: null, quote: null, boxes: null };
   const targetTitle = normMatchKey(keyOrTitle);
   const targetCode = normMatchKey(canonicalCode);
 
@@ -91,7 +92,8 @@ export function findItemCitation(
       return (no && targetTitle === `no:${no}`) || t === targetTitle || `${no} ${t}`.trim() === targetTitle;
     });
     const pg = hit?.page_number;
-    return { page: typeof pg === "number" && pg >= 1 ? pg : null, quote: hit?.evidence_quote || hit?.title || null };
+    const boxes = Array.isArray(hit?.boxes) && hit.boxes.length > 0 ? hit.boxes : null;
+    return { page: typeof pg === "number" && pg >= 1 ? pg : null, quote: hit?.evidence_quote || hit?.title || null, boxes };
   }
 
   const pool = [
@@ -104,7 +106,8 @@ export function findItemCitation(
     return Boolean(codeMatch || titleMatch);
   });
   const pg = hit?.page_number;
-  return { page: typeof pg === "number" && pg >= 1 ? pg : null, quote: hit?.evidence_quote || hit?.title || null };
+  const boxes = Array.isArray(hit?.boxes) && hit.boxes.length > 0 ? hit.boxes : null;
+  return { page: typeof pg === "number" && pg >= 1 ? pg : null, quote: hit?.evidence_quote || hit?.title || null, boxes };
 }
 
 export function formatFriendlyFleetLabel(fc: NonMotorFleetCallLog, idx: number): string {

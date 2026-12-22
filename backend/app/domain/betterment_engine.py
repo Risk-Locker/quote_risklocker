@@ -36,11 +36,68 @@ def _to_date(val: date | datetime | str | None) -> date | None:
         return val.date()
     if isinstance(val, str):
         val = val.strip().split("T")[0]
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        for fmt in (
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%Y/%m/%d",
+            "%d %b %Y",
+            "%d-%b-%Y",
+            "%d %B %Y",
+            "%d-%B-%Y",
+        ):
             try:
                 return datetime.strptime(val, fmt).date()
             except ValueError:
                 pass
+    return None
+
+
+_COVER_PERIOD_SPLIT_RE = re.compile(r"\s+to\s+|\s+[-–—]\s+", re.IGNORECASE)
+
+
+def resolve_quote_inception_date(
+    *,
+    session: Any = None,
+    draft_fields: dict | None = None,
+    tenure: Any = None,
+) -> date | None:
+    """Resolve authoritative policy inception date for Betterment & vehicle age.
+
+    Priority:
+    1. Draft PDF fields (`cover_start_date`, `coverage_start_date`, `inception_date`, or start of `cover_period`).
+    2. Session PDF start date (`session.coverage_start_date`).
+    3. Tenure fallback (`tenure.coverage_start_date`) only when quote/session has no valid start date.
+    """
+    if isinstance(draft_fields, dict):
+        raw_start = _draft_field_str(
+            draft_fields,
+            "cover_start_date",
+            "coverage_start_date",
+            "inception_date",
+        )
+        parsed = _to_date(raw_start) if raw_start else None
+        if parsed is not None:
+            return parsed
+
+        period_val = _draft_field_str(draft_fields, "cover_period")
+        if period_val:
+            parts = _COVER_PERIOD_SPLIT_RE.split(period_val, maxsplit=1)
+            if parts and parts[0].strip():
+                parsed = _to_date(parts[0].strip())
+                if parsed is not None:
+                    return parsed
+
+    if session is not None:
+        parsed = _to_date(getattr(session, "coverage_start_date", None))
+        if parsed is not None:
+            return parsed
+
+    if tenure is not None:
+        parsed = _to_date(getattr(tenure, "coverage_start_date", None))
+        if parsed is not None:
+            return parsed
+
     return None
 
 
@@ -139,17 +196,11 @@ def resolve_draft_vehicle_age(
         if cand_yom and not is_blocked_vehicle_field_value(cand_yom):
             yom_raw = cand_yom
 
-    inc_date: Any = None
-    if tenure is not None:
-        inc_date = getattr(tenure, "coverage_start_date", None)
-    if not inc_date and session is not None:
-        inc_date = getattr(session, "coverage_start_date", None)
-    if not inc_date:
-        inc_date = _draft_field_str(fields, "cover_start_date", "coverage_start_date", "inception_date")
-    if not inc_date:
-        period_val = _draft_field_str(fields, "cover_period")
-        if " to " in period_val:
-            inc_date = period_val.split(" to ", 1)[0].strip()
+    inc_date = resolve_quote_inception_date(
+        session=session,
+        draft_fields=fields,
+        tenure=tenure,
+    )
 
     return resolve_vehicle_age_years(
         registration_date=reg_date or None,

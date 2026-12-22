@@ -1764,8 +1764,33 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
                         {"page_number": 16, "page_type": "premium_and_invoice", "has_deal_specific_data": True, "brief_label": "Tax Invoice"},
                     ]
                 }
-            if "INDEPENDENT AUDITOR REVIEW" in txt:
-                return {"policy_summary_patch": {}, "premium_breakdown_patch": {}, "field_evidence_patch": {}, "reviewer_notes": ["Verified"]}
+            if "ZERO-SHOT DOCUMENT CLASSIFIER" in txt:
+                return {
+                    "document_category": "non_motor_schedule",
+                    "category_reason": None,
+                    "detected_insurer_name": "Liberty General Insurance",
+                    "insurer_slug": None,
+                    "selected_class_slugs": [],
+                    "excluded_class_slugs": [],
+                    "unregistered_class_name": None,
+                }
+            if "CLOSED-LOOP SELF-CORRECTION AUDIT" in txt or "INDEPENDENT AUDITOR REVIEW" in txt:
+                return {"policy_summary_patch": {}, "premium_breakdown_patch": {}, "field_evidence_patch": {}, "correction_notes": ["Verified"]}
+            if "BLIND INDEPENDENT CONSENSUS READ" in txt:
+                return {
+                    "values": {
+                        "insured_name": "BCB BERHAD",
+                        "total_sum_insured": "RM 13,400,618.47",
+                        "gross_premium": "RM 16,482.26",
+                        "service_tax_amount": "RM 1,318.58",
+                        "stamp_duty": "RM 10.00",
+                        "total_payable": "RM 17,810.85",
+                    },
+                    "field_evidence": {},
+                    "chargeable_peril_count": 1,
+                }
+            if "HIGH-DPI CROP TIE-BREAKER" in txt:
+                return {"resolutions": []}
             return {
                 "policy_summary": {"policy_or_quote_no": "JKF000133/25-01", "insured_name": "BCB BERHAD", "construction_class": "C1A Brick", "total_sum_insured": "RM 13,400,618.47", "total_payable": "RM 17,810.85"},
                 "endorsements": [{"endorsement_no": "JKF000133/25-01*003", "effective_date": "06/04/2026", "additional_or_refund_due": "RM 0.00", "summary": "Plot 1 & Plot 2(B) address update", "evidence_quote": "Plot 1 & Plot 2(B)", "page_number": 1}],
@@ -1787,7 +1812,7 @@ def test_nonmotor_zero_regex_native_pdf_triage_logs_and_endorsement_math(monkeyp
     assert skipped_map[12]["reason"] == "Repetitive Policy Jacket Wording"
 
     payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, slot="existing_policy", filename="liberty.pdf")
-    assert meta["schema_version"] == "nm_v5_hybrid_grounded"
+    assert meta["schema_version"] == "nm_v7_consensus_grounded"
     assert len(meta["page_logs"]) == 16
     assert len(meta["fleet_calls"]) >= 1
     assert payload["perils_covered"][0]["charge_type"] == "chargeable"
@@ -1947,7 +1972,7 @@ def test_nonmotor_reviewer_pass_runs_with_excluded_slot_and_fallback(monkeypatch
         def execute_gemini_request(self, *, payload, purpose, exclude_slot_ids=None, telemetry_log=None, **kwargs):
             exclude_history.append(exclude_slot_ids)
             txt = "\n".join(str(p.get("text") or "") for p in payload["contents"][0]["parts"] if isinstance(p, dict) and "text" in p)
-            if "INDEPENDENT AUDITOR REVIEW" in txt:
+            if "CLOSED-LOOP SELF-CORRECTION AUDIT" in txt or "INDEPENDENT AUDITOR REVIEW" in txt:
                 if exclude_slot_ids:
                     raise RuntimeError("no_eligible_keys: only 1 key in pool")
                 if telemetry_log is not None:
@@ -1956,7 +1981,7 @@ def test_nonmotor_reviewer_pass_runs_with_excluded_slot_and_fallback(monkeypatch
                     "policy_summary_patch": {"total_payable": "RM 14,196.30"},
                     "premium_breakdown_patch": {"service_tax_amount": "RM 1,050.84", "stamp_duty": "RM 10.00"},
                     "field_evidence_patch": {"service_tax_amount": {"page_number": 1, "evidence_quote": "Service Tax 8% RM 1,050.84"}},
-                    "reviewer_notes": ["Corrected Service Tax excluding Stamp Duty"],
+                    "correction_notes": ["Corrected Service Tax excluding Stamp Duty"],
                 }
             if telemetry_log is not None:
                 telemetry_log.append({"stage": purpose, "model": "gemini-3.1-flash-lite", "slot_id": "key1__3.1", "status_code": 200, "is_success": True, "total_tokens": 600, "latency_ms": 150})

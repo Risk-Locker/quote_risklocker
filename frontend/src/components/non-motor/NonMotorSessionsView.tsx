@@ -53,6 +53,7 @@ export function NonMotorSessionsView() {
         sortBy={st.sortBy}
         insurerOptions={st.insurerOptions}
         classOptions={st.classOptions}
+        classCounts={st.classCounts}
         activeFilterCount={st.activeFilterCount}
         visibleCount={st.visibleSessions.length}
         totalCount={st.sessions.length}

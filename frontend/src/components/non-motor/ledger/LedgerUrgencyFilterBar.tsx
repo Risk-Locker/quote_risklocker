@@ -15,6 +15,7 @@ interface LedgerUrgencyFilterBarProps {
   sortBy: LedgerSortKey;
   insurerOptions: string[];
   classOptions: string[];
+  classCounts?: Record<string, number>;
   activeFilterCount: number;
   visibleCount: number;
   totalCount: number;
@@ -30,7 +31,7 @@ interface LedgerUrgencyFilterBarProps {
 
 export function LedgerUrgencyFilterBar({
   availableYears, monthsOfYear, selectedYear, selectedMonth, search,
-  insurerFilter, classFilter, sortBy, insurerOptions, classOptions,
+  insurerFilter, classFilter, sortBy, insurerOptions, classOptions, classCounts = {},
   activeFilterCount, visibleCount, totalCount,
   onSelectYear, onSelectMonth, onJumpToThisMonth, onSearchChange,
   onInsurerFilterChange, onClassFilterChange, onSortByChange, onResetFilters,
@@ -99,6 +100,50 @@ export function LedgerUrgencyFilterBar({
           This Month
         </button>
       </div>
+
+      {classOptions.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[#e2e4ea] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#64748b] mr-1 shrink-0">
+            Insurance Class
+          </span>
+          <button
+            type="button"
+            onClick={() => onClassFilterChange("all")}
+            className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+              classFilter === "all"
+                ? "border-[#111318] bg-[#111318] text-white"
+                : "border-[#d8dae0] bg-white text-[#111318] hover:border-[#111318]"
+            }`}
+          >
+            <span>All Classes</span>
+            <span className={`font-mono text-[9.5px] tabular-nums ${classFilter === "all" ? "text-white/80" : "text-[#64748b]"}`}>
+              {totalCount}
+            </span>
+          </button>
+          {classOptions.map((cls) => {
+            const active = classFilter === cls;
+            return (
+              <button
+                key={cls}
+                type="button"
+                onClick={() => onClassFilterChange(active ? "all" : cls)}
+                className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                  active
+                    ? "border-[#111318] bg-[#111318] text-white"
+                    : "border-[#d8dae0] bg-white text-[#111318] hover:border-[#111318]"
+                }`}
+              >
+                <span>{cls}</span>
+                {typeof classCounts[cls] === "number" && (
+                  <span className={`font-mono text-[9.5px] tabular-nums ${active ? "text-white/80" : "text-[#64748b]"}`}>
+                    {classCounts[cls]}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">

@@ -111,6 +111,9 @@ def _serialize_session_common(
         "occupied_as": session_obj.occupied_as, "piam_code": session_obj.piam_code,
         "interested_parties": session_obj.interested_parties,
         "risk_locations_count": int(getattr(session_obj, "risk_locations_count", 1) or 1),
+        "class_ids": list(getattr(session_obj, "class_ids", None) or []),
+        "final_locked_at": session_obj.final_locked_at.isoformat() if getattr(session_obj, "final_locked_at", None) else None,
+        "final_locked_by": getattr(session_obj, "final_locked_by", None),
         "existing_period_from": session_obj.existing_period_from.isoformat() if session_obj.existing_period_from else None,
         "existing_period_to": session_obj.existing_period_to.isoformat() if session_obj.existing_period_to else None,
         "existing_duration_label": format_duration_label(dur_days) or None,
@@ -158,6 +161,9 @@ def serialize_session_detail(
     clause_rules: list[dict[str, Any]] | None = None,
     thresholds: dict[str, int] | None = None,
     next_session_id: str | None = None,
+    blueprint: dict[str, Any] | None = None,
+    available_classes: list[dict[str, Any]] | None = None,
+    learned_equivalences: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     slot_map = _active_docs_by_slot(session_obj)
     open_warnings = [
@@ -166,7 +172,10 @@ def serialize_session_detail(
         if w.status == "open"
     ]
     base = _serialize_session_common(session_obj, slot_map, thresholds, next_session_id=next_session_id)
+    row_overrides = dict(getattr(session_obj, "row_overrides", None) or {})
     base.update({
+        "row_overrides": row_overrides,
+        "available_classes": list(available_classes or []),
         "comparison_error": session_obj.comparison_error,
         "comparison_payload": session_obj.comparison_payload or {},
         "comparison_meta": session_obj.comparison_meta or {},
@@ -180,6 +189,9 @@ def serialize_session_detail(
             slot_map,
             clause_rules,
             saved_ai_comparison=session_obj.comparison_payload,
+            blueprint=blueprint,
+            row_overrides=row_overrides,
+            learned_equivalences=learned_equivalences,
         )["comparison_summary"],
     })
     return base

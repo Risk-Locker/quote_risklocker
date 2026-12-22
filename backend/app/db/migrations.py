@@ -141,10 +141,22 @@ def _ensure_ledger(connection: Connection) -> None:
             """
         )
     )
-    try:
-        connection.execute(text("REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM anon, authenticated"))
-    except SQLAlchemyError:
-        pass
+    connection.execute(
+        text(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM authenticated;
+                END IF;
+            END
+            $$;
+            """
+        )
+    )
     connection.execute(text("ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY"))
 
 

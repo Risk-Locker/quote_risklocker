@@ -62,6 +62,11 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     onResolveWarning: ctrl.handleResolveWarning,
     onDeleteSession: ctrl.handleDeleteCurrentSession,
     onCopyQuoteInputSheet: ctrl.handleCopyQuoteInputSheet,
+    onPatchRowOverride: ctrl.handlePatchRowOverride,
+    onUpdateSessionClasses: ctrl.handleUpdateSessionClasses,
+    onToggleLock: ctrl.handleToggleLock,
+    onSaveDiscoveredClass: ctrl.handleSaveDiscoveredClass,
+    mutatingOverride: ctrl.mutatingOverride,
   };
 
   const renderPane = (paneId: "workspace" | "review" | "pdf") => (
@@ -129,6 +134,9 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onDeleteSession={() => void ctrl.handleDeleteCurrentSession()}
         onToggleSlot={ctrl.toggleSlot}
         onToggleAllSections={ctrl.toggleAllSections}
+        onUpdateSessionClasses={ctrl.handleUpdateSessionClasses}
+        onToggleLock={ctrl.handleToggleLock}
+        mutatingOverride={ctrl.mutatingOverride}
       />
 
       {ctrl.notesOpen && !ctrl.sampleMode && (

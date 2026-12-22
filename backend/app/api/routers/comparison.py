@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
+from app.domain.betterment_engine import resolve_quote_inception_date
 from app.domain.motor.money import ZERO, q2, q_rate, to_decimal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
@@ -2680,7 +2681,8 @@ def patch_comparison_entry(
                     s_rev.draft.fields = f_rev
                     flag_modified(s_rev.draft, "fields")
                 veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
-                quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
+                eff_start_rev = resolve_quote_inception_date(session=s_rev, draft_fields=f_rev, tenure=tenure)
+                quote_year = eff_start_rev.year if eff_start_rev else datetime.now(timezone.utc).year
                 rev_selections = (
                     list(db.scalars(select(DraftBenefitSelection).where(DraftBenefitSelection.draft_id == s_rev.draft.id)).all())
                     if s_rev.draft
@@ -2714,7 +2716,7 @@ def patch_comparison_entry(
                     has_betterment_peril=has_p,
                     is_comprehensive_private=is_car_bet_clr,
                     registration_date=reg_dt_rev,
-                    coverage_start_date=tenure.coverage_start_date if tenure else None,
+                    coverage_start_date=eff_start_rev,
                     coverage_type=cov_val_rev,
                     company_obj=comp_obj,
                 )
@@ -2780,14 +2782,27 @@ def patch_comparison_entry(
             entry.selected_bundle = None
             flag_modified(entry, "selected_bundle")
         elif clear_field in ("waiver_betterment", "betterment_rate"):
-            veh_yom = getattr(tenure.tracked_vehicle, "manufacture_year", None) if (tenure and getattr(tenure, "tracked_vehicle", None)) else None
-            quote_year = tenure.coverage_start_date.year if (tenure and tenure.coverage_start_date) else datetime.now(timezone.utc).year
+            from app.extraction.entity_classifier import is_passenger_car_category
+
+            tv_bet_fb = getattr(tenure, "tracked_vehicle", None) if tenure else None
+            veh_yom = getattr(tv_bet_fb, "manufacture_year", None) if tv_bet_fb else None
+            eff_start_fb = resolve_quote_inception_date(tenure=tenure)
+            quote_year = eff_start_fb.year if eff_start_fb else datetime.now(timezone.utc).year
+            is_car_bet_fb = is_passenger_car_category(
+                vehicle_type=getattr(tv_bet_fb, "vehicle_type", None) if tv_bet_fb else None,
+                car_model=getattr(tv_bet_fb, "car_model", None) if tv_bet_fb else None,
+                capacity_str=getattr(tv_bet_fb, "engine_cc", None) if tv_bet_fb else None,
+            )
+            comp_obj_fb = db.get(InsuranceCompany, entry.company_id) if entry.company_id else None
             w_auto, r_auto, d_auto = evaluate_betterment_rules(
                 yom=veh_yom,
                 quote_year=quote_year,
                 company_name=entry.company_name,
                 has_betterment_peril=False,
-                coverage_start_date=tenure.coverage_start_date if tenure else None,
+                is_comprehensive_private=is_car_bet_fb,
+                coverage_start_date=eff_start_fb,
+                coverage_type=getattr(tenure, "coverage_type", None) if tenure else None,
+                company_obj=comp_obj_fb,
             )
             entry.waiver_betterment = w_auto
             entry.betterment_rate = r_auto
