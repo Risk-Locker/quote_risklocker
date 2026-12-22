@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.non_motor.sessions.comparison_orchestrator import start_session_ai_comparison
-from app.non_motor.sessions.extraction_orchestrator import start_slot_extraction
+from app.non_motor.sessions.extraction_orchestrator import start_all_slots_extraction, start_slot_extraction
 from app.non_motor.ledger import (
     assign_session_pic,
     bulk_update_sessions,
@@ -49,6 +49,7 @@ __all__ = [
     "resolve_verification_warning",
     "serialize_session_detail",
     "serialize_session_list_item",
+    "start_all_slots_extraction",
     "start_session_ai_comparison",
     "start_slot_extraction",
     "update_session",

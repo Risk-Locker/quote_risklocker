@@ -15,10 +15,34 @@ def _compute_normalized_boxes(page: fitz.Page | None, *candidates: Any, max_boxe
         return []
     w, h = float(page.rect.width or 1.0), float(page.rect.height or 1.0)
     flags = getattr(fitz, "TEXT_DEHYPHENATE", 0)
+    expanded: list[str] = []
+    seen_exp: set[str] = set()
     for raw in candidates:
         term = " ".join(str(raw or "").split())
         if len(term) < 2:
             continue
+        variants = [term]
+        upper_t = term.upper()
+        if upper_t.startswith(("RM ", "MYR ")):
+            parts = term.split(" ", 1)
+            if len(parts) == 2 and parts[1].strip():
+                num_part = parts[1].strip()
+                variants.extend([f"{parts[0]}{num_part}", num_part])
+        elif upper_t.startswith(("RM", "MYR")) and len(term) > 3 and any(ch.isdigit() for ch in term[2:4]):
+            prefix_len = 3 if upper_t.startswith("MYR") else 2
+            num_part = term[prefix_len:].strip()
+            if num_part:
+                variants.extend([f"{term[:prefix_len]} {num_part}", num_part])
+        words = term.split()
+        if len(words) >= 5:
+            variants.append(" ".join(words[:4]))
+        for v in variants:
+            low_v = v.lower()
+            if len(v) >= 2 and low_v not in seen_exp:
+                seen_exp.add(low_v)
+                expanded.append(v)
+
+    for term in expanded:
         rects = sorted(page.search_for(term, flags=flags), key=lambda r: (round(r.y0, 1), r.x0))
         if not rects:
             continue

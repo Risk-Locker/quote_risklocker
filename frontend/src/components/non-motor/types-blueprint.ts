@@ -8,6 +8,7 @@ export type NonMotorCellMarkerState =
   | "review"
   | "added"
   | "expected_diff"
+  | "info"
   | "empty";
 
 export interface NonMotorBlueprintClassOption {
@@ -27,6 +28,9 @@ export interface NonMotorRowOverride {
 }
 
 export interface NonMotorBlueprintRow {
+  row_id?: string | null;
+  section_id?: string | null;
+  ai_extraction_hint?: string;
   field_key: string;
   label: string;
   value_type: string;
@@ -106,7 +110,21 @@ export interface NonMotorAmendmentReport {
   tsv_text: string;
 }
 
+export interface NonMotorGreenLightSummary {
+  required_total: number;
+  required_green: number;
+  mismatch_count: number;
+  missing_count: number;
+  review_count: number;
+  attention_count: number;
+  attention_keys: string[];
+  attention_labels: string[];
+  ready_to_send: boolean;
+  awaiting_renewal_doc: boolean;
+}
+
 export interface NonMotorBlueprintSection {
+  section_id?: string | null;
   slug: string;
   title: string;
   section_kind: string;

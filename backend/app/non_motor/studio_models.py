@@ -28,7 +28,7 @@ VALID_SECTION_KINDS: tuple[str, ...] = (
     "financials",
     "endorsements",
 )
-VALID_VALUE_TYPES: tuple[str, ...] = ("text", "money", "date_period", "percentage", "list")
+VALID_VALUE_TYPES: tuple[str, ...] = ("text", "money", "date_period", "percentage", "address", "list", "clauses_perils")
 VALID_COMPARE_MODES: tuple[str, ...] = (
     "semantic",
     "money_delta",
@@ -37,6 +37,7 @@ VALID_COMPARE_MODES: tuple[str, ...] = (
     "party",
     "expected_diff",
     "exact",
+    "info_only",
 )
 VALID_PATTERN_TYPES: tuple[str, ...] = ("layout_map", "field_hint", "clause_alias", "correction_example")
 VALID_PATTERN_STATUSES: tuple[str, ...] = ("pending_review", "approved", "rejected")
@@ -111,11 +112,11 @@ class NonMotorTemplateRow(NonMotorBase):
     __table_args__ = (
         UniqueConstraint("section_id", "field_key", name="uq_nm_template_rows_section_key"),
         CheckConstraint(
-            "value_type IN ('text', 'money', 'date_period', 'percentage', 'list')",
+            "value_type IN ('text', 'money', 'date_period', 'percentage', 'address', 'list', 'clauses_perils')",
             name="nm_template_rows_value_type_check",
         ),
         CheckConstraint(
-            "compare_mode IN ('semantic', 'money_delta', 'period_continuity', 'address', 'party', 'expected_diff', 'exact')",
+            "compare_mode IN ('semantic', 'money_delta', 'period_continuity', 'address', 'party', 'expected_diff', 'exact', 'info_only')",
             name="nm_template_rows_compare_mode_check",
         ),
         Index("idx_nm_template_rows_section_order", "section_id", "display_order"),

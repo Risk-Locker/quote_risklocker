@@ -15,6 +15,7 @@ export type MatrixCellStatus =
   | "review"
   | "added"
   | "expected_diff"
+  | "info"
   | "empty";
 
 export type ResolvedCellStatus = {
@@ -28,16 +29,16 @@ function verdictToStatus(
   expectedToDiffer?: boolean,
 ): ResolvedCellStatus | null {
   if (expectedToDiffer || verdict === "expected_diff") {
-    return { status: "match", reason: reason || "Expected to differ across documents" };
+    return { status: "expected_diff", reason: reason || "Always changes across documents" };
   }
   if (verdict === "minor_wording") {
-    return { status: "review", reason: reason || "Needs review — minor wording nuance" };
+    return { status: "review", reason: reason || "Minor review — small wording or rounding difference" };
   }
   if (verdict === "equivalent") {
-    return { status: "match", reason: reason || "Matched with Master Key" };
+    return { status: "match", reason: reason || "Matched with Existing Policy" };
   }
   if (verdict === "material_diff") {
-    return { status: "mismatch", reason: reason || "Differs from Master Key" };
+    return { status: "mismatch", reason: reason || "Differs from Existing Policy" };
   }
   return null;
 }

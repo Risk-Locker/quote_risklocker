@@ -20,6 +20,8 @@ export function ViewSideBySide({
   removingSlot,
   inspectedSlot,
   focusedLabel,
+  scrollTargetKey,
+  scrollTargetNonce,
   onToggleSection,
   onToggleSlot,
   onUploadFile,
@@ -40,17 +42,14 @@ export function ViewSideBySide({
   const isCheckMode = matrixDisplayMode === "check";
   const gridTemplateColumns = useMemo(() => {
     if (!isCheckMode) {
-      return `195px repeat(${shownSlots.length}, minmax(195px, 1fr))`;
+      return `156px repeat(${shownSlots.length}, minmax(176px, 1fr))`;
     }
-    const colTracks = shownSlots.map((slot) =>
-      slot === "existing_policy" ? "minmax(195px, 1.4fr)" : "minmax(106px, 128px)",
-    );
-    return `180px ${colTracks.join(" ")}`;
+    return `152px repeat(${shownSlots.length}, minmax(176px, 1fr))`;
   }, [isCheckMode, shownSlots]);
 
   const tableMinWidth = useMemo(() => {
-    if (!isCheckMode) return 195 + shownSlots.length * 195;
-    return 180 + shownSlots.reduce((acc, s) => acc + (s === "existing_policy" ? 195 : 106), 0);
+    if (!isCheckMode) return 156 + shownSlots.length * 176;
+    return 152 + shownSlots.length * 176;
   }, [isCheckMode, shownSlots]);
 
   return (
@@ -92,6 +91,7 @@ export function ViewSideBySide({
             uploadingSlot={uploadingSlot}
             extractingSlot={extractingSlot}
             removingSlot={removingSlot}
+            locked={Boolean(session.final_locked_at)}
             inspectedSlot={inspectedSlot}
             onToggleSlot={onToggleSlot}
             onUploadFile={onUploadFile}
@@ -111,6 +111,8 @@ export function ViewSideBySide({
             perilDiffs={summary?.peril_diffs || []}
             issueSortMode={issueSortMode}
             focusedLabel={focusedLabel}
+            scrollTargetKey={scrollTargetKey}
+            scrollTargetNonce={scrollTargetNonce}
             locked={Boolean(session.final_locked_at)}
             busy={Boolean(mutatingOverride)}
             onInspectPage={onInspectPage}

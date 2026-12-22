@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.non_motor.ledger.cycle_and_stage_helper import auto_archive_superseded_previous_session
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import VALID_WORKFLOW_STAGES, NonMotorSession, NonMotorSessionDocument, utcnow
 
@@ -68,11 +69,15 @@ def verify_session_stage(
     elif clean_stage == "verified_complete":
         session_obj.policy_verified_by, session_obj.policy_verified_at = actor_email, now
         session_obj.workflow_stage, session_obj.status = "verified_complete", "completed"
+        auto_archive_superseded_previous_session(db, session_obj)
         if auto_chain_next_renewal:
             _ensure_next_renewal_cycle(db, session_obj, user_id=actor_user_id, user_email=actor_email)
     elif clean_stage == "not_renewing":
         session_obj.workflow_stage, session_obj.status = "not_renewing", "archived"
     elif clean_stage == "reactivate":
+        session_obj.is_historical_archive = False
+        session_obj.archive_reason = None
+        session_obj.archived_at = None
         session_obj.workflow_stage, session_obj.status = "draft", "in_progress"
         db.flush()
         sync_session_ledger_fields(db, get_active_session(db, session_id))
@@ -136,7 +141,15 @@ def _ensure_next_renewal_cycle(
         notes=f"Chained from prior session ({prev.existing_policy_no or prev.title}).",
         status="in_progress" if rn_doc else "draft",
         workflow_stage="baseline_ready" if (rn_doc and rn_doc.extraction_status == "ready") else "draft",
-        previous_session_id=prev.id, insured_name=prev.insured_name, insurer_name=prev.insurer_name,
+        previous_session_id=prev.id,
+        client_id=getattr(prev, "client_id", None),
+        program_id=getattr(prev, "program_id", None),
+        cycle_year=(
+            prev.renewal_period_from.year
+            if prev.renewal_period_from
+            else ((int(prev.cycle_year) + 1) if getattr(prev, "cycle_year", None) else None)
+        ),
+        insured_name=prev.insured_name, insurer_name=prev.insurer_name,
         location_no=prev.location_no, risk_location_short=prev.risk_location_short, occupied_as=prev.occupied_as,
         piam_code=prev.piam_code, interested_parties=prev.interested_parties, risk_locations_count=int(prev.risk_locations_count or 1),
         assigned_pic_user_id=prev.assigned_pic_user_id, assigned_pic_name=prev.assigned_pic_name,

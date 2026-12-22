@@ -29,6 +29,7 @@ type PdfPageStageProps = {
   onTotalPages?: (total: number) => void;
   onVisiblePageChange?: (page: number) => void;
   onPdfLoaded?: (pdfDoc: PDFDocumentProxy) => void;
+  onWheelZoom?: (deltaPct: number) => void;
 };
 
 export function PdfPageStage({
@@ -48,6 +49,7 @@ export function PdfPageStage({
   onTotalPages,
   onVisiblePageChange,
   onPdfLoaded,
+  onWheelZoom,
 }: PdfPageStageProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -62,10 +64,28 @@ export function PdfPageStage({
 
   const onTotalPagesRef = useRef(onTotalPages);
   const onPdfLoadedRef = useRef(onPdfLoaded);
+  const onWheelZoomRef = useRef(onWheelZoom);
   useEffect(() => {
     onTotalPagesRef.current = onTotalPages;
     onPdfLoadedRef.current = onPdfLoaded;
-  }, [onTotalPages, onPdfLoaded]);
+    onWheelZoomRef.current = onWheelZoom;
+  }, [onTotalPages, onPdfLoaded, onWheelZoom]);
+
+  // Smooth Ctrl + Scroll (and trackpad pinch) zoom strictly inside the PDF viewer
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rawStep = -e.deltaY * 0.25;
+      const step = rawStep > 0 ? Math.max(4, Math.min(18, Math.round(rawStep))) : Math.min(-4, Math.max(-18, Math.round(rawStep)));
+      onWheelZoomRef.current?.(step);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   useEffect(() => {
     const el = scrollContainerRef.current;

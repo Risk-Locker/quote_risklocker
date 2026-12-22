@@ -7,7 +7,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
+from app.non_motor.models import VALID_ARCHIVE_REASONS, NonMotorSession, NonMotorSessionDocument, utcnow
 
 
 def find_cycle_policy_conflict(
@@ -59,6 +59,52 @@ def reset_stale_slot_signoffs(session_obj: NonMotorSession, slot: str) -> None:
             session_obj.workflow_stage = "policy_uploaded"
 
 
+def archive_session_record(
+    session_obj: NonMotorSession,
+    *,
+    reason: str,
+    now=None,
+) -> None:
+    """Mark a session as Historical Archive without altering its workflow_stage."""
+    clean_reason = (reason or "").strip().lower()
+    if clean_reason not in VALID_ARCHIVE_REASONS:
+        raise ValueError(f"Invalid archive reason '{reason}'.")
+    session_obj.is_historical_archive = True
+    session_obj.archive_reason = clean_reason
+    session_obj.archived_at = now or utcnow()
+    session_obj.status = "archived"
+
+
+def restore_archived_session_record(session_obj: NonMotorSession) -> None:
+    """Restore a Historical Archive session back to active Ledger visibility."""
+    session_obj.is_historical_archive = False
+    session_obj.archive_reason = None
+    session_obj.archived_at = None
+    session_obj.status = "completed" if session_obj.workflow_stage == "verified_complete" else "in_progress"
+
+
+def auto_archive_superseded_previous_session(
+    db: Session,
+    current_session: NonMotorSession,
+) -> NonMotorSession | None:
+    """Archive the immediately linked prior cycle when its renewal is verified."""
+    prev_id = getattr(current_session, "previous_session_id", None)
+    if not prev_id:
+        return None
+    prev = db.scalar(
+        select(NonMotorSession).where(
+            NonMotorSession.id == prev_id,
+            NonMotorSession.deleted_at.is_(None),
+        )
+    )
+    if prev is None:
+        return None
+    if bool(getattr(prev, "is_historical_archive", False)) or (prev.workflow_stage or "") == "not_renewing":
+        return None
+    archive_session_record(prev, reason="superseded_by_renewal")
+    return prev
+
+
 def reconcile_workflow_stage(
     session_obj: NonMotorSession,
     slot_map: dict[str, NonMotorSessionDocument | None],
@@ -75,5 +121,8 @@ def reconcile_workflow_stage(
         session_obj.workflow_stage = "baseline_ready"
     else:
         session_obj.workflow_stage = "draft"
+    if getattr(session_obj, "is_historical_archive", False):
+        session_obj.status = "archived"
+        return
     if session_obj.workflow_stage != "verified_complete" and session_obj.status == "completed":
         session_obj.status = "in_progress"

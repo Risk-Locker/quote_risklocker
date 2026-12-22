@@ -54,6 +54,7 @@ def _build_extract_kwargs(
     actor_user_id: str | None,
     progress_cb: Any,
     skip_triage: bool = False,
+    archive_fast_mode: bool = False,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"filename": filename, "slot": slot, "actor_user_id": actor_user_id}
     try:
@@ -62,6 +63,8 @@ def _build_extract_kwargs(
             kwargs["on_progress"] = progress_cb
         if "skip_triage" in sig_params:
             kwargs["skip_triage"] = bool(skip_triage)
+        if "archive_fast_mode" in sig_params:
+            kwargs["archive_fast_mode"] = bool(archive_fast_mode)
         if any(k in sig_params for k in ("historical_benchmarks", "clause_rules", "studio_context")):
             with factory() as prep_db:
                 if "historical_benchmarks" in sig_params:
@@ -171,6 +174,7 @@ def _run_background_extraction(
     actor_user_id: str | None,
     auto_compare: bool = True,
     skip_triage: bool = False,
+    archive_fast_mode: bool = False,
 ) -> None:
     engine = get_nonmotor_engine(settings)
     if engine is None:
@@ -183,7 +187,7 @@ def _run_background_extraction(
     try:
         progress_cb({"stage": "downloading", "stage_label": "Downloading PDF from secure storage...", "progress_pct": 10})
         pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
-        kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage)
+        kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage, archive_fast_mode=archive_fast_mode)
         payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
         duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
         should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)
@@ -221,12 +225,20 @@ def _mark_doc_extracting(db: Session, session_obj: NonMotorSession, doc: NonMoto
     db.commit()
 
 
+def _assert_session_unlocked_for_extract(session_obj: Any) -> None:
+    if getattr(session_obj, "final_locked_at", None) is not None:
+        locker = getattr(session_obj, "final_locked_by", None) or "an administrator"
+        raise AppError(f"This comparison is locked by {locker}. Unlock it before re-detecting PDFs.", 409)
+
+
 def start_slot_extraction(
     db: Session, settings: Settings, *, session_id: str, slot: str, actor_user_id: str | None,
     run_sync: bool = False, auto_compare: bool = True, skip_triage: bool = False,
+    archive_fast_mode: bool = False,
 ) -> dict[str, Any]:
     clean_slot = validate_slot(slot)
     session_obj = get_active_session(db, session_id)
+    _assert_session_unlocked_for_extract(session_obj)
     doc = db.scalar(select(NonMotorSessionDocument).where(NonMotorSessionDocument.session_id == session_obj.id, NonMotorSessionDocument.slot == clean_slot, NonMotorSessionDocument.deleted_at.is_(None)))
     if doc is None:
         raise AppError("Upload a PDF in this column before extracting.", 404)
@@ -235,10 +247,43 @@ def start_slot_extraction(
         "settings": settings, "session_id": str(session_obj.id), "document_id": str(doc.id),
         "slot": clean_slot, "storage_bucket": doc.storage_bucket, "object_key": doc.object_key,
         "filename": doc.original_filename, "actor_user_id": actor_user_id,
-        "auto_compare": auto_compare, "skip_triage": skip_triage,
+        "auto_compare": auto_compare, "skip_triage": skip_triage, "archive_fast_mode": archive_fast_mode,
     }
     if run_sync:
         _run_background_extraction(**kwargs)
     else:
         threading.Thread(target=_run_background_extraction, kwargs=kwargs, daemon=True, name=f"nm-extract-{str(doc.id)[:8]}").start()
     return serialize_session_detail(get_active_session(db, session_id))
+
+
+def start_all_slots_extraction(
+    db: Session, settings: Settings, *, session_id: str, actor_user_id: str | None,
+    skip_triage: bool = False, run_sync: bool = False,
+) -> dict[str, Any]:
+    """Re-detect all active uploaded PDF slots on an unlocked deal."""
+    from app.non_motor.sessions.session_crud_service import get_session_detail
+
+    session_obj = get_active_session(db, session_id)
+    _assert_session_unlocked_for_extract(session_obj)
+    active_docs = [
+        d for d in (session_obj.documents or [])
+        if d.deleted_at is None
+    ]
+    if not active_docs:
+        raise AppError("Upload at least one PDF before running Re-detect All.", 400)
+    slot_order = {"existing_policy": 0, "renewal_quotation": 1, "renewal_policy": 2}
+    active_docs.sort(key=lambda d: slot_order.get(d.slot, 99))
+    for doc in active_docs:
+        _mark_doc_extracting(db, session_obj, doc, skip_triage=skip_triage)
+    for idx, doc in enumerate(active_docs):
+        kwargs = {
+            "settings": settings, "session_id": str(session_obj.id), "document_id": str(doc.id),
+            "slot": doc.slot, "storage_bucket": doc.storage_bucket, "object_key": doc.object_key,
+            "filename": doc.original_filename, "actor_user_id": actor_user_id,
+            "auto_compare": (idx == len(active_docs) - 1), "skip_triage": skip_triage,
+        }
+        if run_sync:
+            _run_background_extraction(**kwargs)
+        else:
+            threading.Thread(target=_run_background_extraction, kwargs=kwargs, daemon=True, name=f"nm-extract-{str(doc.id)[:8]}").start()
+    return get_session_detail(db, session_id)

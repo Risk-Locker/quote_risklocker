@@ -6,7 +6,14 @@ export type StudioSectionKind =
   | "financials"
   | "endorsements";
 
-export type StudioValueType = "text" | "money" | "date_period" | "percentage" | "list";
+export type StudioValueType =
+  | "text"
+  | "money"
+  | "date_period"
+  | "percentage"
+  | "address"
+  | "list"
+  | "clauses_perils";
 
 export type StudioCompareMode =
   | "semantic"
@@ -15,7 +22,8 @@ export type StudioCompareMode =
   | "address"
   | "party"
   | "expected_diff"
-  | "exact";
+  | "exact"
+  | "info_only";
 
 export type StudioPatternType = "layout_map" | "field_hint" | "clause_alias" | "correction_example";
 export type StudioPatternStatus = "pending_review" | "approved" | "rejected";

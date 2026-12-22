@@ -8,11 +8,15 @@ from app.non_motor.comparison.formatters import (
     EXPECTED_TO_DIFFER_LABELS,
     FIELD_DIFF_SPECS,
     FIELD_KEY_BY_LABEL,
+    classify_money_rounding_diff,
     format_policy_period,
     slot_location_no,
     values_semantically_equal,
 )
-from app.non_motor.comparison.semantic_matcher import are_peril_titles_trivially_equivalent
+from app.non_motor.comparison.semantic_matcher import (
+    are_peril_titles_trivially_equivalent,
+    classify_soft_text_match,
+)
 from app.non_motor.comparison.verdict_reconciler import compute_unified_issue_counts, reconcile_comparison_verdicts
 from app.non_motor.extraction.batch_merger import parse_decimal_amount
 from app.non_motor.extraction.clause_classifier import DEFAULT_CHARGEABLE_RULES, classify_clause_charge_type
@@ -100,13 +104,20 @@ def _build_pair_must_checks(
     period_delta: str | None,
     period_mismatch: bool,
 ) -> list[dict[str, Any]]:
-    def _row(key: str, label: str, getter: Any, *, delta: str | None = None, force_bad: bool = False) -> dict[str, Any]:
+    def _row(key: str, label: str, getter: Any, *, delta: str | None = None, force_bad: bool = False, is_money: bool = False, compare_mode: str = "semantic") -> dict[str, Any]:
         bv, tv = getter(base_p), getter(target_p)
         bv_s = str(bv).strip() if bv is not None and str(bv).strip() else None
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
         vals = {s: (bv_s if s == base_slot else (tv_s if s == target_slot else None)) for s in VALID_SLOTS}
         if not force_bad and bv_s is None and tv_s is None:
             return {"key": key, "label": label, "values": vals, "status": "pending", "delta_text": delta}
+        if not force_bad and bv_s and tv_s and not values_semantically_equal(bv_s, tv_s):
+            if is_money and classify_money_rounding_diff(bv_s, tv_s)[0]:
+                return {"key": key, "label": label, "values": vals, "status": "review", "semantic_verdict": "minor_wording", "semantic_reason": "Minor rounding difference only (<= RM 0.05) — quick check recommended", "delta_text": delta}
+            if not is_money:
+                soft_st, soft_rsn = classify_soft_text_match(bv_s, tv_s, field_key=key, compare_mode=compare_mode)
+                if soft_st == "review":
+                    return {"key": key, "label": label, "values": vals, "status": "review", "semantic_verdict": "minor_wording", "semantic_reason": soft_rsn, "delta_text": delta}
         bad = force_bad or (not bv_s or not tv_s or not values_semantically_equal(bv_s, tv_s))
         return {"key": key, "label": label, "values": vals, "status": "mismatch" if bad else "match", "delta_text": delta}
 
@@ -117,15 +128,15 @@ def _build_pair_must_checks(
     period_vals = {s: (p_bv if s == base_slot else (p_tv if s == target_slot else None)) for s in VALID_SLOTS}
     return [
         {"key": "policy_period", "label": "Policy Period", "values": period_vals, "status": "mismatch" if period_mismatch else "match", "delta_text": period_delta},
-        _row("location_no", "Location No.", slot_location_no),
-        _row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location")),
+        _row("location_no", "Location No.", slot_location_no, compare_mode="exact"),
+        _row("situation_of_risk", "Situation of Risk", lambda p: (p.get("policy_summary") or {}).get("risk_location"), compare_mode="address"),
         _row("construction_class", "Construction", lambda p: (p.get("policy_summary") or {}).get("construction_class")),
         _row("occupied_as", "Occupied As", lambda p: (p.get("policy_summary") or {}).get("occupied_as")),
-        _row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group"))),
+        _row("piam_code", "PIAM Code", lambda p: ((p.get("policy_summary") or {}).get("piam_code") or (p.get("policy_summary") or {}).get("tariff_group")), compare_mode="exact"),
         {"key": "property_insured_items", "label": "Property Insured Items", "values": {s: (f"{len((base_p if s == base_slot else target_p).get('coverage_items') or [])} item(s)" if s in (base_slot, target_slot) else None) for s in VALID_SLOTS}, "status": "mismatch" if has_prop else "match", "delta_text": f"{len(prop_diffs)} item(s)"},
-        _row("sum_insured_totals", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured"), delta=_format_money_delta((base_p.get("policy_summary") or {}).get("total_sum_insured"), (target_p.get("policy_summary") or {}).get("total_sum_insured"))),
-        _row("gross_premium", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("gross_premium"), (target_p.get("premium_breakdown") or {}).get("gross_premium"))),
-        _row("total_due", "Total Due", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("total_payable") or (base_p.get("policy_summary") or {}).get("total_payable"), (target_p.get("premium_breakdown") or {}).get("total_payable") or (target_p.get("policy_summary") or {}).get("total_payable"))),
+        _row("sum_insured_totals", "Total Sum Insured", lambda p: (p.get("policy_summary") or {}).get("total_sum_insured"), delta=_format_money_delta((base_p.get("policy_summary") or {}).get("total_sum_insured"), (target_p.get("policy_summary") or {}).get("total_sum_insured")), is_money=True),
+        _row("gross_premium", "Gross Premium", lambda p: (p.get("premium_breakdown") or {}).get("gross_premium"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("gross_premium"), (target_p.get("premium_breakdown") or {}).get("gross_premium")), is_money=True),
+        _row("total_due", "Total Due", lambda p: (p.get("premium_breakdown") or {}).get("total_payable") or (p.get("policy_summary") or {}).get("total_payable"), delta=_format_money_delta((base_p.get("premium_breakdown") or {}).get("total_payable") or (base_p.get("policy_summary") or {}).get("total_payable"), (target_p.get("premium_breakdown") or {}).get("total_payable") or (target_p.get("policy_summary") or {}).get("total_payable")), is_money=True),
         {"key": "chargeable_perils", "label": "Chargeable Perils", "values": {s: (f"{sum(1 for r in peril_diffs if r['charge_type'] == 'chargeable' and r['values'].get('base' if s == base_slot else 'target'))} chargeable" if s in (base_slot, target_slot) else None) for s in VALID_SLOTS}, "status": "mismatch" if has_peril else "match", "delta_text": "Mismatch!" if has_peril else "Aligned"},
     ]
 
@@ -139,6 +150,7 @@ def build_focused_pair_view(
     period_delta: str | None,
     period_mismatch: bool,
     ai_comparison: dict[str, Any] | None = None,
+    insurer_profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Build an isolated pair diff between `base_slot` and `target_slot` with zero regex."""
     base_p, target_p = slot_payloads.get(base_slot), slot_payloads.get(target_slot)
@@ -155,15 +167,44 @@ def build_focused_pair_view(
         tv_s = str(tv).strip() if tv is not None and str(tv).strip() else None
         if not (bv_s or tv_s):
             continue
+        fkey = FIELD_KEY_BY_LABEL.get(label, label.lower().replace(" ", "_"))
         expected_diff = label in EXPECTED_TO_DIFFER_LABELS
         changed = not values_semantically_equal(bv_s, tv_s)
-        is_mat = (period_mismatch if label == "Policy Period" else (False if expected_diff else changed))
-        field_diffs.append({
-            "key": FIELD_KEY_BY_LABEL.get(label, label.lower().replace(" ", "_")),
+        verdict = "expected_diff" if expected_diff else "equivalent"
+        reason: str | None = None
+        is_mat = False
+        if label == "Policy Period":
+            is_mat = period_mismatch
+            verdict = "material_diff" if is_mat else "equivalent"
+        elif not expected_diff and changed:
+            if bv_s and tv_s and (section == "pricing" or fkey == "sum_insured_totals") and classify_money_rounding_diff(bv_s, tv_s)[0]:
+                verdict, is_mat, reason = "minor_wording", False, "Minor rounding difference only (<= RM 0.05) — quick check recommended"
+            elif bv_s and tv_s and fkey == "insurer":
+                st, rsn = classify_soft_text_match(bv_s, tv_s, field_key="insurer", compare_mode="party", insurer_profiles=insurer_profiles)
+                if st == "match":
+                    verdict, is_mat, changed = "equivalent", False, False
+                elif st == "review":
+                    verdict, is_mat, reason = "minor_wording", False, rsn
+                else:
+                    verdict, is_mat, reason = "material_diff", True, rsn
+            elif bv_s and tv_s:
+                mode = "address" if fkey == "situation_of_risk" else ("party" if fkey in ("insured_name", "interested_parties") else "semantic")
+                st, rsn = classify_soft_text_match(bv_s, tv_s, field_key=fkey, compare_mode=mode, insurer_profiles=insurer_profiles)
+                if st == "review":
+                    verdict, is_mat, reason = "minor_wording", False, rsn
+                else:
+                    verdict, is_mat = "material_diff", True
+            else:
+                verdict, is_mat = "material_diff", True
+        fd_row: dict[str, Any] = {
+            "key": fkey,
             "section": section, "label": label, "base_value": bv_s, "target_value": tv_s,
             "changed": changed, "expected_to_differ": expected_diff, "is_material": is_mat,
-            "semantic_verdict": "expected_diff" if expected_diff else ("material_diff" if is_mat else "equivalent"),
-        })
+            "semantic_verdict": verdict,
+        }
+        if reason:
+            fd_row["semantic_reason"] = reason
+        field_diffs.append(fd_row)
     peril_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}} for r in raw_perils]
     prop_diffs = [{**r, "values": {base_slot: r["values"].get("base"), target_slot: r["values"].get("target")}, "descriptions": {base_slot: r["descriptions"].get("base"), target_slot: r["descriptions"].get("target")}} for r in raw_props]
     pair_key = "quote_vs_policy" if (base_slot == "renewal_quotation" and target_slot == "renewal_policy") else (

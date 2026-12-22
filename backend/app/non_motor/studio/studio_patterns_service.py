@@ -20,6 +20,16 @@ from app.non_motor.studio_models import (
 )
 
 
+def list_insurer_profiles(db: Session) -> list[dict[str, Any]]:
+    """Return all active insurer profiles ordered by name (read-only)."""
+    rows = db.scalars(
+        select(NonMotorInsurerProfile)
+        .where(NonMotorInsurerProfile.is_active.is_(True))
+        .order_by(NonMotorInsurerProfile.name.asc())
+    ).all()
+    return [serialize_insurer_profile(p) for p in rows]
+
+
 def serialize_insurer_profile(p: NonMotorInsurerProfile) -> dict[str, Any]:
     return {
         "id": str(p.id), "slug": p.slug, "name": p.name,

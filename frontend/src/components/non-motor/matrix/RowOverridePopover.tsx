@@ -70,23 +70,24 @@ export function RowOverridePopover({
       <button
         type="button"
         disabled={busy}
-        title={`Fix / Keep ${row.label}`}
+        title={`Edit or accept ${row.label}`}
         aria-label={`Edit ${row.label}`}
         onClick={(e) => { e.stopPropagation(); openEditor(); }}
         className="rounded p-0.5 text-[var(--rl-text-muted)] hover:bg-[#e5e7eb] hover:text-[var(--rl-text-strong)] cursor-pointer disabled:opacity-40"
       >
         <PencilSimple size={11} weight="bold" />
       </button>
-      {row.status !== "match" && row.status !== "pending" && row.status !== "expected_diff" && (
+      {row.status !== "match" && row.status !== "pending" && row.status !== "expected_diff" && row.status !== "info" && (
         <button
           type="button"
           disabled={busy}
-          title={`Keep / Accept ${row.label} as verified`}
-          aria-label={`Keep ${row.label}`}
+          title={`Accept ${row.label} as okay (turns Green)`}
+          aria-label={`Accept ${row.label}`}
           onClick={(e) => { e.stopPropagation(); void onPatch({ row_key: row.field_key, kept: true, auto_learn: true }); }}
-          className="rounded p-0.5 text-[#15803d] hover:bg-[#ecfdf5] cursor-pointer disabled:opacity-40"
+          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-semibold text-[#15803d] hover:bg-[#ecfdf5] cursor-pointer disabled:opacity-40"
         >
-          <Check size={11} weight="bold" />
+          <Check size={10} weight="bold" />
+          OK
         </button>
       )}
       <button
@@ -112,7 +113,7 @@ export function RowOverridePopover({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--rl-border)] pb-2">
-              <div className="text-[13.5px] font-bold text-[var(--rl-text-strong)]">Fix / Keep: {row.label}</div>
+              <div className="text-[13.5px] font-bold text-[var(--rl-text-strong)]">Edit / Accept: {row.label}</div>
               <button type="button" onClick={() => setOpen(false)} className="text-[var(--rl-text-muted)] hover:text-[var(--rl-text-strong)] cursor-pointer">
                 <X size={14} weight="bold" />
               </button>
@@ -130,11 +131,11 @@ export function RowOverridePopover({
                 </label>
               ))}
               <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-[var(--rl-text-muted)]">Reviewer Note / AI Hint</span>
+                <span className="text-[11px] font-semibold text-[var(--rl-text-muted)]">Note / Reminder for AI</span>
                 <Input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional reason or reading hint..."
+                  placeholder="Optional reason or note for future checks..."
                   className="h-8 text-[12px]"
                 />
               </label>

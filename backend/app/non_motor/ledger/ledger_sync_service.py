@@ -301,6 +301,34 @@ def _sync_class_ids_and_gatekeeper(
         close_auto_warning(db, sid, "unregistered_insurance_class")
 
 
+    # 4. Honest verification completeness warning when classifier or blind double-check could not run
+    incomplete_notes: list[str] = []
+    incomplete_doc: NonMotorSessionDocument | None = None
+    for slot in VALID_SLOTS:
+        d = ready_docs.get(slot)
+        if not d or not isinstance(d.extraction_meta, dict):
+            continue
+        fp = d.extraction_meta.get("structural_fingerprint") or {}
+        cs = d.extraction_meta.get("consensus_summary") or {}
+        if fp.get("classifier_status") == "fallback_unverified":
+            incomplete_doc = incomplete_doc or d
+            incomplete_notes.append(f"{slot.replace('_', ' ').title()}: document type check unavailable — confirm this is a Non-Motor policy.")
+        if cs.get("status") == "skipped_unavailable":
+            incomplete_doc = incomplete_doc or d
+            incomplete_notes.append(f"{slot.replace('_', ' ').title()}: independent second read was unavailable — please double-check key numbers.")
+    if incomplete_notes and incomplete_doc is not None:
+        upsert_auto_warning(
+            db, session_id=sid, document_id=str(incomplete_doc.id),
+            warning_type="verification_incomplete",
+            severity="warning",
+            title="Some automatic double-checks could not finish",
+            detail=" | ".join(incomplete_notes),
+            payload={"notes": incomplete_notes},
+        )
+    else:
+        close_auto_warning(db, sid, "verification_incomplete")
+
+
 def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> None:
     """Populate typed Policy-No Ledger fields, evaluate verification warnings, and update workflow stage."""
     slot_map: dict[str, NonMotorSessionDocument | None] = {s: None for s in VALID_SLOTS}
@@ -315,6 +343,7 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
 
     from app.non_motor.studio.auto_learning_service import load_approved_equivalences
     from app.non_motor.studio.studio_service import list_studio_classes
+    from app.non_motor.studio.studio_patterns_service import list_insurer_profiles
     from app.non_motor.studio.template_resolver import resolve_blueprint_from_loaded_classes
 
     sess_class_ids = list(getattr(session_obj, "class_ids", None) or [])
@@ -328,6 +357,7 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
         blueprint=bp,
         row_overrides=getattr(session_obj, "row_overrides", None),
         learned_equivalences=equivalences,
+        insurer_profiles=list_insurer_profiles(db),
     )
     _evaluate_slot_warnings(db, session_obj, ready_docs, comp)
     db.flush()

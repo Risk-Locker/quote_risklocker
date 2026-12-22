@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from app.non_motor.comparison.semantic_matcher import are_texts_trivially_equivalent
@@ -114,6 +114,31 @@ def _clean_tokens_for_compare(val: Any) -> str:
     return " ".join(spaced.split())
 
 
+def _is_pure_money_string(raw: str) -> bool:
+    stripped = raw.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", "")
+    return not any(ch.isalpha() for ch in stripped)
+
+
+def classify_money_rounding_diff(
+    left: Any,
+    right: Any,
+    *,
+    max_rounding: Decimal = Decimal("0.05"),
+) -> tuple[bool, Decimal | None]:
+    """Return (is_minor_rounding, signed_diff) for pure RM amounts differing by 0.01..0.05."""
+    s_left, s_right = str(left or "").strip(), str(right or "").strip()
+    if not s_left or not s_right:
+        return False, None
+    if not _is_pure_money_string(s_left) or not _is_pure_money_string(s_right):
+        return False, None
+    dec_l, dec_r = parse_decimal_amount(s_left), parse_decimal_amount(s_right)
+    if dec_l is None or dec_r is None:
+        return False, None
+    diff = (dec_r - dec_l).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    is_rounding = Decimal("0.00") < abs(diff) <= max_rounding
+    return is_rounding, diff
+
+
 def values_semantically_equal(left: Any, right: Any) -> bool:
     """Zero-regex comparison tolerant of spacing, punctuation, and RM currency formatting."""
     if left is None and right is None:
@@ -123,10 +148,8 @@ def values_semantically_equal(left: Any, right: Any) -> bool:
         return not s_left and not s_right
     dec_l, dec_r = parse_decimal_amount(s_left), parse_decimal_amount(s_right)
     if dec_l is not None and dec_r is not None:
-        alpha_l = any(ch.isalpha() for ch in s_left.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", ""))
-        alpha_r = any(ch.isalpha() for ch in s_right.replace("RM", "").replace("MYR", "").replace("rm", "").replace("myr", ""))
-        if not alpha_l and not alpha_r:
-            return abs(dec_l - dec_r) <= Decimal("0.01")
+        if _is_pure_money_string(s_left) and _is_pure_money_string(s_right):
+            return dec_l.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) == dec_r.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if "→" not in s_left and "→" not in s_right:
         dt_l, dt_r = parse_policy_date(s_left), parse_policy_date(s_right)
         if dt_l is not None and dt_r is not None:
@@ -155,7 +178,7 @@ def _piam_display(ps: dict[str, Any]) -> str | None:
     return code or tariff
 
 
-EXPECTED_TO_DIFFER_LABELS = frozenset({"Insurer", "Policy / Quote No."})
+EXPECTED_TO_DIFFER_LABELS = frozenset({"Policy / Quote No."})
 
 FIELD_KEY_BY_LABEL: dict[str, str] = {
     "Insurer": "insurer",
@@ -239,6 +262,7 @@ __all__ = [
     "FIELD_DIFF_SPECS",
     "FIELD_KEY_BY_LABEL",
     "build_quote_input_sheet",
+    "classify_money_rounding_diff",
     "evaluate_period_continuity",
     "evaluate_period_continuity_by_slot",
     "evaluate_quote_policy_period",

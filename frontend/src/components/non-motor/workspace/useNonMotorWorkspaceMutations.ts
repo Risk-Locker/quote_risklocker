@@ -29,6 +29,7 @@ export function useNonMotorWorkspaceMutations({
   const router = useRouter();
   const [uploadingSlot, setUploadingSlot] = useState<NonMotorSlotKey | null>(null);
   const [extractingSlot, setExtractingSlot] = useState<NonMotorSlotKey | null>(null);
+  const [extractingAll, setExtractingAll] = useState(false);
   const [removingSlot, setRemovingSlot] = useState<NonMotorSlotKey | null>(null);
   const [runningCompare, setRunningCompare] = useState(false);
   const [verifyingStage, setVerifyingStage] = useState(false);
@@ -63,11 +64,26 @@ export function useNonMotorWorkspaceMutations({
       const qs = options?.skipTriage ? "?skip_triage=true" : "";
       const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}/extract${qs}`, { method: "POST" });
       setSession(updated);
-      toast(options?.skipTriage ? `Re-reading ALL pages of ${SLOT_META[slot].label} PDF (no skip)…` : `Reading ${SLOT_META[slot].label} PDF…`, "info");
+      toast(options?.skipTriage ? `Deep re-detecting ALL pages of ${SLOT_META[slot].label} PDF…` : `Re-detecting ${SLOT_META[slot].label} PDF…`, "info");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not start extraction.", "error");
+      toast(err instanceof Error ? err.message : "Could not start re-detect.", "error");
     } finally {
       setExtractingSlot(null);
+    }
+  }
+
+  async function handleTriggerExtractAll(options?: { skipTriage?: boolean }) {
+    if (!session || sampleMode) return;
+    setExtractingAll(true);
+    try {
+      const qs = options?.skipTriage ? "?skip_triage=true" : "";
+      const updated = await api<NonMotorSessionDetail>(`/non-motor/sessions/${encodeURIComponent(session.id)}/extract-all${qs}`, { method: "POST" });
+      setSession(updated);
+      toast(options?.skipTriage ? "Deep re-detecting ALL pages across uploaded PDFs…" : "Re-detecting all uploaded PDFs…", "info");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not start Re-detect All.", "error");
+    } finally {
+      setExtractingAll(false);
     }
   }
 
@@ -282,8 +298,8 @@ export function useNonMotorWorkspaceMutations({
   }
 
   return {
-    uploadingSlot, extractingSlot, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
-    handleUploadFile, handleTriggerExtract, handleRemoveDocument, handleRunCompare,
+    uploadingSlot, extractingSlot, extractingAll, removingSlot, runningCompare, verifyingStage, deletingSession, mutatingOverride,
+    handleUploadFile, handleTriggerExtract, handleTriggerExtractAll, handleRemoveDocument, handleRunCompare,
     handleVerifyStage, handleChainNextRenewal, handleResolveWarning, handleDeleteCurrentSession, handleCopyQuoteInputSheet,
     handlePatchRowOverride, handleUpdateSessionClasses, handleToggleLock, handleSaveDiscoveredClass,
   };

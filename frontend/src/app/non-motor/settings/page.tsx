@@ -69,8 +69,8 @@ function NonMotorSettingsInner() {
           {status && (
             <Badge variant={status.ai_ready ? "success" : "danger"}>
               {status.dedicated_non_motor_keys_count > 0
-                ? `${status.dedicated_non_motor_keys_count} Dedicated AI Key · ${status.total_rpd_remaining} RPD left`
-                : `Shared AI Reserve · ${status.total_rpd_remaining} RPD left`}
+                ? `${status.dedicated_non_motor_keys_count} Dedicated AI Key · ${status.total_rpd_remaining} daily AI checks left`
+                : `Shared AI Pool · ${status.total_rpd_remaining} daily AI checks left`}
             </Badge>
           )}
         </div>

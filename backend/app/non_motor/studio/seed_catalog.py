@@ -27,7 +27,7 @@ def _universal_core_sections() -> list[SectionSpec]:
         (
             "identity", "Policy Identity & Parties", "scalar_fields", False,
             [
-                ("insurer", "Insurer / Takaful Operator", "text", False, "expected_diff", False, "Extract insurer or Takaful operator name."),
+                ("insurer", "Insurer / Takaful Operator", "text", True, "party", False, "Extract insurer or Takaful operator name; renewal must match existing insurer unless explicitly switched."),
                 ("policy_or_quote_no", "Policy / Quote / Cert No.", "text", False, "expected_diff", False, "Extract Policy, Quotation, e-Cover Note, or Takaful Certificate number."),
                 ("policy_period", "Period of Insurance", "date_period", True, "period_continuity", False, "Extract PROPOSED renewal term for quotes; verify +1d continuity."),
                 ("insured_name", "Insured / Participant", "text", True, "party", False, "Clean insured or Takaful participant legal name."),

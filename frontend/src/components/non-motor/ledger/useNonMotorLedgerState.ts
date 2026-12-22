@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 import type { NonMotorHealthResponse, NonMotorPicOption, NonMotorSessionDetail, NonMotorSessionListItem } from "../types";
 
-export type UrgencyTab = "all" | "expiring_90" | "urgent_60" | "urgent_30" | "open_warnings" | "quote_check" | "policy_check" | "verified" | "not_renewing";
+export type UrgencyTab = "all" | "expiring_90" | "urgent_60" | "urgent_30" | "open_warnings" | "quote_check" | "policy_check" | "verified" | "archive" | "not_renewing";
 export type LedgerSortKey = "expiry_asc" | "issues_desc" | "sum_insured_desc" | "total_due_desc" | "updated_desc";
 export type LedgerCounts = Record<UrgencyTab, number>;
 
@@ -20,7 +20,7 @@ export interface MonthBucket {
 }
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const EMPTY_COUNTS: LedgerCounts = { all: 0, expiring_90: 0, urgent_60: 0, urgent_30: 0, open_warnings: 0, quote_check: 0, policy_check: 0, verified: 0, not_renewing: 0 };
+const EMPTY_COUNTS: LedgerCounts = { all: 0, expiring_90: 0, urgent_60: 0, urgent_30: 0, open_warnings: 0, quote_check: 0, policy_check: 0, verified: 0, archive: 0, not_renewing: 0 };
 
 function parseMoney(raw?: string | null): number {
   if (!raw) return 0;
@@ -315,7 +315,7 @@ export function useNonMotorLedgerState() {
   }
 
   async function handleBulkAction(
-    action: "move_to_trash" | "assign_pic" | "mark_not_renewing" | "reactivate",
+    action: "move_to_trash" | "assign_pic" | "mark_not_renewing" | "reactivate" | "archive" | "restore_from_archive",
     picUserId?: string | null,
     picName?: string | null,
   ) {
@@ -340,7 +340,11 @@ export function useNonMotorLedgerState() {
             ? `Updated PIC for ${res.affected_count} deal(s).`
             : action === "mark_not_renewing"
               ? `Marked ${res.affected_count} deal(s) as Not Renewing.`
-              : `Reactivated ${res.affected_count} deal(s).`;
+              : action === "archive"
+                ? `Moved ${res.affected_count} deal(s) to Archive.`
+                : action === "restore_from_archive"
+                  ? `Restored ${res.affected_count} deal(s) to Active Ledger.`
+                  : `Reactivated ${res.affected_count} deal(s).`;
       toast(label, "success");
       await loadSessions(activeTab, search);
     } catch (err) {
@@ -350,7 +354,10 @@ export function useNonMotorLedgerState() {
     }
   }
 
-  const hasAny = useMemo(() => counts.all > 0 || counts.not_renewing > 0 || sessions.length > 0, [counts.all, counts.not_renewing, sessions.length]);
+  const hasAny = useMemo(
+    () => counts.all > 0 || counts.archive > 0 || counts.not_renewing > 0 || sessions.length > 0,
+    [counts.all, counts.archive, counts.not_renewing, sessions.length],
+  );
 
   return {
     quickDropInputRef, sessions, visibleSessions, counts, health, pics, loading, errorBanner,

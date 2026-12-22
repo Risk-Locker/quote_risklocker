@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CaretDown, CaretRight, Eye } from "@phosphor-icons/react";
 import type {
   NonMotorBlueprintRow,
@@ -17,12 +17,12 @@ import { RowOverridePopover } from "./RowOverridePopover";
 function MarkerLegendStrip() {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--rl-border)] bg-[#fafafa] px-3.5 py-1 text-[10.5px] font-medium text-[var(--rl-text-muted)]">
-      <span><strong className="text-[#15803d]">✓</strong> Match</span>
-      <span><strong className="text-[#dc2626]">✕</strong> Wrong</span>
+      <span><strong className="text-[#15803d]">✓</strong> Same</span>
+      <span><strong className="text-[#dc2626]">✕</strong> Different</span>
       <span><strong className="text-[#475569]">—</strong> Missing</span>
-      <span><strong className="text-[#b45309]">⚠</strong> Review</span>
+      <span><strong className="text-[#b45309]">⚠</strong> Minor Review</span>
       <span><strong className="text-[#1d4ed8]">+</strong> Added</span>
-      <span><strong className="text-[#52525b]">⇄</strong> Expected</span>
+      <span><strong className="text-[#52525b]">⇄</strong> Changes Each Year</span>
     </div>
   );
 }
@@ -35,6 +35,8 @@ export function MatrixBlueprintSections({
   documents,
   issueSortMode,
   focusedLabel,
+  scrollTargetKey,
+  scrollTargetNonce,
   locked,
   busy,
   onInspectPage,
@@ -47,6 +49,8 @@ export function MatrixBlueprintSections({
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   issueSortMode: NonMotorIssueSortMode;
   focusedLabel?: string | null;
+  scrollTargetKey?: string | null;
+  scrollTargetNonce?: number;
   locked: boolean;
   busy: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -62,10 +66,24 @@ export function MatrixBlueprintSections({
     auto_learn?: boolean;
   }) => Promise<boolean>;
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(sections.map((s) => [s.slug, Boolean(s.default_collapsed)])),
   );
   const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  useEffect(() => {
+    if (!scrollTargetKey || !scrollTargetNonce) return;
+    const owner = sections.find((s) => s.rows.some((r) => r.field_key === scrollTargetKey));
+    if (owner && collapsed[owner.slug]) {
+      setCollapsed((prev) => ({ ...prev, [owner.slug]: false }));
+    }
+    const timer = window.setTimeout(() => {
+      const el = containerRef.current?.querySelector(`[data-row-key="${scrollTargetKey}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [scrollTargetKey, scrollTargetNonce, sections, collapsed]);
 
   const hiddenRows: NonMotorBlueprintRow[] = [];
   for (const s of sections) {
@@ -75,7 +93,7 @@ export function MatrixBlueprintSections({
   }
 
   return (
-    <div>
+    <div ref={containerRef}>
       <MarkerLegendStrip />
       {sections.map((sec) => {
         const visibleRows = sec.rows.filter((r) => !r.is_hidden);
@@ -104,31 +122,33 @@ export function MatrixBlueprintSections({
             {isOpen &&
               filtered.map((row) => {
                 const cells: MatrixRowCell[] = shownSlots.map((slot) => {
-                  const prov = row.provenance[slot];
-                  const val = row.values[slot];
-                  const delta = slot !== "existing_policy" ? row.delta_by_slot[slot] : null;
+                  const prov = row.provenance?.[slot];
+                  const val = row.values?.[slot] ?? null;
+                  const delta = slot !== "existing_policy" ? row.delta_by_slot?.[slot] : null;
+                  const cellStatus = row.cell_statuses?.[slot] || "empty";
                   return {
                     slot,
                     value: val,
                     subText: delta || (prov?.manual_override ? "Manual fix" : null),
-                    subTone: row.cell_statuses[slot] === "mismatch" ? "danger" : "muted",
+                    subTone: cellStatus === "mismatch" ? "danger" : "muted",
                     page: prov?.page_number ?? null,
                     query: prov?.evidence_quote || val,
                     fallbackQuery: val,
                     boxes: prov?.boxes ?? null,
                     hasDoc: Boolean(documents[slot]),
-                    status: row.cell_statuses[slot] || "empty",
-                    statusReason: row.cell_reasons[slot] || null,
+                    status: cellStatus,
+                    statusReason: row.cell_reasons?.[slot] || null,
                   };
                 });
                 const subTag = row.user_resolution === "kept"
-                  ? "Kept by reviewer"
+                  ? "Accepted"
                   : row.user_resolution === "fixed"
-                    ? "Manually fixed"
+                    ? "Edited manually"
                     : row.override_note || null;
                 return (
                   <MatrixRow
                     key={`${sec.slug}:${row.field_key}`}
+                    dataRowKey={row.field_key}
                     label={row.label}
                     subLabel={subTag}
                     gridTemplateColumns={gridTemplateColumns}
@@ -136,7 +156,7 @@ export function MatrixBlueprintSections({
                     displayMode={displayMode}
                     isMaterial={row.status === "mismatch" || row.status === "missing"}
                     mono={row.value_type === "money" || row.value_type === "date_period"}
-                    highlighted={Boolean(focusedLabel && focusedLabel.toLowerCase() === row.label.toLowerCase())}
+                    highlighted={Boolean((focusedLabel && focusedLabel.toLowerCase() === row.label.toLowerCase()) || (scrollTargetKey && scrollTargetKey === row.field_key))}
                     rowActions={
                       onPatchRowOverride ? (
                         <RowOverridePopover

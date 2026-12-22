@@ -314,8 +314,10 @@ def _apply_single_must_check(row: dict[str, Any], fv: dict[str, Any] | None, ai_
             return
         row["semantic_verdict"] = fv["verdict"]
         row["semantic_reason"] = fv["reason"]
-        if fv["verdict"] in ("equivalent", "minor_wording"):
+        if fv["verdict"] == "equivalent":
             row["status"] = "match"
+        elif fv["verdict"] == "minor_wording":
+            row["status"] = "review"
         else:
             row["status"] = "critical" if fv["severity"] == "critical" else "mismatch"
         return
@@ -438,7 +440,7 @@ def compute_unified_issue_counts(
     prop_mat = sum(1 for p in property_item_diffs if p.get("status") == "changed")
 
     if blueprint_sections:
-        bp_rows = [r for sec in blueprint_sections for r in (sec.get("rows") or []) if not r.get("is_hidden")]
+        bp_rows = [r for sec in blueprint_sections for r in (sec.get("rows") or []) if not r.get("is_hidden") and r.get("status") != "info"]
         bp_mat = sum(1 for r in bp_rows if r.get("status") in ("mismatch", "missing", "added"))
         bp_crit = sum(1 for r in bp_rows if r.get("status") in ("mismatch", "missing") and r.get("is_must_check"))
         structured_mat = bp_mat + peril_mat + prop_mat
@@ -446,14 +448,14 @@ def compute_unified_issue_counts(
         minor = sum(1 for r in (*bp_rows, *peril_diffs, *property_item_diffs) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
     else:
         mc_keys = {str(r.get("key") or "") for r in must_check_rows}
-        mc_scalar = [r for r in must_check_rows if r.get("key") not in ("property_insured_items", "chargeable_perils")]
+        mc_scalar = [r for r in must_check_rows if r.get("key") not in ("property_insured_items", "chargeable_perils") and r.get("status") != "info"]
         mc_mat = sum(1 for r in mc_scalar if r.get("status") in ("mismatch", "changed", "critical"))
         mc_crit = sum(1 for r in mc_scalar if r.get("status") == "critical" or (r.get("status") == "mismatch" and r.get("key") in _CRITICAL_MC_KEYS))
         extra_fd_mat = sum(1 for f in field_diffs if f.get("is_material") and not f.get("expected_to_differ") and str(f.get("key") or "") not in mc_keys)
         structured_mat = mc_mat + peril_mat + prop_mat + extra_fd_mat
         structured_crit = mc_crit + peril_crit
         extra_fd = [f for f in field_diffs if str(f.get("key") or "") not in mc_keys]
-        minor = sum(1 for r in (*mc_scalar, *extra_fd, *peril_diffs, *property_item_diffs) if r.get("semantic_verdict") == "minor_wording")
+        minor = sum(1 for r in (*mc_scalar, *extra_fd, *peril_diffs, *property_item_diffs) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
 
     findings = ((ai_comp or {}).get("crucial_findings") or []) if isinstance(ai_comp, dict) else []
     ai_warn = sum(1 for f in findings if isinstance(f, dict) and str(f.get("severity") or "").lower() in ("critical", "warning"))

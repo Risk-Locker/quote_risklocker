@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends
 from app.api.deps import require_nonmotor_portal_user
 from app.api.routers.common import DecimalNumberAPIRoute
 from app.non_motor.routers import (
+    clients_router,
     copilot_router,
+    intake_router,
     ledger_router,
     sessions_router,
     settings_router,
@@ -24,6 +26,8 @@ router = APIRouter(
 
 router.include_router(ledger_router)
 router.include_router(sessions_router)
+router.include_router(clients_router)
+router.include_router(intake_router)
 router.include_router(trash_router)
 router.include_router(settings_router)
 router.include_router(studio_router)

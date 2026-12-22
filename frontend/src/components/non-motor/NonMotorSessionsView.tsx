@@ -69,9 +69,12 @@ export function NonMotorSessionsView() {
 
       <LedgerBulkActionBar
         selectedCount={st.selectedIds.size}
+        isArchiveView={st.activeTab === "archive"}
         pics={st.pics}
         busy={st.bulkBusy}
         onAssignPic={(uid, name) => void st.handleBulkAction("assign_pic", uid, name)}
+        onArchive={() => void st.handleBulkAction("archive")}
+        onRestoreFromArchive={() => void st.handleBulkAction("restore_from_archive")}
         onMarkNotRenewing={() => void st.handleBulkAction("mark_not_renewing")}
         onMoveToTrash={() => void st.handleBulkAction("move_to_trash")}
         onClear={st.clearSelection}

@@ -154,10 +154,21 @@ function renderQuickSymbol(status: MatrixCellStatus) {
     return (
       <span
         data-testid="nm-cell-status-review"
-        aria-label="Needs Review"
+        aria-label="Minor Review"
         className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
       >
         <Warning size={14} weight="bold" />
+      </span>
+    );
+  }
+  if (status === "info") {
+    return (
+      <span
+        data-testid="nm-cell-status-info"
+        aria-label="Info only"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--rl-border)] bg-[#f8f9fa] text-[#64748b]"
+      >
+        <Info size={13} weight="bold" />
       </span>
     );
   }
@@ -183,10 +194,14 @@ function getValueCellStyle(status: MatrixCellStatus) {
   if (status === "review") {
     return { cellBg: "bg-[#fffbeb]/85 hover:bg-[#fef3c7]/85", textClass: "text-[#92400e]", testId: "nm-cell-value-review" };
   }
+  if (status === "info") {
+    return { cellBg: "bg-[#fafafa] hover:bg-[#f4f4f5]", textClass: "text-[#64748b]", testId: "nm-cell-value-info" };
+  }
   return { cellBg: "bg-white hover:bg-[#f5f5f7]/70", textClass: "text-[var(--rl-text-strong)]", testId: undefined };
 }
 
 export function MatrixRow({
+  dataRowKey,
   label,
   subLabel,
   gridTemplateColumns,
@@ -200,6 +215,7 @@ export function MatrixRow({
   rowActions,
   onInspectPage,
 }: {
+  dataRowKey?: string;
   label: string;
   subLabel?: string | null;
   gridTemplateColumns: string;
@@ -252,30 +268,33 @@ export function MatrixRow({
 
   return (
     <div
+      data-row-key={dataRowKey}
       style={{ gridTemplateColumns }}
       className={`grid border-b border-[var(--rl-border)] ${edgeClass} ${
-        highlighted ? "bg-[#f4f5f7]" : "bg-white hover:bg-[#fafafa]"
+        highlighted ? "bg-[#fffbeb]/70 ring-1 ring-inset ring-amber-400/60" : "bg-white hover:bg-[#fafafa]"
       } transition-colors`}
     >
-      <div className="px-3.5 py-2.5 flex items-start justify-between gap-2 min-w-0">
+      <div className="px-2.5 py-2 flex flex-col justify-center gap-1 min-w-0">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--rl-text-muted)] leading-snug">
-            {hasMismatch && <span className="h-1.5 w-1.5 bg-[var(--rl-red)] shrink-0" aria-hidden="true" />}
-            {!hasMismatch && hasReview && <span className="h-1.5 w-1.5 bg-amber-500 shrink-0" aria-hidden="true" />}
-            <span className={hasMismatch || hasReview ? "text-[var(--rl-text-strong)] font-semibold" : ""}>{label}</span>
+          <div className="flex items-start gap-1.5 text-[12px] font-medium text-[var(--rl-text-muted)] leading-snug">
+            {hasMismatch && <span className="mt-1.5 h-1.5 w-1.5 bg-[var(--rl-red)] shrink-0" aria-hidden="true" />}
+            {!hasMismatch && hasReview && <span className="mt-1.5 h-1.5 w-1.5 bg-amber-500 shrink-0" aria-hidden="true" />}
+            <span className={`min-w-0 break-words ${hasMismatch || hasReview ? "text-[var(--rl-text-strong)] font-semibold" : ""}`}>{label}</span>
           </div>
           {subLabel && (
             <div className="mt-0.5 font-mono text-[10px] text-[var(--rl-text-muted)] truncate">{subLabel}</div>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0 mt-0.5">
-          {hasReview && (
-            <span title={semanticReason || "Minor wording nuance — review recommended"} className="text-amber-600 shrink-0">
-              <Info size={13} weight="regular" />
-            </span>
-          )}
-          {rowActions}
-        </div>
+        {(hasReview || rowActions) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {hasReview && (
+              <span title={semanticReason || "Minor wording nuance — review recommended"} className="text-amber-600 shrink-0">
+                <Info size={12} weight="regular" />
+              </span>
+            )}
+            {rowActions}
+          </div>
+        )}
       </div>
 
       {cells.map((cell) => {

@@ -40,7 +40,7 @@ export function ClassListSidebar({
     <Card className="p-3 space-y-2.5 h-fit">
       <div className="flex items-center justify-between px-1">
         <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--rl-text-muted)]">
-          Insurance Classes ({classes.length})
+          Insurance Types ({classes.length})
         </span>
         <Button
           size="sm"
@@ -112,7 +112,7 @@ export function ClassListSidebar({
                     active ? "text-white/75" : "text-[var(--rl-text-muted)]"
                   }`}
                 >
-                  {rowCount}r
+                  {rowCount} {rowCount === 1 ? "field" : "fields"}
                 </span>
               </div>
               <div className={`text-[10.5px] truncate mt-0.5 ${active ? "text-white/70" : "text-[var(--rl-text-muted)]"}`}>

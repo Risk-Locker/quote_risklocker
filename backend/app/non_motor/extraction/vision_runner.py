@@ -159,6 +159,7 @@ def _build_vision_meta(
     fingerprint: dict[str, Any] | None = None, detected_class_slugs: list[str] | None = None,
     applied_pattern_ids: list[str] | None = None,
     self_correction: dict[str, Any] | None = None, consensus_summary: dict[str, Any] | None = None,
+    archive_fast_mode: bool = False,
 ) -> dict[str, Any]:
     fleet_calls = [
         {"stage": t.get("stage"), "model": t.get("model"), "lane_id": t.get("slot_id"), "status_code": t.get("status_code"), "is_success": bool(t.get("is_success")), "total_tokens": int(t.get("total_tokens") or 0), "latency_ms": int(t.get("latency_ms") or 0), "error": t.get("error")}
@@ -178,6 +179,7 @@ def _build_vision_meta(
         "structural_fingerprint": fingerprint or {},
         "detected_class_slugs": list(detected_class_slugs or []),
         "applied_pattern_ids": list(applied_pattern_ids or []),
+        "archive_fast_mode": bool(archive_fast_mode),
     }
 
 
@@ -225,7 +227,7 @@ def extract_non_motor_pdf_with_vision(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     historical_benchmarks: dict[str, Any] | None = None,
     clause_rules: list[dict[str, Any]] | None = None, skip_triage: bool = False,
-    studio_context: dict[str, Any] | None = None,
+    studio_context: dict[str, Any] | None = None, archive_fast_mode: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Hybrid Vision + PyMuPDF/pdfplumber parallel multi-pass extraction driven by Studio blueprints."""
     started_mono, telemetry, tel_lock = time.monotonic(), [], threading.Lock()
@@ -249,12 +251,17 @@ def extract_non_motor_pdf_with_vision(
         telemetry=telemetry, on_progress=on_progress, skip_triage=skip_triage, fingerprint=fingerprint,
     )
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
+    if archive_fast_mode:
+        operative_pages = operative_pages[:4]
     page_texts = extract_page_texts_and_tables(pdf_bytes, operative_pages, include_tables=True)
     scanned_set = {p for p, info in page_texts.items() if info.get("is_scanned")}
     page_images = render_page_images_for_extraction(pdf_bytes, operative_pages, scanned_pages=scanned_set)
 
     chunks = [operative_pages[i : i + OPERATIVE_BATCH_SIZE] for i in range(0, len(operative_pages), OPERATIVE_BATCH_SIZE)]
-    tasks = [(ci, pn, ch) for ci, ch in enumerate(chunks) for pn in _passes_for_chunk(ci, len(chunks), ch, triage)]
+    if archive_fast_mode:
+        tasks = [(0, pn, chunks[0]) for pn in ("core_risk", "property_financials")] if chunks else []
+    else:
+        tasks = [(ci, pn, ch) for ci, ch in enumerate(chunks) for pn in _passes_for_chunk(ci, len(chunks), ch, triage)]
     init_eta = compute_rolling_batch_eta(completed_batches=0, total_batches=len(tasks), elapsed_sec=time.monotonic() - started_mono, historical_sec_per_batch=prior_sec)
     emit_extraction_progress(on_progress, {
         "stage": "rendering_pages", "stage_label": f"Reading {len(operative_pages)} pages across {len(tasks)} focused passes...",
@@ -294,17 +301,21 @@ def extract_non_motor_pdf_with_vision(
     merged, _ = merge_extraction_batches(ordered_outputs, page_count=total_pages, triage_meta=triage, clause_rules=clause_rules, preserve_evidence=True)
     merged["detected_classes"] = resolved_slugs
     ground_extracted_payload(merged, page_texts=page_texts, operative_pages=operative_pages, total_pages=total_pages, pdf_bytes=pdf_bytes)
-    merged, self_corr_meta = run_self_correction_loop(
-        merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
-        page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
-        call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
-        blueprint=blueprint, blueprint_context=bp_block,
-    )
-    merged, consensus_meta = run_blind_consensus_verification(
-        merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
-        page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
-        call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
-    )
+    if archive_fast_mode:
+        self_corr_meta = {"status": "skipped_archive_fast_mode", "cycles_run": 0}
+        consensus_meta = {"status": "skipped_archive_fast_mode", "reason": "Archive Fast Mode enabled for historical past policy"}
+    else:
+        merged, self_corr_meta = run_self_correction_loop(
+            merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+            page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+            call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
+            blueprint=blueprint, blueprint_context=bp_block,
+        )
+        merged, consensus_meta = run_blind_consensus_verification(
+            merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+            page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+            call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
+        )
     final_math = run_decimal_math_audit(merged)
     merged["math_audit"] = final_math
     if isinstance(merged.get("premium_breakdown"), dict):
@@ -320,5 +331,6 @@ def extract_non_motor_pdf_with_vision(
         math_audit=final_math, reviewer_pass_ran=reviewer_ran,
         fingerprint=fingerprint, detected_class_slugs=resolved_slugs, applied_pattern_ids=pattern_ids,
         self_correction=self_corr_meta, consensus_summary=consensus_meta,
+        archive_fast_mode=archive_fast_mode,
     )
     return merged, meta

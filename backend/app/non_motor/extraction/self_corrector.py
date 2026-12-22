@@ -232,6 +232,7 @@ def run_self_correction_loop(
     cycles_run = 0
     healed_fields: list[str] = []
     op_set = set(operative_pages)
+    sc_status = "clean_skip"
 
     for cycle in range(1, max(1, max_cycles) + 1):
         math_audit = merged.get("math_audit") or run_decimal_math_audit(merged)
@@ -269,10 +270,15 @@ def run_self_correction_loop(
                 exclude_slot_ids=used_slots or None, max_tokens=4096,
             )
         except Exception:
+            if cycles_run == 0:
+                sc_status = "skipped_unavailable"
             break
         if not isinstance(patch, dict):
+            if cycles_run == 0:
+                sc_status = "skipped_unavailable"
             break
         cycles_run += 1
+        sc_status = "completed"
         healed = _apply_patches(merged, patch)
         healed_fields.extend(f for f in healed if f not in healed_fields)
         new_audit = run_decimal_math_audit(merged)
@@ -285,6 +291,7 @@ def run_self_correction_loop(
     final_audit = merged.get("math_audit") or run_decimal_math_audit(merged)
     _, rem_unv, _ = _find_proof_failures(merged, blueprint=blueprint, math_audit=final_audit, cycle=99)
     return merged, {
+        "status": sc_status,
         "cycles_run": cycles_run,
         "healed_fields": healed_fields,
         "remaining_math_issues": list(final_audit.get("issues") or []),
