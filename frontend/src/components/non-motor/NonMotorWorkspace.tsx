@@ -42,6 +42,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     visibleSlots: ctrl.visibleSlots,
     sectionCollapsed: ctrl.sectionCollapsed,
     uploadingSlot: ctrl.uploadingSlot,
+    smartUploading: ctrl.smartUploading,
+    swappingSlot: ctrl.swappingSlot,
     extractingSlot: ctrl.extractingSlot,
     extractingAll: ctrl.extractingAll,
     removingSlot: ctrl.removingSlot,
@@ -51,6 +53,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     focusedLabel: ctrl.focusedLabel,
     scrollTargetKey: ctrl.scrollTargetKey,
     scrollTargetNonce: ctrl.scrollTargetNonce,
+    placementOpen: ctrl.placementOpen,
+    onSetPlacementOpen: ctrl.setPlacementOpen,
     onSetMatrixDisplayMode: ctrl.selectMatrixDisplayMode,
     onSetCheckPair: ctrl.setCheckPair,
     onSetIssueSortMode: ctrl.selectIssueSortMode,
@@ -58,6 +62,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     onToggleSection: ctrl.toggleSection,
     onToggleSlot: ctrl.toggleSlot,
     onUploadFile: ctrl.handleUploadFile,
+    onSmartUploadFiles: ctrl.handleSmartUploadFiles,
+    onSwapSlot: ctrl.handleSwapSlot,
     onTriggerExtract: ctrl.handleTriggerExtract,
     onTriggerExtractAll: ctrl.handleTriggerExtractAll,
     onRemoveDocument: ctrl.handleRemoveDocument,
@@ -107,7 +113,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     activeSession.workflow_stage !== "verified_complete";
 
   return (
-    <section className="flex flex-col gap-2 lg:h-[calc(100vh-72px)] lg:min-h-[560px]">
+    <section className="flex flex-col gap-2 lg:h-[calc(100dvh-90px)] lg:min-h-[520px] lg:overflow-hidden">
       <NonMotorToolbar
         session={activeSession}
         sampleMode={ctrl.sampleMode}
@@ -126,6 +132,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         notesOpen={ctrl.notesOpen}
         hasNotes={Boolean(session.notes?.trim())}
         deletingSession={ctrl.deletingSession}
+        placementOpen={ctrl.placementOpen}
         onTitleDraftChange={ctrl.setTitleDraft}
         onStartEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(true); }}
         onCancelEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(false); }}
@@ -134,6 +141,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onRunCompare={ctrl.handleRunCompare}
         onTriggerExtractAll={ctrl.handleTriggerExtractAll}
         onOpenQuickSettings={() => ctrl.setQuickSettingsOpen(true)}
+        onTogglePlacement={() => ctrl.setPlacementOpen((v) => !v)}
         onToggleNotes={() => {
           if (!ctrl.notesOpen) ctrl.setNotesDraft(session.notes || "");
           ctrl.setNotesOpen((v) => !v);
@@ -171,6 +179,11 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         locked={Boolean(activeSession.final_locked_at)}
         canApprovePolicy={canApprovePolicy}
         busy={Boolean(ctrl.mutatingOverride || ctrl.verifyingStage)}
+        showViewControls={ctrl.sampleMode || activeSession.ready_count > 0}
+        matrixDisplayMode={ctrl.matrixDisplayMode}
+        issueSortMode={ctrl.issueSortMode}
+        onSelectMatrixDisplayMode={ctrl.selectMatrixDisplayMode}
+        onSelectIssueSortMode={ctrl.selectIssueSortMode}
         onJumpNextIssue={ctrl.handleJumpNextIssue}
         onApproveAndLock={() => {
           if (!ctrl.sampleMode) void ctrl.handleToggleLock(true);
@@ -210,13 +223,18 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
           </Group>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto">{renderPane("workspace")}</div>
+        <div className="flex-1 min-h-0 overflow-hidden">{renderPane("workspace")}</div>
       )}
 
       {sheetPane && (
         <>
           <div className="fixed inset-0 z-30 bg-black/20" onClick={ctrl.closeAllDrawers} />
-          <div className={`fixed inset-y-0 right-0 z-40 ${sheetWidthClass} bg-white border-l border-[var(--rl-border)] shadow-[var(--rl-shadow-lift)] p-2`}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheetPane === "pdf" ? "PDF Viewer" : "AI Review Panel"}
+            className={`fixed inset-y-0 right-0 z-40 h-dvh overscroll-contain ${sheetWidthClass} bg-white border-l border-[var(--rl-border)] shadow-[var(--rl-shadow-lift)] p-2`}
+          >
             {renderPane(sheetPane)}
           </div>
         </>
@@ -228,6 +246,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         session={activeSession}
         sampleMode={ctrl.sampleMode}
         busy={Boolean(ctrl.mutatingOverride)}
+        onUpdateSessionClasses={ctrl.sampleMode ? undefined : ctrl.handleUpdateSessionClasses}
         onPatchRowOverride={ctrl.sampleMode ? undefined : ctrl.handlePatchRowOverride}
         onRefreshSession={ctrl.refreshSession}
       />

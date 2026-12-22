@@ -187,53 +187,53 @@ export function TemplateSectionCard({
         <table className="w-full text-left border-collapse text-[12px]">
           <thead>
             <tr className="border-b border-[var(--rl-border)]/70 bg-white text-[10px] font-bold uppercase tracking-wider text-[var(--rl-text-muted)]">
-              <th className="py-2 px-3" title="What you see on the comparison table">Field Name</th>
-              <th className="py-2 px-2" title="Helps format and compare this info properly">Kind of Info</th>
-              <th className="py-2 px-2" title="How strictly to compare last year vs renewal">How to Check</th>
-              <th className="py-2 px-2 text-center" title="Must pass before policy gets a Green Light">Required for Green Light</th>
-              <th className="py-2 px-2 text-center" title="Auto-hide when not printed on the PDF">Hide When Blank</th>
-              <th className="py-2 px-2" title="Tell the AI where to look or what to ignore">Note for AI</th>
-              <th className="py-2 px-3 text-right">Move / Remove</th>
+              <th className="py-2 px-2" title="What you see on the comparison table">Field Name</th>
+              <th className="py-2 px-1.5" title="Helps format and compare this info properly">Kind of Info</th>
+              <th className="py-2 px-1.5" title="How strictly to compare last year vs renewal">How to Check</th>
+              <th className="py-2 px-1.5 text-center" title="Must pass before policy gets a Green Light">Required for Green Light</th>
+              <th className="py-2 px-1.5 text-center" title="Auto-hide when not printed on the PDF">Hide When Blank</th>
+              <th className="py-2 px-1.5" title="Tell the AI where to look or what to ignore">Note for AI</th>
+              <th className="py-2 px-2 text-right">Move / Remove</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--rl-border)]/60">
             {section.rows.map((r, rIdx) => (
               <tr key={r.id} className={!r.is_active ? "opacity-50 bg-[#f8f9fa]" : ""}>
-                <td className="py-2 px-3 font-medium text-[var(--rl-text-strong)]" title={`Field Name: ${r.label}`}>
+                <td className="py-2 px-2 font-medium text-[var(--rl-text-strong)]" title={`Field Name: ${r.label}`}>
                   <div>{r.label}</div>
                 </td>
-                <td className="py-2 px-2">
+                <td className="py-2 px-1.5">
                   <select
                     aria-label={`Kind of Info for ${r.label}`}
                     value={r.value_type}
                     onChange={(e) => void onUpdateRow(r.id, { value_type: e.target.value as StudioValueType })}
-                    className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[11px]"
+                    className="w-full max-w-[96px] rounded border border-[var(--rl-border)] bg-white px-1 py-0.5 text-[11px]"
                   >
                     {VALUE_TYPE_OPTIONS.map((vt) => <option key={vt.value} value={vt.value} title={vt.helper}>{vt.label}</option>)}
                   </select>
                 </td>
-                <td className="py-2 px-2">
+                <td className="py-2 px-1.5">
                   <select
                     aria-label={`How to Check for ${r.label}`}
                     value={r.compare_mode}
                     onChange={(e) => void onUpdateRow(r.id, { compare_mode: e.target.value as StudioCompareMode })}
-                    className="rounded border border-[var(--rl-border)] bg-white px-1.5 py-0.5 text-[11px]"
+                    className="w-full max-w-[200px] rounded border border-[var(--rl-border)] bg-white px-1 py-0.5 text-[11px]"
                   >
                     {COMPARE_MODE_OPTIONS.map((cm) => <option key={cm.value} value={cm.value} title={cm.helper}>{cm.label}</option>)}
                   </select>
                 </td>
-                <td className="py-2 px-2 text-center">
+                <td className="py-2 px-1.5 text-center">
                   <input type="checkbox" aria-label={`Required for Green Light: ${r.label}`} checked={r.is_must_check} onChange={() => void onUpdateRow(r.id, { is_must_check: !r.is_must_check })} />
                 </td>
-                <td className="py-2 px-2 text-center">
+                <td className="py-2 px-1.5 text-center">
                   <input type="checkbox" aria-label={`Hide When Blank: ${r.label}`} checked={r.hide_when_empty} onChange={() => void onUpdateRow(r.id, { hide_when_empty: !r.hide_when_empty })} />
                 </td>
-                <td className="py-2 px-2 max-w-[260px]">
+                <td className="py-2 px-1.5 max-w-[140px]">
                   <span className="text-[11px] text-[var(--rl-text-muted)] line-clamp-2" title={r.ai_extraction_hint}>
                     {r.ai_extraction_hint || "—"}
                   </span>
                 </td>
-                <td className="py-2 px-3 text-right whitespace-nowrap">
+                <td className="py-2 px-2 text-right whitespace-nowrap">
                   <div className="inline-flex items-center gap-1">
                     <button type="button" title="Move up" aria-label={`Move ${r.label} up`} disabled={busy || rIdx === 0} onClick={() => moveRow(rIdx, -1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowUp size={10} weight="bold" /></button>
                     <button type="button" title="Move down" aria-label={`Move ${r.label} down`} disabled={busy || rIdx === section.rows.length - 1} onClick={() => moveRow(rIdx, 1)} className="rounded border border-[var(--rl-border)] p-0.5 disabled:opacity-35 cursor-pointer"><ArrowDown size={10} weight="bold" /></button>

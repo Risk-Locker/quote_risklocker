@@ -214,6 +214,12 @@ export interface NonMotorExtractionMeta {
   total_tokens?: number;
   math_verified?: boolean;
   progress?: NonMotorProgressMeta;
+  placement?: {
+    reason?: string;
+    detected_role?: string;
+    period_end?: string | null;
+    is_scanned?: boolean;
+  };
 }
 
 export interface NonMotorDocumentDetail {
@@ -499,6 +505,8 @@ export interface WorkspaceLayoutProps {
   visibleSlots: NonMotorSlotKey[];
   sectionCollapsed: Record<string, boolean>;
   uploadingSlot: NonMotorSlotKey | null;
+  smartUploading?: boolean;
+  swappingSlot?: NonMotorSlotKey | null;
   extractingSlot: NonMotorSlotKey | null;
   extractingAll?: boolean;
   removingSlot: NonMotorSlotKey | null;
@@ -508,6 +516,8 @@ export interface WorkspaceLayoutProps {
   focusedLabel: string | null;
   scrollTargetKey?: string | null;
   scrollTargetNonce?: number;
+  placementOpen?: boolean;
+  onSetPlacementOpen?: (open: boolean) => void;
   onSetMatrixDisplayMode: (mode: NonMotorMatrixDisplayMode) => void;
   onSetCheckPair: (pair: NonMotorCheckPair) => void;
   onSetIssueSortMode: (mode: NonMotorIssueSortMode) => void;
@@ -515,8 +525,10 @@ export interface WorkspaceLayoutProps {
   onToggleSection: (key: string) => void;
   onToggleSlot: (slot: NonMotorSlotKey) => void;
   onUploadFile: (slot: NonMotorSlotKey, file: File) => void;
+  onSmartUploadFiles?: (files: File[]) => void;
+  onSwapSlot?: (fromSlot: NonMotorSlotKey, toSlot: NonMotorSlotKey) => void;
   onTriggerExtract: (slot: NonMotorSlotKey, options?: { skipTriage?: boolean }) => void;
-  onTriggerExtractAll?: (options?: { skipTriage?: boolean }) => void;
+  onTriggerExtractAll?: (options?: { skipTriage?: boolean; onlyUnextracted?: boolean }) => void;
   onRemoveDocument: (slot: NonMotorSlotKey) => void;
   onRunCompare: () => void;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;

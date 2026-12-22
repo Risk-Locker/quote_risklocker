@@ -186,12 +186,12 @@ export function NonMotorTrashView() {
   const totalCount = data.sessions.length + data.documents.length;
 
   return (
-    <section className="w-full max-w-full min-w-0 space-y-4">
+    <section className="w-full max-w-full min-w-0 space-y-4 pb-24">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[28px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">Non-Motor Trash</h1>
+          <h1 className="text-[28px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)] text-balance">Non-Motor Trash</h1>
           <p className="mt-1 text-[13.5px] text-[var(--rl-text-muted)]">
-            Soft-deleted Non-Motor Ledger deals, manual PDF deletes, and replaced slot revisions inside <code>rl_nonmotor</code>.
+            Soft-deleted Non-Motor deals, removed PDFs, and replaced versions.
           </p>
         </div>
         {isAdmin && totalCount > 0 && (
@@ -361,7 +361,7 @@ export function NonMotorTrashView() {
         }}
       />
       <ConfirmDialog open={Boolean(confirmForever)} onOpenChange={(o) => !o && setConfirmForever(null)} title="Permanently delete from Non-Motor?" message={confirmForever ? `"${confirmForever.label}" and its PDF storage object will be purged permanently.` : undefined} confirmLabel="Delete Forever" loading={busy} onConfirm={() => void deleteForever()} />
-      <ConfirmDialog open={confirmBulkDelete} onOpenChange={setConfirmBulkDelete} title={`Permanently Delete ${selectedKeys.size} Item(s)?`} message="Selected deals and PDFs will be purged permanently from rl_nonmotor and storage." confirmLabel="Delete Forever" loading={busy} onConfirm={() => void runBulkAction("delete")} />
+      <ConfirmDialog open={confirmBulkDelete} onOpenChange={setConfirmBulkDelete} title={`Permanently Delete ${selectedKeys.size} Item(s)?`} message="Selected deals and PDFs will be permanently removed from Non-Motor storage." confirmLabel="Delete Forever" loading={busy} onConfirm={() => void runBulkAction("delete")} />
       <ConfirmDialog open={confirmEmpty} onOpenChange={setConfirmEmpty} title="Empty Non-Motor Trash?" message="All soft-deleted Non-Motor deals and PDFs will be permanently purged." confirmLabel="Empty Trash" loading={busy} onConfirm={() => void emptyTrash()} />
     </section>
   );

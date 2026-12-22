@@ -37,10 +37,13 @@ from app.non_motor.sessions import (
     delete_session,
     fetch_slot_pdf_bytes,
     get_session_detail,
+    list_non_motor_activity,
     remove_slot_document,
+    smart_upload_session_documents,
     start_all_slots_extraction,
     start_session_ai_comparison,
     start_slot_extraction,
+    swap_or_move_slot_document,
     update_session,
     upload_slot_document,
 )
@@ -53,6 +56,14 @@ class NonMotorSessionCreateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     policy_class: str | None = Field(default=None, max_length=80)
     notes: str | None = Field(default=None, max_length=10000)
+    client_id: str | None = Field(default=None, max_length=64)
+    client_name: str | None = Field(default=None, max_length=255)
+
+
+class SlotSwapRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_slot: str = Field(..., min_length=1, max_length=40)
+    to_slot: str = Field(..., min_length=1, max_length=40)
 
 
 class NonMotorSessionUpdateRequest(BaseModel):
@@ -101,13 +112,31 @@ def non_motor_portal_summary(
     }
 
 
+@sessions_router.get("/activity")
+def non_motor_activity_feed(
+    limit: int = Query(default=50, ge=1, le=100),
+    _auth: AuthContext = Depends(current_auth),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return list_non_motor_activity(db, limit=limit)
+
+
 @sessions_router.post("/sessions")
 def non_motor_create_session(
     payload: NonMotorSessionCreateRequest,
     op: Any = Depends(require_nonmotor_operator),
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
-    return create_session(db, title=payload.title, policy_class=payload.policy_class, notes=payload.notes, user_id=str(op.id), user_email=op.email)
+    return create_session(
+        db,
+        title=payload.title,
+        policy_class=payload.policy_class,
+        notes=payload.notes,
+        user_id=str(op.id),
+        user_email=op.email,
+        client_id=payload.client_id,
+        client_name=payload.client_name,
+    )
 
 
 @sessions_router.get("/sessions/{session_id}")
@@ -128,6 +157,43 @@ def non_motor_update_session(
 @sessions_router.delete("/sessions/{session_id}")
 def non_motor_delete_session(session_id: str, _op: Any = Depends(require_nonmotor_operator), db: Session = Depends(get_nonmotor_db)) -> dict[str, Any]:
     return delete_session(db, session_id)
+
+
+@sessions_router.post("/sessions/{session_id}/documents/smart-upload")
+async def non_motor_smart_upload_documents(
+    session_id: str,
+    files: list[UploadFile] = File(...),
+    op: Any = Depends(require_nonmotor_operator),
+    settings: Settings = Depends(settings_dep),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    loaded: list[tuple[str, bytes]] = []
+    for f in files:
+        raw_bytes = await f.read()
+        loaded.append((f.filename or "document.pdf", raw_bytes))
+    return smart_upload_session_documents(
+        db,
+        settings,
+        session_id=session_id,
+        files=loaded,
+        user_id=str(op.id),
+        user_email=op.email,
+    )
+
+
+@sessions_router.post("/sessions/{session_id}/documents/swap")
+def non_motor_swap_slot_documents(
+    session_id: str,
+    payload: SlotSwapRequest,
+    _op: Any = Depends(require_nonmotor_operator),
+    db: Session = Depends(get_nonmotor_db),
+) -> dict[str, Any]:
+    return swap_or_move_slot_document(
+        db,
+        session_id=session_id,
+        from_slot=payload.from_slot,
+        to_slot=payload.to_slot,
+    )
 
 
 @sessions_router.post("/sessions/{session_id}/documents/{slot}")
@@ -262,6 +328,7 @@ def non_motor_extract_document(
 def non_motor_extract_all_documents(
     session_id: str,
     skip_triage: bool = Query(default=False),
+    only_unextracted: bool = Query(default=False),
     op: Any = Depends(require_nonmotor_operator),
     settings: Settings = Depends(settings_dep),
     db: Session = Depends(get_nonmotor_db),
@@ -272,6 +339,7 @@ def non_motor_extract_all_documents(
         session_id=session_id,
         actor_user_id=str(op.id),
         skip_triage=skip_triage,
+        only_unextracted=only_unextracted,
     )
 
 

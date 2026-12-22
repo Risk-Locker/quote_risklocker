@@ -2,8 +2,7 @@
 
 import Link from "next/link";
 import type { Route } from "next";
-import type { RefObject } from "react";
-import { ArrowsClockwise, CloudArrowUp, Cpu, Plus, UploadSimple } from "@phosphor-icons/react";
+import { ArrowsClockwise, Cpu, Plus } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { NonMotorHealthResponse } from "../types";
 import type { LedgerCounts, UrgencyTab } from "./useNonMotorLedgerState";
@@ -12,12 +11,9 @@ interface LedgerKpiAndAiStripProps {
   health: NonMotorHealthResponse | null;
   counts: LedgerCounts;
   activeTab: UrgencyTab;
-  quickUploading: boolean;
   loading: boolean;
-  quickDropInputRef: RefObject<HTMLInputElement | null>;
   onSelectTab: (tab: UrgencyTab) => void;
   onRefresh: () => void;
-  onQuickDropFiles: (files: FileList | null) => void;
   onOpenCreate: () => void;
 }
 
@@ -35,8 +31,8 @@ const SMART_VIEWS: Array<{ key: UrgencyTab; label: string; critical?: boolean }>
 ];
 
 export function LedgerKpiAndAiStrip({
-  health, counts, activeTab, quickUploading, loading, quickDropInputRef,
-  onSelectTab, onRefresh, onQuickDropFiles, onOpenCreate,
+  health, counts, activeTab, loading,
+  onSelectTab, onRefresh, onOpenCreate,
 }: LedgerKpiAndAiStripProps) {
   const aiMode = health?.ai_engine?.mode;
   const dedicatedCount = health?.ai_engine?.dedicated_keys_count ?? 0;
@@ -73,17 +69,6 @@ export function LedgerKpiAndAiStrip({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={quickDropInputRef}
-            type="file"
-            multiple
-            accept="application/pdf,.pdf"
-            className="hidden"
-            onChange={(e) => {
-              onQuickDropFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
           <button
             type="button"
             onClick={onRefresh}
@@ -93,30 +78,15 @@ export function LedgerKpiAndAiStrip({
             className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-white px-2.5 text-[12px] font-semibold text-[#111318] hover:border-[#111318] transition-colors cursor-pointer disabled:opacity-50"
           >
             <ArrowsClockwise size={14} weight="bold" className={loading ? "animate-spin" : ""} />
-            <span className="hidden sm:inline">Sync</span>
+            <span className="hidden sm:inline">Refresh</span>
           </button>
-          <Link href={"/non-motor/intake" as Route}>
-            <Button type="button" variant="secondary" size="sm" icon={<UploadSimple size={15} weight="bold" />}>
-              Upload Policies
-            </Button>
-          </Link>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            loading={quickUploading}
-            icon={<CloudArrowUp size={15} weight="bold" />}
-            onClick={() => quickDropInputRef.current?.click()}
-          >
-            Quick Drop Existing PDF
-          </Button>
           <Button type="button" variant="primary" size="sm" icon={<Plus size={15} weight="bold" />} onClick={onOpenCreate}>
-            New Deal
+            New Policy Deal
           </Button>
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-b border-[#d8dae0] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex items-center justify-between gap-3 border-b border-[#d8dae0] overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <nav className="flex items-center gap-1 min-w-max" aria-label="Non-Motor Ledger smart views">
           {SMART_VIEWS.map((view) => {
             const active = activeTab === view.key;
@@ -127,7 +97,7 @@ export function LedgerKpiAndAiStrip({
                 key={view.key}
                 type="button"
                 onClick={() => onSelectTab(view.key)}
-                className={`relative inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
+                className={`relative inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
                   active
                     ? isCriticalCount
                       ? "border-[#ed1c24] text-[#ed1c24] font-bold"

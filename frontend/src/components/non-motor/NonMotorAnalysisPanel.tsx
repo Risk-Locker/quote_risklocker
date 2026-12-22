@@ -95,6 +95,7 @@ export function NonMotorAnalysisPanel({
             <button
               type="button"
               onClick={onClose}
+              aria-label="Hide AI Review"
               title="Hide AI Review"
               className="rounded p-1 text-[var(--rl-text-muted)] hover:bg-[var(--rl-bg)] hover:text-[var(--rl-text-strong)] cursor-pointer"
             >
@@ -105,7 +106,7 @@ export function NonMotorAnalysisPanel({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+      <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-4">
         {session.ready_count < 2 ? (
           <div className="rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] bg-[var(--rl-bg)]/50 p-4 text-[12px] text-[var(--rl-text-muted)] space-y-2">
             <div className="font-bold text-[var(--rl-text-strong)]">Extract 2+ PDFs for AI Review</div>

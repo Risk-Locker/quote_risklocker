@@ -33,6 +33,7 @@ export function useNonMotorWorkspaceController(sessionId: string) {
   const [inspectTarget, setInspectTarget] = useState<PdfInspectTarget>({ nonce: 0 });
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
+  const [placementOpen, setPlacementOpen] = useState(false);
   const [scrollTargetKey, setScrollTargetKey] = useState<string | null>(null);
   const [scrollTargetNonce, setScrollTargetNonce] = useState(0);
   const [issueJumpIdx, setIssueJumpIdx] = useState(0);
@@ -71,13 +72,19 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     fetchSession(false);
   }, [fetchSession]);
 
+  const docsSignature = useMemo(() => {
+    if (!session || sampleMode) return "";
+    return SLOT_ORDER.map((s) => `${s}:${session.documents[s]?.sha256 || session.documents[s]?.id || ""}`).join("|");
+  }, [session, sampleMode]);
+
   useEffect(() => {
-    if (!session || sampleMode) return;
+    if (!session || sampleMode || !docsSignature) return;
     for (const slot of SLOT_ORDER) {
       const doc = session.documents[slot];
       if (doc) preloadPdfDocument(session.id, slot, doc.sha256 || doc.id);
     }
-  }, [session, sampleMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docsSignature, sampleMode]);
 
   const anyBackgroundRunning = useMemo(() => {
     if (!session || sampleMode) return false;
@@ -89,8 +96,38 @@ export function useNonMotorWorkspaceController(sessionId: string) {
 
   useEffect(() => {
     if (!anyBackgroundRunning) return;
-    const timer = setInterval(() => fetchSession(true), 900);
-    return () => clearInterval(timer);
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = (delayMs: number) => {
+      if (!alive) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (!alive) return;
+        if (typeof document !== "undefined" && document.hidden) {
+          schedule(3000);
+          return;
+        }
+        await fetchSession(true);
+        schedule(2500);
+      }, delayMs);
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden && alive) {
+        void fetchSession(true);
+        schedule(2500);
+      }
+    };
+    schedule(2500);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
   }, [anyBackgroundRunning, fetchSession]);
 
   const activeSession = useMemo(() => {
@@ -198,6 +235,7 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     editingTitle, setEditingTitle, titleDraft, setTitleDraft, savingTitle,
     notesOpen, setNotesOpen, notesDraft, setNotesDraft, savingNotes,
     quickSettingsOpen, setQuickSettingsOpen,
+    placementOpen, setPlacementOpen,
     scrollTargetKey, scrollTargetNonce, handleJumpNextIssue, refreshSession,
     inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage,
     inspectTarget, clearInspectTargetAndSelectSlot, focusedLabel, setFocusedLabel,

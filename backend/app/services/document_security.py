@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
@@ -145,6 +146,118 @@ def _inspect_pdf(path: Path, max_pages: int = MAX_PDF_PAGES) -> dict:
         return {"pages": document.page_count, "structure": "clean", "structure_engine": "pikepdf+PyMuPDF"}
     finally:
         document.close()
+
+
+def _strip_action_dict(obj: Any, stripped: set[str]) -> None:
+    if not isinstance(obj, pikepdf.Dictionary):
+        return
+    if "/AA" in obj:
+        del obj["/AA"]
+        stripped.add("automatic_action")
+    action = obj.get("/A")
+    if isinstance(action, pikepdf.Dictionary):
+        act_type = action.get("/S")
+        if act_type == "/JavaScript":
+            del obj["/A"]
+            stripped.add("javascript")
+        elif act_type == "/Launch":
+            del obj["/A"]
+            stripped.add("launch_action")
+
+
+def sanitize_pdf_bytes(raw_bytes: bytes, *, max_pages: int = MAX_PDF_PAGES) -> tuple[bytes, dict]:
+    """Strip active PDF scripts/actions (JavaScript, OpenAction, XFA, Launch) while keeping insurer PDFs intact."""
+    stripped: set[str] = set()
+    try:
+        with pikepdf.open(io.BytesIO(raw_bytes)) as pdf:
+            if len(pdf.attachments):
+                for key in list(pdf.attachments.keys()):
+                    del pdf.attachments[key]
+                stripped.add("embedded_file")
+            root = pdf.Root
+            if "/OpenAction" in root:
+                del root["/OpenAction"]
+                stripped.add("open_action")
+            if "/AA" in root:
+                del root["/AA"]
+                stripped.add("automatic_action")
+            names = root.get("/Names")
+            if isinstance(names, pikepdf.Dictionary):
+                for bad_key, label in (("/JavaScript", "javascript"), ("/EmbeddedFiles", "embedded_file")):
+                    if bad_key in names:
+                        del names[bad_key]
+                        stripped.add(label)
+            acro_form = root.get("/AcroForm")
+            if isinstance(acro_form, pikepdf.Dictionary):
+                if "/XFA" in acro_form:
+                    del acro_form["/XFA"]
+                    stripped.add("xfa_form")
+                fields = acro_form.get("/Fields")
+                if isinstance(fields, pikepdf.Array):
+                    for field in fields:
+                        _strip_action_dict(field, stripped)
+            for page in pdf.pages:
+                if "/AA" in page:
+                    del page["/AA"]
+                    stripped.add("automatic_action")
+                annots = page.get("/Annots")
+                if isinstance(annots, pikepdf.Array):
+                    for annot in annots:
+                        _strip_action_dict(annot, stripped)
+            if stripped:
+                pdf.remove_unreferenced_resources()
+                out_buf = io.BytesIO()
+                pdf.save(out_buf, compress_streams=True)
+                clean_bytes = out_buf.getvalue()
+            else:
+                clean_bytes = raw_bytes
+    except pikepdf.PasswordError as exc:
+        raise ValueError("This PDF is password-protected. Please unlock or print-to-PDF first and upload again.") from exc
+    except pikepdf.PdfError as exc:
+        raise ValueError("This PDF is unreadable or damaged. Try printing/saving it as a new PDF first.") from exc
+
+    try:
+        document = fitz.open(stream=clean_bytes, filetype="pdf")
+    except Exception as exc:
+        raise ValueError("This PDF is unreadable or damaged. Try printing/saving it as a new PDF first.") from exc
+    try:
+        if document.needs_pass:
+            raise ValueError("This PDF is password-protected. Please unlock or print-to-PDF first and upload again.")
+        if document.page_count < 1:
+            raise ValueError("This PDF has no readable pages.")
+        if document.page_count > max_pages:
+            raise ValueError(f"PDFs may contain up to {max_pages} pages.")
+        for page in document:
+            rect = page.rect
+            if rect.width <= 0 or rect.height <= 0 or rect.width > 20000 or rect.height > 20000:
+                raise ValueError("This PDF contains an invalid page size.")
+        return clean_bytes, {
+            "pages": int(document.page_count),
+            "structure": "sanitized_clean" if stripped else "clean",
+            "stripped_markers": sorted(stripped),
+            "structure_engine": "pikepdf+PyMuPDF",
+        }
+    finally:
+        document.close()
+
+
+@contextmanager
+def quarantined_sanitized_pdf(data: bytes, settings: Settings) -> Generator[tuple[bytes, dict], None, None]:
+    """Sanitize active content in memory, run optional malware scanner, and yield safe clean PDF bytes."""
+    clean_bytes, structure = sanitize_pdf_bytes(data, max_pages=settings.max_pdf_pages)
+    if settings.require_malware_scanner:
+        with qc_temp_directory("quarantine-clean-") as directory:
+            path = directory / f"{uuid4()}.pdf"
+            path.write_bytes(clean_bytes)
+            malware = _scan_malware(path, True)
+    else:
+        malware = _scan_malware(Path("."), False)
+    scan = {
+        **structure,
+        **malware,
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+    }
+    yield clean_bytes, scan
 
 
 @contextmanager

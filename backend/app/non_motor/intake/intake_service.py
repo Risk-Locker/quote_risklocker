@@ -229,7 +229,11 @@ def add_files_to_batch(
     for orig_name, raw_bytes in files:
         safe_name = _safe_filename(orig_name)
         try:
-            page_count = _validate_and_scan_pdf(raw_bytes, orig_name, settings)
+            scan_out = _validate_and_scan_pdf(raw_bytes, orig_name, settings)
+            if isinstance(scan_out, tuple):
+                raw_bytes, page_count = scan_out
+            else:
+                page_count = int(scan_out)
         except AppError as exc:
             bad_item = NonMotorIntakeItem(
                 batch_id=batch.id,

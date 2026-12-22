@@ -663,6 +663,113 @@ async function installNonMotorMocks(
     if (url.includes("/api/realtime/activity")) return route.fulfill({ status: 204, body: "" });
     if (url.includes("/api/users")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ users: [] }) });
     if (url.includes("/api/non-motor/health")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "Ready", portal: "non_motor", database_isolated: true, schema_stage: "ledger_v3", storage_bucket: "risklocker-nonmotor-pdfs", ai_engine: { ai_ready: true, mode: "dedicated", dedicated_keys_count: 1, shared_fallback_keys_count: 0, key_labels: ["NM-1"] } }) });
+    if (url.includes("/api/non-motor/activity")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          running_count: 1,
+          running: [
+            {
+              id: "doc:doc-run-1",
+              kind: "extraction",
+              session_id: "sess-1",
+              session_title: "BCB HEIGHTS SDN BHD",
+              slot: "renewal_quotation",
+              slot_label: "02 Renewal Quote",
+              filename: "quote.pdf",
+              page_count: 5,
+              status: "extracting",
+              progress_pct: 58,
+              stage_label: "Reading PDF pages...",
+              started_at: "2026-12-22T07:00:00Z",
+              completed_at: null,
+              updated_at: "2026-12-22T07:00:20Z",
+              duration_seconds: null,
+              error: null,
+            },
+          ],
+          recent: [
+            {
+              id: "doc:doc-done-1",
+              kind: "extraction",
+              session_id: "sess-1",
+              session_title: "BCB HEIGHTS SDN BHD",
+              slot: "existing_policy",
+              slot_label: "01 Existing Policy",
+              filename: "existing.pdf",
+              page_count: 2,
+              status: "ready",
+              progress_pct: 100,
+              stage_label: "Finished",
+              started_at: "2026-12-22T06:58:00Z",
+              completed_at: "2026-12-22T06:58:18Z",
+              updated_at: "2026-12-22T06:58:18Z",
+              duration_seconds: 18,
+              error: null,
+            },
+            {
+              id: "doc:doc-fail-1",
+              kind: "extraction",
+              session_id: "sess-1",
+              session_title: "Old Fire Deal",
+              slot: "renewal_policy",
+              slot_label: "03 Renewal Policy",
+              filename: "broken.pdf",
+              page_count: 3,
+              status: "failed",
+              progress_pct: 0,
+              stage_label: "Needs attention",
+              started_at: "2026-12-22T06:50:00Z",
+              completed_at: null,
+              updated_at: "2026-12-22T06:50:10Z",
+              duration_seconds: null,
+              error: "Temporary timeout — please retry.",
+            },
+          ],
+        }),
+      });
+    }
+    if (url.includes("/api/non-motor/sessions/sess-new/documents/swap") && method === "POST") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...MOCK_SESSION_DETAIL,
+          id: "sess-new",
+          title: "Fresh Policy Deal",
+          ready_count: 0,
+          uploaded_count: 2,
+          comparison_status: "idle",
+          comparison_summary: undefined,
+          documents: {
+            existing_policy: { ...MOCK_SESSION_DETAIL.documents.renewal_quotation, id: "n-2", slot: "existing_policy", extraction_status: "uploaded", extraction_meta: { placement: { reason: "Swapped into 01 Existing Policy" } } },
+            renewal_quotation: { ...MOCK_SESSION_DETAIL.documents.existing_policy, id: "n-1", slot: "renewal_quotation", extraction_status: "uploaded", extraction_meta: { placement: { reason: "Swapped into 02 Renewal Quote" } } },
+            renewal_policy: null,
+          },
+        }),
+      });
+    }
+    if (url.includes("/api/non-motor/sessions/sess-new")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...MOCK_SESSION_DETAIL,
+          id: "sess-new",
+          title: "Fresh Policy Deal",
+          ready_count: 0,
+          uploaded_count: 2,
+          comparison_status: "idle",
+          comparison_summary: undefined,
+          documents: {
+            existing_policy: { ...MOCK_SESSION_DETAIL.documents.existing_policy, id: "n-1", extraction_status: "uploaded", extraction_meta: { placement: { reason: "Earlier policy date (31/12/2025)" } } },
+            renewal_quotation: { ...MOCK_SESSION_DETAIL.documents.renewal_quotation, id: "n-2", extraction_status: "uploaded", extraction_meta: { placement: { reason: "Detected as a Quotation / Renewal Offer" } } },
+            renewal_policy: null,
+          },
+        }),
+      });
+    }
     if (url.includes("/api/non-motor/pics")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ pics: [{ id: "u-pic-1", name: "Aisyah NM", email: "aisyah@risklocker.test", portal_role: "admin" }] }) });
     if (url.includes("/api/non-motor/ledger")) {
       const isArchive = url.includes("urgency=archive");
@@ -1093,8 +1200,17 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByRole("button", { name: /Checkmarks/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Side-by-Side Text/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Problems First/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Re-detect All", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Re-detect", exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: "More workspace actions" }).click();
+    await expect(page.getByRole("button", { name: "Re-detect All PDFs" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Lock as Final" })).toBeVisible();
+    await page.getByRole("button", { name: "Lock as Final" }).click();
+    await page.getByRole("button", { name: "More workspace actions" }).click();
+    await expect(page.getByRole("button", { name: "Unlock Final Version" })).toBeVisible();
+    await page.getByRole("button", { name: "Unlock Final Version" }).click();
+    await page.getByRole("button", { name: "Existing Policy actions" }).click();
+    await expect(page.getByRole("button", { name: "Re-detect", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.mouse.click(10, 10);
     await expect(page.getByLabel("Open Non-Motor AI Copilot")).toHaveCount(0);
 
     // Checkmarks mode shows crisp symbols for Quote/Renewal and full Master Key text for Existing Policy
@@ -1102,14 +1218,9 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByTestId("nm-cell-status-match").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-mismatch").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-review").first()).toBeVisible();
-    await expect(page.getByRole("button", { name: "Lock as Final" })).toBeVisible();
-    await page.getByRole("button", { name: "Lock as Final" }).click();
-    await expect(page.getByRole("button", { name: "Locked" })).toBeVisible();
-    await page.getByRole("button", { name: "Locked" }).click();
-    await expect(page.getByRole("button", { name: "Lock as Final" })).toBeVisible();
 
     const chromeHeight = await page.getByTestId("nm-top-chrome").evaluate((el) => el.getBoundingClientRect().height);
-    expect(chromeHeight).toBeLessThanOrEqual(165);
+    expect(chromeHeight).toBeLessThanOrEqual(85);
     for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 1107, height: 938 }]) {
       await page.setViewportSize(vp);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -1164,9 +1275,12 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     };
     await installNonMotorMocks(page, tracker);
 
-    // 1. Ledger + Archive tab
+    // 1. Ledger + Archive tab (auto-detect Upload Policies & Quick Drop removed — clean New Policy Deal CTA)
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/non-motor");
+    await expect(page.getByRole("button", { name: "New Policy Deal" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Upload Policies" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Quick Drop Existing PDF" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Archive/i })).toBeVisible();
     await page.getByRole("button", { name: /Archive/i }).click();
     await expect(page.getByText("Archived · 2022")).toBeVisible();
@@ -1174,16 +1288,32 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByRole("button", { name: "Restore to Active" })).toBeVisible();
     await snap(page, "v36-ledger-archive.png");
 
-    // 2. Workspace at 1440x900 with Green Light bar, visible Re-detect & ALL 3 full slot headers
+    // 2. Workspace at 1440x900 with decluttered 1-row toolbar, Green Light bar & 3 clean slot headers
     await page.goto("/non-motor/sessions/sess-1");
     await expect(page.getByTestId("nm-green-light-bar")).toBeVisible();
     await expect(page.getByText(/6 of 10 Required Checks Green/i)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Re-detect All", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Re-detect", exact: true })).toHaveCount(3);
-    await expect(page.getByRole("button", { name: "Replace", exact: true })).toHaveCount(3);
+    await expect(page.getByTestId("nm-activity-tray")).toBeVisible();
     await expect(page.getByRole("button", { name: "PDF", exact: true })).toHaveCount(4); // 3 slot headers + toolbar PDF toggle
     await expect(page.getByText("Ready", { exact: true })).toHaveCount(3);
     await snap(page, "v36-workspace-1440.png");
+
+    // 2b. Fresh blank/pending policy shows clean 3-box placement stage + Swap + Extract with AI (no empty table!)
+    await page.goto("/non-motor/sessions/sess-new");
+    await expect(page.getByTestId("nm-placement-stage")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Extract with AI \(2 PDFs\)/i })).toBeVisible();
+    await expect(page.getByText("Schedule Field")).toHaveCount(0);
+    await snap(page, "v36-1-placement-stage.png");
+    await page.getByLabel("Move Existing Policy PDF to another box").selectOption("renewal_quotation");
+    await expect(page.getByText(/Swapped into 01 Existing Policy/i)).toBeVisible();
+
+    // 2c. Activity page shows Running Now + Past Activity + Retry
+    await page.goto("/non-motor/activity");
+    await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
+    await expect(page.getByText("Running Now")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Past Activity", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+    await snap(page, "v36-1-activity-page.png");
+    await page.goto("/non-motor/sessions/sess-1");
 
     // 3. Workspace at 1280x720 (zero horizontal clipping)
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -1199,22 +1329,30 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await snap(page, "v36-quick-settings.png");
     await page.keyboard.press("Escape");
 
-    // 5. Ctrl + Scroll PDF zoom (zooms PDF container, NOT browser viewport)
+    // 5. Ctrl + Scroll PDF zoom IN & OUT (smooth 60fps CSS scaling, NOT browser viewport)
     await page.getByTestId("nm-cell-status-mismatch").first().click();
     const pdfPane = page.getByTestId("pdf-pane-renewal_quotation");
     await expect(pdfPane).toBeVisible();
     await expect(page.getByTestId("pdf-page-1").first()).toBeVisible();
     const beforeScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
-    await page.getByTestId("pdf-page-1").first().dispatchEvent("wheel", {
+    const zoomBtn = pdfPane.getByRole("button", { name: /^(Fit|\d+%)$/ });
+    await pdfPane.getByTestId("pdf-page-1").first().dispatchEvent("wheel", {
       deltaY: -120,
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
-    await page.waitForTimeout(200);
+    await expect(zoomBtn).toHaveText(/\d+%/);
+    const zoomedInPct = parseInt((await zoomBtn.innerText()).replace("%", ""), 10);
+    await pdfPane.getByTestId("pdf-page-1").first().dispatchEvent("wheel", {
+      deltaY: 120,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await expect.poll(async () => parseInt((await zoomBtn.innerText()).replace("%", ""), 10)).toBeLessThan(zoomedInPct);
     const afterScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
     expect(afterScale).toBe(beforeScale);
-    await expect(pdfPane.getByRole("button", { name: /\d+%/ })).toBeVisible();
     await snap(page, "v36-workspace-pdf-zoom.png");
 
     // 6. Plain-English Studio (zero developer jargon visible)

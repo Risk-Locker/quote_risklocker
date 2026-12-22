@@ -44,6 +44,7 @@ import { CopilotProvider } from "@/components/copilot/CopilotProvider";
 import { GlobalAiCopilot } from "@/components/global-ai-copilot";
 import { NonMotorCopilotProvider } from "@/components/non-motor/copilot/NonMotorCopilotProvider";
 import { GlobalNonMotorCopilot } from "@/components/non-motor/copilot/GlobalNonMotorCopilot";
+import { NonMotorActivityTray } from "@/components/non-motor/activity/NonMotorActivityTray";
 import { GeminiHeaderMeter } from "@/components/gemini-header-meter";
 import { AdminFollowProvider } from "@/components/realtime/AdminFollowProvider";
 import { AdminFollowHud } from "@/components/realtime/AdminFollowHud";
@@ -113,8 +114,8 @@ const nonMotorNavSections: NavSection[] = [
     title: "NON-MOTOR OPERATIONS",
     items: [
       { href: "/non-motor" as Route, label: "Renewal Ledger", icon: CalendarBlank },
-      { href: "/non-motor/intake" as Route, label: "Upload Policies", icon: Upload },
       { href: "/non-motor/clients" as Route, label: "Clients", icon: Users },
+      { href: "/non-motor/activity" as Route, label: "Activity", icon: ClockCounterClockwise },
       { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },
       { href: "/non-motor/copilot" as Route, label: "AI Copilot", icon: Robot },
     ],
@@ -802,6 +803,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Global AI Copilot & Admin Live Follow Overlay */}
       {showMotorCopilot ? <GlobalAiCopilot /> : null}
       {showNonMotorCopilot ? <GlobalNonMotorCopilot /> : null}
+      {showNonMotorCopilot ? <NonMotorActivityTray /> : null}
       <AdminFollowHud />
     </div>
     </AdminFollowProvider>

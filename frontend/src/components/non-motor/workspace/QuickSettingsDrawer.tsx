@@ -10,6 +10,7 @@ import { hasPortalAdmin, useAuth } from "@/lib/auth";
 import { COMPARE_MODE_OPTIONS, VALUE_TYPE_OPTIONS } from "../studio/studio-labels";
 import type { StudioCompareMode, StudioValueType } from "../studio/types";
 import type { NonMotorBlueprintRow, NonMotorSessionDetail, NonMotorSlotKey } from "../types";
+import { ClassBlueprintPicker } from "./ClassBlueprintPicker";
 
 interface QuickSettingsDrawerProps {
   open: boolean;
@@ -17,6 +18,7 @@ interface QuickSettingsDrawerProps {
   session: NonMotorSessionDetail;
   sampleMode: boolean;
   busy: boolean;
+  onUpdateSessionClasses?: (classIds: string[]) => Promise<boolean>;
   onPatchRowOverride?: (payload: {
     row_key: string;
     hidden?: boolean;
@@ -32,6 +34,7 @@ export function QuickSettingsDrawer({
   session,
   sampleMode,
   busy,
+  onUpdateSessionClasses,
   onPatchRowOverride,
   onRefreshSession,
 }: QuickSettingsDrawerProps) {
@@ -131,9 +134,9 @@ export function QuickSettingsDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-label="Customize Checks">
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Customize Checks">
       <div className="absolute inset-0 bg-black/25" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-[min(94vw,460px)] flex-col border-l border-[var(--rl-border)] bg-white shadow-[var(--rl-shadow-lift)]">
+      <aside className="relative z-10 flex h-dvh w-[min(94vw,460px)] flex-col border-l border-[var(--rl-border)] bg-white shadow-[var(--rl-shadow-lift)]">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--rl-border)] px-4 py-3 shrink-0">
           <div>
             <h2 className="text-[15px] font-bold text-[var(--rl-text-strong)] font-[var(--font-manrope)]">
@@ -153,7 +156,20 @@ export function QuickSettingsDrawer({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-4">
+          {!sampleMode && onUpdateSessionClasses && (session.available_classes?.length || 0) > 0 && (
+            <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] p-3 flex items-center justify-between gap-2">
+              <span className="text-[12px] font-bold text-[var(--rl-text-strong)]">Insurance Type</span>
+              <ClassBlueprintPicker
+                availableClasses={session.available_classes || []}
+                selectedClassIds={session.class_ids || []}
+                locked={locked}
+                busy={busy}
+                onSave={onUpdateSessionClasses}
+              />
+            </div>
+          )}
+
           {locked && (
             <div className="rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-[#f8f9fa] px-3 py-2 text-[11.5px] text-[var(--rl-text-muted)]">
               This policy is locked as final. Unlock it first to change rows or settings.
@@ -204,7 +220,7 @@ export function QuickSettingsDrawer({
 
           {sections.length === 0 ? (
             <div className="rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] p-4 text-[12px] text-[var(--rl-text-muted)]">
-              Pick an Insurance Type in the toolbar first to customize its checklist rows.
+              Pick an Insurance Type above first to customize its checklist rows.
             </div>
           ) : (
             sections.map((sec) => (

@@ -70,6 +70,13 @@ export function ClientPortfolioDrawer({
     };
   }, [clientId, toast]);
 
+  useEffect(() => {
+    if (!clientId) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !mergeOpen) onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clientId, mergeOpen, onClose]);
+
   if (!clientId) return null;
 
   const mergeCandidates = allClients.filter((c) => c.id !== clientId);
@@ -125,9 +132,15 @@ export function ClientPortfolioDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Client Portfolio"
+      className="fixed inset-0 z-50 flex justify-end bg-black/30"
+      onClick={onClose}
+    >
       <aside
-        className="h-full w-full max-w-2xl bg-white border-l border-[#d8dae0] flex flex-col overflow-hidden"
+        className="h-dvh w-full max-w-2xl bg-white border-l border-[#d8dae0] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-[#d8dae0] px-5 py-4 bg-[#f8f9fb]">
@@ -149,7 +162,7 @@ export function ClientPortfolioDrawer({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-5">
           {loading ? (
             <div className="grid place-items-center py-16">
               <Spinner size={24} />
@@ -165,7 +178,7 @@ export function ClientPortfolioDrawer({
                 ].map((stat) => (
                   <div key={stat.label} className="rounded-[var(--rl-radius-sm)] border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2">
                     <div className="text-[10.5px] font-semibold text-[#64748b]">{stat.label}</div>
-                    <div className="font-mono text-[13px] font-bold text-[#111318] tabular-nums">{stat.value}</div>
+                    <div className="font-mono text-[12px] sm:text-[13px] font-bold text-[#111318] tabular-nums whitespace-nowrap">{stat.value}</div>
                   </div>
                 ))}
               </div>

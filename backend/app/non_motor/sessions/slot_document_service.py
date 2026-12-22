@@ -18,7 +18,7 @@ from app.non_motor.ledger.cycle_and_stage_helper import reset_stale_slot_signoff
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSession, NonMotorSessionDocument, utcnow
 from app.non_motor.sessions.session_crud_service import get_active_session, get_session_detail, validate_slot
-from app.services.document_security import quarantined_pdf
+from app.services.document_security import quarantined_sanitized_pdf
 from app.storage.supabase import StorageError, StorageNotFound, SupabaseStorage
 
 NON_MOTOR_MAX_PDF_BYTES = 35 * 1024 * 1024
@@ -73,7 +73,7 @@ def _reset_session_comparison(session_obj: NonMotorSession, now: Any) -> None:
     session_obj.updated_at = now
 
 
-def _validate_and_scan_pdf(raw_bytes: bytes, filename: str, settings: Settings) -> int:
+def _validate_and_scan_pdf(raw_bytes: bytes, filename: str, settings: Settings) -> tuple[bytes, int]:
     if not raw_bytes:
         raise AppError("Uploaded PDF file is empty.", 400)
     if len(raw_bytes) > NON_MOTOR_MAX_PDF_BYTES:
@@ -81,8 +81,8 @@ def _validate_and_scan_pdf(raw_bytes: bytes, filename: str, settings: Settings) 
     if not (filename or "").lower().endswith(".pdf") and not raw_bytes[:5] == b"%PDF-":
         raise AppError("Only valid PDF documents are accepted.", 400)
     try:
-        with quarantined_pdf(raw_bytes, settings) as (_path, scan):
-            return int(scan.get("pages") or 0)
+        with quarantined_sanitized_pdf(raw_bytes, settings) as (clean_bytes, scan):
+            return clean_bytes, int(scan.get("pages") or 0)
     except ValueError as exc:
         raise AppError(str(exc), 400) from exc
 
@@ -126,12 +126,12 @@ def upload_slot_document(
 ) -> dict[str, Any]:
     clean_slot = validate_slot(slot)
     session_obj = get_active_session(db, session_id)
-    page_count = _validate_and_scan_pdf(raw_bytes, filename, settings)
+    clean_bytes, page_count = _validate_and_scan_pdf(raw_bytes, filename, settings)
     safe_name = _safe_filename(filename)
     bucket_name = (getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs") or "risklocker-nonmotor-pdfs").strip()
     object_key = f"sessions/{session_obj.id}/{clean_slot}/{uuid4()}-{safe_name}"
     try:
-        stored = SupabaseStorage(settings, bucket=bucket_name).upload_pdf(object_key, raw_bytes, max_bytes=NON_MOTOR_MAX_PDF_BYTES)
+        stored = SupabaseStorage(settings, bucket=bucket_name).upload_pdf(object_key, clean_bytes, max_bytes=NON_MOTOR_MAX_PDF_BYTES)
     except StorageError as exc:
         raise AppError(f"Failed to store Non-Motor PDF: {exc}", 502) from exc
 

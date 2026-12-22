@@ -26,6 +26,8 @@ from app.shared.text_utils import strip_nul_bytes
 from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger(__name__)
+# Enterprise concurrency cap: allow 2 PDFs extracting simultaneously while additional clicked PDFs queue safely
+_DOC_EXTRACTION_SEMAPHORE = threading.BoundedSemaphore(2)
 
 
 def _update_doc_progress(factory: sessionmaker, document_id: str, fields: dict[str, Any]) -> None:
@@ -89,15 +91,18 @@ def _build_extract_kwargs(
 
 
 def _mark_comparison_queued(sess: Any) -> bool:
-    ready_cnt = sum(1 for d in (sess.documents or []) if d.deleted_at is None and d.extraction_status == "ready")
-    if ready_cnt < 2:
+    active_docs = [d for d in (sess.documents or []) if d.deleted_at is None]
+    if any(d.extraction_status == "extracting" for d in active_docs):
+        return False
+    ready_cnt = sum(1 for d in active_docs if d.extraction_status == "ready")
+    if ready_cnt < 2 or sess.comparison_status == "running":
         return False
     sess.comparison_status = "running"
     sess.comparison_error = None
     comp_meta = dict(sess.comparison_meta or {}) if isinstance(sess.comparison_meta, dict) else {}
     comp_meta["progress"] = {
         "stage": "comparing",
-        "stage_label": "Comparing documents & preparing AI review...",
+        "stage_label": "Comparing policies & preparing summary...",
         "progress_pct": 25,
         "started_at": utcnow().isoformat(),
         "estimated_total_seconds": 16,
@@ -185,12 +190,15 @@ def _run_background_extraction(
     progress_cb = lambda fields: _update_doc_progress(factory, document_id, fields)
 
     try:
-        progress_cb({"stage": "downloading", "stage_label": "Downloading PDF from secure storage...", "progress_pct": 10})
-        pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
-        kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage, archive_fast_mode=archive_fast_mode)
-        payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
-        duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
-        should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)
+        progress_cb({"stage": "queued", "stage_label": "Queued — waiting for an open reading slot...", "progress_pct": 8})
+        with _DOC_EXTRACTION_SEMAPHORE:
+            started_mono = time.monotonic()
+            progress_cb({"stage": "downloading", "stage_label": "Preparing PDF from secure storage...", "progress_pct": 12})
+            pdf_bytes = SupabaseStorage(settings, bucket=storage_bucket).download_bytes(object_key)
+            kwargs = _build_extract_kwargs(factory, session_id, filename, slot, actor_user_id, progress_cb, skip_triage=skip_triage, archive_fast_mode=archive_fast_mode)
+            payload, meta = extract_non_motor_pdf_with_vision(pdf_bytes, **kwargs)
+            duration_seconds = round(float((meta or {}).get("duration_seconds") or (time.monotonic() - started_mono)), 1)
+            should_compare = _persist_extraction_success(factory, session_id, document_id, payload, meta, duration_seconds, auto_compare)
     except Exception as exc:
         logger.warning("Non-Motor Vision extraction failed for doc %s (%s): %s", document_id, filename, exc)
         _persist_extraction_failure(factory, document_id, exc)
@@ -258,29 +266,30 @@ def start_slot_extraction(
 
 def start_all_slots_extraction(
     db: Session, settings: Settings, *, session_id: str, actor_user_id: str | None,
-    skip_triage: bool = False, run_sync: bool = False,
+    skip_triage: bool = False, run_sync: bool = False, only_unextracted: bool = False,
 ) -> dict[str, Any]:
-    """Re-detect all active uploaded PDF slots on an unlocked deal."""
+    """Extract unextracted PDFs or re-detect all active uploaded PDF slots on an unlocked deal."""
     from app.non_motor.sessions.session_crud_service import get_session_detail
 
     session_obj = get_active_session(db, session_id)
     _assert_session_unlocked_for_extract(session_obj)
-    active_docs = [
-        d for d in (session_obj.documents or [])
-        if d.deleted_at is None
-    ]
-    if not active_docs:
+    active_docs = [d for d in (session_obj.documents or []) if d.deleted_at is None]
+    if only_unextracted:
+        active_docs = [d for d in active_docs if d.extraction_status in ("uploaded", "failed")]
+        if not active_docs:
+            raise AppError("All uploaded PDFs have already been extracted.", 400)
+    elif not active_docs:
         raise AppError("Upload at least one PDF before running Re-detect All.", 400)
     slot_order = {"existing_policy": 0, "renewal_quotation": 1, "renewal_policy": 2}
     active_docs.sort(key=lambda d: slot_order.get(d.slot, 99))
     for doc in active_docs:
         _mark_doc_extracting(db, session_obj, doc, skip_triage=skip_triage)
-    for idx, doc in enumerate(active_docs):
+    for doc in active_docs:
         kwargs = {
             "settings": settings, "session_id": str(session_obj.id), "document_id": str(doc.id),
             "slot": doc.slot, "storage_bucket": doc.storage_bucket, "object_key": doc.object_key,
             "filename": doc.original_filename, "actor_user_id": actor_user_id,
-            "auto_compare": (idx == len(active_docs) - 1), "skip_triage": skip_triage,
+            "auto_compare": True, "skip_triage": skip_triage,
         }
         if run_sync:
             _run_background_extraction(**kwargs)

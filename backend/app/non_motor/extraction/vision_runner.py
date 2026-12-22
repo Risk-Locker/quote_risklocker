@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
+from app.core.errors import AIExtractionUnavailableException
 from app.non_motor.extraction.batch_merger import merge_extraction_batches
 from app.non_motor.extraction.consensus_verifier import run_blind_consensus_verification
 from app.non_motor.extraction.document_classifier import classify_non_motor_document
@@ -96,14 +97,25 @@ def _call_gemini_json(
         try:
             res = gw.execute_gemini_request(
                 payload=payload, purpose="non_motor_extraction", filename=filename, actor_user_id=actor_user_id,
-                exclude_slot_ids=exclude_slot_ids, timeout_seconds=95.0, max_attempts=4, max_wait_seconds=150.0,
+                exclude_slot_ids=exclude_slot_ids, timeout_seconds=38.0, max_attempts=6, max_wait_seconds=180.0,
                 telemetry_log=local_tel, parse_fn=lambda d: extract_json_object(d) or None,
             )
         except Exception as exc:
-            if exclude_slot_ids and "no_eligible_keys" in str(exc).lower():
+            err_low = str(exc).lower()
+            should_retry_all_slots = bool(
+                exclude_slot_ids
+                and (
+                    isinstance(exc, AIExtractionUnavailableException)
+                    or "no_eligible_keys" in err_low
+                    or "eligible" in err_low
+                    or "no active" in err_low
+                    or "unavailable" in err_low
+                )
+            )
+            if should_retry_all_slots:
                 res = gw.execute_gemini_request(
                     payload=payload, purpose="non_motor_extraction", filename=filename, actor_user_id=actor_user_id,
-                    exclude_slot_ids=None, timeout_seconds=95.0, max_attempts=4, max_wait_seconds=150.0,
+                    exclude_slot_ids=None, timeout_seconds=38.0, max_attempts=6, max_wait_seconds=180.0,
                     telemetry_log=local_tel, parse_fn=lambda d: extract_json_object(d) or None,
                 )
             else:
@@ -183,6 +195,34 @@ def _build_vision_meta(
     }
 
 
+def _all_present_core_text_verified(merged: dict[str, Any]) -> bool:
+    """Return True only when required identity/dates exist and all present core fields are text_verified."""
+    ps = merged.get("policy_summary") or {}
+    pb = merged.get("premium_breakdown") or {}
+    ps_prov = merged.get("policy_summary_provenance") or {}
+    pb_prov = merged.get("premium_breakdown_provenance") or {}
+    # Mandatory identity & tenure fields must be non-empty to skip blind consensus
+    for req_key in ("insured_name", "period_from", "period_to"):
+        if ps.get(req_key) in (None, "", "null"):
+            return False
+    checked = 0
+    for key, src, prov_src in (
+        ("insured_name", ps, ps_prov),
+        ("period_from", ps, ps_prov),
+        ("period_to", ps, ps_prov),
+        ("total_sum_insured", ps, ps_prov),
+        ("gross_premium", pb, pb_prov),
+        ("total_payable", pb, pb_prov),
+    ):
+        if src.get(key) in (None, "", "null"):
+            continue
+        checked += 1
+        prov = prov_src.get(key) or {}
+        if str(prov.get("verification") or "").lower() not in ("text_verified", "consensus_verified"):
+            return False
+    return checked > 0
+
+
 def _resolve_studio_blueprint_context(
     fingerprint: dict[str, Any],
     studio_context: dict[str, Any] | None,
@@ -238,13 +278,20 @@ def extract_non_motor_pdf_with_vision(
         studio_classes=(studio_context or {}).get("studio_classes"),
         insurer_profiles=(studio_context or {}).get("insurer_profiles"),
     )
-    fingerprint = classify_non_motor_document(
-        pdf_bytes, fingerprint=fingerprint,
-        studio_classes=(studio_context or {}).get("studio_classes"),
-        insurer_profiles=(studio_context or {}).get("insurer_profiles"),
-        filename=filename, slot=slot, actor_user_id=actor_user_id,
-        telemetry=telemetry, telemetry_lock=tel_lock, call_gemini_fn=_call_gemini_json,
+    manual_class_ids = [str(x).strip() for x in ((studio_context or {}).get("session_class_ids") or []) if str(x).strip()]
+    skip_classifier = bool(
+        manual_class_ids
+        and not fingerprint.get("is_scanned_document")
+        and (fingerprint.get("gatekeeper_flag") or "ok") == "ok"
     )
+    if not skip_classifier:
+        fingerprint = classify_non_motor_document(
+            pdf_bytes, fingerprint=fingerprint,
+            studio_classes=(studio_context or {}).get("studio_classes"),
+            insurer_profiles=(studio_context or {}).get("insurer_profiles"),
+            filename=filename, slot=slot, actor_user_id=actor_user_id,
+            telemetry=telemetry, telemetry_lock=tel_lock, call_gemini_fn=_call_gemini_json,
+        )
     blueprint, bp_block, resolved_slugs, pattern_ids = _resolve_studio_blueprint_context(fingerprint, studio_context)
     triage = triage_operative_pages(
         pdf_bytes, filename=filename, slot=slot, actor_user_id=actor_user_id,
@@ -253,7 +300,7 @@ def extract_non_motor_pdf_with_vision(
     total_pages, operative_pages, skipped = triage["total_pages"], triage["operative_pages"], triage["skipped_boilerplate"]
     if archive_fast_mode:
         operative_pages = operative_pages[:4]
-    page_texts = extract_page_texts_and_tables(pdf_bytes, operative_pages, include_tables=True)
+    page_texts = extract_page_texts_and_tables(pdf_bytes, operative_pages, include_tables=False)
     scanned_set = {p for p, info in page_texts.items() if info.get("is_scanned")}
     page_images = render_page_images_for_extraction(pdf_bytes, operative_pages, scanned_pages=scanned_set)
 
@@ -311,11 +358,20 @@ def extract_non_motor_pdf_with_vision(
             call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts,
             blueprint=blueprint, blueprint_context=bp_block,
         )
-        merged, consensus_meta = run_blind_consensus_verification(
-            merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
-            page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
-            call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
-        )
+        pre_math = run_decimal_math_audit(merged)
+        core_verified = _all_present_core_text_verified(merged)
+        if not scanned_set and pre_math.get("verified") is True and core_verified:
+            consensus_meta = {
+                "ran": False,
+                "status": "skipped_deterministic_verified",
+                "reason": "All critical fields verified verbatim against PDF text and Decimal math balanced",
+            }
+        else:
+            merged, consensus_meta = run_blind_consensus_verification(
+                merged, pdf_bytes=pdf_bytes, slot=slot, filename=filename, operative_pages=operative_pages, total_pages=total_pages,
+                page_texts=page_texts, page_images=page_images, actor_user_id=actor_user_id, telemetry=telemetry, telemetry_lock=tel_lock,
+                call_gemini_fn=_call_gemini_json, build_media_fn=_build_chunk_media_parts, blueprint=blueprint,
+            )
     final_math = run_decimal_math_audit(merged)
     merged["math_audit"] = final_math
     if isinstance(merged.get("premium_breakdown"), dict):
