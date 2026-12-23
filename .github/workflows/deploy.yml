@@ -19,6 +19,9 @@ jobs:
   detect-changes:
     name: Detect changed areas
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
@@ -31,6 +34,8 @@ jobs:
       - name: Compute changed paths
         id: filter
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -39,12 +44,15 @@ jobs:
             echo "Manual dispatch: running full backend + frontend pipelines."
             exit 0
           fi
-          BEFORE="${{ github.event.before }}"
+          LAST_DEPLOYED_SHA=$(gh api "repos/${{ github.repository }}/actions/workflows/deploy.yml/runs?branch=main&status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.conclusion == \"success\" and (.id | tostring) != \"${{ github.run_id }}\")] | .[0].head_sha // \"\"" 2>/dev/null || true)
+          BEFORE="$LAST_DEPLOYED_SHA"
+          echo "Last successfully deployed main SHA: ${BEFORE:-<none>}"
           AFTER="${{ github.sha }}"
           if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
-            echo "No valid base commit: running full backend + frontend pipelines."
+            echo "No valid last-deployed base commit: running full backend + frontend pipelines."
             exit 0
           fi
           CHANGED=$(git diff --name-only "$BEFORE" "$AFTER" || true)
