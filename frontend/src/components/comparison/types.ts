@@ -170,6 +170,27 @@ export interface ManualOverrideMeta {
   edited_at?: string | null;
 }
 
+export type InsurerLogoOverride =
+  | {
+      mode: "asset";
+      asset_id: string;
+      source?: "studio" | "upload";
+      label?: string | null;
+    }
+  | {
+      mode: "text";
+      text: string;
+    };
+
+export interface StoredCompanyLogoOption {
+  asset_id: string;
+  label: string;
+  original_filename: string;
+  company_id: string | null;
+  company_name: string | null;
+  url: string;
+}
+
 export interface ComparisonEntry {
   id: string;
   tenure_id: string;
@@ -243,6 +264,8 @@ export interface ComparisonEntry {
   version?: number;
   uploaded_at?: string;
   notes: string | null;
+  logo_override?: InsurerLogoOverride | null;
+  studio_logo_asset_id?: string | null;
   ranking_explanation?: string | null;
   quotation_ref?: string | null;
   source_quotation_no?: string | null;
