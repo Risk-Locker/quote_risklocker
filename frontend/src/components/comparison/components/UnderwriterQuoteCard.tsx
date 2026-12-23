@@ -324,21 +324,6 @@ export function UnderwriterQuoteCard({
               PDF ★
             </span>
           )}
-          {!isReadOnly && onSaveInsurerRemark && (
-            <button
-              type="button"
-              onClick={() => setIsEditingRemark((v) => !v)}
-              className={`p-1 rounded transition-colors cursor-pointer no-print print:hidden ${
-                entry.insurer_remark
-                  ? "text-amber-700 bg-amber-50 hover:bg-amber-100"
-                  : "text-neutral-400 hover:text-amber-800 hover:bg-amber-50"
-              }`}
-              title={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
-              aria-label={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
-            >
-              <ChatText size={15} weight={entry.insurer_remark ? "fill" : "regular"} />
-            </button>
-          )}
           <button
             type="button"
             disabled={isReadOnly || rescanningQuoteId === entry.id || isRescanning}
@@ -430,6 +415,22 @@ export function UnderwriterQuoteCard({
               </span>
             )}
           </div>
+        )}
+        {editingRankEntryId !== entry.id && !isReadOnly && onSaveInsurerRemark && (
+          <button
+            type="button"
+            onClick={() => setIsEditingRemark((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 no-print print:hidden ${
+              entry.insurer_remark
+                ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                : "border-dashed border-neutral-300 bg-white/80 text-[#6e6e73] hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-900"
+            }`}
+            title={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
+            aria-label={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
+          >
+            <ChatText size={11} weight={entry.insurer_remark ? "fill" : "bold"} />
+            <span>{entry.insurer_remark ? "Remark" : "+ Remark"}</span>
+          </button>
         )}
       </div>
 
