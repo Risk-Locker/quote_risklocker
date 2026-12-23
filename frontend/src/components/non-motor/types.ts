@@ -285,6 +285,10 @@ export interface NonMotorPropertyItemDiff {
   status: "match" | "changed" | "baseline";
   semantic_verdict?: string;
   semantic_reason?: string;
+  is_hidden?: boolean;
+  user_hidden?: boolean;
+  user_resolution?: "kept" | "fixed" | null;
+  override_note?: string | null;
 }
 
 export interface NonMotorPerilDiffRow {
@@ -298,6 +302,10 @@ export interface NonMotorPerilDiffRow {
   semantic_verdict?: string;
   semantic_reason?: string;
   merged_keys?: string[];
+  is_hidden?: boolean;
+  user_hidden?: boolean;
+  user_resolution?: "kept" | "fixed" | null;
+  override_note?: string | null;
 }
 
 export interface NonMotorVerificationWarning {
@@ -471,6 +479,7 @@ export interface NonMotorSessionDetail {
 
 export interface NonMotorComparisonSummary {
   available: boolean;
+  base_slot?: NonMotorSlotKey;
   ready_slots: NonMotorSlotKey[];
   metrics: NonMotorComparisonMetric[];
   field_diffs?: NonMotorFieldDiffRow[];
@@ -518,8 +527,8 @@ export interface WorkspaceLayoutProps {
   focusedLabel: string | null;
   scrollTargetKey?: string | null;
   scrollTargetNonce?: number;
-  placementOpen?: boolean;
-  onSetPlacementOpen?: (open: boolean) => void;
+  collapseAllNonce?: number;
+  allCollapsed?: boolean;
   onSetMatrixDisplayMode: (mode: NonMotorMatrixDisplayMode) => void;
   onSetCheckPair: (pair: NonMotorCheckPair) => void;
   onSetIssueSortMode: (mode: NonMotorIssueSortMode) => void;

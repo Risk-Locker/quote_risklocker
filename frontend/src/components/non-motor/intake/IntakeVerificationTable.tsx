@@ -33,7 +33,7 @@ interface IntakeVerificationTableProps {
     action: "confirm_link" | "create_new" | "file_in_archive" | "switch_slot" | "skip",
     targetSlot?: string,
   ) => Promise<void>;
-  onConfirmAll: (itemIds?: string[]) => Promise<void>;
+  onConfirmAll: (itemIds?: string[], triggerExtract?: boolean) => Promise<void>;
   onPreviewPdf: (item: IntakeItemRecord) => void;
   onEditItem: (item: IntakeItemRecord) => void;
   onDeleteItem: (itemId: string) => Promise<void>;
@@ -66,6 +66,11 @@ export function IntakeVerificationTable({
     () => items.filter((i) => i.item_status === "needs_verification"),
     [items],
   );
+  const [extractOnConfirm, setExtractOnConfirm] = useState<boolean>(() => pendingItems.length <= 5);
+
+  useEffect(() => {
+    setExtractOnConfirm(pendingItems.length <= 5);
+  }, [pendingItems.length]);
 
   useEffect(() => {
     const valid = new Set(pendingItems.map((i) => i.id));
@@ -146,7 +151,16 @@ export function IntakeVerificationTable({
         </div>
 
         {pendingItems.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 py-1.5">
+          <div className="flex flex-wrap items-center gap-2.5 py-1.5">
+            <label className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#475569] cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={extractOnConfirm}
+                onChange={(e) => setExtractOnConfirm(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#111318] cursor-pointer"
+              />
+              Start AI reading after confirming
+            </label>
             {selectedIds.size > 0 && (
               <Button
                 type="button"
@@ -154,7 +168,7 @@ export function IntakeVerificationTable({
                 variant="secondary"
                 loading={confirmingAll}
                 icon={<Check size={12} weight="bold" />}
-                onClick={() => void onConfirmAll(Array.from(selectedIds))}
+                onClick={() => void onConfirmAll(Array.from(selectedIds), extractOnConfirm)}
               >
                 Confirm Selected ({selectedIds.size})
               </Button>
@@ -165,9 +179,11 @@ export function IntakeVerificationTable({
               variant="primary"
               loading={confirmingAll}
               icon={<Check size={12} weight="bold" />}
-              onClick={() => void onConfirmAll()}
+              onClick={() => void onConfirmAll(undefined, extractOnConfirm)}
             >
-              Confirm All Ready → Create Ledger ({pendingItems.length})
+              {extractOnConfirm
+                ? `Confirm All & Read (${pendingItems.length})`
+                : `Confirm All Ready → Ledger (${pendingItems.length})`}
             </Button>
           </div>
         )}

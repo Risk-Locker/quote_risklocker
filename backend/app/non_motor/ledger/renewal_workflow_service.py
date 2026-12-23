@@ -65,12 +65,14 @@ def verify_session_stage(
         session_obj.workflow_stage = "quote_uploaded"
     elif clean_stage == "policy_uploaded":
         session_obj.policy_verified_by, session_obj.policy_verified_at = None, None
+        session_obj.final_locked_at, session_obj.final_locked_by = None, None
         session_obj.is_historical_archive = False
         session_obj.archive_reason = None
         session_obj.archived_at = None
         session_obj.workflow_stage, session_obj.status = "policy_uploaded", "in_progress"
     elif clean_stage == "verified_complete":
         session_obj.policy_verified_by, session_obj.policy_verified_at = actor_email, now
+        session_obj.final_locked_at, session_obj.final_locked_by = now, (actor_email or "Operator")
         session_obj.workflow_stage, session_obj.status = "verified_complete", "completed"
         auto_archive_superseded_previous_session(db, session_obj)
         if auto_chain_next_renewal:

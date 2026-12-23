@@ -5,6 +5,8 @@ import { CaretDown, CaretRight, Eye } from "@phosphor-icons/react";
 import type {
   NonMotorBlueprintRow,
   NonMotorBlueprintSection,
+  NonMotorCheckPair,
+  NonMotorComparisonSummary,
   NonMotorDocumentDetail,
   NonMotorIssueSortMode,
   NonMotorMatrixDisplayMode,
@@ -12,6 +14,7 @@ import type {
   NonMotorSlotKey,
 } from "../types";
 import { MatrixRow, MatrixSectionBar, type MatrixRowCell } from "./MatrixPrimitives";
+import type { MatrixCellStatus } from "./matrix-cell-status";
 import { RowOverridePopover } from "./RowOverridePopover";
 
 function MarkerLegendStrip() {
@@ -32,11 +35,15 @@ export function MatrixBlueprintSections({
   shownSlots,
   gridTemplateColumns,
   displayMode,
+  checkPair = "all",
+  pairViews,
   documents,
   issueSortMode,
   focusedLabel,
   scrollTargetKey,
   scrollTargetNonce,
+  allCollapsed = false,
+  collapseAllNonce = 0,
   locked,
   busy,
   onInspectPage,
@@ -46,11 +53,15 @@ export function MatrixBlueprintSections({
   shownSlots: NonMotorSlotKey[];
   gridTemplateColumns: string;
   displayMode: NonMotorMatrixDisplayMode;
+  checkPair?: NonMotorCheckPair;
+  pairViews?: NonMotorComparisonSummary["pair_views"];
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   issueSortMode: NonMotorIssueSortMode;
   focusedLabel?: string | null;
   scrollTargetKey?: string | null;
   scrollTargetNonce?: number;
+  allCollapsed?: boolean;
+  collapseAllNonce?: number;
   locked: boolean;
   busy: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -71,6 +82,20 @@ export function MatrixBlueprintSections({
     Object.fromEntries(sections.map((s) => [s.slug, Boolean(s.default_collapsed)])),
   );
   const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  useEffect(() => {
+    if (!collapseAllNonce) return;
+    setCollapsed(Object.fromEntries(sections.map((s) => [s.slug, Boolean(allCollapsed)])));
+  }, [collapseAllNonce, allCollapsed, sections]);
+
+  const qpMustCheck =
+    checkPair === "quote_vs_policy"
+      ? Object.fromEntries((pairViews?.quote_vs_policy?.must_check_rows || []).map((r) => [r.key, r]))
+      : null;
+  const qpFields =
+    checkPair === "quote_vs_policy"
+      ? Object.fromEntries((pairViews?.quote_vs_policy?.field_diffs || []).map((f) => [(f.key || f.label).toLowerCase(), f]))
+      : null;
 
   useEffect(() => {
     if (!scrollTargetKey || !scrollTargetNonce) return;
@@ -124,8 +149,29 @@ export function MatrixBlueprintSections({
                 const cells: MatrixRowCell[] = shownSlots.map((slot) => {
                   const prov = row.provenance?.[slot];
                   const val = row.values?.[slot] ?? null;
-                  const delta = slot !== "existing_policy" ? row.delta_by_slot?.[slot] : null;
-                  const cellStatus = row.cell_statuses?.[slot] || "empty";
+                  let delta = slot !== "existing_policy" ? row.delta_by_slot?.[slot] : null;
+                  let cellStatus: MatrixCellStatus = row.cell_statuses?.[slot] || "empty";
+                  let statusReason = row.cell_reasons?.[slot] || null;
+                  if (slot === "renewal_policy" && checkPair === "quote_vs_policy" && (qpMustCheck || qpFields) && row.user_resolution !== "kept") {
+                    const qpr = qpMustCheck?.[row.field_key] || qpFields?.[row.field_key.toLowerCase()] || qpFields?.[row.label.toLowerCase()];
+                    if (qpr) {
+                      const rawSt = "status" in qpr ? qpr.status : (qpr.changed ? "mismatch" : "match");
+                      if (("expected_to_differ" in qpr && qpr.expected_to_differ) || qpr.semantic_verdict === "expected_diff") {
+                        cellStatus = "expected_diff";
+                        statusReason = qpr.semantic_reason || "Changes between quote and policy";
+                      } else if (rawSt === "match" || qpr.semantic_verdict === "equivalent") {
+                        cellStatus = "match";
+                        statusReason = qpr.semantic_reason || "Matched Renewal Quote";
+                      } else if (rawSt === "review" || qpr.semantic_verdict === "minor_wording") {
+                        cellStatus = "review";
+                        statusReason = qpr.semantic_reason || "Minor difference vs Quote";
+                      } else if (rawSt === "mismatch" || rawSt === "changed" || rawSt === "critical" || qpr.semantic_verdict === "material_diff") {
+                        cellStatus = "mismatch";
+                        statusReason = qpr.semantic_reason || "Differs from Renewal Quote";
+                      }
+                      if ("delta_text" in qpr && qpr.delta_text) delta = qpr.delta_text;
+                    }
+                  }
                   return {
                     slot,
                     value: val,
@@ -137,7 +183,7 @@ export function MatrixBlueprintSections({
                     boxes: prov?.boxes ?? null,
                     hasDoc: Boolean(documents[slot]),
                     status: cellStatus,
-                    statusReason: row.cell_reasons?.[slot] || null,
+                    statusReason,
                   };
                 });
                 const subTag = row.user_resolution === "kept"

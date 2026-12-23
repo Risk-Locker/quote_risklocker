@@ -73,7 +73,7 @@
 **Files:**
 - Create: `frontend/src/components/non-motor/ledger/useNonMotorLedgerState.ts` (~160L)
 - Create: `frontend/src/components/non-motor/ledger/LedgerKpiAndAiStrip.tsx` (~110L)
-- Create: `frontend/src/components/non-motor/ledger/LedgerQuickDropCard.tsx` (~115L)
+- Create (later removed in v36.2, replaced by `Upload Policy PDF` in `LedgerKpiAndAiStrip.tsx`): `LedgerQuickDropCard.tsx` (~115L)
 - Create: `frontend/src/components/non-motor/ledger/LedgerUrgencyFilterBar.tsx` (~100L)
 - Create: `frontend/src/components/non-motor/ledger/LedgerDealsTable.tsx` (~175L)
 - Create: `frontend/src/components/non-motor/ledger/CreateNonMotorDealModal.tsx` (~120L)

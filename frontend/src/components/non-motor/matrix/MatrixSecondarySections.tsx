@@ -55,6 +55,7 @@ export function MatrixSecondarySections({
   documents,
   summary,
   fieldDiffs,
+  blueprintFieldKeys,
   sectionCollapsed,
   issueSortMode,
   sampleMode,
@@ -69,6 +70,7 @@ export function MatrixSecondarySections({
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   summary?: NonMotorComparisonSummary;
   fieldDiffs: NonMotorFieldDiffRow[];
+  blueprintFieldKeys?: Set<string>;
   sectionCollapsed: Record<string, boolean>;
   issueSortMode: NonMotorIssueSortMode;
   sampleMode: boolean;
@@ -127,8 +129,17 @@ export function MatrixSecondarySections({
       })
       .filter((r) => issueSortMode !== "issues_only" || r.attention);
 
-  const summaryRows = buildRows(SUMMARY_KEYS);
-  const premiumRows = buildRows(PREMIUM_KEYS, true);
+  const bpHas = (key: string) => {
+    if (!blueprintFieldKeys || blueprintFieldKeys.size === 0) return false;
+    const low = key.toLowerCase();
+    if (blueprintFieldKeys.has(low)) return true;
+    if (low === "policy_or_quote_no" && blueprintFieldKeys.has("policy_no")) return true;
+    return false;
+  };
+  const filteredSummarySpecs = SUMMARY_KEYS.filter((s) => !bpHas(s.key));
+  const filteredPremiumSpecs = PREMIUM_KEYS.filter((s) => !bpHas(s.key));
+  const summaryRows = buildRows(filteredSummarySpecs);
+  const premiumRows = buildRows(filteredPremiumSpecs, true);
 
   const totalClauses = shownSlots.reduce((acc, s) => acc + (payloads[s]?.clauses_and_warranties?.length || 0), 0);
   const totalExcesses = shownSlots.reduce((acc, s) => acc + (payloads[s]?.excesses_and_deductibles?.length || 0), 0);
@@ -159,16 +170,16 @@ export function MatrixSecondarySections({
 
   return (
     <div>
-      {(issueSortMode !== "issues_only" || summaryRows.length > 0) && (
+      {filteredSummarySpecs.length > 0 && (issueSortMode !== "issues_only" || summaryRows.length > 0) && (
         <>
-          <MatrixSectionBar sectionKey="summary" title="Parties & Policy Scope" count={SUMMARY_KEYS.length} open={!sectionCollapsed.summary} onToggle={onToggleSection} />
+          <MatrixSectionBar sectionKey="summary" title="Parties & Policy Scope" count={filteredSummarySpecs.length} open={!sectionCollapsed.summary} onToggle={onToggleSection} />
           {!sectionCollapsed.summary && renderFieldBand(summaryRows)}
         </>
       )}
 
       {(issueSortMode !== "issues_only" || premiumRows.length > 0) && (
         <>
-          <MatrixSectionBar sectionKey="premium" title="Premium & Tax Breakdown" count={PREMIUM_KEYS.length} open={!sectionCollapsed.premium} onToggle={onToggleSection} />
+          <MatrixSectionBar sectionKey="premium" title="Premium & Tax Breakdown" count={filteredPremiumSpecs.length + 1} open={!sectionCollapsed.premium} onToggle={onToggleSection} />
           {!sectionCollapsed.premium && (
             <>
               {renderFieldBand(premiumRows)}

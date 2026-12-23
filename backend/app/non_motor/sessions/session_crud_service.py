@@ -83,13 +83,12 @@ def _apply_urgency_filter(
     return [i for i in active if pred(i)] if pred else active
 
 
-def list_sessions(
+def _fetch_serialized_sessions(
     db: Session,
     *,
     query: str | None = None,
-    urgency: str | None = None,
     stage: str | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     stmt = (
         select(NonMotorSession)
         .options(selectinload(NonMotorSession.documents), selectinload(NonMotorSession.warnings))
@@ -126,6 +125,18 @@ def list_sessions(
     next_map = {str(prev_id): str(sid) for prev_id, sid in next_rows if prev_id}
     thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
     items = [serialize_session_list_item(r, thresholds=thresholds, next_session_id=next_map.get(str(r.id))) for r in rows]
+    return items, thresholds
+
+
+def list_sessions(
+    db: Session,
+    *,
+    query: str | None = None,
+    urgency: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    q = (query or "").strip()
+    items, thresholds = _fetch_serialized_sessions(db, query=query, stage=stage)
     if stage and stage.strip().lower() == "not_renewing" and not urgency:
         return items
     return _apply_urgency_filter(items, urgency, thresholds, has_query=bool(q))
@@ -138,27 +149,38 @@ def list_sessions_ledger(
     urgency: str | None = None,
     stage: str | None = None,
 ) -> dict[str, Any]:
-    thresholds = (load_nm_settings(db)).get("renewal_thresholds") or DEFAULT_THRESHOLDS
     q_clean = (query or "").strip()
-    all_raw = list_sessions(db, query=None, urgency="all", stage=None) if not q_clean else [
-        i for i in list_sessions(db, query=query, urgency="all", stage=None)
-        if not _is_historical_archive_item(i)
+    all_items, thresholds = _fetch_serialized_sessions(db, query=query, stage=None)
+    if stage and stage.strip().lower() != "all":
+        stage_norm = stage.strip().lower()
+        stage_items = [i for i in all_items if (i.get("workflow_stage") or "").lower() == stage_norm]
+    else:
+        stage_items = all_items
+
+    active_items = [
+        i for i in all_items
+        if i["workflow_stage"] != "not_renewing" and not _is_historical_archive_item(i)
     ]
-    archive_items = list_sessions(db, query=query, urgency="archive", stage=None)
-    not_renewing_items = list_sessions(db, query=query, urgency="not_renewing", stage=None)
-    filtered = list_sessions(db, query=query, urgency=urgency, stage=stage)
+    archive_items = [i for i in all_items if _is_historical_archive_item(i)]
+    not_renewing_items = [i for i in all_items if i["workflow_stage"] == "not_renewing"]
+
+    if stage and stage.strip().lower() == "not_renewing" and not urgency:
+        filtered = stage_items
+    else:
+        filtered = _apply_urgency_filter(stage_items, urgency, thresholds, has_query=bool(q_clean))
+
     prep_d = int(thresholds.get("prepare_days", 90))
     issue_d = int(thresholds.get("issue_window_days", 60))
     urgent_d = int(thresholds.get("urgent_days", 30))
     counts = {
-        "all": len(all_raw),
-        "expiring_90": sum(1 for i in all_raw if i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d),
-        "urgent_60": sum(1 for i in all_raw if i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d),
-        "urgent_30": sum(1 for i in all_raw if i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d),
-        "open_warnings": sum(1 for i in all_raw if (i.get("open_warnings_count") or 0) > 0),
-        "quote_check": sum(1 for i in all_raw if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
-        "policy_check": sum(1 for i in all_raw if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
-        "verified": sum(1 for i in all_raw if i["workflow_stage"] == "verified_complete"),
+        "all": len(active_items),
+        "expiring_90": sum(1 for i in active_items if i["days_until_expiry"] is not None and 0 <= i["days_until_expiry"] <= prep_d),
+        "urgent_60": sum(1 for i in active_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= issue_d),
+        "urgent_30": sum(1 for i in active_items if i["days_until_expiry"] is not None and i["days_until_expiry"] <= urgent_d),
+        "open_warnings": sum(1 for i in active_items if (i.get("open_warnings_count") or 0) > 0),
+        "quote_check": sum(1 for i in active_items if i["workflow_stage"] in ("baseline_ready", "quote_uploaded")),
+        "policy_check": sum(1 for i in active_items if i["workflow_stage"] in ("quote_verified", "policy_uploaded")),
+        "verified": sum(1 for i in active_items if i["workflow_stage"] == "verified_complete"),
         "archive": len(archive_items),
         "not_renewing": len(not_renewing_items),
     }
@@ -335,7 +357,7 @@ def update_session(
         session_obj.status = clean_status
     session_obj.updated_at = utcnow()
     db.commit()
-    return serialize_session_detail(get_active_session(db, session_id))
+    return get_session_detail(db, session_id)
 
 
 def delete_session(db: Session, session_id: str) -> dict[str, Any]:

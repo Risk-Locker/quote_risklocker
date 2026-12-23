@@ -332,6 +332,42 @@ def _sync_class_ids_and_gatekeeper(
         close_auto_warning(db, sid, "verification_incomplete")
 
 
+def _auto_link_client_and_program(
+    db: Session,
+    session_obj: NonMotorSession,
+    anchor_doc: NonMotorSessionDocument | None,
+) -> None:
+    if not session_obj.insured_name or getattr(session_obj, "client_id", None):
+        return
+    from app.non_motor.clients.client_portfolio_service import (
+        find_or_create_client,
+        find_or_create_program,
+        normalize_client_name,
+    )
+
+    if not normalize_client_name(session_obj.insured_name):
+        return
+    anchor_ps = (anchor_doc.extracted_payload.get("policy_summary") or {}) if anchor_doc and isinstance(anchor_doc.extracted_payload, dict) else {}
+    client_obj, _ = find_or_create_client(
+        db,
+        display_name=session_obj.insured_name,
+        brn_or_nric=anchor_ps.get("insured_brn"),
+    )
+    session_obj.client_id = str(client_obj.id)
+    if not getattr(session_obj, "program_id", None):
+        cls_ids = list(getattr(session_obj, "class_ids", None) or [])
+        prog_obj, _ = find_or_create_program(
+            db,
+            client_id=str(client_obj.id),
+            class_slug=(cls_ids[0] if cls_ids else session_obj.policy_class),
+            master_policy_no_norm=session_obj.existing_policy_no_norm,
+            insurer_name=session_obj.insurer_name,
+            risk_location_short=session_obj.risk_location_short,
+            fallback_name=session_obj.policy_class or session_obj.title or "Commercial Policy",
+        )
+        session_obj.program_id = str(prog_obj.id)
+
+
 def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> None:
     """Populate typed Policy-No Ledger fields, evaluate verification warnings, and update workflow stage."""
     slot_map: dict[str, NonMotorSessionDocument | None] = {s: None for s in VALID_SLOTS}
@@ -340,9 +376,11 @@ def sync_session_ledger_fields(db: Session, session_obj: NonMotorSession) -> Non
             slot_map[doc.slot] = doc
     ready_docs = {s: d for s, d in slot_map.items() if d is not None and d.extraction_status == "ready" and isinstance(d.extracted_payload, dict)}
     ex_doc, qt_doc, rn_doc = ready_docs.get("existing_policy"), ready_docs.get("renewal_quotation"), ready_docs.get("renewal_policy")
+    anchor_doc = ex_doc or qt_doc or rn_doc
     raw_ex_no = _sync_policy_identity_and_dup_check(db, session_obj, ex_doc, qt_doc, rn_doc)
-    _sync_typed_metadata_and_amounts(session_obj, ex_doc or qt_doc or rn_doc, ex_doc, qt_doc, rn_doc, raw_ex_no)
-    _sync_class_ids_and_gatekeeper(db, session_obj, ready_docs, ex_doc or qt_doc or rn_doc)
+    _sync_typed_metadata_and_amounts(session_obj, anchor_doc, ex_doc, qt_doc, rn_doc, raw_ex_no)
+    _sync_class_ids_and_gatekeeper(db, session_obj, ready_docs, anchor_doc)
+    _auto_link_client_and_program(db, session_obj, anchor_doc)
 
     from app.non_motor.studio.auto_learning_service import load_approved_equivalences
     from app.non_motor.studio.studio_service import list_studio_classes

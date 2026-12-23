@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowsClockwise, ArrowsLeftRight, DotsThree, DownloadSimple, EyeSlash, FilePdf, Stop, Trash, UploadSimple } from "@phosphor-icons/react";
+import { ArrowsClockwise, ArrowsLeftRight, DotsThree, DownloadSimple, EyeSlash, FilePdf, Play, Stop, Trash, UploadSimple, WarningCircle } from "@phosphor-icons/react";
 import { API_BASE } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import {
   SLOT_META,
@@ -64,6 +65,8 @@ function SlotHeaderCell({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
@@ -72,10 +75,35 @@ function SlotHeaderCell({
   }, [menuOpen]);
   const meta = SLOT_META[slot];
   const isExtracting = document?.extraction_status === "extracting" || extractingRequest;
+  const isUploaded = document?.extraction_status === "uploaded" && !extractingRequest;
+  const isFailed = document?.extraction_status === "failed" && !extractingRequest;
+  const progressPct = Math.max(6, Math.min(98, document?.extraction_meta?.progress?.progress_pct ?? 12));
+  const isQueued = String(document?.extraction_meta?.progress?.stage || "").toLowerCase() === "queued";
   const rev = document?.revision_number ?? 1;
+  const canDrop = !sampleMode && !locked && !uploading && !isExtracting;
 
   return (
-    <div className={`${compact ? "px-2.5 py-2" : "px-3 py-2.5"} border-l border-[var(--rl-border)]/70 min-w-0 space-y-1.5 ${isInspected ? "bg-[#f8f9fa]" : "bg-white"}`}>
+    <div
+      data-testid={`nm-slot-header-${slot}`}
+      onDragOver={(e) => {
+        if (!canDrop) return;
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        if (!canDrop) return;
+        e.preventDefault();
+        setDragOver(false);
+        const file = Array.from(e.dataTransfer.files || []).find(
+          (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"),
+        );
+        if (file) onUploadFile(slot, file);
+      }}
+      className={`${compact ? "px-2.5 py-2" : "px-3 py-2.5"} border-l border-[var(--rl-border)]/70 min-w-0 space-y-1.5 transition-colors ${
+        dragOver ? "bg-[#f0f1f4] ring-2 ring-inset ring-[var(--rl-black)]" : isInspected ? "bg-[#f8f9fa]" : "bg-white"
+      }`}
+    >
       <input
         ref={inputRef}
         type="file"
@@ -213,7 +241,7 @@ function SlotHeaderCell({
                         <button
                           type="button"
                           disabled={removing || locked}
-                          onClick={() => { setMenuOpen(false); onRemoveDocument(slot); }}
+                          onClick={() => { setMenuOpen(false); setConfirmRemoveOpen(true); }}
                           className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] disabled:opacity-45 cursor-pointer"
                         >
                           <Trash size={12} weight="bold" />
@@ -227,24 +255,53 @@ function SlotHeaderCell({
             )}
           </div>
           {isExtracting && (
-            <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--rl-text-muted)]">
-              <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                <Spinner size={10} className="text-[var(--rl-red)] shrink-0" />
-                <span className="truncate">
-                  {String(document.extraction_meta?.progress?.stage || "").toLowerCase() === "queued" ? "Queued…" : "Reading…"}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--rl-text-muted)]">
+                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                  <Spinner size={10} className="text-[var(--rl-red)] shrink-0" />
+                  <span className="truncate font-medium tabular-nums">
+                    {isQueued ? "Queued…" : `Reading ${progressPct}%`}
+                  </span>
                 </span>
-              </span>
-              {!sampleMode && onCancelExtract && (
-                <button
-                  type="button"
-                  disabled={cancelling}
-                  onClick={() => onCancelExtract(slot)}
-                  className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--rl-red)]/40 bg-white px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                  <Stop size={8} weight="fill" />
-                  {cancelling ? "…" : "Cancel"}
-                </button>
+                {!sampleMode && onCancelExtract && (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => onCancelExtract(slot)}
+                    className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--rl-red)]/40 bg-white px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--rl-red)] hover:bg-[var(--rl-red-light)] cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <Stop size={8} weight="fill" />
+                    {cancelling ? "…" : "Cancel"}
+                  </button>
+                )}
+              </div>
+              <div className="h-1 w-full rounded-full bg-[var(--rl-border)]/70 overflow-hidden">
+                <div className="h-full rounded-full bg-[var(--rl-red)] transition-all duration-300" style={{ width: `${isQueued ? 8 : progressPct}%` }} />
+              </div>
+            </div>
+          )}
+          {!sampleMode && !locked && (isUploaded || isFailed) && (
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+              {isFailed ? (
+                <span className="inline-flex items-center gap-1 min-w-0 truncate text-[10px] font-medium text-[var(--rl-red)]" title={document.extraction_error || "Needs retry"}>
+                  <WarningCircle size={11} weight="fill" className="shrink-0" />
+                  <span className="truncate">{document.extraction_error || "Needs retry"}</span>
+                </span>
+              ) : (
+                <span className="text-[10px] text-[var(--rl-text-muted)] truncate">Not read yet</span>
               )}
+              <button
+                type="button"
+                onClick={() => onTriggerExtract(slot)}
+                className={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  isFailed
+                    ? "border-[var(--rl-red)]/50 bg-[#fef2f2] text-[var(--rl-red)] hover:border-[var(--rl-red)]"
+                    : "border-[var(--rl-black)] bg-[var(--rl-black)] text-white hover:opacity-90"
+                }`}
+              >
+                {isFailed ? <ArrowsClockwise size={10} weight="bold" /> : <Play size={9} weight="fill" />}
+                {isFailed ? "Retry" : "Read PDF"}
+              </button>
             </div>
           )}
         </div>
@@ -252,13 +309,29 @@ function SlotHeaderCell({
         <button
           type="button"
           disabled={sampleMode || uploading || locked}
-          title={`Upload ${meta.label}`}
+          title={`Upload ${meta.label} (or drag & drop PDF here)`}
           onClick={() => inputRef.current?.click()}
           className="w-full rounded-[var(--rl-radius-sm)] border border-dashed border-[var(--rl-border)] bg-[#f8f9fa] px-2 py-1 text-[11px] font-semibold text-[var(--rl-text-strong)] hover:border-[var(--rl-black)] hover:bg-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
         >
           {uploading ? "Uploading…" : compact ? "+ Upload" : `+ Upload ${meta.shortLabel}`}
         </button>
       )}
+      <ConfirmDialog
+        open={confirmRemoveOpen}
+        onOpenChange={setConfirmRemoveOpen}
+        title={`Remove ${meta.label} PDF?`}
+        message={
+          document
+            ? `This moves "${document.original_filename}" to Non-Motor Trash and resets the comparison. You can restore it anytime from Trash.`
+            : undefined
+        }
+        confirmLabel="Remove PDF"
+        loading={removing}
+        onConfirm={() => {
+          setConfirmRemoveOpen(false);
+          onRemoveDocument(slot);
+        }}
+      />
     </div>
   );
 }

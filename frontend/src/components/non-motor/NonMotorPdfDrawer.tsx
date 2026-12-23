@@ -41,43 +41,58 @@ export function NonMotorPdfDrawer({
   onClose,
 }: NonMotorPdfDrawerProps) {
   const hasBaseline = Boolean(documents.existing_policy);
-  const effectiveDual = dualMode && hasBaseline;
+  const hasQuoteAndPolicy = Boolean(documents.renewal_quotation && documents.renewal_policy);
+  const canDual = hasBaseline || hasQuoteAndPolicy;
+  const effectiveDual = dualMode && canDual;
+  const leftSlot: NonMotorSlotKey = hasBaseline ? "existing_policy" : "renewal_quotation";
+  const rightOptions: NonMotorSlotKey[] = hasBaseline ? COMPARE_SLOTS : ["renewal_policy"];
 
-  const fallbackTargetSlot: NonMotorSlotKey =
-    documents.renewal_quotation
-      ? "renewal_quotation"
-      : documents.renewal_policy
-        ? "renewal_policy"
-        : "renewal_quotation";
+  const fallbackTargetSlot: NonMotorSlotKey = hasBaseline
+    ? (documents.renewal_quotation
+        ? "renewal_quotation"
+        : documents.renewal_policy
+          ? "renewal_policy"
+          : "renewal_quotation")
+    : "renewal_policy";
   const rightSlot: NonMotorSlotKey =
-    activeSlot === "existing_policy" ? fallbackTargetSlot : activeSlot;
+    activeSlot === leftSlot ? fallbackTargetSlot : activeSlot;
 
   const nonce = inspectTarget?.nonce || 0;
   const label = inspectTarget?.label ?? null;
 
-  const baselineTarget: SlotSearchTarget = {
-    query:
-      activeSlot === "existing_policy"
-        ? inspectTarget?.query
-        : inspectTarget?.baselineQuery ?? inspectTarget?.counterparts?.existing_policy?.query ?? null,
-    fallbackQuery:
-      activeSlot === "existing_policy"
-        ? inspectTarget?.fallbackQuery
-        : inspectTarget?.baselineFallbackQuery ??
-          inspectTarget?.counterparts?.existing_policy?.fallbackQuery ??
-          null,
-    boxes:
-      activeSlot === "existing_policy"
-        ? inspectTarget?.boxes ?? null
-        : inspectTarget?.baselineBoxes ?? inspectTarget?.counterparts?.existing_policy?.boxes ?? null,
-    label,
-    tone: activeSlot === "existing_policy" ? inspectTarget?.tone || "info" : "info",
-    page:
-      activeSlot === "existing_policy"
-        ? pageNumber
-        : inspectTarget?.baselinePage ?? inspectTarget?.counterparts?.existing_policy?.page ?? 1,
-    nonce,
-  };
+  const baselineTarget: SlotSearchTarget = hasBaseline
+    ? {
+        query:
+          activeSlot === "existing_policy"
+            ? inspectTarget?.query
+            : inspectTarget?.baselineQuery ?? inspectTarget?.counterparts?.existing_policy?.query ?? null,
+        fallbackQuery:
+          activeSlot === "existing_policy"
+            ? inspectTarget?.fallbackQuery
+            : inspectTarget?.baselineFallbackQuery ??
+              inspectTarget?.counterparts?.existing_policy?.fallbackQuery ??
+              null,
+        boxes:
+          activeSlot === "existing_policy"
+            ? inspectTarget?.boxes ?? null
+            : inspectTarget?.baselineBoxes ?? inspectTarget?.counterparts?.existing_policy?.boxes ?? null,
+        label,
+        tone: activeSlot === "existing_policy" ? inspectTarget?.tone || "info" : "info",
+        page:
+          activeSlot === "existing_policy"
+            ? pageNumber
+            : inspectTarget?.baselinePage ?? inspectTarget?.counterparts?.existing_policy?.page ?? 1,
+        nonce,
+      }
+    : {
+        query: activeSlot === "renewal_quotation" ? inspectTarget?.query : inspectTarget?.counterparts?.renewal_quotation?.query ?? null,
+        fallbackQuery: activeSlot === "renewal_quotation" ? inspectTarget?.fallbackQuery : inspectTarget?.counterparts?.renewal_quotation?.fallbackQuery ?? null,
+        boxes: activeSlot === "renewal_quotation" ? inspectTarget?.boxes ?? null : inspectTarget?.counterparts?.renewal_quotation?.boxes ?? null,
+        label,
+        tone: "info",
+        page: activeSlot === "renewal_quotation" ? pageNumber : inspectTarget?.counterparts?.renewal_quotation?.page ?? 1,
+        nonce,
+      };
 
   const rightCounterpart = inspectTarget?.counterparts?.[rightSlot];
   const rightTarget: SlotSearchTarget =
@@ -125,9 +140,9 @@ export function NonMotorPdfDrawer({
           <div className="inline-flex items-center rounded-[var(--rl-radius-sm)] border border-[var(--rl-border)] bg-white p-0.5 gap-0.5">
             <button
               type="button"
-              disabled={!hasBaseline}
+              disabled={!canDual}
               onClick={() => onSetDualMode(true)}
-              title={hasBaseline ? "Pin Master Key (Existing Policy) on left + compared PDF on right" : "Upload Existing Policy to enable Dual PDF"}
+              title={canDual ? "View two PDFs side-by-side" : "Upload at least 2 PDFs to enable Dual PDF"}
               className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 effectiveDual
                   ? "bg-[var(--rl-black)] text-white"
@@ -168,9 +183,9 @@ export function NonMotorPdfDrawer({
           <PdfSlotPane
             sessionId={sessionId}
             session={session}
-            slot="existing_policy"
-            doc={documents.existing_policy}
-            pinnedMaster
+            slot={leftSlot}
+            doc={documents[leftSlot]}
+            pinnedMaster={hasBaseline}
             target={baselineTarget}
           />
           <PdfSlotPane
@@ -178,12 +193,12 @@ export function NonMotorPdfDrawer({
             session={session}
             slot={rightSlot}
             doc={documents[rightSlot]}
-            switchableSlots={COMPARE_SLOTS}
+            switchableSlots={rightOptions}
             documents={documents}
             onSwitchSlot={onSelectSlot}
             target={rightTarget}
             onPageChange={onPageChange}
-            emptyMessage="Upload Renewal Quote or Renewal Policy to compare it side-by-side with the Master Key."
+            emptyMessage="Upload Renewal Quote or Renewal Policy to compare it side-by-side."
           />
         </div>
       ) : (

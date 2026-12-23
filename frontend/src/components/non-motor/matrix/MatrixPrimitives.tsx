@@ -278,7 +278,7 @@ export function MatrixRow({
         <div className="min-w-0">
           <div className="flex items-start gap-1.5 text-[12px] font-medium text-[var(--rl-text-muted)] leading-snug">
             {hasMismatch && <span className="mt-1.5 h-1.5 w-1.5 bg-[var(--rl-red)] shrink-0" aria-hidden="true" />}
-            {!hasMismatch && hasReview && <span className="mt-1.5 h-1.5 w-1.5 bg-amber-500 shrink-0" aria-hidden="true" />}
+            {!hasMismatch && hasReview && <span className="mt-1.5 h-1.5 w-1.5 bg-[#f59e0b] shrink-0" aria-hidden="true" />}
             <span className={`min-w-0 break-words ${hasMismatch || hasReview ? "text-[var(--rl-text-strong)] font-semibold" : ""}`}>{label}</span>
           </div>
           {subLabel && (
@@ -293,7 +293,7 @@ export function MatrixRow({
               </span>
             )}
             {rowActions && (
-              <div className={subLabel ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"}>
+              <div className={subLabel ? "opacity-100" : "opacity-65 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"}>
                 {rowActions}
               </div>
             )}
@@ -307,6 +307,15 @@ export function MatrixRow({
 
         if (!isBaseline && displayMode === "check") {
           const tip = [cell.statusReason, clickable ? "Click to compare in PDF" : null].filter(Boolean).join(" · ");
+          const showDiffPreview = cell.status === "mismatch" || cell.status === "review" || cell.status === "added";
+          const previewText =
+            showDiffPreview
+              ? (cell.subText && cell.subText.trim()
+                  ? cell.subText
+                  : typeof cell.value === "string" && cell.value.trim()
+                    ? cell.value
+                    : null)
+              : null;
           return (
             <div
               key={cell.slot}
@@ -315,11 +324,24 @@ export function MatrixRow({
               onClick={clickable ? () => inspectCell(cell) : undefined}
               onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspectCell(cell); } } : undefined}
               title={tip || undefined}
-              className={`px-2 py-2 border-l border-[var(--rl-border)]/70 flex items-center justify-center min-w-0 ${
+              className={`px-2 py-2 border-l border-[var(--rl-border)]/70 flex items-center justify-center gap-1.5 min-w-0 ${
                 clickable ? "cursor-pointer hover:bg-[#f5f5f7] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--rl-red)]/50" : ""
               }`}
             >
               {renderQuickSymbol(cell.status)}
+              {previewText && (
+                <span
+                  className={`truncate text-[10.5px] font-mono tabular-nums max-w-[110px] ${
+                    cell.status === "mismatch"
+                      ? "font-semibold text-[#b91c1c]"
+                      : cell.status === "review"
+                        ? "font-medium text-[#92400e]"
+                        : "font-medium text-[#1e40af]"
+                  }`}
+                >
+                  {previewText}
+                </span>
+              )}
             </div>
           );
         }

@@ -121,6 +121,7 @@ export interface NonMotorGreenLightSummary {
   attention_labels: string[];
   ready_to_send: boolean;
   awaiting_renewal_doc: boolean;
+  missing_master_key?: boolean;
 }
 
 export interface NonMotorBlueprintSection {

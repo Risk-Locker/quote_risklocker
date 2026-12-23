@@ -406,13 +406,17 @@ def compute_green_light_summary(
     peril_diffs: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Single source of truth for the Green Light Readiness Bar (never computed in React)."""
-    awaiting = len([s for s in ready_slots if s != "existing_policy"]) == 0
+    has_master = "existing_policy" in ready_slots
+    has_compare_target = any(s in ready_slots for s in ("renewal_quotation", "renewal_policy"))
+    missing_master_key = (not has_master) and has_compare_target
+    awaiting = (len(ready_slots) < 2) or (has_master and not has_compare_target)
     if awaiting:
         return {
             "required_total": 0, "required_green": 0, "mismatch_count": 0,
             "missing_count": 0, "review_count": 0, "attention_count": 0,
             "attention_keys": [], "attention_labels": [],
             "ready_to_send": False, "awaiting_renewal_doc": True,
+            "missing_master_key": missing_master_key,
         }
     req_total = req_green = mis_c = miss_c = rev_c = 0
     att_keys: list[str] = []
@@ -461,17 +465,19 @@ def compute_green_light_summary(
                 att_keys.append(rk)
                 att_labels.append(str(r.get("label") or rk))
 
-    if any(p.get("status") == "changed" for p in property_item_diffs):
+    visible_props = [p for p in property_item_diffs if not p.get("is_hidden")]
+    if any(p.get("status") == "changed" for p in visible_props):
         req_total += 1
         mis_c += 1
         att_keys.append("property_insured_items")
         att_labels.append("Property Insured Items")
-    elif property_item_diffs:
+    elif visible_props:
         req_total += 1
         req_green += 1
 
+    visible_perils = [p for p in peril_diffs if not p.get("is_hidden")]
     dropped_chargeable = [
-        p for p in peril_diffs
+        p for p in visible_perils
         if p.get("charge_type") == "chargeable" and p.get("status") in ("dropped", "added")
     ]
     if dropped_chargeable:
@@ -479,7 +485,7 @@ def compute_green_light_summary(
         mis_c += 1
         att_keys.append("chargeable_perils")
         att_labels.append("Chargeable Perils")
-    elif any(p.get("charge_type") == "chargeable" for p in peril_diffs):
+    elif any(p.get("charge_type") == "chargeable" for p in visible_perils):
         req_total += 1
         req_green += 1
 
@@ -490,4 +496,5 @@ def compute_green_light_summary(
         "attention_count": att_total, "attention_keys": att_keys, "attention_labels": att_labels,
         "ready_to_send": req_total > 0 and att_total == 0,
         "awaiting_renewal_doc": False,
+        "missing_master_key": missing_master_key,
     }

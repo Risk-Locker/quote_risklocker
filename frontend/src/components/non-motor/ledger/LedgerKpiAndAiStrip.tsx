@@ -1,8 +1,9 @@
 "use client";
 
+import { useRef } from "react";
 import Link from "next/link";
 import type { Route } from "next";
-import { ArrowsClockwise, Cpu, Plus } from "@phosphor-icons/react";
+import { ArrowsClockwise, Cpu, Plus, UploadSimple } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { NonMotorHealthResponse } from "../types";
 import type { LedgerCounts, UrgencyTab } from "./useNonMotorLedgerState";
@@ -12,9 +13,11 @@ interface LedgerKpiAndAiStripProps {
   counts: LedgerCounts;
   activeTab: UrgencyTab;
   loading: boolean;
+  quickUploading?: boolean;
   onSelectTab: (tab: UrgencyTab) => void;
   onRefresh: () => void;
   onOpenCreate: () => void;
+  onQuickUploadFiles?: (files: FileList | null) => void;
 }
 
 const SMART_VIEWS: Array<{ key: UrgencyTab; label: string; critical?: boolean }> = [
@@ -31,9 +34,10 @@ const SMART_VIEWS: Array<{ key: UrgencyTab; label: string; critical?: boolean }>
 ];
 
 export function LedgerKpiAndAiStrip({
-  health, counts, activeTab, loading,
-  onSelectTab, onRefresh, onOpenCreate,
+  health, counts, activeTab, loading, quickUploading = false,
+  onSelectTab, onRefresh, onOpenCreate, onQuickUploadFiles,
 }: LedgerKpiAndAiStripProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aiMode = health?.ai_engine?.mode;
   const dedicatedCount = health?.ai_engine?.dedicated_keys_count ?? 0;
 
@@ -80,7 +84,32 @@ export function LedgerKpiAndAiStrip({
             <ArrowsClockwise size={14} weight="bold" className={loading ? "animate-spin" : ""} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
-          <Button type="button" variant="primary" size="sm" icon={<Plus size={15} weight="bold" />} onClick={onOpenCreate}>
+          {onQuickUploadFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  onQuickUploadFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={quickUploading}
+                icon={<UploadSimple size={14} weight="bold" />}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Upload Policy PDF
+              </Button>
+            </>
+          )}
+          <Button type="button" variant={onQuickUploadFiles ? "secondary" : "primary"} size="sm" icon={<Plus size={15} weight="bold" />} onClick={onOpenCreate}>
             New Policy Deal
           </Button>
         </div>

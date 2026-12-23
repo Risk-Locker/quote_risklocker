@@ -18,11 +18,15 @@ export function NonMotorSessionsView() {
         counts={st.counts}
         activeTab={st.activeTab}
         loading={st.loading}
+        quickUploading={st.quickUploading}
         onSelectTab={st.setActiveTab}
         onRefresh={() => {
           void st.refresh();
         }}
         onOpenCreate={() => st.setCreateOpen(true)}
+        onQuickUploadFiles={(files) => {
+          void st.handleQuickDropFiles(files);
+        }}
       />
 
       {st.errorBanner && (

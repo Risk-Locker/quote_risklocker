@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
-import type { NonMotorHealthResponse, NonMotorPicOption, NonMotorSessionDetail, NonMotorSessionListItem } from "../types";
+import { pingNonMotorActivity } from "../activity/NonMotorActivityTray";
+import { SLOT_ORDER, type NonMotorHealthResponse, type NonMotorPicOption, type NonMotorSessionDetail, type NonMotorSessionListItem } from "../types";
 
 export type UrgencyTab = "all" | "expiring_90" | "urgent_60" | "urgent_30" | "open_warnings" | "quote_check" | "policy_check" | "verified" | "archive" | "not_renewing";
 export type LedgerSortKey = "expiry_asc" | "issues_desc" | "sum_insured_desc" | "total_due_desc" | "updated_desc";
@@ -82,8 +83,8 @@ export function useNonMotorLedgerState() {
     toast(msg, "error");
   }, [toast]);
 
-  const loadSessions = useCallback(async (tab = activeTab, q = search) => {
-    setLoading(true);
+  const loadSessions = useCallback(async (tab = activeTab, q = search, silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const qs = new URLSearchParams();
       if (tab !== "all") qs.set("urgency", tab);
@@ -105,16 +106,42 @@ export function useNonMotorLedgerState() {
       if (picsRes?.pics) setPics(picsRes.pics);
       setErrorBanner(null);
     } catch (err) {
-      reportError(err, "Failed to load Non-Motor Renewal Ledger.");
+      if (!silent) reportError(err, "Failed to load Non-Motor Renewal Ledger.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [activeTab, search, reportError]);
 
   useEffect(() => {
-    const t = setTimeout(() => { void loadSessions(activeTab, search); }, 150);
+    const t = setTimeout(() => { void loadSessions(activeTab, search, false); }, 150);
     return () => clearTimeout(t);
   }, [activeTab, search, loadSessions]);
+
+  const anySlotExtracting = useMemo(
+    () => sessions.some((s) => SLOT_ORDER.some((slot) => s.slots?.[slot]?.extraction_status === "extracting")),
+    [sessions],
+  );
+
+  useEffect(() => {
+    const onActivityDone = () => {
+      void loadSessions(activeTab, search, true);
+    };
+    window.addEventListener("rl-nm-activity-updated", onActivityDone);
+    return () => window.removeEventListener("rl-nm-activity-updated", onActivityDone);
+  }, [activeTab, search, loadSessions]);
+
+  useEffect(() => {
+    if (!anySlotExtracting) return;
+    let alive = true;
+    const t = setInterval(() => {
+      if (!alive || (typeof document !== "undefined" && document.hidden)) return;
+      void loadSessions(activeTab, search, true);
+    }, 4000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [anySlotExtracting, activeTab, search, loadSessions]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -232,9 +259,10 @@ export function useNonMotorLedgerState() {
         const created = await api<NonMotorSessionDetail>("/non-motor/sessions/quick-upload", { method: "POST", body: form });
         lastId = created.id;
       }
-      toast(files.length === 1 ? "Existing Policy uploaded — reading details…" : `${files.length} Existing Policies uploaded — extracting…`, "success");
+      pingNonMotorActivity();
+      toast(files.length === 1 ? "Policy PDF uploaded — reading in background." : `${files.length} Policy PDFs uploaded — reading in background.`, "success");
       if (files.length === 1 && lastId) router.push(`/non-motor/sessions/${lastId}` as Route);
-      else await loadSessions(activeTab, search);
+      else await loadSessions(activeTab, search, true);
     } catch (err) {
       reportError(err, "Quick upload failed.");
     } finally {

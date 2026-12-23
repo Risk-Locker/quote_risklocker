@@ -190,7 +190,7 @@ export function NonMotorIntakeShell() {
     }
   }
 
-  async function handleConfirmAll(itemIds?: string[]) {
+  async function handleConfirmAll(itemIds?: string[], triggerExtract = false) {
     if (!activeBatch) return;
     setConfirmingAll(true);
     setErrorBanner(null);
@@ -199,12 +199,17 @@ export function NonMotorIntakeShell() {
         `/non-motor/intake/batches/${encodeURIComponent(activeBatch.id)}/confirm-all`,
         {
           method: "POST",
-          body: JSON.stringify({ item_ids: itemIds ?? null }),
+          body: JSON.stringify({ item_ids: itemIds ?? null, trigger_extract: triggerExtract }),
         },
       );
       setActiveBatch(res.batch);
       setBatches((prev) => prev.map((b) => (b.id === res.batch.id ? { ...b, ...res.batch } : b)));
-      toast(`Confirmed ${res.confirmed_count} file(s) into your Ledger.`, "success");
+      toast(
+        triggerExtract
+          ? `Confirmed ${res.confirmed_count} file(s) and started AI reading in background.`
+          : `Confirmed ${res.confirmed_count} file(s) into your Ledger.`,
+        "success",
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not confirm files.";
       setErrorBanner(msg);
