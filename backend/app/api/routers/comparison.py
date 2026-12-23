@@ -166,6 +166,7 @@ class ComparisonEntryUpsertRequest(BaseModel):
     is_recommended: bool = False
     is_manual: bool = True
     notes: str | None = None
+    logo_override: dict[str, Any] | None = None
     basic_figure_amount: float | None = None
     source_quotation_no: str | None = None
     expected_version: int | None = None
@@ -346,6 +347,49 @@ class BettermentNoteVersionCreateRequest(BaseModel):
 class BettermentNoteVersionUpdateRequest(BaseModel):
     label: str | None = Field(None, min_length=1, max_length=50, description="Updated version label")
     text: str | None = Field(None, max_length=220, description="Updated wording template text")
+
+
+@router.get("/logo-library")
+def get_comparison_logo_library(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """List stored Studio company logos (read-only) for per-quote logo selection."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.business_asset_service import list_stored_company_logos
+
+    return {"logos": list_stored_company_logos(db, user)}
+
+
+@router.post("/logo-upload", status_code=status.HTTP_201_CREATED)
+async def upload_comparison_custom_logo(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(settings_dep),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Upload a quote-scoped custom insurer logo to Supabase Storage (does not affect Studio)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    from app.services.business_asset_service import upload_quote_custom_logo
+    from app.storage.supabase import StorageError
+
+    data = await file.read()
+    try:
+        asset = upload_quote_custom_logo(
+            db,
+            settings,
+            user,
+            filename=file.filename or "custom-logo.png",
+            data=data,
+        )
+    except AppError:
+        raise
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Logo storage is unavailable. Please retry.",
+        ) from exc
+    return {"asset": asset}
 
 
 @router.get("/snapshot-preferences")
@@ -1086,6 +1130,8 @@ def toggle_tenure_fees(
             action_kind="toggle_fees",
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1152,6 +1198,7 @@ def upsert_entry(
             "excess", "discount", "towing_limit", "waiver_betterment",
             "windscreen_sum_insured", "special_perils", "llp", "llop",
             "extra_addons", "selected_bundle", "notes", "manual_rank", "is_hidden",
+            "logo_override",
         )
         before_entry_vals = (
             {k: copy.deepcopy(getattr(existing_before, k, None)) for k in _TRACK_ENTRY_LOG_KEYS}
@@ -1227,6 +1274,8 @@ def upsert_entry(
             origin_tab_id=x_client_tab_id,
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         err_msg = str(e)
         if "Concurrent modification conflict" in err_msg:
@@ -1280,6 +1329,8 @@ def delete_entry(
             origin_tab_id=x_client_tab_id,
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1316,6 +1367,8 @@ def reset_entry(
             origin_tab_id=x_client_tab_id,
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1368,6 +1421,8 @@ def choose_winner(
             origin_tab_id=x_client_tab_id,
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1494,6 +1549,8 @@ def confirm_whatsapp_teaser_route(
             origin_tab_id=x_client_tab_id,
         )
         return res
+    except AppError:
+        raise
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
