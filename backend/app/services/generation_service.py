@@ -304,7 +304,16 @@ def _snapshot_assets(db, config: dict, cards: dict, draft: QuotationDraft) -> tu
     for slot, default_id in SYSTEM_DEFAULT_SLOTS.items():
         config["assets"].setdefault(slot, default_id)
 
-    if draft.company_id:
+    from app.domain.logo_override import extract_logo_override_asset_id, extract_logo_override_text
+
+    logo_override = (draft.display_options or {}).get("insurer_logo_override") if isinstance(draft.display_options, dict) else None
+    override_text = extract_logo_override_text(logo_override)
+    override_asset_id = extract_logo_override_asset_id(logo_override)
+    if override_text:
+        config["assets"]["insurer_logo"] = ""
+    elif override_asset_id:
+        config["assets"]["insurer_logo"] = override_asset_id
+    elif draft.company_id:
         company = db.get(InsuranceCompany, draft.company_id)
         if company and company.logo_asset_id:
             config["assets"]["insurer_logo"] = company.logo_asset_id
