@@ -389,6 +389,7 @@ def resolve_vehicle_level2_grounding(
             raw_response = None
 
     if isinstance(raw_response, dict) and raw_response.get("vehicle_category"):
+        powertrain_out = str(raw_response.get("powertrain") or "ICE").upper()
         vt = _normalize_vehicle_category(
             raw_response.get("vehicle_category"),
             vehicle_class,
@@ -396,10 +397,24 @@ def resolve_vehicle_level2_grounding(
             car_model=car_model,
             engine_cc=engine_cc,
         )
-        tariff = "Private Car" if vt in _NON_EV_PASSENGER_CATEGORIES else str(raw_response.get("malaysian_tariff_class") or "Commercial Vehicle")
+        # Preserve EV category when Google Search confirms pure EV powertrain
+        if powertrain_out == "EV":
+            if vt == "Car":
+                vt = "EVSaloonCar"
+            elif vt == "NonSaloonCar":
+                vt = "EVNonSaloonCar"
+            elif vt == "Motorcycle":
+                vt = "EVMotorcycle"
+            elif vt in {"Lorry", "Van", "Bus"}:
+                vt = "EVCommercial"
+        tariff = (
+            "Private Car"
+            if (vt in _NON_EV_PASSENGER_CATEGORIES or vt in {"EVSaloonCar", "EVNonSaloonCar"})
+            else str(raw_response.get("malaysian_tariff_class") or "Commercial Vehicle")
+        )
         payload = {
             "vehicle_type": vt,
-            "powertrain": str(raw_response.get("powertrain") or "ICE").upper(),
+            "powertrain": powertrain_out,
             "tariff_class": tariff,
             "product_tier_confirmed": str(raw_response.get("product_tier_confirmed") or product_name or ""),
             "confidence": float(raw_response.get("confidence") or 0.9),

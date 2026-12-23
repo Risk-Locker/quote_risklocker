@@ -461,12 +461,46 @@ def calculate_road_tax(
         engine_cc = int((numeric_cc * Decimal("1000")).to_integral_value(rounding=ROUND_HALF_UP))
 
     is_commercial_vtype = norm_vtype in {"Lorry", "Truck", "Commercial", "EVCommercial", "Others"}
+    has_explicit_cc_token = bool(re.search(r"\b(?:cc|c\.c\.?)\b", cc_lower))
+    has_explicit_ev_token = bool(re.search(r"(?<![a-z])(?:k?w|kilowatt|watt(?:s)?)(?![a-z])", cc_lower)) and not has_weight_token
 
-    # Auto-detect Electric Vehicle if capacity denotes kW/W/Watts; NEVER coerce Commercial Lorries to EVCar!
+    # Guardrail 1: Explicit CC displacement can NEVER enter the EV kW tariff branch
+    if has_explicit_cc_token and not has_explicit_ev_token and norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
+        logger.warning(
+            "Road-tax sanity guard: refusing EV kW calculation for explicit CC input %r (vehicle_type=%s)",
+            cc,
+            vehicle_type,
+        )
+        if norm_vtype == "EVMotorcycle":
+            norm_vtype = "Motorcycle"
+        elif norm_vtype == "EVNonSaloonCar":
+            norm_vtype = "NonSaloonCar"
+        else:
+            norm_vtype = "Car"
+
+    # Guardrail 2: Commercial heavy weights (KG/TON) must NEVER fall through into passenger car CC slabs
+    if has_weight_token and norm_vtype == "Lorry":
+        if db is not None:
+            matched_rule = find_matching_rule(
+                db=db,
+                cc=engine_cc,
+                vehicle_type="Lorry",
+                owner_type="Company" if is_company else "Individual",
+                jurisdiction=norm_jur,
+            )
+            if matched_rule is not None:
+                return q2(compute_rate(matched_rule, engine_cc))
+        logger.warning(
+            "Road-tax sanity guard: skipping passenger CC slab for weight-based commercial vehicle %r",
+            cc,
+        )
+        return ZERO
+
+    # Auto-detect Electric Vehicle if capacity denotes kW/W/Watts; NEVER coerce Commercial Lorries or CC engines to EV!
     is_ev_capacity = False
-    if isinstance(cc, str) and bool(re.search(r"(?<![a-z])(?:k?w|kilowatt|watt(?:s)?)(?![a-z])", cc.lower())) and not has_weight_token:
+    if isinstance(cc, str) and has_explicit_ev_token:
         is_ev_capacity = True
-    elif not is_commercial_vtype and isinstance(cc, (Decimal, int, float)) and not isinstance(cc, bool) and ZERO < to_decimal(cc, ZERO) <= Decimal("35"):
+    elif not is_commercial_vtype and not has_explicit_cc_token and isinstance(cc, (Decimal, int, float)) and not isinstance(cc, bool) and ZERO < to_decimal(cc, ZERO) <= Decimal("35"):
         is_ev_capacity = True
 
     if is_ev_capacity and not is_commercial_vtype and norm_vtype not in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
@@ -481,10 +515,23 @@ def calculate_road_tax(
     # Evaluated directly before DB bracket lookup so kW vs W inputs are normalized identically
     # and cannot collide with stale or mismatched-unit rows in road_tax_rules.
     if norm_vtype in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle"}:
+        from app.domain.motor.vehicle_powertrain import MAX_PASSENGER_EV_KW
+
         watts = normalize_power_to_watts(cc)
         kw = watts / Decimal("1000")
         if norm_vtype == "EVMotorcycle":
+            if kw > Decimal("200"):
+                logger.warning("Road-tax sanity guard: implausible EV motorcycle power %s kW from %r", kw, cc)
+                return ZERO
             return calculate_ev_motorcycle_road_tax(kw, norm_jur)
+        if kw > MAX_PASSENGER_EV_KW:
+            logger.warning(
+                "Road-tax sanity guard: refusing implausible passenger EV power %s kW (> %s kW) from %r",
+                kw,
+                MAX_PASSENGER_EV_KW,
+                cc,
+            )
+            return ZERO
         return calculate_ev_car_road_tax(kw, norm_jur)
 
     # 2. Try resolving through active DB rules if Session provided
@@ -923,7 +970,7 @@ def calculate_road_tax_unified(
         cc_token = f"{raw_num} KG"
         vtype = "Lorry"
     else:
-        cc_token = raw_num
+        cc_token = f"{raw_num} CC"
         vtype = vehicle_type if not vehicle_type.startswith("EV") and vehicle_type != "Lorry" else "Car"
 
     tax = calculate_road_tax(
