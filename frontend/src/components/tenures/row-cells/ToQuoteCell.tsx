@@ -376,13 +376,21 @@ export function ToQuoteCell({
                 type="button"
                 onClick={() => setOpen((v) => !v)}
                 className={`w-full flex items-center justify-between gap-1.5 rounded-[var(--rl-radius-sm)] px-1.5 py-0.5 text-left transition-colors cursor-pointer ${spec.pillClass}`}
-                title={`${task.company_name} — ${getTaskSubtitle(task, tenure.stage)} — click to manage or reassign`}
+                title={`${task.company_name} — ${getTaskSubtitle(task, tenure.stage)}${task.remark ? ` — Remark: ${task.remark}` : ""} — click to manage or reassign`}
               >
                 <span className="inline-flex items-center gap-1 min-w-0">
                   {renderPhaseIcon(phase)}
                   <span className={`font-bold truncate ${isCompact ? "text-[10px]" : "text-[10.5px]"}`}>
                     {task.compact_name || task.short_name}
                   </span>
+                  {task.remark && (
+                    <span
+                      className={`inline-block size-1.5 rounded-full shrink-0 ${
+                        isPolicy ? "bg-amber-300" : "bg-amber-500"
+                      }`}
+                      aria-label={`Has remark: ${task.remark}`}
+                    />
+                  )}
                 </span>
                 <span
                   className={`inline-flex items-center gap-0.5 text-[9px] font-semibold truncate max-w-[112px] shrink-0 ${

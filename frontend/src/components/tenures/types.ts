@@ -88,6 +88,9 @@ export interface QuoteTaskItem {
   auto_checked_by_policy?: boolean;
   policy_issued_by_name?: string | null;
   display_actor?: string | null;
+  remark?: string | null;
+  remark_updated_by_name?: string | null;
+  remark_updated_at?: string | null;
 }
 
 export interface TenureQuoteTasks {
