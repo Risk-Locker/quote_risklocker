@@ -186,3 +186,108 @@ def create_derivative(data: bytes, *, max_width: int, max_height: int, quality: 
         height_px=image.height,
         content_hash=sha256(result).hexdigest(),
     )
+
+
+_SVG_UNSAFE_PATTERN = re.compile(
+    rb"(<\s*script\b|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|\bon[a-z]+\s*=)",
+    re.IGNORECASE,
+)
+
+
+def _is_svg_bytes(data: bytes, filename: str) -> bool:
+    head = data.lstrip()[:1024].lower()
+    if head.startswith(b"<svg"):
+        return True
+    if (head.startswith(b"<?xml") or head.startswith(b"<!doctype svg")) and b"<svg" in head:
+        return True
+    return filename.lower().endswith(".svg") and b"<svg" in head
+
+
+def normalize_quote_logo_bytes(data: bytes, filename: str, *, max_bytes: int, max_pixels: int) -> dict:
+    """Validate and normalize any quote-scoped insurer logo (SVG or any PIL raster image).
+
+    - Accepts PNG, JPEG, WEBP, GIF, BMP, ICO, TIFF, etc. even if the filename extension
+      doesn't match the real magic bytes (common when saving/pasting images from the web).
+    - Converts raster logos cleanly to lossless PNG (preserving transparency) so Snapshot,
+      Design 2 Canvas, Chromium PDF, and Supabase Storage all handle them identically.
+    - Accepts clean SVG markup while blocking scripts and inline event handlers.
+    """
+    size = len(data)
+    if size <= 0:
+        raise AssetValidationError("Uploaded logo file is empty.")
+    if size > max_bytes:
+        raise AssetValidationError(f"Logo exceeds the allowed size limit ({max_bytes // (1024 * 1024)} MB).")
+
+    if _is_svg_bytes(data, filename):
+        if _SVG_UNSAFE_PATTERN.search(data):
+            raise AssetValidationError("SVG contains disallowed active content (scripts or event handlers).")
+        return {
+            "data": data,
+            "content_type": "image/svg+xml",
+            "extension": "svg",
+            "width_px": None,
+            "height_px": None,
+            "has_transparency": True,
+            "size_bytes": size,
+            "content_hash": sha256(data).hexdigest(),
+            "is_svg": True,
+        }
+
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            source.load()
+            width, height = source.size
+            if width <= 0 or height <= 0 or width * height > max_pixels:
+                raise AssetValidationError("Logo pixel dimensions exceed the allowed limit.")
+            has_transparency = "A" in source.getbands() or "transparency" in source.info
+            if has_transparency or source.mode in {"P", "LA", "RGBA", "PA"}:
+                converted = source.convert("RGBA")
+            else:
+                converted = source.convert("RGB")
+            out = io.BytesIO()
+            converted.save(out, format="PNG", compress_level=6, optimize=True)
+            png_bytes = out.getvalue()
+    except AssetValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise AssetValidationError(
+            "Could not read this image. Try PNG, JPG, WEBP, SVG, GIF, or paste the image directly."
+        ) from exc
+
+    return {
+        "data": png_bytes,
+        "content_type": "image/png",
+        "extension": "png",
+        "width_px": width,
+        "height_px": height,
+        "has_transparency": has_transparency,
+        "size_bytes": len(png_bytes),
+        "content_hash": sha256(png_bytes).hexdigest(),
+        "is_svg": False,
+    }
+
+
+def create_png_derivative(data: bytes, *, max_width: int, max_height: int) -> Derivative:
+    """Create an aspect-preserving PNG derivative (preserves transparency, avoids WEBP bucket errors)."""
+    if max_width <= 0 or max_height <= 0:
+        raise AssetValidationError("Derivative bounds must be positive.")
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            source.load()
+            image = source.copy()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise AssetValidationError("Source image could not decode safely.") from exc
+    image.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+    has_transparency = "A" in image.getbands() or "transparency" in image.info
+    image = image.convert("RGBA" if has_transparency else "RGB")
+    output = io.BytesIO()
+    image.save(output, format="PNG", compress_level=6, optimize=True)
+    result = output.getvalue()
+    return Derivative(
+        data=result,
+        content_type="image/png",
+        width_px=image.width,
+        height_px=image.height,
+        content_hash=sha256(result).hexdigest(),
+    )
+

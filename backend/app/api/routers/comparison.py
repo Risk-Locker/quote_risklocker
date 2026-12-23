@@ -385,9 +385,10 @@ async def upload_comparison_custom_logo(
     except AppError:
         raise
     except StorageError as exc:
+        logger.exception("Quote custom logo upload storage error: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Logo storage is unavailable. Please retry.",
+            detail=f"Logo storage error: {str(exc)[:180]}",
         ) from exc
     return {"asset": asset}
 

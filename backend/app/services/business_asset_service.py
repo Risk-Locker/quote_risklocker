@@ -45,8 +45,13 @@ from app.models.tables import (
     utcnow,
 )
 from app.rendering.render_context import canonical_context_hash
-from app.services.asset_intake import create_derivative, validate_image_bytes
-from app.storage.supabase import SupabaseStorage
+from app.services.asset_intake import (
+    create_derivative,
+    create_png_derivative,
+    normalize_quote_logo_bytes,
+    validate_image_bytes,
+)
+from app.storage.supabase import StorageError, SupabaseStorage
 
 
 
@@ -744,21 +749,26 @@ def upload_quote_custom_logo(
     filename: str,
     data: bytes,
 ) -> dict:
-    """Upload a quote-scoped custom insurer logo to Supabase Storage (hidden from Studio lists)."""
+    """Upload a quote-scoped custom insurer logo (PNG/JPG/WEBP/SVG/etc.) to Supabase Storage."""
     _require_business_read(user)
-    safe_filename = Path(filename or "custom-logo.png").name[:200] or "custom-logo.png"
-    clean_label = Path(safe_filename).stem.strip()[:120] or "Custom Logo"
+    raw_name = Path(filename or "custom-logo.png").name[:200] or "custom-logo.png"
+    clean_label = Path(raw_name).stem.strip()[:120] or "Custom Logo"
     try:
-        technical = validate_image_bytes(
+        technical = normalize_quote_logo_bytes(
             data,
-            safe_filename,
+            raw_name,
             max_bytes=settings.max_asset_bytes,
             max_pixels=settings.max_asset_pixels,
         )
     except ValueError as exc:
         raise AppError(str(exc), 422) from exc
 
+    ext = technical["extension"]
+    safe_filename = f"{Path(raw_name).stem[:190] or 'custom-logo'}.{ext}"
+    normalized_data = technical["data"]
+    content_type = technical["content_type"]
     content_hash = technical["content_hash"]
+
     existing = db.scalar(
         select(BusinessAsset).where(
             BusinessAsset.content_hash == content_hash,
@@ -775,29 +785,41 @@ def upload_quote_custom_logo(
             "url": f"/business/assets/{existing.id}/content?profile=ui&v={rev}",
         }
 
-    def extension(content_type: str) -> str:
-        return {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[content_type]
-
-    original_path = (
-        f"assets/quote_custom_logos/original/{content_hash[:2]}/"
-        f"{content_hash}.{extension(technical['content_type'])}"
+    original_path = f"assets/quote_custom_logos/original/{content_hash[:2]}/{content_hash}.{ext}"
+    derivatives = (
+        {}
+        if technical["is_svg"]
+        else {
+            "ui": create_png_derivative(normalized_data, max_width=512, max_height=512),
+            "pdf": create_png_derivative(normalized_data, max_width=1_600, max_height=1_600),
+        }
     )
-    derivatives = {
-        "ui": create_derivative(data, max_width=512, max_height=512, quality=85),
-        "pdf": create_derivative(data, max_width=1_600, max_height=1_600, quality=92),
-    }
+
     storage = SupabaseStorage(settings)
+    bucket_ensured = False
+
+    def _upload_with_bucket_retry(obj_path: str, payload: bytes, ctype: str) -> None:
+        nonlocal bucket_ensured
+        try:
+            storage.upload_asset(obj_path, payload, ctype)
+        except StorageError:
+            if bucket_ensured:
+                raise
+            bucket_ensured = True
+            storage.ensure_bucket()
+            storage.upload_asset(obj_path, payload, ctype)
+
     uploaded: list[str] = []
     try:
-        storage.upload_asset(original_path, data, technical["content_type"])
+        _upload_with_bucket_retry(original_path, normalized_data, content_type)
         uploaded.append(original_path)
         derivative_manifest: dict[str, dict] = {}
         for profile, derivative in derivatives.items():
             derivative_path = (
                 f"assets/quote_custom_logos/derivative/{profile}/{derivative.content_hash[:2]}/"
-                f"{derivative.content_hash}.{extension(derivative.content_type)}"
+                f"{derivative.content_hash}.png"
             )
-            storage.upload_asset(derivative_path, derivative.data, derivative.content_type)
+            _upload_with_bucket_retry(derivative_path, derivative.data, derivative.content_type)
             uploaded.append(derivative_path)
             derivative_manifest[profile] = {
                 "storage_path": derivative_path,
@@ -814,7 +836,7 @@ def upload_quote_custom_logo(
             category="Quote Custom Logos",
             label=clean_label,
             original_filename=safe_filename,
-            content_type=technical["content_type"],
+            content_type=content_type,
             content_hash=content_hash,
             storage_path=original_path,
             size_bytes=technical["size_bytes"],
