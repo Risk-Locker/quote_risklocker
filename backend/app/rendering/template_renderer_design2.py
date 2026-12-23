@@ -27,6 +27,7 @@ from app.rendering.benefit_schedule_renderer import (
     render_design2_icon_svg,
     render_design2_schedule_pages,
     render_free_coverage_gift_svg,
+    render_logo_text_badge_html,
 )
 from app.rendering.unified_addon_engine import (
     build_unified_matrix_cards,
@@ -302,9 +303,16 @@ def render_design2_html(
             if clean_raw_tot:
                 total_payable = f"{apply_5sen_ceiling_rounding(clean_raw_tot):.2f}"
 
-    assets = get_design2_asset_uris(insurer, template_config, resolved_assets, db)
+    assets = get_design2_asset_uris(
+        insurer,
+        template_config,
+        resolved_assets,
+        db,
+        logo_override=disp_opts.get("insurer_logo_override"),
+    )
     rl_logo_uri = assets["rl_logo_uri"]
     insurer_logo_uri = assets["insurer_logo_uri"]
+    insurer_logo_text = assets.get("insurer_logo_text", "")
     duitnow_badge_uri = assets["duitnow_badge_uri"]
     duitnow_qr_uri = assets["duitnow_qr_uri"]
     whatsapp_qr_uri = assets["whatsapp_qr_uri"]
@@ -446,9 +454,13 @@ def render_design2_html(
     gift_svg = render_free_coverage_gift_svg(width=28, height=24)
 
     insurer_badge_html = (
-        f'<img src="{insurer_logo_uri}" style="max-height: 38px; max-width: 132px; width: auto; height: auto; object-fit: contain; display: block;" alt="{escape(insurer)}" />'
-        if insurer_logo_uri
-        else f'<div style="font-size: 12px; font-weight: 900; color: #0F172A; text-transform: uppercase;">{escape(insurer.split(" ")[0])}</div>'
+        render_logo_text_badge_html(insurer_logo_text)
+        if insurer_logo_text
+        else (
+            f'<img src="{insurer_logo_uri}" style="max-height: 38px; max-width: 132px; width: auto; height: auto; object-fit: contain; display: block;" alt="{escape(insurer)}" />'
+            if insurer_logo_uri
+            else f'<div style="font-size: 12px; font-weight: 900; color: #0F172A; text-transform: uppercase;">{escape(insurer.split(" ")[0])}</div>'
+        )
     )
 
     duitnow_badge_html = (

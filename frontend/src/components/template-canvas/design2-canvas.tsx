@@ -423,13 +423,28 @@ export function Design2CanvasView({
     }
   }, [roadtax, runner]);
 
+  const logoOverride = displayOptions?.insurer_logo_override as
+    | { mode?: string; asset_id?: string; text?: string }
+    | null
+    | undefined;
+  const logoOverrideText =
+    logoOverride?.mode === "text" && typeof logoOverride.text === "string"
+      ? logoOverride.text.trim().replace(/\s+/g, " ").slice(0, 20)
+      : "";
+  const logoOverrideAssetUrl =
+    logoOverride?.mode === "asset" && typeof logoOverride.asset_id === "string" && logoOverride.asset_id.trim()
+      ? fileUrl(`/business/assets/${logoOverride.asset_id.trim()}/content?profile=print`)
+      : "";
+
   const localCompanyLogo = useMemo(() => getLocalCompanyLogoPath(insurer), [insurer]);
   const effectiveInsurerLogo = useMemo(() => {
+    if (logoOverrideText) return "";
+    if (logoOverrideAssetUrl) return logoOverrideAssetUrl;
     if (insurerLogoUrl) return insurerLogoUrl.startsWith("/assets/") ? insurerLogoUrl : fileUrl(insurerLogoUrl);
     const found = assets.find((a) => a.label === "insurer_logo");
     if (found?.url) return found.url.startsWith("/assets/") ? found.url : fileUrl(found.url);
     return localCompanyLogo;
-  }, [insurerLogoUrl, assets, localCompanyLogo]);
+  }, [logoOverrideText, logoOverrideAssetUrl, insurerLogoUrl, assets, localCompanyLogo]);
   const [rawLogoSrc, setRawLogoSrc] = useState(effectiveInsurerLogo);
   useEffect(() => {
     setRawLogoSrc(effectiveInsurerLogo);
@@ -626,7 +641,39 @@ export function Design2CanvasView({
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
-                {logoSrc ? (
+                {logoOverrideText ? (
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      minWidth: "44px",
+                      maxWidth: "132px",
+                      height: "34px",
+                      padding: "0 10px",
+                      border: "1.5px solid #0F172A",
+                      borderRadius: "6px",
+                      background: "#FFFFFF",
+                      color: "#0F172A",
+                      fontSize:
+                        logoOverrideText.length <= 5
+                          ? "13px"
+                          : logoOverrideText.length <= 10
+                            ? "11px"
+                            : "9.5px",
+                      fontWeight: 800,
+                      letterSpacing: "0.03em",
+                      lineHeight: 1.1,
+                      textAlign: "center",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      boxSizing: "border-box",
+                    }}
+                  >
+                    {logoOverrideText}
+                  </div>
+                ) : logoSrc ? (
                   <img
                     src={logoSrc}
                     alt={insurer}

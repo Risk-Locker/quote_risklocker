@@ -119,8 +119,11 @@ def get_design2_asset_uris(
     template_config: dict[str, Any] | None = None,
     resolved_assets: dict[str, str] | None = None,
     db: Any = None,
+    logo_override: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Resolves official Design 2 assets: horizontal RL logo, insurer logo, DuitNow badge + QR, WhatsApp QR."""
+    """Resolves official Design 2 assets: horizontal RL logo, insurer logo (or custom text), DuitNow badge + QR, WhatsApp QR."""
+    from app.domain.logo_override import extract_logo_override_asset_id, extract_logo_override_text
+
     template_config = template_config or {}
     resolved_assets = resolved_assets or {}
     cfg_assets = template_config.get("assets") or {}
@@ -161,27 +164,40 @@ def get_design2_asset_uris(
     if not whatsapp_qr_uri:
         whatsapp_qr_uri = duitnow_qr_uri
 
-    # 4. Insurer Logo
-    ins_id = cfg_assets.get("insurer_logo") or ""
-    insurer_logo_uri = resolved_assets.get("insurer_logo") or (resolved_assets.get(ins_id) if ins_id else "") or ""
-    if not insurer_logo_uri and insurer:
-        insurer_logo_uri = get_company_logo_data_uri(insurer)
-    if not insurer_logo_uri and insurer:
-        norm_ins = insurer.lower()
-        hint = (
-            "mmip" if ("mmip" in norm_ins or "motor insurance pool" in norm_ins) else
-            "kurnia" if "kurnia" in norm_ins else
-            "etiqa" if "etiqa" in norm_ins else
-            "amgen" if ("amassurance" in norm_ins or "amgen" in norm_ins) else
-            "sompo" if "sompo" in norm_ins else
-            "lonpac" if "lonpac" in norm_ins else
-            "liberty" if "liberty" in norm_ins else
-            "qbe" if "qbe" in norm_ins else
-            "takaful" if "takaful" in norm_ins else
-            "tune" if "tune" in norm_ins else "insurer"
+    # 4. Insurer Logo (respect per-quote override: text -> asset -> studio/local fallback)
+    insurer_logo_text = extract_logo_override_text(logo_override)
+    override_asset_id = extract_logo_override_asset_id(logo_override)
+    insurer_logo_uri = ""
+    if insurer_logo_text:
+        insurer_logo_uri = ""
+    elif override_asset_id:
+        insurer_logo_uri = (
+            resolved_assets.get(override_asset_id)
+            or resolved_assets.get("insurer_logo")
+            or (asset_data_uri(db, override_asset_id) if db is not None else "")
+            or ""
         )
-        ins_aid = find_asset_by_hint(db, [hint, "logo"])
-        insurer_logo_uri = resolved_assets.get(ins_aid) or (asset_data_uri(db, ins_aid) if ins_aid else "")
+    else:
+        ins_id = cfg_assets.get("insurer_logo") or ""
+        insurer_logo_uri = resolved_assets.get("insurer_logo") or (resolved_assets.get(ins_id) if ins_id else "") or ""
+        if not insurer_logo_uri and insurer:
+            insurer_logo_uri = get_company_logo_data_uri(insurer)
+        if not insurer_logo_uri and insurer:
+            norm_ins = insurer.lower()
+            hint = (
+                "mmip" if ("mmip" in norm_ins or "motor insurance pool" in norm_ins) else
+                "kurnia" if "kurnia" in norm_ins else
+                "etiqa" if "etiqa" in norm_ins else
+                "amgen" if ("amassurance" in norm_ins or "amgen" in norm_ins) else
+                "sompo" if "sompo" in norm_ins else
+                "lonpac" if "lonpac" in norm_ins else
+                "liberty" if "liberty" in norm_ins else
+                "qbe" if "qbe" in norm_ins else
+                "takaful" if "takaful" in norm_ins else
+                "tune" if "tune" in norm_ins else "insurer"
+            )
+            ins_aid = find_asset_by_hint(db, [hint, "logo"])
+            insurer_logo_uri = resolved_assets.get(ins_aid) or (asset_data_uri(db, ins_aid) if ins_aid else "")
 
     if insurer_logo_uri:
         insurer_logo_uri = _trim_image_padding_data_uri(insurer_logo_uri)
@@ -189,6 +205,7 @@ def get_design2_asset_uris(
     return {
         "rl_logo_uri": rl_logo_uri,
         "insurer_logo_uri": insurer_logo_uri,
+        "insurer_logo_text": insurer_logo_text,
         "duitnow_badge_uri": duitnow_badge_uri,
         "duitnow_qr_uri": duitnow_qr_uri,
         "whatsapp_qr_uri": whatsapp_qr_uri,
@@ -283,6 +300,32 @@ def _sched_vis(field_vis: dict[str, Any] | None, aliases: tuple[str, ...]) -> tu
     return False, False
 
 
+def render_logo_text_badge_html(text: str, *, compact: bool = False) -> str:
+    """Shared HTML badge for per-quote custom insurer logo text (Design 2 parity)."""
+    cleaned = " ".join(str(text or "").strip().split())
+    if not cleaned:
+        return ""
+    length = len(cleaned)
+    if compact:
+        fs = "11px" if length <= 5 else ("9.5px" if length <= 10 else "8px")
+        height = "28px"
+        max_w = "92px"
+        pad = "0 7px"
+    else:
+        fs = "13px" if length <= 5 else ("11px" if length <= 10 else "9.5px")
+        height = "34px"
+        max_w = "132px"
+        pad = "0 10px"
+    return (
+        f'<div style="display: inline-flex; align-items: center; justify-content: center; '
+        f'min-width: 44px; max-width: {max_w}; height: {height}; padding: {pad}; '
+        f'border: 1.5px solid #0F172A; border-radius: 6px; background: #FFFFFF; color: #0F172A; '
+        f'font-size: {fs}; font-weight: 800; letter-spacing: 0.03em; line-height: 1.1; '
+        f'text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; '
+        f'box-sizing: border-box;">{escape(cleaned)}</div>'
+    )
+
+
 def _render_schedule_header(
     rl_logo_uri: str,
     insurer_logo_uri: str,
@@ -293,6 +336,7 @@ def _render_schedule_header(
     page_num: int,
     total_pages: int,
     field_vis: dict[str, Any] | None = None,
+    insurer_logo_text: str = "",
 ) -> str:
     q_hr, q_hv = _sched_vis(field_vis, ("quotation_reference", "quotation_ref", "quote_ref"))
     c_hr, c_hv = _sched_vis(field_vis, ("customer_name", "insured_name", "client_name"))
@@ -324,7 +368,7 @@ def _render_schedule_header(
             </div>
         </div>
         <div>
-            {f'<img src="{insurer_logo_uri}" style="height: 30px; max-width: 90px; object-fit: contain;" alt="{escape(insurer)}" />' if insurer_logo_uri else ''}
+            {render_logo_text_badge_html(insurer_logo_text, compact=True) if insurer_logo_text else (f'<img src="{insurer_logo_uri}" style="height: 30px; max-width: 90px; object-fit: contain;" alt="{escape(insurer)}" />' if insurer_logo_uri else '')}
         </div>
     </div>
     """
@@ -352,7 +396,13 @@ def render_design2_schedule_pages(
     cust_name = _extract_field(draft_fields, ("customer_name", "insured_name"), "VALUED CLIENT" if is_sample else "")
     insurer = _extract_field(draft_fields, ("insurance_company", "company_name", "insurer_name"), "ETIQA GENERAL INSURANCE BERHAD" if is_sample else "")
 
-    assets = get_design2_asset_uris(insurer, template_config, resolved_assets, db)
+    assets = get_design2_asset_uris(
+        insurer,
+        template_config,
+        resolved_assets,
+        db,
+        logo_override=disp_opts.get("insurer_logo_override"),
+    )
     current_benefits = list(render_context.get("current_benefits") or [])
     available_addons = list(render_context.get("available_addons") or [])
 
@@ -585,7 +635,7 @@ def render_design2_schedule_pages(
     page1_sched = f"""
     <div class="d2-page">
         <div class="d2-main">
-            {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num, total_pages, field_vis=field_vis)}
+            {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num, total_pages, field_vis=field_vis, insurer_logo_text=assets.get('insurer_logo_text', ''))}
             {overflow_html}
             {active_section}
             {opt_section}
@@ -642,7 +692,7 @@ def render_design2_schedule_pages(
         pages.append(f"""
         <div class="d2-page">
             <div class="d2-main">
-                {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num + offset, total_pages)}
+                {_render_schedule_header(assets['rl_logo_uri'], assets['insurer_logo_uri'], insurer, quote_ref, veh_plate, cust_name, start_page_num + offset, total_pages, insurer_logo_text=assets.get('insurer_logo_text', ''))}
                 {cont_active_html}
                 {cont_opt_html}
             </div>

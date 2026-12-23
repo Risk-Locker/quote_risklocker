@@ -22,7 +22,8 @@ import {
 import { isMotorcycleOrLorryType } from "@/lib/vehicle-classification";
 import { DEFAULT_DYNAMIC_ADDON_CATALOG } from "./components/DynamicAddonsControl";
 import { TowingLimitSelector } from "./components/TowingLimitSelector";
-import type { DynamicAddonDefinition } from "./types";
+import { InsurerLogoOverrideControl } from "./components/InsurerLogoOverrideControl";
+import type { DynamicAddonDefinition, InsurerLogoOverride } from "./types";
 
 interface ManualQuoteModalProps {
   isOpen: boolean;
@@ -91,6 +92,7 @@ export function ManualQuoteModal({
   const [llp, setLlp] = useState("");
   const [llop, setLlop] = useState("");
   const [notes, setNotes] = useState("");
+  const [logoOverride, setLogoOverride] = useState<InsurerLogoOverride | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -144,6 +146,7 @@ export function ManualQuoteModal({
       setLlp(initialData.llp || "");
       setLlop(initialData.llop || "");
       setNotes(initialData.notes || "");
+      setLogoOverride(initialData.logo_override ?? null);
 
       // Breakdown & Rating fields
       const bfVal = initialData.basic_figure_amount != null ? String(initialData.basic_figure_amount) : "";
@@ -197,6 +200,7 @@ export function ManualQuoteModal({
       setLlp("");
       setLlop("");
       setNotes("");
+      setLogoOverride(null);
       setBasicFigureAmount("");
       setBasicFigureName("Basic Premium");
       setNetRateFactor("");
@@ -296,6 +300,7 @@ export function ManualQuoteModal({
         llop: llop || null,
         llp_llop: llp || llop ? "Included" : null,
         notes: notes || null,
+        logo_override: logoOverride,
         basic_figure_amount: basicFigureAmount ? parseFloat(basicFigureAmount) : undefined,
         source_quotation_no: sourceQuotationNo ? sourceQuotationNo.trim() : undefined,
         is_manual: true,
@@ -760,6 +765,17 @@ export function ManualQuoteModal({
                 />
               </div>
             )}
+
+            {/* Per-Quote Insurer Logo Override (Comparison Snapshot + Quotation) */}
+            <InsurerLogoOverrideControl
+              companyName={companyName === "Other" ? customCompany.trim() : companyName}
+              studioLogoAssetId={initialData?.studio_logo_asset_id ?? null}
+              resetKey={initialData?.id ?? "new"}
+              initialOverride={initialData?.logo_override ?? null}
+              value={logoOverride}
+              onChange={setLogoOverride}
+              isOpen={isOpen}
+            />
 
             {/* Sum Insured & Valuation Type */}
             <div className="grid grid-cols-2 gap-3">

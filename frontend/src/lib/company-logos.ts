@@ -72,5 +72,8 @@ export function getCompanyInitials(companyName?: string | null): string {
   if (words.length >= 2) {
     return `${words[0][0]}${words[1][0]}`.toUpperCase();
   }
+  if (display && display.length <= 4) {
+    return display.toUpperCase();
+  }
   return display.slice(0, 2).toUpperCase() || "RL";
 }
