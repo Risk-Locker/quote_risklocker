@@ -523,6 +523,7 @@ class TenureComparisonEntry(Base, TimestampMixin):
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"), index=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    logo_override: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     tenure: Mapped["InsuranceTenure"] = relationship(back_populates="comparison_entries")
     session: Mapped["Session | None"] = relationship()
