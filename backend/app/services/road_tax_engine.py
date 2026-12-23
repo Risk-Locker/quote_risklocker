@@ -478,21 +478,12 @@ def calculate_road_tax(
         else:
             norm_vtype = "Car"
 
-    # Guardrail 2: Commercial heavy weights (KG/TON) must NEVER fall through into passenger car CC slabs
-    if has_weight_token and norm_vtype == "Lorry":
-        if db is not None:
-            matched_rule = find_matching_rule(
-                db=db,
-                cc=engine_cc,
-                vehicle_type="Lorry",
-                owner_type="Company" if is_company else "Individual",
-                jurisdiction=norm_jur,
-            )
-            if matched_rule is not None:
-                return q2(compute_rate(matched_rule, engine_cc))
+    # Guardrail 2: Weight tokens (KG/TON) must NEVER fall through into passenger car / EV slabs
+    if has_weight_token and not is_commercial_vtype:
         logger.warning(
-            "Road-tax sanity guard: skipping passenger CC slab for weight-based commercial vehicle %r",
+            "Road-tax sanity guard: refusing passenger/EV slab for weight-based capacity %r (vehicle_type=%s)",
             cc,
+            vehicle_type,
         )
         return ZERO
 
@@ -574,11 +565,14 @@ def calculate_road_tax(
             if Decimal(engine_cc) <= Decimal(max_cc):
                 return q2(rate)
 
-    # 4. Lorry / Commercial vehicle
+    # 4. Lorry / Commercial vehicle (never fall through to passenger car CC slabs)
     if norm_vtype in {"Lorry", "Truck", "Commercial", "Others"}:
         for max_cc, rate in _COMMERCIAL_RATES:
             if Decimal(engine_cc) <= Decimal(max_cc):
                 return q2(rate)
+        return ZERO
+    if is_commercial_vtype:
+        return ZERO
 
     # 5. Car (Private vs Company across Jurisdictions)
     if norm_jur in {"Sabah", "Sarawak"}:

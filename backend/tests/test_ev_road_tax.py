@@ -501,8 +501,12 @@ def test_powertrain_ssot_prevents_exora_colorado_ev_misclassification():
     # Guardrail 1: explicit CC unit on an EV-labelled row refuses EV kW slab and falls back to ICE
     assert engine_calculate_road_tax("1597 CC", "EVSaloonCar", db=None) == Decimal("90.00")
 
-    # Guardrail 2: weight token (KG/TON) on Lorry never falls through to passenger CC slab
-    assert engine_calculate_road_tax("12000 KG", "Lorry", db=None) == Decimal("0.00")
+    # Guardrail 2: weight token (KG/TON) always routes to JPJ commercial rates (even if mislabelled 'Car'),
+    # never falling through to passenger CC or EV kW slabs.
+    assert engine_calculate_road_tax("12000 KG", "Car", db=None) == Decimal("720.00")
+    assert engine_calculate_road_tax("3500 KG", "Lorry", db=None) == Decimal("480.00")
+    assert engine_calculate_road_tax("12000 KG", "Lorry", db=None) == Decimal("720.00")
+    assert engine_calculate_road_tax("12000 KG", "EVCommercial", db=None) == Decimal("0.00")
 
     # Guardrail 3: absurd passenger EV kW (> 1000 kW) returns 0.00 instead of RM 38,095+
     assert engine_calculate_road_tax("1597 kW", "EVSaloonCar", db=None) == Decimal("0.00")
