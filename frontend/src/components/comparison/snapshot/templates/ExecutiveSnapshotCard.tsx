@@ -2,6 +2,7 @@
 "use client";
 
 import React from "react";
+import { fileUrl } from "@/lib/api";
 import {
   formatTitleCaseInsurerName,
   getCompanyInitials,
@@ -69,9 +70,25 @@ export function ExecutiveSnapshotCard({
   onLogoError,
 }: ExecutiveSnapshotCardProps) {
   const isTopRank = rankNum === 1;
-  const logoPath = getCompanyLogoPath(card.company_name);
-  const logoKey = `${card.id}:${logoPath ?? ""}`;
-  const showLogo = Boolean(logoPath && !failedLogos[logoKey]);
+  const override = card.logo_override ?? null;
+  const overrideText = override?.mode === "text" ? override.text.trim() : "";
+  const overrideAssetUrl =
+    override?.mode === "asset" && override.asset_id
+      ? fileUrl(`/business/assets/${override.asset_id}/content?profile=ui`)
+      : null;
+  const studioLogoUrl = card.studio_logo_asset_id
+    ? fileUrl(`/business/assets/${card.studio_logo_asset_id}/content?profile=ui`)
+    : null;
+  const localLogoPath = getCompanyLogoPath(card.company_name);
+  const logoCandidates = [overrideAssetUrl, studioLogoUrl, localLogoPath].filter(
+    (u): u is string => Boolean(u)
+  );
+  const activeLogoUrl = overrideText
+    ? null
+    : logoCandidates.find((u) => !failedLogos[`${card.id}:${u}`]) ?? null;
+  const logoKey = `${card.id}:${activeLogoUrl ?? ""}`;
+  const showLogo = Boolean(activeLogoUrl);
+  const badgeText = overrideText || getCompanyInitials(card.company_name);
   const displayInsurer = formatTitleCaseInsurerName(card.company_name);
 
   const { grossTotal, effectiveDiscount, formattedPayable } = resolveSnapshotCardPayable(
@@ -217,7 +234,7 @@ export function ExecutiveSnapshotCard({
                 <div className="shrink-0 flex items-center pt-0.5">
                   {showLogo ? (
                     <img
-                      src={logoPath!}
+                      src={activeLogoUrl!}
                       alt={displayInsurer}
                       loading="eager"
                       onError={() => onLogoError(logoKey)}
@@ -233,16 +250,30 @@ export function ExecutiveSnapshotCard({
                     <div
                       className={
                         isHighlighted
-                          ? "rounded-xl bg-[#1B1717] border border-[#1B1717] flex items-center justify-center font-extrabold tracking-tight text-white shadow-sm"
-                          : "rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center font-extrabold tracking-tight text-[#1B1717]"
+                          ? "rounded-xl bg-[#1B1717] border border-[#1B1717] flex items-center justify-center font-extrabold tracking-tight text-white shadow-sm whitespace-nowrap overflow-hidden text-ellipsis"
+                          : "rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center font-extrabold tracking-tight text-[#1B1717] whitespace-nowrap overflow-hidden text-ellipsis"
                       }
                       style={{
-                        width: isDense ? "40px" : isCompact ? "44px" : "48px",
-                        height: isDense ? "40px" : isCompact ? "44px" : "48px",
-                        fontSize: isDense ? "13px" : "16px",
+                        minWidth: isDense ? "40px" : isCompact ? "44px" : "48px",
+                        maxWidth: isDense ? "92px" : isCompact ? "108px" : "126px",
+                        height: isDense ? "36px" : isCompact ? "42px" : "46px",
+                        padding: badgeText.length <= 2 ? "0 8px" : "0 11px",
+                        fontSize:
+                          badgeText.length <= 4
+                            ? isDense
+                              ? "12.5px"
+                              : "14px"
+                            : badgeText.length <= 8
+                              ? isDense
+                                ? "10.5px"
+                                : "12px"
+                              : isDense
+                                ? "9.5px"
+                                : "10.5px",
                       }}
+                      title={badgeText}
                     >
-                      {getCompanyInitials(card.company_name)}
+                      {badgeText}
                     </div>
                   )}
                 </div>
