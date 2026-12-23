@@ -459,3 +459,108 @@ def test_covernote_seal_and_zero_session_comparison_road_tax_fallback():
         assert lorry_payload["tenure"]["road_tax"] == Decimal("0.00")
         assert lorry_payload["tenure"]["include_road_tax"] is False
 
+
+def test_powertrain_ssot_prevents_exora_colorado_ev_misclassification():
+    from decimal import Decimal
+    from app.domain.motor.vehicle_powertrain import (
+        is_ev_powertrain_for_road_tax,
+        resolve_authoritative_powertrain,
+    )
+    from app.extraction.entity_classifier import classify_vehicle_ev_status
+    from app.services.road_tax_engine import calculate_road_tax as engine_calculate_road_tax
+    from app.services.vehicle_catalog_service import infer_vehicle_cc_and_type
+
+    # Explicit CC overrides any substring similarity ("ora" inside Exora / Colorado)
+    assert classify_vehicle_ev_status("PROTON", "EXORA BOLD 1.6T", "1597 CC") == (False, None)
+    assert classify_vehicle_ev_status("CHEVROLET", "COLORADO 2.8", "2776 CC") == (False, None)
+    assert infer_vehicle_cc_and_type("PROTON EXORA 1.6 1597 CC")[1] != "EVNonSaloonCar"
+    assert infer_vehicle_cc_and_type("CHEVROLET COLORADO 2.8 2776 CC")[1] != "EVNonSaloonCar"
+
+    exora_pt, _ = resolve_authoritative_powertrain(
+        capacity_str="1597 CC",
+        vehicle_type="NonSaloonCar",
+        car_brand="PROTON",
+        car_model="EXORA",
+    )
+    assert exora_pt == "ICE"
+    assert is_ev_powertrain_for_road_tax(exora_pt, "1597 CC", "NonSaloonCar") is False
+
+    colorado_pt, _ = resolve_authoritative_powertrain(
+        capacity_str="2776 CC",
+        vehicle_type="NonSaloonCar",
+        car_brand="CHEVROLET",
+        car_model="COLORADO",
+    )
+    assert colorado_pt == "ICE"
+    assert is_ev_powertrain_for_road_tax(colorado_pt, "2776 CC", "NonSaloonCar") is False
+
+    # Road tax outputs for Exora (1597 CC) and Colorado (2776 CC) are ICE, never EV kW tariffs
+    assert engine_calculate_road_tax("1597 CC", "NonSaloonCar", db=None) == Decimal("120.00")
+    assert engine_calculate_road_tax("2776 CC", "NonSaloonCar", db=None) == Decimal("1281.60")
+
+    # Guardrail 1: explicit CC unit on an EV-labelled row refuses EV kW slab and falls back to ICE
+    assert engine_calculate_road_tax("1597 CC", "EVSaloonCar", db=None) == Decimal("90.00")
+
+    # Guardrail 2: weight token (KG/TON) on Lorry never falls through to passenger CC slab
+    assert engine_calculate_road_tax("12000 KG", "Lorry", db=None) == Decimal("0.00")
+
+    # Guardrail 3: absurd passenger EV kW (> 1000 kW) returns 0.00 instead of RM 38,095+
+    assert engine_calculate_road_tax("1597 kW", "EVSaloonCar", db=None) == Decimal("0.00")
+
+
+def test_unknown_ev_grounding_promotes_and_caches_permanently():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from app.extraction.vehicle_grounding_service import resolve_vehicle_level2_grounding
+    from app.models.tables import Base, VehicleModel
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    search_calls = 0
+
+    def _fake_search(*, query_prompt: str, response_schema: dict):
+        nonlocal search_calls
+        search_calls += 1
+        assert "INNOSON" in query_prompt.upper()
+        return {
+            "powertrain": "EV",
+            "vehicle_category": "SUV",
+            "malaysian_tariff_class": "Private Car",
+            "confidence": 0.95,
+            "citations": ["https://example.invalid/innoson-volt-x"],
+            "reasoning": "Mocked Google Search confirms electric SUV",
+        }
+
+    with Session(engine) as db:
+        first = resolve_vehicle_level2_grounding(
+            db=db,
+            car_brand="INNOSON",
+            car_model="VOLT-X",
+            engine_cc=None,
+            search_fn=_fake_search,
+        )
+        assert search_calls == 1
+        assert first is not None
+        assert first.get("powertrain") == "EV"
+        assert first.get("vehicle_type") == "EVNonSaloonCar"
+
+        cached_row = db.scalar(select(VehicleModel))
+        assert cached_row is not None
+        assert (cached_row.grounding_meta or {}).get("vehicle_type") == "EVNonSaloonCar"
+        assert (cached_row.grounding_meta or {}).get("powertrain") == "EV"
+
+        # Second call hits DB cache with 0 search calls
+        second = resolve_vehicle_level2_grounding(
+            db=db,
+            car_brand="INNOSON",
+            car_model="VOLT-X",
+            engine_cc=None,
+            search_fn=_fake_search,
+        )
+        assert search_calls == 1
+        assert second is not None
+        assert second.get("vehicle_type") == "EVNonSaloonCar"
+        assert second.get("source") == "vehicle_model_cache"
+
+

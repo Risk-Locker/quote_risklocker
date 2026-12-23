@@ -690,3 +690,103 @@ def test_self_healing_reader_ignores_trashed_sessions_and_stale_tasks(db_session
     assert etiqa.id not in by_cid  # Custom ghost hidden completely
     assert by_cid[stmb.id]["status"] == "pending"  # Template falls back to Pending Upload
     assert by_cid[stmb.id]["uploaded_session_id"] is None
+
+
+def test_insurer_remark_persists_mirrors_and_clears(db_session: Session) -> None:
+    """Top-of-column insurer remarks persist across pending/suggested/uploaded/unlisted slots."""
+    from app.services.quote_task_service import save_insurer_remark
+
+    user = _mk_user(db_session, "Faridah")
+    stmb = _mk_company(db_session, "Syarikat Takaful Malaysia Am Berhad", "takaful-malaysia")
+    amgen = _mk_company(db_session, "AmGeneral Insurance Berhad", "amgeneral")
+    tenure = _mk_tenure(db_session, plate="JAA1234", stage="Quotations")
+
+    # 1. Validation: > 500 chars rejected
+    with pytest.raises(AppError) as exc:
+        save_insurer_remark(db_session, tenure, company_id=stmb.id, remark="x" * 501, user=user)
+    assert exc.value.status_code == 422
+
+    # 2. Save remark on a pending slot without any uploaded quote yet
+    res_pending = save_insurer_remark(
+        db_session,
+        tenure,
+        company_id=stmb.id,
+        remark="  STMB rejected — vehicle >15 yrs  ",
+        user=user,
+    )
+    assert res_pending["remark"] == "STMB rejected — vehicle >15 yrs"
+    assert res_pending["remark_updated_by_name"] == "Faridah"
+    task_row = db_session.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == stmb.id,
+        )
+    )
+    assert task_row is not None
+    assert task_row.status == "pending"  # Does not alter status
+    assert task_row.remark == "STMB rejected — vehicle >15 yrs"
+
+    resolved = resolve_quote_tasks_for_tenures_batch(db_session, [tenure])[tenure.id]
+    stmb_resolved = next(t for t in resolved["tasks"] if t["company_id"] == stmb.id)
+    assert stmb_resolved["remark"] == "STMB rejected — vehicle >15 yrs"
+    assert stmb_resolved["remark_updated_by_name"] == "Faridah"
+
+    # 3. Mirrors onto matching TenureComparisonEntry when quote exists for the company
+    _, _, _, ce_amgen = _mk_quote_bundle(db_session, user=user, tenure=tenure, company=amgen)
+    save_insurer_remark(
+        db_session,
+        tenure,
+        company_id=amgen.id,
+        entry_id=ce_amgen.id,
+        remark="Waiting underwriter approval",
+        user=user,
+    )
+    db_session.refresh(ce_amgen)
+    assert ce_amgen.insurer_remark == "Waiting underwriter approval"
+    t_amgen = db_session.scalar(
+        select(TenureQuoteTask).where(
+            TenureQuoteTask.tenure_id == tenure.id,
+            TenureQuoteTask.company_id == amgen.id,
+        )
+    )
+    assert t_amgen is not None and t_amgen.remark == "Waiting underwriter approval"
+
+    # 4. Unlisted insurer entry (company_id=None) persists directly on TenureComparisonEntry
+    ce_unlisted = TenureComparisonEntry(
+        id=str(uuid.uuid4()),
+        tenure_id=tenure.id,
+        company_name="AIG Malaysia Insurance",
+        company_id=None,
+        sum_insured=Decimal("50000.00"),
+        motor_premium=Decimal("1200.00"),
+        road_tax=Decimal("90.00"),
+        runner_fee=Decimal("40.00"),
+        total_payable=Decimal("1330.00"),
+    )
+    db_session.add(ce_unlisted)
+    db_session.commit()
+    res_unlisted = save_insurer_remark(
+        db_session,
+        tenure,
+        entry_id=ce_unlisted.id,
+        remark="Manual quote from broker",
+        user=user,
+    )
+    assert res_unlisted["remark"] == "Manual quote from broker"
+    db_session.refresh(ce_unlisted)
+    assert ce_unlisted.insurer_remark == "Manual quote from broker"
+
+    # 5. Clearing resets both TenureQuoteTask and TenureComparisonEntry to None
+    save_insurer_remark(
+        db_session,
+        tenure,
+        company_id=amgen.id,
+        entry_id=ce_amgen.id,
+        remark="   ",
+        user=user,
+    )
+    db_session.refresh(ce_amgen)
+    db_session.refresh(t_amgen)
+    assert ce_amgen.insurer_remark is None
+    assert t_amgen.remark is None
+
