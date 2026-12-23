@@ -2296,6 +2296,31 @@ export function ComparisonMatrix({
     await handleUpsertQuoteTask(companyId, { status: "skipped" });
   };
 
+  const handleSaveInsurerRemark = async (
+    target: { companyId?: string | null; entryId?: string | null },
+    remark: string | null
+  ) => {
+    if (!tenureId) return;
+    const busyKey = target.companyId || target.entryId || null;
+    if (busyKey) setBusyQuoteTaskCompanyId(busyKey);
+    try {
+      await api(`/comparison/${tenureId}/insurer-remark`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          company_id: target.companyId || null,
+          entry_id: target.entryId || null,
+          remark,
+        }),
+      });
+      await fetchComparison(true);
+    } catch (err: any) {
+      triggerStatus("error", "Remark Save Failed", err?.message || String(err));
+      throw err;
+    } finally {
+      if (busyKey) setBusyQuoteTaskCompanyId(null);
+    }
+  };
+
   const renderUnderwriterCard = (
     entry: ComparisonEntry,
     group: {
@@ -2355,6 +2380,15 @@ export function ComparisonMatrix({
           setIsManualModalOpen(true);
         }}
         onPatchEntryField={isReadOnly ? undefined : handleInlinePatchEntry}
+        onSaveInsurerRemark={
+          isReadOnly
+            ? undefined
+            : (quoteEntry, nextRemark) =>
+                handleSaveInsurerRemark(
+                  { companyId: quoteEntry.company_id, entryId: quoteEntry.id },
+                  nextRemark
+                )
+        }
         onOpenWorkspace={handleOpenQuotationWorkspace}
         onMoveToRef={isReadOnly ? undefined : handleMoveQuoteToRef}
         onConvertFromRef={isReadOnly ? undefined : handleConvertRefSession}
@@ -3704,6 +3738,9 @@ export function ComparisonMatrix({
                       }}
                       onReassignStaff={async (cid, uid) => {
                         await handleUpsertQuoteTask(cid, { assigned_user_id: uid });
+                      }}
+                      onSaveRemark={async (cid, nextRemark) => {
+                        await handleSaveInsurerRemark({ companyId: cid }, nextRemark);
                       }}
                       onSkipTask={handleSkipQuoteTask}
                     />

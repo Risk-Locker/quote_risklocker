@@ -264,6 +264,9 @@ export interface ComparisonEntry {
   version?: number;
   uploaded_at?: string;
   notes: string | null;
+  insurer_remark?: string | null;
+  insurer_remark_updated_by_name?: string | null;
+  insurer_remark_updated_at?: string | null;
   logo_override?: InsurerLogoOverride | null;
   studio_logo_asset_id?: string | null;
   ranking_explanation?: string | null;

@@ -50,17 +50,32 @@ def infer_vehicle_cc_and_type(car_model_text: str | None) -> tuple[int | None, s
     text = car_model_text.strip()
     norm_text = text.upper()
 
-    # Detect Vehicle Type
+    # Detect Vehicle Type using strict word boundaries (never raw substrings like 'ORA' inside 'EXORA')
     vehicle_type = "Car"
-    motorcycle_keywords = ["YAMAHA", "HONDA MOTOR", "MODENAS", "SYM", "KAWASAKI", "SUZUKI MOTOR", "KTM", "DUCATI", "BENELLI", "VESPA", "Y15", "Y16", "NVX", "RS150", "VARIO", "LC135", "EX5"]
-    lorry_keywords = ["LORRY", "TRUCK", "ISUZU NPR", "ISUZU NQR", "ISUZU ELF", "HINO", "FUSO", "CANTER", "DAIHATSU DELTA", "VOLVO TRUCK", "SCANIA", "PRIME MOVER", "SANY", "HOHAN"]
-    ev_keywords = ["TESLA", "BYD", "ZEEKR", "XPENG", "ORA", "GOOD CAT", "NETA", "IONIQ", "EV6", "E.MAS", "DEEPAL", "DOLPHIN", "ATTO", "SEAL", "TAYCAN", "EX30", "EX90", "BLUESHARK"]
+    if _CC_DIRECT_RE.search(text):
+        # Explicit CC displacement means ICE/Hybrid — never coerce to EV
+        is_explicit_ice_cc = True
+    else:
+        is_explicit_ice_cc = False
 
-    if any(k in norm_text for k in motorcycle_keywords):
+    motorcycle_pattern = re.compile(
+        r"\b(?:YAMAHA|HONDA MOTOR|MODENAS|SYM|KAWASAKI|SUZUKI MOTOR|KTM|DUCATI|BENELLI|VESPA|Y15|Y16|NVX|RS150|VARIO|LC135|EX5)\b",
+        re.IGNORECASE,
+    )
+    lorry_pattern = re.compile(
+        r"\b(?:LORRY|TRUCK|ISUZU NPR|ISUZU NQR|ISUZU ELF|HINO|FUSO|CANTER|DAIHATSU DELTA|VOLVO TRUCK|SCANIA|PRIME MOVER|SANY|HOHAN)\b",
+        re.IGNORECASE,
+    )
+    ev_pattern = re.compile(
+        r"\b(?:TESLA|BYD(?:\s+(?:SEAL|ATTO|DOLPHIN|M6|SEALION))?|ZEEKR|XPENG|GWM\s+ORA|ORA\s+(?:GOOD\s+CAT|07)|GOOD\s+CAT|NETA\s+[VX]|IONIQ\s*[56]|KIA\s+EV[569]|E\.?MAS\s*[57]|DEEPAL\s*[SL]\d+|TAYCAN|EX30|EX90|BLUESHARK|BEV)\b",
+        re.IGNORECASE,
+    )
+
+    if motorcycle_pattern.search(norm_text):
         vehicle_type = "Motorcycle"
-    elif any(k in norm_text for k in lorry_keywords):
+    elif lorry_pattern.search(norm_text):
         vehicle_type = "Lorry"
-    elif any(k in norm_text for k in ev_keywords):
+    elif not is_explicit_ice_cc and ev_pattern.search(norm_text):
         return None, "EVSaloonCar"
 
     if vehicle_type == "Lorry":

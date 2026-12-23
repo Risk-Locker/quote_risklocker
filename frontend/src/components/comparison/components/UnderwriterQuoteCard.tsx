@@ -13,6 +13,7 @@ import {
   PencilSimple,
   CheckCircle,
   Trash,
+  ChatText,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { formatShortInsurerName, formatBenefitCoverage } from "@/lib/benefit-utils";
@@ -29,6 +30,7 @@ import type {
 import type { RecentChangeMarker } from "@/hooks/useRealtimeSync";
 import { InlineComparisonFieldEditor } from "./InlineComparisonFieldEditor";
 import { DynamicAddonsControl } from "./DynamicAddonsControl";
+import { InsurerRemarkControl } from "./InsurerRemarkControl";
 
 export interface UnderwriterQuoteCardProps {
   entry: ComparisonEntry;
@@ -62,6 +64,7 @@ export interface UnderwriterQuoteCardProps {
   onPromoteToCovernote: (entry: ComparisonEntry) => void;
   onDeleteEntry: (id: string, deleteCompany: boolean) => void;
   onPatchEntryField?: (entry: ComparisonEntry, patch: Record<string, any>) => Promise<void>;
+  onSaveInsurerRemark?: (entry: ComparisonEntry, remark: string | null) => Promise<void>;
   onOpenWorkspace?: (url: string, openInNewTab?: boolean) => void;
   onMoveToRef?: (sessionId: string) => Promise<void>;
   onConvertFromRef?: (sessionId: string) => Promise<void>;
@@ -107,6 +110,7 @@ export function UnderwriterQuoteCard({
   onPromoteToCovernote,
   onDeleteEntry,
   onPatchEntryField,
+  onSaveInsurerRemark,
   onOpenWorkspace,
   onMoveToRef,
   onConvertFromRef,
@@ -235,7 +239,14 @@ export function UnderwriterQuoteCard({
   };
 
   const headerBgCls = isWinner ? "bg-[#f5f5f7]/60" : "bg-white";
-  const hasCalloutBand = Boolean((isRef && entry.ref_full_quote_hint) || entry.ranking_explanation || entry.notes);
+  const [isEditingRemark, setIsEditingRemark] = React.useState(false);
+  const hasCalloutBand = Boolean(
+    entry.insurer_remark ||
+      isEditingRemark ||
+      (isRef && entry.ref_full_quote_hint) ||
+      entry.ranking_explanation ||
+      entry.notes
+  );
 
   return (
     <div
@@ -312,6 +323,21 @@ export function UnderwriterQuoteCard({
             <span className="rounded bg-[#1b1717] text-white px-1.5 py-0.2 text-[9px] font-bold">
               PDF ★
             </span>
+          )}
+          {!isReadOnly && onSaveInsurerRemark && (
+            <button
+              type="button"
+              onClick={() => setIsEditingRemark((v) => !v)}
+              className={`p-1 rounded transition-colors cursor-pointer no-print print:hidden ${
+                entry.insurer_remark
+                  ? "text-amber-700 bg-amber-50 hover:bg-amber-100"
+                  : "text-neutral-400 hover:text-amber-800 hover:bg-amber-50"
+              }`}
+              title={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
+              aria-label={entry.insurer_remark ? "Edit insurer remark" : "Add insurer remark"}
+            >
+              <ChatText size={15} weight={entry.insurer_remark ? "fill" : "regular"} />
+            </button>
           )}
           <button
             type="button"
@@ -407,8 +433,24 @@ export function UnderwriterQuoteCard({
         )}
       </div>
 
-      {/* Track 4: Header Row 2.5 — Ranking & YoY Comparative Callout */}
+      {/* Track 4: Header Row 2.5 — Insurer Remark + Ranking & YoY Comparative Callout */}
       <div className={`${hasCalloutBand ? "px-4 py-1.5 space-y-1.5" : ""} ${headerBgCls}`}>
+        {(entry.insurer_remark || (onSaveInsurerRemark && isEditingRemark)) ? (
+          <InsurerRemarkControl
+            remark={entry.insurer_remark}
+            updatedByName={entry.insurer_remark_updated_by_name}
+            updatedAt={entry.insurer_remark_updated_at}
+            isReadOnly={isReadOnly || !onSaveInsurerRemark}
+            editing={isEditingRemark}
+            onEditingChange={setIsEditingRemark}
+            hideEmptyTrigger
+            onSave={
+              onSaveInsurerRemark
+                ? (nextRemark) => onSaveInsurerRemark(entry, nextRemark)
+                : async () => {}
+            }
+          />
+        ) : null}
         {isRef && entry.ref_full_quote_hint ? (
           <div className="rounded-md px-2 py-1 text-[10px] leading-snug border bg-amber-50 border-amber-200 text-amber-950 font-medium">
             Full quotation schedule detected — click Convert to Regular Quote below if this is not a Ref screenshot.

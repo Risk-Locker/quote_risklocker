@@ -9,6 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { QuoteStaffOption, QuoteTaskItem } from "@/components/tenures/types";
+import { InsurerRemarkControl } from "./InsurerRemarkControl";
 
 export interface YetToUploadQuoteCardProps {
   task: QuoteTaskItem;
@@ -19,6 +20,7 @@ export interface YetToUploadQuoteCardProps {
   onUploadPdf: (task: QuoteTaskItem) => void;
   onManualEntry: (task: QuoteTaskItem) => void;
   onReassignStaff: (companyId: string, userId: string | null) => Promise<void>;
+  onSaveRemark?: (companyId: string, remark: string | null) => Promise<void>;
   onSkipTask: (companyId: string) => Promise<void>;
 }
 
@@ -31,6 +33,7 @@ export function YetToUploadQuoteCard({
   onUploadPdf,
   onManualEntry,
   onReassignStaff,
+  onSaveRemark,
   onSkipTask,
 }: YetToUploadQuoteCardProps) {
   return (
@@ -62,6 +65,17 @@ export function YetToUploadQuoteCard({
               {task.company_name}
             </p>
           </div>
+
+          {onSaveRemark && (
+            <InsurerRemarkControl
+              remark={task.remark}
+              updatedByName={task.remark_updated_by_name}
+              updatedAt={task.remark_updated_at}
+              isReadOnly={isReadOnly}
+              busy={busy}
+              onSave={(nextRemark) => onSaveRemark(task.company_id, nextRemark)}
+            />
+          )}
 
           <div className="space-y-1 pt-1">
             <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#6e6e73]">

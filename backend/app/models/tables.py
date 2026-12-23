@@ -524,6 +524,11 @@ class TenureComparisonEntry(Base, TimestampMixin):
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     logo_override: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    insurer_remark: Mapped[str | None] = mapped_column(Text, nullable=True)
+    insurer_remark_updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    insurer_remark_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     tenure: Mapped["InsuranceTenure"] = relationship(back_populates="comparison_entries")
     session: Mapped["Session | None"] = relationship()
@@ -2440,6 +2445,11 @@ class TenureQuoteTask(Base, TimestampMixin):
     checked_by_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    remark: Mapped[str | None] = mapped_column(Text, nullable=True)
+    remark_updated_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    remark_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     assignment_overridden: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )

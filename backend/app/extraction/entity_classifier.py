@@ -503,11 +503,15 @@ def classify_vehicle_ev_status(
 
     # 0. Commercial weight (KG/TON) or heavy lorry without explicit EV markers must NEVER be coerced to EV
     has_weight_unit = bool(_WEIGHT_CAPACITY_RE.search(cap_text))
+    has_explicit_cc_unit = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:CC|C\.C\.?)\b", cap_text))
     is_comm_heavy = bool(_COMMERCIAL_HEAVY_INDICATORS.search(text_comb)) or curr_vt in {"LORRY", "TRUCK", "COMMERCIAL"}
     has_explicit_ev_cue = bool(_GENERIC_EV_INDICATORS.search(text_comb)) or "EV" in curr_vt or bool(
         re.search(r"\b\d+(?:\.\d+)?\s*(?:KW|KILOWATT|WATT(?:S)?)\b", cap_text)
         or re.search(r"\b\d+(?:\.\d+)?\s*W\b", cap_text)
     )
+    # Physical truth guardrail: explicit CC engine displacement (without kW/W) is ICE/Hybrid, NEVER EV
+    if has_explicit_cc_unit and not bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:KW|KILOWATT|WATT(?:S)?)\b", cap_text)):
+        return False, None
     if (has_weight_unit or is_comm_heavy) and not has_explicit_ev_cue:
         return False, None
     if curr_vt == "EVCOMMERCIAL" or (is_comm_heavy and has_explicit_ev_cue):
