@@ -65,9 +65,11 @@ def _utcnow(now: datetime | None = None) -> datetime:
     return now if now.tzinfo else now.replace(tzinfo=timezone.utc)
 
 
-def _as_utc(dt: datetime | None) -> datetime | None:
+def _as_utc(dt: datetime | date | None) -> datetime | None:
     if dt is None:
         return None
+    if isinstance(dt, date) and not isinstance(dt, datetime):
+        return datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
@@ -1298,6 +1300,8 @@ def resolve_quote_tasks_for_tenures_batch(
                 extra_uid_candidates.add(r.uploaded_by_id)
             if getattr(r, "checked_by_id", None):
                 extra_uid_candidates.add(r.checked_by_id)
+            if getattr(r, "remark_updated_by_id", None):
+                extra_uid_candidates.add(r.remark_updated_by_id)
     for uid in assign_by_comp.values():
         if uid:
             extra_uid_candidates.add(uid)
@@ -1378,6 +1382,7 @@ def resolve_quote_tasks_for_tenures_batch(
                 and not has_real_quote_or_policy
                 and not is_override
                 and r.uploaded_session_id is None
+                and not (getattr(r, "remark", None) or "").strip()
             )
             if is_untouched_empty_template and comp.id not in template_cids_set:
                 continue
@@ -1407,6 +1412,9 @@ def resolve_quote_tasks_for_tenures_batch(
                 "stored_uploaded_at": r.uploaded_at,
                 "stored_checked_at": getattr(r, "checked_at", None),
                 "stored_checked_by_id": getattr(r, "checked_by_id", None),
+                "remark": (getattr(r, "remark", None) or "").strip() or None,
+                "remark_updated_by_id": getattr(r, "remark_updated_by_id", None),
+                "remark_updated_at": getattr(r, "remark_updated_at", None),
             })
 
         if not is_closed and template_cids:
@@ -1457,6 +1465,9 @@ def resolve_quote_tasks_for_tenures_batch(
                 "stored_uploaded_at": None,
                 "stored_checked_at": None,
                 "stored_checked_by_id": None,
+                "remark": None,
+                "remark_updated_by_id": None,
+                "remark_updated_at": None,
             })
 
         tasks: list[dict[str, Any]] = []
@@ -1651,6 +1662,17 @@ def resolve_quote_tasks_for_tenures_batch(
                 "auto_checked_by_policy": auto_checked_by_policy,
                 "policy_issued_by_name": policy_issuer_name if eff_status == "policy_issued" else None,
                 "display_actor": display_actor,
+                "remark": item.get("remark"),
+                "remark_updated_by_name": (
+                    display_staff_name(staff_map.get(item["remark_updated_by_id"]))
+                    if (item.get("remark") and item.get("remark_updated_by_id"))
+                    else None
+                ),
+                "remark_updated_at": (
+                    item["remark_updated_at"].isoformat()
+                    if (item.get("remark") and item.get("remark_updated_at"))
+                    else None
+                ),
             })
 
         tasks.sort(
@@ -1747,6 +1769,9 @@ def resolve_quote_tasks_for_tenures_batch(
                     "auto_checked_by_policy": False,
                     "policy_issued_by_name": None,
                     "display_actor": assigned_name,
+                    "remark": None,
+                    "remark_updated_by_name": None,
+                    "remark_updated_at": None,
                 })
 
         out[t.id] = {
@@ -2738,3 +2763,184 @@ def seed_historical_quote_tasks_from_comparison(db: Session) -> dict[str, int]:
 
     db.commit()
     return {"tenures_scanned": len(tenures), "tasks_seeded": seeded_count}
+
+
+def save_insurer_remark(
+    db: Session,
+    tenure: InsuranceTenure,
+    *,
+    company_id: str | None = None,
+    entry_id: str | None = None,
+    remark: str | None = None,
+    user: Any = None,
+) -> dict[str, Any]:
+    """Save or clear a top-of-column insurer remark across pending quote tasks and comparison entries."""
+    from app.services.activity_change_log_service import record_serious_changes
+
+    raw_cid = (company_id or "").strip() or None
+    raw_eid = (entry_id or "").strip() or None
+    if not raw_cid and not raw_eid:
+        raise AppError("Either company_id or entry_id is required.", 422)
+
+    cleaned = (remark or "").strip()
+    if len(cleaned) > 500:
+        raise AppError("Remark must be 500 characters or fewer.", 422)
+    new_val: str | None = cleaned or None
+
+    target_entry: TenureComparisonEntry | None = None
+    if raw_eid:
+        target_entry = db.get(TenureComparisonEntry, raw_eid)
+        if not target_entry or target_entry.tenure_id != tenure.id:
+            raise AppError("Comparison entry not found.", 404)
+        if not raw_cid and target_entry.company_id:
+            raw_cid = target_entry.company_id
+
+    now = datetime.now(timezone.utc)
+    actor_id = getattr(user, "id", None)
+    actor_name = display_staff_name(user) if (user is not None and new_val) else None
+    new_actor_id = actor_id if new_val else None
+    new_at = now if new_val else None
+
+    comp: InsuranceCompany | None = None
+    prev_remark: str | None = None
+    comp_name: str | None = None
+
+    if raw_cid:
+        comp = db.get(InsuranceCompany, raw_cid)
+        if not comp:
+            raise AppError("Insurance company not found.", 404)
+        comp_name = comp.name
+
+        row = db.scalar(
+            select(TenureQuoteTask).where(
+                TenureQuoteTask.tenure_id == tenure.id,
+                TenureQuoteTask.company_id == raw_cid,
+            )
+        )
+        if row is not None:
+            prev_remark = (getattr(row, "remark", None) or "").strip() or None
+            row.remark = new_val
+            row.remark_updated_by_id = new_actor_id
+            row.remark_updated_at = new_at
+        else:
+            resolved_map = resolve_quote_tasks_for_tenures_batch(db, [tenure])
+            existing_resolved = next(
+                (
+                    item
+                    for item in (resolved_map.get(tenure.id, {}).get("tasks") or [])
+                    if item.get("company_id") == raw_cid
+                ),
+                None,
+            )
+            resolved_st = existing_resolved.get("status") if existing_resolved else None
+            resolved_src = existing_resolved.get("source") if existing_resolved else None
+            effective_status = (
+                resolved_st
+                if resolved_st in ("pending", "uploaded", "checked", "policy_issued", "skipped")
+                else "pending"
+            )
+            effective_source = (
+                resolved_src
+                if resolved_src in ("template", "custom", "seeded")
+                else "custom"
+            )
+            default_assign = db.scalar(
+                select(InsurerStaffAssignment.assigned_user_id).where(
+                    InsurerStaffAssignment.insurance_company_id == raw_cid
+                )
+            )
+            parsed_up_at = None
+            if existing_resolved and existing_resolved.get("uploaded_at"):
+                try:
+                    parsed_up_at = datetime.fromisoformat(str(existing_resolved["uploaded_at"]))
+                except Exception:
+                    parsed_up_at = None
+            parsed_chk_at = None
+            if existing_resolved and existing_resolved.get("checked_at"):
+                try:
+                    parsed_chk_at = datetime.fromisoformat(str(existing_resolved["checked_at"]))
+                except Exception:
+                    parsed_chk_at = None
+            row = TenureQuoteTask(
+                id=new_id(),
+                tenure_id=tenure.id,
+                company_id=raw_cid,
+                assigned_user_id=(
+                    existing_resolved.get("assigned_user_id")
+                    if existing_resolved
+                    else default_assign
+                ),
+                assignment_overridden=bool(existing_resolved.get("assignment_overridden", False))
+                if existing_resolved
+                else False,
+                status=effective_status,
+                source=effective_source,
+                uploaded_session_id=existing_resolved.get("uploaded_session_id") if existing_resolved else None,
+                uploaded_by_id=existing_resolved.get("uploaded_by_id") if existing_resolved else None,
+                uploaded_at=parsed_up_at,
+                checked_at=parsed_chk_at,
+                remark=new_val,
+                remark_updated_by_id=new_actor_id,
+                remark_updated_at=new_at,
+            )
+            db.add(row)
+
+        matching_entries = list(
+            db.scalars(
+                select(TenureComparisonEntry).where(
+                    TenureComparisonEntry.tenure_id == tenure.id,
+                    TenureComparisonEntry.company_id == raw_cid,
+                )
+            ).all()
+        )
+        for ce in matching_entries:
+            if prev_remark is None:
+                prev_remark = (getattr(ce, "insurer_remark", None) or "").strip() or None
+            ce.insurer_remark = new_val
+            ce.insurer_remark_updated_by_id = new_actor_id
+            ce.insurer_remark_updated_at = new_at
+    elif target_entry is not None:
+        comp_name = target_entry.company_name
+        prev_remark = (getattr(target_entry, "insurer_remark", None) or "").strip() or None
+        target_entry.insurer_remark = new_val
+        target_entry.insurer_remark_updated_by_id = new_actor_id
+        target_entry.insurer_remark_updated_at = new_at
+
+    if prev_remark != new_val:
+        record_serious_changes(
+            db,
+            tenure=tenure,
+            actor_id=actor_id,
+            target_type="tenure" if raw_cid else "quotation",
+            company_name=comp_name,
+            entry_id=target_entry.id if (not raw_cid and target_entry is not None) else None,
+            session_id=target_entry.session_id if (not raw_cid and target_entry is not None) else None,
+            changes=[("insurer_remark", prev_remark or "", new_val or "")],
+        )
+
+    db.commit()
+
+    sessions = list(
+        db.scalars(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.draft),
+                selectinload(SessionModel.owner),
+                selectinload(SessionModel.checked_by),
+            )
+            .where(
+                SessionModel.tenure_id == tenure.id,
+                SessionModel.status != "trash",
+            )
+        ).all()
+    )
+    quote_tasks = resolve_quote_tasks_for_tenures_batch(db, [tenure], {tenure.id: sessions}).get(tenure.id, {})
+    return {
+        "tenure_id": tenure.id,
+        "company_id": raw_cid,
+        "entry_id": raw_eid,
+        "remark": new_val,
+        "remark_updated_by_name": actor_name if new_val else None,
+        "remark_updated_at": new_at.isoformat() if new_at else None,
+        "quote_tasks": quote_tasks,
+    }

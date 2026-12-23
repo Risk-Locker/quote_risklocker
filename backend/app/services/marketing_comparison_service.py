@@ -968,6 +968,7 @@ def _build_marketing_comparison_payload(
     detected_brand = None
     detected_vtype: str | None = None
     detected_client_type: str | None = None
+    detected_powertrain: str | None = None
     is_detected_ev = False
     raw_capacity_token = None
 
@@ -1003,6 +1004,8 @@ def _build_marketing_comparison_payload(
                 detected_client_type = _safe_str(f.get("client_type"))
             if f.get("vehicle_type") and not detected_vtype:
                 detected_vtype = _safe_str(f.get("vehicle_type"))
+            if f.get("powertrain") and not detected_powertrain:
+                detected_powertrain = _safe_str(f.get("powertrain"))
             if not detected_cc and not is_manual_clear_cc:
                 raw_cc = _safe_str(f.get("engine_cc") or f.get("capacity"))
                 if not raw_cc and tenure.tracked_vehicle:
@@ -1046,23 +1049,54 @@ def _build_marketing_comparison_payload(
 
     inferred_cc, inferred_vtype = infer_vehicle_cc_and_type(detected_model)
     final_cc = detected_cc or (None if is_manual_clear_cc else inferred_cc)
+
+    from app.domain.motor.vehicle_powertrain import (
+        is_ev_powertrain_for_road_tax,
+        resolve_authoritative_powertrain,
+    )
+    from app.extraction.vehicle_grounding_service import _lookup_cached_model
+
+    cached_model_row = (
+        _lookup_cached_model(db, detected_brand, detected_model)
+        if (not detected_powertrain or not raw_capacity_token)
+        else None
+    )
+    cached_grounding_meta = getattr(cached_model_row, "grounding_meta", None) if cached_model_row is not None else None
+
+    resolved_powertrain, _pt_reason = resolve_authoritative_powertrain(
+        capacity_str=raw_capacity_token,
+        vehicle_type=detected_vtype or inferred_vtype,
+        draft_powertrain=detected_powertrain,
+        model_grounding_meta=cached_grounding_meta,
+        car_brand=detected_brand,
+        car_model=detected_model,
+    )
+    is_detected_ev = is_ev_powertrain_for_road_tax(
+        resolved_powertrain,
+        capacity_str=raw_capacity_token,
+        vehicle_type=detected_vtype or inferred_vtype,
+    )
     if final_cc and not raw_capacity_token:
         raw_capacity_token = f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC"
 
     comb_lower = f"{detected_vtype or ''} {inferred_vtype or ''} {detected_model or ''} {detected_brand or ''}".lower()
-    is_ev_brand = any(b in comb_lower for b in ["tesla", "byd", "zeekr", "xpeng", "nio", "ora", "taycan", "smart #", "ioniq", "ev6"])
-    if is_ev_brand:
-        is_detected_ev = True
-
     fallback_vtype = "Car"
     if is_detected_ev:
-        is_bike = any(w in comb_lower for w in ["motorcycle", "motorbike", "bike", "scooter", "moped", "kapcai", "2-wheeler", "two-wheeler"]) and not any(c in comb_lower for c in ["car", "saloon", "sedan", "tesla", "suv", "mpv", "wagon", "hatchback"])
-        if is_bike:
-            fallback_vtype = "EVMotorcycle"
-        elif any(s in comb_lower for s in ["suv", "mpv", "non-saloon", "nonsaloon", "4x4"]):
-            fallback_vtype = "EVNonSaloonCar"
+        cached_vt = (
+            str(cached_grounding_meta.get("vehicle_type") or "").strip()
+            if isinstance(cached_grounding_meta, dict)
+            else ""
+        )
+        if cached_vt in {"EVSaloonCar", "EVNonSaloonCar", "EVMotorcycle", "EVCommercial"}:
+            fallback_vtype = cached_vt
         else:
-            fallback_vtype = "EVSaloonCar"
+            is_bike = any(w in comb_lower for w in ["motorcycle", "motorbike", "bike", "scooter", "moped", "kapcai", "2-wheeler", "two-wheeler"]) and not any(c in comb_lower for c in ["car", "saloon", "sedan", "suv", "mpv", "wagon", "hatchback"])
+            if is_bike:
+                fallback_vtype = "EVMotorcycle"
+            elif any(s in comb_lower for s in ["suv", "mpv", "non-saloon", "nonsaloon", "4x4"]):
+                fallback_vtype = "EVNonSaloonCar"
+            else:
+                fallback_vtype = "EVSaloonCar"
 
     from app.extraction.entity_classifier import (
         default_fee_inclusions,
@@ -1079,6 +1113,7 @@ def _build_marketing_comparison_payload(
         car_model=detected_model,
         car_brand=detected_brand,
         capacity_str=raw_capacity_token,
+        powertrain=resolved_powertrain,
         explicit_ownership=explicit_own,
     )
 
@@ -1118,8 +1153,9 @@ def _build_marketing_comparison_payload(
 
     calculated_jpj_road_tax = ZERO
     if final_cc and not is_comm_heavy:
+        rt_capacity_input = raw_capacity_token or (f"{final_cc} kW" if is_detected_ev else f"{final_cc} CC")
         calculated_jpj_road_tax = q2(calculate_road_tax(
-            cc=f"{final_cc} kW" if is_detected_ev else final_cc,
+            cc=rt_capacity_input,
             vehicle_type=resolved_vtype,
             owner_type="Company" if entity_type == "Company" else "Individual",
             jurisdiction="West Malaysia",
@@ -2379,6 +2415,33 @@ def _build_marketing_comparison_payload(
                 return logo_id
         return None
 
+    from app.models.tables import TenureQuoteTask
+    from app.services.company_names import display_staff_name as _display_staff_name_for_remark
+
+    task_remark_rows = list(
+        db.scalars(
+            select(TenureQuoteTask).where(TenureQuoteTask.tenure_id == tenure.id)
+        ).all()
+    )
+    task_remark_by_comp: dict[str, TenureQuoteTask] = {
+        str(tr.company_id): tr for tr in task_remark_rows if tr.company_id
+    }
+    remark_uid_set: set[str] = set()
+    for tr in task_remark_rows:
+        if getattr(tr, "remark_updated_by_id", None):
+            remark_uid_set.add(str(tr.remark_updated_by_id))
+    for _ent in entries:
+        if getattr(_ent, "insurer_remark_updated_by_id", None):
+            remark_uid_set.add(str(_ent.insurer_remark_updated_by_id))
+    remark_user_map: dict[str, User] = (
+        {
+            str(u.id): u
+            for u in db.scalars(select(User).where(User.id.in_(list(remark_uid_set)))).all()
+        }
+        if remark_uid_set
+        else {}
+    )
+
     entry_dicts = []
     for e in entries:
         s_obj = session_map.get(e.session_id) if e.session_id else None
@@ -2528,6 +2591,23 @@ def _build_marketing_comparison_payload(
         entry_ws_case_a = (not e.windscreen_sum_insured) and (not entry_ws_overridden) and entry_ws_mentioned
         entry_ws_auto = _get_ws_auto() if entry_ws_case_a else None
 
+        _tr = task_remark_by_comp.get(str(e.company_id)) if e.company_id else None
+        _tr_remark = (getattr(_tr, "remark", None) or "").strip() or None if _tr else None
+        _ent_remark = (getattr(e, "insurer_remark", None) or "").strip() or None
+        if _tr_remark:
+            eff_insurer_remark = _tr_remark
+            eff_insurer_remark_uid = getattr(_tr, "remark_updated_by_id", None)
+            eff_insurer_remark_at = getattr(_tr, "remark_updated_at", None)
+        else:
+            eff_insurer_remark = _ent_remark
+            eff_insurer_remark_uid = getattr(e, "insurer_remark_updated_by_id", None) if _ent_remark else None
+            eff_insurer_remark_at = getattr(e, "insurer_remark_updated_at", None) if _ent_remark else None
+        eff_insurer_remark_actor = (
+            _display_staff_name_for_remark(remark_user_map.get(str(eff_insurer_remark_uid)))
+            if (eff_insurer_remark and eff_insurer_remark_uid)
+            else None
+        )
+
         entry_dicts.append({
             "id": e.id,
             "tenure_id": e.tenure_id,
@@ -2610,6 +2690,13 @@ def _build_marketing_comparison_payload(
             "review_flags": merged_review_flags,
             "sort_order": e.sort_order,
             "notes": e.notes,
+            "insurer_remark": eff_insurer_remark,
+            "insurer_remark_updated_by_name": eff_insurer_remark_actor,
+            "insurer_remark_updated_at": (
+                eff_insurer_remark_at.isoformat()
+                if (eff_insurer_remark and eff_insurer_remark_at)
+                else None
+            ),
             "logo_override": getattr(e, "logo_override", None),
             "studio_logo_asset_id": _resolve_studio_logo_asset_id(e.company_id, e.company_name),
             "ranking_explanation": ranking_explanations_map.get(e.id) or e.notes,

@@ -3717,3 +3717,62 @@ def patch_tenure_covernote(
         code = 404 if "not found" in msg.lower() or "no active cover note" in msg.lower() else 422
         raise HTTPException(status_code=code, detail=msg)
 
+
+class InsurerRemarkUpdateRequest(BaseModel):
+    company_id: str | None = None
+    entry_id: str | None = None
+    remark: str | None = None
+
+
+@router.patch("/{tenure_id}/insurer-remark")
+def update_insurer_remark(
+    tenure_id: str,
+    payload: InsurerRemarkUpdateRequest,
+    request: Request,
+    x_client_tab_id: str | None = Header(default=None, alias="X-Client-Tab-Id"),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, Any]:
+    """Save or clear a top-of-column insurer remark (pending/suggested or uploaded quote)."""
+    require_role(user, Role.DEV, Role.ADMIN, Role.STAFF)
+    _require_comparison_edit_lock(tenure_id, user)
+
+    tenure = db.get(InsuranceTenure, tenure_id)
+    if not tenure or tenure.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Tenure not found.")
+
+    from app.services.quote_task_service import save_insurer_remark
+
+    res = save_insurer_remark(
+        db,
+        tenure,
+        company_id=payload.company_id,
+        entry_id=payload.entry_id,
+        remark=payload.remark,
+        user=user,
+    )
+    record_audit_event(
+        db,
+        user.id,
+        "comparison.insurer_remark.updated",
+        "insurance_tenure",
+        tenure_id,
+        {
+            "company_id": res.get("company_id"),
+            "entry_id": res.get("entry_id"),
+            "has_remark": bool(res.get("remark")),
+        },
+        request=request,
+    )
+    db.commit()
+    publish_realtime_update(
+        scope="comparison",
+        resource_id=tenure_id,
+        actor=user,
+        summary="Insurer remark updated",
+        extra_scopes=("ledger",),
+        targets=build_tenure_sync_targets(db, tenure_id),
+        origin_tab_id=x_client_tab_id,
+    )
+    return res
+
