@@ -16,13 +16,61 @@ env:
   DEPLOY_PATH: /var/www/html/quote_risklocker
 
 jobs:
+  detect-changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch: running full backend + frontend pipelines."
+            exit 0
+          fi
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.sha }}"
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "No valid base commit: running full backend + frontend pipelines."
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BEFORE" "$AFTER" || true)
+          echo "Changed files:"
+          echo "$CHANGED"
+          BACKEND=false
+          FRONTEND=false
+          if echo "$CHANGED" | grep -Eq '^(backend/|migrations/|migrations_non_motor/|requirements.*\.txt|pyproject\.toml|pytest\.ini|\.github/workflows/deploy\.yml)'; then
+            BACKEND=true
+          fi
+          if echo "$CHANGED" | grep -Eq '^(frontend/|\.github/workflows/deploy\.yml)'; then
+            FRONTEND=true
+          fi
+          echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
+          echo "frontend=$FRONTEND" >> "$GITHUB_OUTPUT"
+          echo "Detected: backend=$BACKEND frontend=$FRONTEND"
+
   backend-tests:
-    name: Backend tests (shard ${{ matrix.shard }}/2)
+    name: Backend tests (shard ${{ matrix.shard }}/4)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
 
     services:
       postgres:
@@ -125,14 +173,14 @@ jobs:
           PYTHONPATH=backend python -m app.db.migrations --target non_motor --allow-local
           PYTHONPATH=backend python -c "from app.db.session import verify_schema_version; from app.non_motor.db import verify_nonmotor_schema_version; verify_schema_version(); verify_nonmotor_schema_version(); print('Postgres 16 dual-DB schemas OK')"
 
-      - name: Run backend tests (shard ${{ matrix.shard }}/2)
+      - name: Run backend tests (shard ${{ matrix.shard }}/4)
         env:
           APP_ENV: production
           DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
           RL_TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/risklocker_ci
           NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
           TEST_NON_MOTOR_DATABASE_URL: postgresql://rl_nonmotor_app:ci_nonmotor@127.0.0.1:5432/risklocker_nonmotor_ci
-        run: python -m pytest -q --splits 2 --group ${{ matrix.shard }}
+        run: python -m pytest -q --splits 4 --group ${{ matrix.shard }}
 
   integrity-gate:
     name: Security and integrity gate
@@ -166,6 +214,8 @@ jobs:
 
   frontend-build-and-e2e:
     name: Build frontend and run Playwright E2E
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
@@ -243,8 +293,8 @@ jobs:
   deploy:
     name: Deploy main to VPS
     runs-on: ubuntu-latest
-    needs: [backend-tests, integrity-gate, frontend-build-and-e2e]
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: [detect-changes, backend-tests, integrity-gate, frontend-build-and-e2e]
+    if: ${{ always() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && needs.detect-changes.result == 'success' && needs.integrity-gate.result == 'success' && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped') && (needs.frontend-build-and-e2e.result == 'success' || needs.frontend-build-and-e2e.result == 'skipped') }}
 
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -276,7 +326,7 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Download frontend standalone artifact
-        if: steps.secrets.outputs.ready == 'true'
+        if: steps.secrets.outputs.ready == 'true' && needs.detect-changes.outputs.frontend == 'true'
         uses: actions/download-artifact@v4
         with:
           name: frontend-standalone
@@ -352,7 +402,7 @@ jobs:
             ./ "$VPS_USER@$VPS_HOST:${DEPLOY_PATH}/"
 
       - name: Upload frontend standalone bundle to VPS
-        if: steps.secrets.outputs.ready == 'true'
+        if: steps.secrets.outputs.ready == 'true' && needs.detect-changes.outputs.frontend == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -366,7 +416,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ssh -i ~/.ssh/quote_deploy_key -o ServerAliveInterval=30 -o ServerAliveCountMax=8 -p "${VPS_PORT:-22}" "$VPS_USER@$VPS_HOST" "GITHUB_SHA='${GITHUB_SHA}' bash -s" <<'EOF'
+          ssh -i ~/.ssh/quote_deploy_key -o ServerAliveInterval=30 -o ServerAliveCountMax=8 -p "${VPS_PORT:-22}" "$VPS_USER@$VPS_HOST" "GITHUB_SHA='${GITHUB_SHA}' DEPLOY_BACKEND='${{ needs.detect-changes.outputs.backend }}' DEPLOY_FRONTEND='${{ needs.detect-changes.outputs.frontend }}' bash -s" <<'EOF'
             set -euo pipefail
             cd /var/www/html/quote_risklocker
             chmod +x deploy/*.sh deploy/backups/*.sh 2>/dev/null || true
@@ -387,71 +437,83 @@ jobs:
             fi
 
             # Fast requirements caching: only run pip install when requirements.txt changes
-            REQ_HASH=$(sha256sum requirements.txt | awk '{print $1}')
-            if [ ! -f .venv/.req-hash ] || [ "$(<.venv/.req-hash)" != "$REQ_HASH" ]; then
-              echo "== Updating Python dependencies..."
-              .venv/bin/pip install --no-cache-dir -r requirements.txt
-              echo "$REQ_HASH" > .venv/.req-hash
-            else
-              echo "== Python dependencies up to date (hash matches; skipping pip install)."
-            fi
+            if [ "${DEPLOY_BACKEND:-true}" = "true" ]; then
+              REQ_HASH=$(sha256sum requirements.txt | awk '{print $1}')
+              if [ ! -f .venv/.req-hash ] || [ "$(<.venv/.req-hash)" != "$REQ_HASH" ]; then
+                echo "== Updating Python dependencies..."
+                .venv/bin/pip install --no-cache-dir -r requirements.txt
+                echo "$REQ_HASH" > .venv/.req-hash
+              else
+                echo "== Python dependencies up to date (hash matches; skipping pip install)."
+              fi
 
-            # Chromium for extraction + deterministic PDF rendering.
-            # Only install if Playwright Chromium browser binary is missing
-            if ! .venv/bin/python -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); p.chromium.executable_path; p.stop()" 2>/dev/null; then
-              echo "== Installing Playwright Chromium..."
-              .venv/bin/playwright install --with-deps chromium
+              # Chromium for extraction + deterministic PDF rendering.
+              # Only install if Playwright Chromium browser binary is missing
+              if ! .venv/bin/python -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); p.chromium.executable_path; p.stop()" 2>/dev/null; then
+                echo "== Installing Playwright Chromium..."
+                .venv/bin/playwright install --with-deps chromium
+              else
+                echo "== Playwright Chromium already verified and operational."
+              fi
             else
-              echo "== Playwright Chromium already verified and operational."
+              echo "== Backend unchanged; skipping pip & Chromium checks."
             fi
 
             # Frontend: install pre-built standalone bundle from CI (avoids OOM on 3.7GB VPS),
             # falling back to a low-memory local build only if non-x86_64 or artifact missing.
-            cd frontend
-            if [ "$(uname -m)" = "x86_64" ] && [ -f .next-standalone.tar.gz ]; then
-              echo "== Installing pre-built CI frontend standalone bundle..."
-              mkdir -p .next
-              rm -rf .next/standalone.new .next/standalone.old
-              mkdir -p .next/standalone.new
-              tar -xzf .next-standalone.tar.gz -C .next/standalone.new
-              if [ -d .next/standalone ]; then
-                mv .next/standalone .next/standalone.old
-              fi
-              mv .next/standalone.new .next/standalone
-              rm -rf .next/standalone.old .next-standalone.tar.gz
-            else
-              echo "== Fallback: stopping worker/frontend to free RAM before local build..."
-              pm2 stop rl-quote-worker rl-quote-frontend 2>/dev/null || true
-              LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
-              if [ ! -d node_modules ] || [ ! -f .lock-hash ] || [ "$(<.lock-hash)" != "$LOCK_HASH" ]; then
-                echo "== Dependencies changed; running npm ci..."
-                npm ci
-                echo "$LOCK_HASH" > .lock-hash
+            if [ "${DEPLOY_FRONTEND:-true}" = "true" ]; then
+              cd frontend
+              if [ "$(uname -m)" = "x86_64" ] && [ -f .next-standalone.tar.gz ]; then
+                echo "== Installing pre-built CI frontend standalone bundle..."
+                mkdir -p .next
+                rm -rf .next/standalone.new .next/standalone.old
+                mkdir -p .next/standalone.new
+                tar -xzf .next-standalone.tar.gz -C .next/standalone.new
+                if [ -d .next/standalone ]; then
+                  mv .next/standalone .next/standalone.old
+                fi
+                mv .next/standalone.new .next/standalone
+                rm -rf .next/standalone.old .next-standalone.tar.gz
               else
-                echo "== Node dependencies up to date (lockfile matches; skipping npm ci)."
+                echo "== Fallback: stopping worker/frontend to free RAM before local build..."
+                pm2 stop rl-quote-worker rl-quote-frontend 2>/dev/null || true
+                LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+                if [ ! -d node_modules ] || [ ! -f .lock-hash ] || [ "$(<.lock-hash)" != "$LOCK_HASH" ]; then
+                  echo "== Dependencies changed; running npm ci..."
+                  npm ci
+                  echo "$LOCK_HASH" > .lock-hash
+                else
+                  echo "== Node dependencies up to date (lockfile matches; skipping npm ci)."
+                fi
+                # Heap cap: the VPS has 3.7GB RAM; without a
+                # strict cap the Next build can trip the OOM killer mid-deploy.
+                echo "== Building frontend (low-memory fallback)..."
+                NODE_OPTIONS="--max-old-space-size=1024" npm run build
               fi
-              # Heap cap: the VPS has 3.7GB RAM; without a
-              # strict cap the Next build can trip the OOM killer mid-deploy.
-              echo "== Building frontend (low-memory fallback)..."
-              NODE_OPTIONS="--max-old-space-size=1024" npm run build
-            fi
-            test -f .next/standalone/server.js && test -d .next/standalone/.next/static
-
-            # Stop worker during migration/pre-flight to release pool connections cleanly
-            pm2 stop rl-quote-worker 2>/dev/null || true
-
-            # Database migrations (ledger-based + checksummed; safe every deploy).
-            # Guarded: refuses to run when APP_ENV != production.
-            cd ..
-            PYTHONPATH=backend .venv/bin/python -m app.db.migrations
-            if grep -q '^NON_MOTOR_DATABASE_URL=' .env; then
-              PYTHONPATH=backend .venv/bin/python -m app.db.migrations --target non_motor
-              PYTHONPATH=backend .venv/bin/python -c "from app.non_motor.db import verify_nonmotor_schema_version; verify_nonmotor_schema_version(); print('non_motor schema OK')"
+              test -f .next/standalone/server.js && test -d .next/standalone/.next/static
+              cd ..
+            else
+              echo "== Frontend unchanged; skipping standalone bundle install."
             fi
 
-            # Pre-flight: confirm the schema matches this release before reload,
-            # so a drift fails the deploy loudly instead of crash-looping.
-            PYTHONPATH=backend .venv/bin/python -c "from app.db.session import verify_schema_version; verify_schema_version(); print('schema OK')"
+            if [ "${DEPLOY_BACKEND:-true}" = "true" ]; then
+              # Stop worker during migration/pre-flight to release pool connections cleanly
+              pm2 stop rl-quote-worker 2>/dev/null || true
+
+              # Database migrations (ledger-based + checksummed; safe every deploy).
+              # Guarded: refuses to run when APP_ENV != production.
+              PYTHONPATH=backend .venv/bin/python -m app.db.migrations
+              if grep -q '^NON_MOTOR_DATABASE_URL=' .env; then
+                PYTHONPATH=backend .venv/bin/python -m app.db.migrations --target non_motor
+                PYTHONPATH=backend .venv/bin/python -c "from app.non_motor.db import verify_nonmotor_schema_version; verify_nonmotor_schema_version(); print('non_motor schema OK')"
+              fi
+
+              # Pre-flight: confirm the schema matches this release before reload,
+              # so a drift fails the deploy loudly instead of crash-looping.
+              PYTHONPATH=backend .venv/bin/python -c "from app.db.session import verify_schema_version; verify_schema_version(); print('schema OK')"
+            else
+              echo "== Backend unchanged; skipping migrations & schema pre-flight."
+            fi
 
             # Prevent port collisions if Docker was temporarily started on the host
             if command -v docker >/dev/null 2>&1; then
@@ -474,11 +536,13 @@ jobs:
               sudo nginx -t && sudo systemctl reload nginx
             fi
 
-            # Reload all three processes; delete rl-quote-frontend first so PM2
-            # picks up the updated standalone script/cwd/interpreter and resets
-            # the legacy restart counter cleanly.
-            pm2 delete rl-quote-frontend 2>/dev/null || true
-            RL_DEPLOY_PATH=/var/www/html/quote_risklocker pm2 startOrReload ecosystem.config.cjs --update-env || true
+            # Reload only the affected processes (always keeping all three online).
+            if [ "${DEPLOY_FRONTEND:-true}" = "true" ]; then
+              pm2 delete rl-quote-frontend 2>/dev/null || true
+            fi
+            if [ "${DEPLOY_BACKEND:-true}" = "true" ] || [ "${DEPLOY_FRONTEND:-true}" = "true" ]; then
+              RL_DEPLOY_PATH=/var/www/html/quote_risklocker pm2 startOrReload ecosystem.config.cjs --update-env || true
+            fi
             pm2 start rl-quote-api rl-quote-worker rl-quote-frontend 2>/dev/null || true
             pm2 save
 
