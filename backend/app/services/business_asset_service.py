@@ -57,7 +57,7 @@ from app.services.business_setup_common import (
 )
 
 
-__all__ = ['list_business_assets', 'list_business_asset_categories', '_find_collision_in_category', '_generate_unique_label_and_filename', 'upload_business_asset', 'batch_upload_business_assets', 'update_business_asset', 'replace_business_asset_file', 'bulk_move_business_assets', 'delete_business_asset', 'bulk_delete_business_assets', 'rename_business_asset_folder', 'delete_business_asset_folder']
+__all__ = ['list_business_assets', 'list_business_asset_categories', 'list_stored_company_logos', 'upload_quote_custom_logo', '_find_collision_in_category', '_generate_unique_label_and_filename', 'upload_business_asset', 'batch_upload_business_assets', 'update_business_asset', 'replace_business_asset_file', 'bulk_move_business_assets', 'delete_business_asset', 'bulk_delete_business_assets', 'rename_business_asset_folder', 'delete_business_asset_folder']
 
 
 def list_business_assets(
@@ -76,6 +76,8 @@ def list_business_assets(
         predicates.append(or_(BusinessAsset.label.ilike(pattern), BusinessAsset.original_filename.ilike(pattern)))
     if kind:
         predicates.append(BusinessAsset.asset_kind == kind)
+    else:
+        predicates.append(BusinessAsset.asset_kind != "quote_custom_logo")
     if category and category.strip():
         predicates.append(BusinessAsset.category == category.strip())
     if is_transparent is not None:
@@ -117,7 +119,10 @@ def list_business_asset_categories(db, user) -> list[dict]:
     _require_business_read(user)
     rows = db.execute(
         select(BusinessAsset.category, func.count(BusinessAsset.id))
-        .where(BusinessAsset.status.in_(["active", "unassigned"]))
+        .where(
+            BusinessAsset.status.in_(["active", "unassigned"]),
+            BusinessAsset.asset_kind != "quote_custom_logo",
+        )
         .group_by(BusinessAsset.category)
         .order_by(BusinessAsset.category)
     ).all()
@@ -687,4 +692,163 @@ def delete_business_asset_folder(db, settings, user, category: str, *, action: s
         return {"success": True, "category": clean_category, "action": "delete_all", "deleted_assets": len(asset_ids)}
     else:
         raise AppError("Invalid folder delete action. Must be 'move_to_general' or 'delete_all'.", 422)
+
+
+def list_stored_company_logos(db, user) -> list[dict]:
+    """Return active/unassigned Studio company_logo assets with linked InsuranceCompany metadata."""
+    _require_business_read(user)
+    assets = list(
+        db.scalars(
+            select(BusinessAsset)
+            .where(
+                BusinessAsset.asset_kind == "company_logo",
+                BusinessAsset.status.in_(["active", "unassigned"]),
+            )
+            .order_by(BusinessAsset.label.asc(), BusinessAsset.created_at.desc())
+        ).all()
+    )
+    companies = list(
+        db.scalars(
+            select(InsuranceCompany)
+            .where(InsuranceCompany.logo_asset_id.isnot(None))
+            .order_by(InsuranceCompany.name.asc())
+        ).all()
+    )
+    companies_by_logo: dict[str, list[InsuranceCompany]] = defaultdict(list)
+    for comp in companies:
+        if comp.logo_asset_id:
+            companies_by_logo[str(comp.logo_asset_id)].append(comp)
+
+    results: list[dict] = []
+    for asset in assets:
+        linked = companies_by_logo.get(str(asset.id), [])
+        primary = linked[0] if linked else None
+        results.append(
+            {
+                "asset_id": str(asset.id),
+                "label": asset.label or asset.original_filename,
+                "original_filename": asset.original_filename,
+                "company_id": str(primary.id) if primary else None,
+                "company_name": primary.name if primary else None,
+                "url": f"/business/assets/{asset.id}/content?profile=ui&v={getattr(asset, 'revision', 1) or 1}",
+            }
+        )
+    return results
+
+
+def upload_quote_custom_logo(
+    db,
+    settings,
+    user,
+    *,
+    filename: str,
+    data: bytes,
+) -> dict:
+    """Upload a quote-scoped custom insurer logo to Supabase Storage (hidden from Studio lists)."""
+    _require_business_read(user)
+    safe_filename = Path(filename or "custom-logo.png").name[:200] or "custom-logo.png"
+    clean_label = Path(safe_filename).stem.strip()[:120] or "Custom Logo"
+    try:
+        technical = validate_image_bytes(
+            data,
+            safe_filename,
+            max_bytes=settings.max_asset_bytes,
+            max_pixels=settings.max_asset_pixels,
+        )
+    except ValueError as exc:
+        raise AppError(str(exc), 422) from exc
+
+    content_hash = technical["content_hash"]
+    existing = db.scalar(
+        select(BusinessAsset).where(
+            BusinessAsset.content_hash == content_hash,
+            BusinessAsset.asset_kind == "quote_custom_logo",
+            BusinessAsset.status.in_(["active", "unassigned"]),
+        )
+    )
+    if existing:
+        rev = getattr(existing, "revision", 1) or 1
+        return {
+            "id": str(existing.id),
+            "label": existing.label,
+            "original_filename": existing.original_filename,
+            "url": f"/business/assets/{existing.id}/content?profile=ui&v={rev}",
+        }
+
+    def extension(content_type: str) -> str:
+        return {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[content_type]
+
+    original_path = (
+        f"assets/quote_custom_logos/original/{content_hash[:2]}/"
+        f"{content_hash}.{extension(technical['content_type'])}"
+    )
+    derivatives = {
+        "ui": create_derivative(data, max_width=512, max_height=512, quality=85),
+        "pdf": create_derivative(data, max_width=1_600, max_height=1_600, quality=92),
+    }
+    storage = SupabaseStorage(settings)
+    uploaded: list[str] = []
+    try:
+        storage.upload_asset(original_path, data, technical["content_type"])
+        uploaded.append(original_path)
+        derivative_manifest: dict[str, dict] = {}
+        for profile, derivative in derivatives.items():
+            derivative_path = (
+                f"assets/quote_custom_logos/derivative/{profile}/{derivative.content_hash[:2]}/"
+                f"{derivative.content_hash}.{extension(derivative.content_type)}"
+            )
+            storage.upload_asset(derivative_path, derivative.data, derivative.content_type)
+            uploaded.append(derivative_path)
+            derivative_manifest[profile] = {
+                "storage_path": derivative_path,
+                "content_type": derivative.content_type,
+                "content_hash": derivative.content_hash,
+                "width_px": derivative.width_px,
+                "height_px": derivative.height_px,
+            }
+        unique_key = f"quote_logo:{content_hash}:{new_id()[:8]}"
+        asset = BusinessAsset(
+            id=new_id(),
+            asset_key=unique_key,
+            asset_kind="quote_custom_logo",
+            category="Quote Custom Logos",
+            label=clean_label,
+            original_filename=safe_filename,
+            content_type=technical["content_type"],
+            content_hash=content_hash,
+            storage_path=original_path,
+            size_bytes=technical["size_bytes"],
+            width_px=technical["width_px"],
+            height_px=technical["height_px"],
+            has_transparency=technical["has_transparency"],
+            derivative_manifest=derivative_manifest,
+            revision=1,
+            status="active",
+        )
+        db.add(asset)
+        _audit(
+            db,
+            user,
+            "comparison.quote_logo.upload",
+            "business_asset",
+            asset.id,
+            {"kind": "quote_custom_logo", "content_hash": content_hash, "filename": safe_filename},
+        )
+        db.commit()
+        db.refresh(asset)
+        return {
+            "id": str(asset.id),
+            "label": asset.label,
+            "original_filename": asset.original_filename,
+            "url": f"/business/assets/{asset.id}/content?profile=ui&v={asset.revision}",
+        }
+    except Exception:
+        db.rollback()
+        for storage_path in reversed(uploaded):
+            try:
+                storage.delete_pdf(storage_path)
+            except Exception:
+                pass
+        raise
+
 
