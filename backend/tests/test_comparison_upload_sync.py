@@ -610,12 +610,22 @@ def test_logo_override_normalize_and_studio_isolation(monkeypatch) -> None:
 
         # Mock SupabaseStorage for quote-scoped custom logo upload
         uploaded_paths: list[str] = []
+        bucket_ensured_calls = 0
+        fail_first_upload = {"flag": False}
 
         class _FakeStorage:
             def __init__(self, _settings):
                 pass
 
+            def ensure_bucket(self):
+                nonlocal bucket_ensured_calls
+                bucket_ensured_calls += 1
+
             def upload_asset(self, path, _data, _ctype):
+                if fail_first_upload["flag"]:
+                    from app.storage.supabase import StorageError
+                    fail_first_upload["flag"] = False
+                    raise StorageError("Simulated bucket mime mismatch")
                 uploaded_paths.append(path)
 
             def delete_pdf(self, path):
@@ -630,6 +640,34 @@ def test_logo_override_normalize_and_studio_isolation(monkeypatch) -> None:
         custom = bas.upload_quote_custom_logo(db, fake_settings, staff, filename="aig-custom.png", data=png_bytes)
         assert custom["id"]
         assert any(p.startswith("assets/quote_custom_logos/") for p in uploaded_paths)
+
+        # Mismatched extension: real WEBP bytes named .png -> normalized cleanly to PNG + retries after ensure_bucket
+        webp_buf = io.BytesIO()
+        Image.new("RGB", (100, 40), (220, 30, 30)).save(webp_buf, format="WEBP")
+        fail_first_upload["flag"] = True
+        webp_custom = bas.upload_quote_custom_logo(
+            db, fake_settings, staff, filename="aig-downloaded.png", data=webp_buf.getvalue()
+        )
+        assert webp_custom["id"]
+        assert bucket_ensured_calls == 1
+        webp_asset = db.get(BusinessAsset, webp_custom["id"])
+        assert webp_asset.content_type == "image/png"
+        assert webp_asset.original_filename.endswith(".png")
+
+        # Clean SVG upload succeeds with empty derivative_manifest; unsafe SVG with <script> is rejected
+        clean_svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><rect width="100" height="40" fill="#111"/></svg>'
+        svg_custom = bas.upload_quote_custom_logo(db, fake_settings, staff, filename="aig-vector.svg", data=clean_svg)
+        svg_asset = db.get(BusinessAsset, svg_custom["id"])
+        assert svg_asset.content_type == "image/svg+xml"
+        assert svg_asset.derivative_manifest == {}
+        with pytest.raises(AppError):
+            bas.upload_quote_custom_logo(
+                db,
+                fake_settings,
+                staff,
+                filename="bad.svg",
+                data=b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+            )
 
         # Quote custom logo MUST be hidden from Studio Asset Library and categories
         studio_list = bas.list_business_assets(db, staff, search="", kind=None, page=1, page_size=50)
