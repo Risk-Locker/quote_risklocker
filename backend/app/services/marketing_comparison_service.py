@@ -2346,6 +2346,39 @@ def _build_marketing_comparison_payload(
 
     # 9. Format Entry Payloads
     override_meta_by_entry = _load_entry_manual_override_meta(db, tenure.id, entries)
+    active_companies = list(
+        db.scalars(select(InsuranceCompany).where(InsuranceCompany.status == "active")).all()
+    )
+    company_logo_by_id: dict[str, str] = {
+        str(c.id): str(c.logo_asset_id) for c in active_companies if c.logo_asset_id
+    }
+    company_logo_by_name: dict[str, str] = {
+        (c.name or "").strip().lower(): str(c.logo_asset_id)
+        for c in active_companies
+        if c.logo_asset_id and c.name
+    }
+    company_phrase_logos: list[tuple[list[str], str]] = [
+        (
+            [str(p).strip().lower() for p in (c.detection_phrases or [c.name]) if str(p).strip()],
+            str(c.logo_asset_id),
+        )
+        for c in active_companies
+        if c.logo_asset_id
+    ]
+
+    def _resolve_studio_logo_asset_id(company_id: str | None, company_name: str | None) -> str | None:
+        if company_id and str(company_id) in company_logo_by_id:
+            return company_logo_by_id[str(company_id)]
+        norm = (company_name or "").strip().lower()
+        if not norm:
+            return None
+        if norm in company_logo_by_name:
+            return company_logo_by_name[norm]
+        for phrases, logo_id in company_phrase_logos:
+            if any(p in norm or norm in p for p in phrases):
+                return logo_id
+        return None
+
     entry_dicts = []
     for e in entries:
         s_obj = session_map.get(e.session_id) if e.session_id else None
@@ -2577,6 +2610,8 @@ def _build_marketing_comparison_payload(
             "review_flags": merged_review_flags,
             "sort_order": e.sort_order,
             "notes": e.notes,
+            "logo_override": getattr(e, "logo_override", None),
+            "studio_logo_asset_id": _resolve_studio_logo_asset_id(e.company_id, e.company_name),
             "ranking_explanation": ranking_explanations_map.get(e.id) or e.notes,
             "customer_name": (
                 (f_obj.get("customer_name", {}).get("value") if isinstance(f_obj.get("customer_name"), dict) else f_obj.get("customer_name"))
@@ -3651,6 +3686,23 @@ def save_comparison_entry(
         flag_modified(entry, "selected_bundle")
     if "notes" in payload:
         entry.notes = _safe_str(payload["notes"]) or None
+    if "logo_override" in payload:
+        from app.domain.logo_override import normalize_logo_override
+
+        norm_logo_override = normalize_logo_override(db, payload.get("logo_override"))
+        entry.logo_override = norm_logo_override
+        flag_modified(entry, "logo_override")
+        if entry.session_id:
+            s_logo = db.get(SessionModel, entry.session_id)
+            if s_logo and s_logo.draft:
+                d_opts = dict(s_logo.draft.display_options or {})
+                if norm_logo_override is not None:
+                    d_opts["insurer_logo_override"] = norm_logo_override
+                else:
+                    d_opts.pop("insurer_logo_override", None)
+                s_logo.draft.display_options = d_opts
+                flag_modified(s_logo.draft, "display_options")
+                s_logo.draft.revision = (s_logo.draft.revision or 1) + 1
     if "discount" in payload:
         entry.discount = _to_float(payload["discount"]) if payload["discount"] is not None else None
     if "is_recommended" in payload:
@@ -3942,6 +3994,11 @@ def select_winner_and_generate_draft(
                 owner_id=user_id,
                 company_id=comp_id,
                 status=RecordStatus.READY.value,
+                display_options=(
+                    {"insurer_logo_override": dict(entry.logo_override)}
+                    if isinstance(getattr(entry, "logo_override", None), dict)
+                    else {}
+                ),
                 fields={
                     "vehicle_no": tenure.vehicle_no,
                     "customer_name": tenure.customer_name,
@@ -4220,6 +4277,11 @@ def generate_quotation_for_entry(
             owner_id=user_id,
             company_id=comp_id,
             status=RecordStatus.READY.value,
+            display_options=(
+                {"insurer_logo_override": dict(entry.logo_override)}
+                if isinstance(getattr(entry, "logo_override", None), dict)
+                else {}
+            ),
             fields={
                 "vehicle_no": tenure.vehicle_no,
                 "customer_name": tenure.customer_name,
