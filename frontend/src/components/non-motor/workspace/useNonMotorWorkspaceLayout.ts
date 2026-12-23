@@ -65,6 +65,7 @@ export function useNonMotorWorkspaceLayout(
   const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(() => ({ ...DEFAULT_SECTION_COLLAPSED }));
   const [savedLayouts, setSavedLayouts] = useState<Record<string, Layout>>({});
   const [layoutBump, setLayoutBump] = useState(0);
+  const [collapseAllNonce, setCollapseAllNonce] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   useEffect(() => {
@@ -207,6 +208,7 @@ export function useNonMotorWorkspaceLayout(
     const nextMap: Record<string, boolean> = {};
     for (const k of ALL_COLLAPSIBLE_SECTIONS) nextMap[k] = nextVal;
     setSectionCollapsed(nextMap);
+    setCollapseAllNonce((n) => n + 1);
   }
 
   function handleLayoutChanged(layout: Layout, meta: LayoutChangedMeta) {
@@ -221,7 +223,7 @@ export function useNonMotorWorkspaceLayout(
   return {
     isDesktopLg, isDesktopXl, viewMode, matrixDisplayMode, selectMatrixDisplayMode,
     pdfDualMode, selectPdfDualMode, checkPair, setCheckPair, issueSortMode, selectIssueSortMode,
-    openPanes, visibleSlots, sectionCollapsed, layoutBump, isDragging, setIsDragging, allCollapsed,
+    openPanes, visibleSlots, sectionCollapsed, layoutBump, collapseAllNonce, isDragging, setIsDragging, allCollapsed,
     dockPanes, paneSignature, activeLayout, togglePane, closeAllDrawers,
     handleResetLayout, toggleSlot, toggleSection, toggleAllSections, handleLayoutChanged,
   };

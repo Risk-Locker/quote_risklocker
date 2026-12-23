@@ -123,9 +123,16 @@ def _soft_retire_active_slot_docs(
 def upload_slot_document(
     db: Session, settings: Settings, *, session_id: str, slot: str,
     filename: str, raw_bytes: bytes, user_id: str | None, user_email: str | None,
+    auto_extract: bool = False,
 ) -> dict[str, Any]:
+    from app.non_motor.sessions.extraction_orchestrator import (
+        _assert_session_unlocked_for_extract,
+        start_slot_extraction,
+    )
+
     clean_slot = validate_slot(slot)
     session_obj = get_active_session(db, session_id)
+    _assert_session_unlocked_for_extract(session_obj)
     clean_bytes, page_count = _validate_and_scan_pdf(raw_bytes, filename, settings)
     safe_name = _safe_filename(filename)
     bucket_name = (getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs") or "risklocker-nonmotor-pdfs").strip()
@@ -137,7 +144,7 @@ def upload_slot_document(
 
     now = utcnow()
     next_rev = _next_slot_revision(db, session_obj.id, clean_slot)
-    _soft_retire_active_slot_docs(db, session_obj.id, clean_slot, now, delete_reason="replaced_revision")
+    had_prior_doc = _soft_retire_active_slot_docs(db, session_obj.id, clean_slot, now, delete_reason="replaced_revision")
     db.add(
         NonMotorSessionDocument(
             session_id=session_obj.id, slot=clean_slot, original_filename=safe_name,
@@ -150,16 +157,32 @@ def upload_slot_document(
     if session_obj.status == "draft":
         session_obj.status = "in_progress"
     reset_stale_slot_signoffs(session_obj, clean_slot)
-    _reset_session_comparison(session_obj, now)
+    if had_prior_doc or clean_slot == "existing_policy":
+        _reset_session_comparison(session_obj, now)
+    else:
+        session_obj.updated_at = now
     db.flush()
     sync_session_ledger_fields(db, get_active_session(db, session_id))
     db.commit()
+    if auto_extract:
+        return start_slot_extraction(
+            db,
+            settings,
+            session_id=session_id,
+            slot=clean_slot,
+            actor_user_id=user_id,
+            run_sync=False,
+            auto_compare=True,
+        )
     return get_session_detail(db, session_id)
 
 
 def remove_slot_document(db: Session, *, session_id: str, slot: str) -> dict[str, Any]:
+    from app.non_motor.sessions.extraction_orchestrator import _assert_session_unlocked_for_extract
+
     clean_slot = validate_slot(slot)
     session_obj = get_active_session(db, session_id)
+    _assert_session_unlocked_for_extract(session_obj)
     now = utcnow()
     active_doc = db.scalar(
         select(NonMotorSessionDocument).where(

@@ -190,10 +190,10 @@ export function LearnedRulesPanel(props: LearnedRulesPanelProps) {
                     {pt.status === "approved" ? "Active" : pt.status === "rejected" ? "Off" : "Pending"}
                   </Badge>
                   {pt.status !== "approved" && (
-                    <button type="button" disabled={props.busy} onClick={() => void props.onSetPatternStatus(pt.id, "approved")} title="Turn rule ON" aria-label={`Enable ${pt.title}`} className="p-1 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><Check size={12} weight="bold" /></button>
+                    <button type="button" disabled={props.busy} onClick={() => void props.onSetPatternStatus(pt.id, "approved")} title="Turn rule ON" aria-label={`Enable ${pt.title}`} className="p-1 text-emerald-700 hover:bg-[var(--rl-success-light)] rounded cursor-pointer"><Check size={12} weight="bold" /></button>
                   )}
                   {pt.status !== "rejected" && (
-                    <button type="button" disabled={props.busy} onClick={() => void props.onSetPatternStatus(pt.id, "rejected")} title="Turn rule OFF (trim)" aria-label={`Disable ${pt.title}`} className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"><X size={12} weight="bold" /></button>
+                    <button type="button" disabled={props.busy} onClick={() => void props.onSetPatternStatus(pt.id, "rejected")} title="Turn rule OFF (trim)" aria-label={`Disable ${pt.title}`} className="p-1 text-amber-700 hover:bg-[#fffbeb] rounded cursor-pointer"><X size={12} weight="bold" /></button>
                   )}
                   <button type="button" disabled={props.busy} onClick={() => void props.onDeletePattern(pt.id)} aria-label={`Delete pattern ${pt.title}`} className="p-1 text-[var(--rl-text-muted)] hover:text-[var(--rl-red)] cursor-pointer"><Trash size={12} /></button>
                 </div>

@@ -210,7 +210,7 @@ export function VerificationWarningsBanner({ warnings, onResolve, onDeleteSessio
         className={`flex items-center justify-between gap-2 rounded-[var(--rl-radius-sm)] border px-2.5 py-1.5 min-h-[34px] ${
           hasCritical
             ? "border-[var(--rl-red)]/45 bg-[var(--rl-red-light)]/50 text-[var(--rl-text-strong)]"
-            : "border-amber-300/80 bg-amber-50/70 text-[var(--rl-text-strong)]"
+            : "border-[#fde68a] bg-[#fffbeb]/80 text-[var(--rl-text-strong)]"
         }`}
       >
         <button

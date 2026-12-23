@@ -48,6 +48,9 @@ export function NonMotorActivityView() {
         running: res.running || [],
         recent: res.recent || [],
         running_count: res.running_count || (res.running || []).length,
+        active_reading_count: res.active_reading_count,
+        queued_count: res.queued_count,
+        stale_count: res.stale_count,
       });
       return res.running_count || (res.running || []).length;
     } catch (err) {
@@ -246,7 +249,7 @@ export function NonMotorActivityView() {
                   <div className="h-2 w-full rounded-full bg-[var(--rl-border)]/70 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
-                        item.queue_state === "stale" ? "bg-amber-500" : "bg-[var(--rl-red)]"
+                        item.queue_state === "stale" ? "bg-[#f59e0b]" : "bg-[var(--rl-red)]"
                       }`}
                       style={{ width: `${Math.max(8, item.progress_pct)}%` }}
                     />

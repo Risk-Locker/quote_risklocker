@@ -440,6 +440,19 @@ const MOCK_SESSION_DETAIL = {
         property_item_diffs: [],
         peril_diffs: [],
       },
+      quote_vs_policy: {
+        base_slot: "renewal_quotation",
+        target_slot: "renewal_policy",
+        mismatch_count: 1,
+        material_diff_count: 1,
+        must_check_rows: [
+          { key: "location_no", label: "Location No.", values: { existing_policy: null, renewal_quotation: "Loc 02", renewal_policy: "Loc 01" }, status: "mismatch", delta_text: null },
+          { key: "total_due", label: "Total Due", values: { existing_policy: null, renewal_quotation: "RM 1,250.00", renewal_policy: "RM 1,250.00" }, status: "match", delta_text: "RM 0.00" },
+        ],
+        field_diffs: [],
+        property_item_diffs: [],
+        peril_diffs: [],
+      },
     },
     ai_comparison: null,
   },
@@ -660,7 +673,7 @@ async function installNonMotorMocks(
     }
     if (url.includes("/api/realtime/live-staff")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ staff: [] }) });
     if (url.includes("/api/realtime/events")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "retry: 60000\n: ok\n\n" });
-    if (url.includes("/api/realtime/activity")) return route.fulfill({ status: 204, body: "" });
+    if (url.includes("/api/realtime/activity")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
     if (url.includes("/api/users")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ users: [] }) });
     if (url.includes("/api/non-motor/health")) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "Ready", portal: "non_motor", database_isolated: true, schema_stage: "ledger_v3", storage_bucket: "risklocker-nonmotor-pdfs", ai_engine: { ai_ready: true, mode: "dedicated", dedicated_keys_count: 1, shared_fallback_keys_count: 0, key_labels: ["NM-1"] } }) });
     if (url.includes("/api/non-motor/activity")) {
@@ -1086,7 +1099,7 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByText("Expiry Timeline")).toBeVisible();
     await expect(page.getByLabel("Filter by insurer")).toBeVisible();
     await expect(page.getByText("NON-MOTOR OPERATIONS")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Open" }).first()).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Open", exact: true }).first()).toBeInViewport();
     const tableOverflow = await page.evaluate(() => {
       const wrap = document.querySelector("table")?.parentElement;
       return wrap ? wrap.scrollWidth - wrap.clientWidth : 0;
@@ -1213,11 +1226,16 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await page.mouse.click(10, 10);
     await expect(page.getByLabel("Open Non-Motor AI Copilot")).toHaveCount(0);
 
-    // Checkmarks mode shows crisp symbols for Quote/Renewal and full Master Key text for Existing Policy
+    // Checkmarks mode shows crisp symbols + compact diff previews for Quote/Renewal and full Master Key text for Existing Policy
     await expect(page.getByText("1204").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-match").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-mismatch").first()).toBeVisible();
     await expect(page.getByTestId("nm-cell-status-review").first()).toBeVisible();
+    await expect(page.getByText("Loc 02").first()).toBeVisible();
+    await expect(page.getByText("+RM 250.00").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy Issues" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "AI Review" })).toBeVisible();
+    await expect(page.getByRole("group", { name: /Compare 03 Renewal Policy against/i })).toBeVisible();
 
     const chromeHeight = await page.getByTestId("nm-top-chrome").evaluate((el) => el.getBoundingClientRect().height);
     expect(chromeHeight).toBeLessThanOrEqual(85);
@@ -1275,12 +1293,13 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     };
     await installNonMotorMocks(page, tracker);
 
-    // 1. Ledger + Archive tab (auto-detect Upload Policies & Quick Drop removed — clean New Policy Deal CTA)
+    // 1. Ledger + Archive tab (direct Upload Policy PDF + New Policy Deal + Bulk Upload sidebar link + inline PIC selector)
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/non-motor");
+    await expect(page.getByRole("button", { name: "Upload Policy PDF" })).toBeVisible();
     await expect(page.getByRole("button", { name: "New Policy Deal" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Upload Policies" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Quick Drop Existing PDF" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Bulk Upload" })).toBeVisible();
+    await expect(page.getByLabel(/Assign PIC for BCB HEIGHTS/i)).toBeVisible();
     await expect(page.getByRole("button", { name: /Archive/i })).toBeVisible();
     await page.getByRole("button", { name: /Archive/i }).click();
     await expect(page.getByText("Archived · 2022")).toBeVisible();
@@ -1297,14 +1316,20 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByText("Ready", { exact: true })).toHaveCount(3);
     await snap(page, "v36-workspace-1440.png");
 
-    // 2b. Fresh blank/pending policy shows clean 3-box placement stage + Swap + Extract with AI (no empty table!)
+    // 2b. Fresh pending policy renders direct 3-slot workspace with inline Read PDF + slot menu Swap (zero Placement Stage trap!)
     await page.goto("/non-motor/sessions/sess-new");
-    await expect(page.getByTestId("nm-placement-stage")).toBeVisible();
-    await expect(page.getByRole("button", { name: /Extract with AI \(2 PDFs\)/i })).toBeVisible();
-    await expect(page.getByText("Schedule Field")).toHaveCount(0);
+    await expect(page.getByTestId("nm-placement-stage")).toHaveCount(0);
+    await expect(page.getByTestId("nm-three-slot-canvas")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Read PDF" }).first()).toBeVisible();
     await snap(page, "v36-1-placement-stage.png");
-    await page.getByLabel("Move Existing Policy PDF to another box").selectOption("renewal_quotation");
+    await page.getByRole("button", { name: "Existing Policy actions" }).click();
+    await page.getByRole("button", { name: /Move \/ Swap → 02 Quote/i }).click();
     await expect(page.getByText(/Swapped into 01 Existing Policy/i)).toBeVisible();
+    // Confirm dialog guards destructive PDF removal
+    await page.getByRole("button", { name: "Existing Policy actions" }).click();
+    await page.getByRole("button", { name: "Remove PDF" }).click();
+    await expect(page.getByText("Remove Existing Policy PDF?")).toBeVisible();
+    await page.keyboard.press("Escape");
 
     // 2c. Activity page shows Running Now + Past Activity + Retry
     // 2b. Cancel All button on Activity page
@@ -1326,7 +1351,7 @@ test.describe("Non-Motor Portal E2E Verification", () => {
 
     // 4. Quick Settings Slide-Over Drawer
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("button", { name: "Customize Checks" }).click();
+    await page.getByRole("button", { name: /Checks$/i }).click();
     await expect(page.getByRole("heading", { name: /Customize Checks/i })).toBeVisible();
     await snap(page, "v36-quick-settings.png");
     await page.keyboard.press("Escape");
@@ -1392,7 +1417,7 @@ test.describe("Non-Motor Portal E2E Verification", () => {
     await expect(page.getByRole("heading", { name: "Upload Policies & Confirm Ledger" })).toBeVisible();
     await expect(page.getByText("Fast Mode for Past-Year Policies")).toBeVisible();
     await expect(page.getByText("BCB_Fire_2027_Quote_QBE.pdf")).toBeVisible();
-    await expect(page.getByRole("button", { name: /Confirm All Ready/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Confirm All/i })).toBeVisible();
     await expect(page.getByRole("button", { name: "View PDF" }).first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit" }).first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Remove" }).first()).toBeVisible();

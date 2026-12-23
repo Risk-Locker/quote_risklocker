@@ -16,7 +16,7 @@ from app.non_motor.extraction.page_telemetry import extract_page_texts_and_table
 from app.non_motor.ledger.cycle_and_stage_helper import reset_stale_slot_signoffs
 from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
 from app.non_motor.models import NonMotorSessionDocument, utcnow
-from app.non_motor.sessions.extraction_orchestrator import _assert_session_unlocked_for_extract
+from app.non_motor.sessions.extraction_orchestrator import _assert_session_unlocked_for_extract, start_all_slots_extraction
 from app.non_motor.sessions.session_crud_service import get_active_session, get_session_detail, validate_slot
 from app.non_motor.sessions.slot_document_service import (
     NON_MOTOR_MAX_PDF_BYTES,
@@ -124,10 +124,17 @@ def _assign_slots(
     inspected: list[dict[str, Any]],
     occupied_slots: set[str],
     existing_period_to: date | None,
+    *,
+    allow_overwrite: bool = False,
 ) -> list[tuple[dict[str, Any], str, str]]:
     """Assign each inspected PDF to (item, target_slot, plain_english_reason)."""
     assigned: dict[int, tuple[str, str]] = {}
     used_in_batch: set[str] = set()
+
+    def _slot_available(s: str) -> bool:
+        if s in used_in_batch:
+            return False
+        return allow_overwrite or (s not in occupied_slots)
 
     # 1. Assign clearest quote PDF first to 02 Renewal Quote
     quotes = sorted(
@@ -136,8 +143,14 @@ def _assign_slots(
     )
     if quotes:
         q_idx, _ = quotes[0]
-        assigned[q_idx] = ("renewal_quotation", "Detected as a Quotation / Renewal Offer")
-        used_in_batch.add("renewal_quotation")
+        if _slot_available("renewal_quotation"):
+            assigned[q_idx] = ("renewal_quotation", "Detected as a Quotation / Renewal Offer")
+            used_in_batch.add("renewal_quotation")
+        elif not allow_overwrite:
+            raise AppError(
+                f"{_SLOT_LABELS['renewal_quotation']} already has a PDF. Use Replace on that slot or remove it first.",
+                409,
+            )
 
     # 2. Assign policy PDFs by expiry date / filename year / wording hints
     policies = [(idx, it) for idx, it in enumerate(inspected) if idx not in assigned]
@@ -158,12 +171,12 @@ def _assign_slots(
         ordered = sorted(policies, key=_sort_key)
         first_idx, first_it = ordered[0]
         last_idx, last_it = ordered[-1]
-        if "existing_policy" not in used_in_batch:
+        if _slot_available("existing_policy"):
             f_end = first_it["info"]["period_end"]
             reason = f"Earlier policy date ({f_end.strftime('%d/%m/%Y')})" if f_end else "Placed as Existing Policy (check order)"
             assigned[first_idx] = ("existing_policy", reason)
             used_in_batch.add("existing_policy")
-        if "renewal_policy" not in used_in_batch and last_idx not in assigned:
+        if _slot_available("renewal_policy") and last_idx not in assigned:
             l_end = last_it["info"]["period_end"]
             reason = f"Newer policy date ({l_end.strftime('%d/%m/%Y')})" if l_end else "Placed as Renewal Policy (check order)"
             assigned[last_idx] = ("renewal_policy", reason)
@@ -171,7 +184,14 @@ def _assign_slots(
         for rem_idx, _ in ordered:
             if rem_idx in assigned:
                 continue
-            free_slot = next((s for s in _SLOT_ORDER if s not in used_in_batch), "renewal_quotation")
+            free_slot = next((s for s in _SLOT_ORDER if _slot_available(s)), None)
+            if free_slot is None:
+                if not allow_overwrite:
+                    raise AppError(
+                        "One or more target boxes already have a PDF. Use Replace on a slot or remove it first.",
+                        409,
+                    )
+                free_slot = next((s for s in _SLOT_ORDER if s not in used_in_batch), "renewal_quotation")
             assigned[rem_idx] = (free_slot, "Placed in remaining box — please check")
             used_in_batch.add(free_slot)
     elif len(policies) == 1:
@@ -179,19 +199,27 @@ def _assign_slots(
         info = p_it["info"]
         p_end = info["period_end"]
         is_newer_than_existing = bool(p_end and existing_period_to and p_end > existing_period_to)
-        if "existing_policy" in occupied_slots and (is_newer_than_existing or info["is_renewal_name_hint"]) and "renewal_policy" not in used_in_batch:
+        if "existing_policy" in occupied_slots and (is_newer_than_existing or info["is_renewal_name_hint"]) and _slot_available("renewal_policy"):
             reason = "Newer than current Existing Policy" if is_newer_than_existing else "Looks like the Renewal Policy"
             assigned[p_idx] = ("renewal_policy", reason)
             used_in_batch.add("renewal_policy")
-        elif "existing_policy" not in occupied_slots and not info["is_renewal_name_hint"] and "existing_policy" not in used_in_batch:
+        elif "existing_policy" not in occupied_slots and not info["is_renewal_name_hint"] and _slot_available("existing_policy"):
             reason = "Scanned PDF — placed in Existing Policy (please double-check)" if info["is_scanned"] else "Placed as Existing Policy"
             assigned[p_idx] = ("existing_policy", reason)
             used_in_batch.add("existing_policy")
-        elif "existing_policy" in occupied_slots and "renewal_policy" not in occupied_slots and "renewal_policy" not in used_in_batch:
+        elif "existing_policy" in occupied_slots and "renewal_policy" not in occupied_slots and _slot_available("renewal_policy"):
             assigned[p_idx] = ("renewal_policy", "Existing Policy already filled — placed in Renewal Policy")
             used_in_batch.add("renewal_policy")
         else:
-            free_slot = next((s for s in _SLOT_ORDER if s not in used_in_batch and s not in occupied_slots), "existing_policy")
+            free_slot = next((s for s in _SLOT_ORDER if _slot_available(s)), None)
+            if free_slot is None:
+                if not allow_overwrite:
+                    preferred = "renewal_policy" if "existing_policy" in occupied_slots else "existing_policy"
+                    raise AppError(
+                        f"{_SLOT_LABELS[preferred]} already has a PDF. Use Replace on that slot or remove it first.",
+                        409,
+                    )
+                free_slot = next((s for s in _SLOT_ORDER if s not in used_in_batch), "existing_policy")
             assigned[p_idx] = (free_slot, "Placed in next empty box — please check")
             used_in_batch.add(free_slot)
 
@@ -206,8 +234,10 @@ def smart_upload_session_documents(
     files: list[tuple[str, bytes]],
     user_id: str | None,
     user_email: str | None,
+    allow_overwrite: bool = False,
+    auto_extract: bool = False,
 ) -> dict[str, Any]:
-    """Upload 1–3 PDFs, auto-place into the 3 boxes without starting AI extraction."""
+    """Upload 1–3 PDFs, auto-place into unoccupied boxes without silently overwriting."""
     if not files:
         raise AppError("Please choose at least 1 PDF to upload.", 400)
     if len(files) > 3:
@@ -228,12 +258,13 @@ def smart_upload_session_documents(
         })
 
     occupied_slots = {d.slot for d in (session_obj.documents or []) if d.deleted_at is None}
-    plan = _assign_slots(inspected, occupied_slots, session_obj.existing_period_to)
+    plan = _assign_slots(inspected, occupied_slots, session_obj.existing_period_to, allow_overwrite=allow_overwrite)
     bucket_name = (getattr(settings, "non_motor_storage_bucket", "risklocker-nonmotor-pdfs") or "risklocker-nonmotor-pdfs").strip()
     storage = SupabaseStorage(settings, bucket=bucket_name)
 
     now = utcnow()
     placements: list[dict[str, Any]] = []
+    replaced_any = False
     for item, target_slot, reason in plan:
         object_key = f"sessions/{session_obj.id}/{target_slot}/{uuid4()}-{item['filename']}"
         try:
@@ -242,7 +273,9 @@ def smart_upload_session_documents(
             raise AppError(f"Failed to store Non-Motor PDF: {exc}", 502) from exc
 
         next_rev = _next_slot_revision(db, session_obj.id, target_slot)
-        _soft_retire_active_slot_docs(db, session_obj.id, target_slot, now, delete_reason="replaced_revision")
+        had_prior = _soft_retire_active_slot_docs(db, session_obj.id, target_slot, now, delete_reason="replaced_revision")
+        if had_prior or target_slot == "existing_policy":
+            replaced_any = True
         p_end = item["info"]["period_end"]
         db.add(
             NonMotorSessionDocument(
@@ -281,11 +314,24 @@ def smart_upload_session_documents(
 
     if session_obj.status == "draft":
         session_obj.status = "in_progress"
-    _reset_session_comparison(session_obj, now)
+    if replaced_any:
+        _reset_session_comparison(session_obj, now)
+    else:
+        session_obj.updated_at = now
     db.flush()
     sync_session_ledger_fields(db, get_active_session(db, session_id))
     db.commit()
-    return {"session": get_session_detail(db, session_id), "placements": placements}
+    if auto_extract:
+        session_detail = start_all_slots_extraction(
+            db,
+            settings,
+            session_id=session_id,
+            actor_user_id=user_id,
+            only_unextracted=True,
+        )
+    else:
+        session_detail = get_session_detail(db, session_id)
+    return {"session": session_detail, "placements": placements}
 
 
 def swap_or_move_slot_document(

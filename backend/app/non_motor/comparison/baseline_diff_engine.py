@@ -368,6 +368,37 @@ def _compute_pair_views(
     return views
 
 
+def _apply_list_row_overrides(
+    items: list[dict[str, Any]],
+    *,
+    prefix: str,
+    overrides: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Apply staff kept/hidden row overrides to property_item_diffs or peril_diffs."""
+    if not overrides or not items:
+        return items
+    out: list[dict[str, Any]] = []
+    for raw in items:
+        item = dict(raw)
+        ov = overrides.get(f"{prefix}:{item.get('key')}")
+        if isinstance(ov, dict):
+            note = ov.get("note")
+            if ov.get("hidden"):
+                item["is_hidden"] = True
+                item["user_hidden"] = True
+                if note:
+                    item["override_note"] = note
+            if ov.get("kept"):
+                item["status"] = "match"
+                item["semantic_verdict"] = "equivalent"
+                item["semantic_reason"] = note or "Accepted by staff"
+                item["user_resolution"] = "kept"
+                if note:
+                    item["override_note"] = note
+        out.append(item)
+    return out
+
+
 def build_baseline_comparison_bundle(
     slot_docs: dict[str, Any],
     clause_rules: list[dict[str, Any]] | None = None,
@@ -385,6 +416,7 @@ def build_baseline_comparison_bundle(
     )
 
     slot_payloads = _extract_ready_slot_payloads(slot_docs)
+    overrides = row_overrides if isinstance(row_overrides, dict) else {}
     fin = diff_financial_totals(slot_payloads)
     period_by_slot = evaluate_period_continuity_by_slot(slot_payloads)
     _, any_period_gap = _pick_period_summary_text(period_by_slot, slot_payloads)
@@ -400,10 +432,18 @@ def build_baseline_comparison_bundle(
         must_check_rows, field_diffs, property_item_diffs, peril_diffs, ai_comp,
         active_slots=active_slots, base_slot=base_slot, period_mismatch=any_period_gap,
     )
+    property_item_diffs = _apply_list_row_overrides(property_item_diffs, prefix="prop", overrides=overrides)
+    peril_diffs = _apply_list_row_overrides(peril_diffs, prefix="peril", overrides=overrides)
+    pair_views = _compute_pair_views(slot_payloads, clause_rules, period_by_slot, ai_comp, insurer_profiles=insurer_profiles)
+    if overrides:
+        for pv in pair_views.values():
+            if isinstance(pv, dict):
+                pv["property_item_diffs"] = _apply_list_row_overrides(pv.get("property_item_diffs") or [], prefix="prop", overrides=overrides)
+                pv["peril_diffs"] = _apply_list_row_overrides(pv.get("peril_diffs") or [], prefix="peril", overrides=overrides)
     blueprint_sections = (
         build_blueprint_comparison_sections(
             slot_payloads, blueprint, period_by_slot=period_by_slot, ai_comp=ai_comp,
-            row_overrides=row_overrides, learned_equivalences=learned_equivalences,
+            row_overrides=overrides, learned_equivalences=learned_equivalences,
             insurer_profiles=insurer_profiles,
         )
         if (blueprint and blueprint.get("sections"))
@@ -426,7 +466,7 @@ def build_baseline_comparison_bundle(
         else {"material_diff_count": 0, "critical_alert_count": 0, "minor_wording_count": 0, "structured_material_count": 0, "ai_findings_count": 0}
     )
     comparison_summary = {
-        "available": available, "ready_slots": list(slot_payloads.keys()),
+        "available": available, "base_slot": base_slot, "ready_slots": list(slot_payloads.keys()),
         "metrics": fin["metrics"] if available else [], "field_diffs": field_diffs,
         "must_check_rows": must_check_rows, "property_item_diffs": property_item_diffs,
         "peril_diffs": peril_diffs, "quote_input_sheet": quote_input_sheet, "ai_comparison": ai_comp,
@@ -438,7 +478,7 @@ def build_baseline_comparison_bundle(
         "critical_alert_count": counts["critical_alert_count"],
         "minor_wording_count": counts["minor_wording_count"],
         "issue_counts": counts,
-        "pair_views": _compute_pair_views(slot_payloads, clause_rules, period_by_slot, ai_comp, insurer_profiles=insurer_profiles),
+        "pair_views": pair_views,
     }
     return {
         "comparison_summary": comparison_summary, "must_check_rows": must_check_rows,

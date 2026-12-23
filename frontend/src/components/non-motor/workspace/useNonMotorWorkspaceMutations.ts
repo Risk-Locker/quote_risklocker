@@ -48,13 +48,14 @@ export function useNonMotorWorkspaceMutations({
       const form = new FormData();
       form.append("file", file);
       const updated = await api<NonMotorSessionDetail>(
-        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}`,
+        `/non-motor/sessions/${encodeURIComponent(session.id)}/documents/${slot}?auto_extract=true`,
         { method: "POST", body: form },
       );
       setSession(updated);
       setInspectedSlot(slot);
       setInspectedPage(1);
-      toast(`${SLOT_META[slot].label} PDF uploaded.`, "success");
+      pingNonMotorActivity();
+      toast(`${SLOT_META[slot].label} uploaded — reading in background. You can leave this page anytime.`, "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to upload PDF.", "error");
     } finally {
@@ -75,22 +76,18 @@ export function useNonMotorWorkspaceMutations({
       const res = await api<{
         session: NonMotorSessionDetail;
         placements: Array<{ filename: string; slot: NonMotorSlotKey; slot_label: string; reason: string }>;
-      }>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/smart-upload`, {
+      }>(`/non-motor/sessions/${encodeURIComponent(session.id)}/documents/smart-upload?auto_extract=true`, {
         method: "POST",
         body: form,
       });
       setSession(res.session);
+      pingNonMotorActivity();
       const firstPlaced = res.placements?.[0]?.slot;
       if (firstPlaced) {
         setInspectedSlot(firstPlaced);
         setInspectedPage(1);
       }
-      toast(
-        res.placements.length === 1
-          ? `Placed in ${res.placements[0].slot_label}. Check box, then click Extract with AI.`
-          : `Sorted ${res.placements.length} PDFs into boxes. Check placement, then click Extract with AI.`,
-        "success",
-      );
+      toast(`Placed & reading ${res.placements.length} PDF(s) in background.`, "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not upload PDFs.", "error");
     } finally {

@@ -18,7 +18,6 @@ import {
   Robot,
   Sparkle,
   Trash,
-  UploadSimple,
 } from "@phosphor-icons/react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
@@ -37,8 +36,6 @@ type ToolbarOverflowMenuProps = {
   allCollapsed?: boolean;
   isNotRenewing?: boolean;
   deletingSession?: boolean;
-  placementOpen?: boolean;
-  onTogglePlacement?: () => void;
   onTriggerExtractAll?: (options?: { skipTriage?: boolean; onlyUnextracted?: boolean }) => void;
   onRunCompare?: () => void;
   onToggleReviewPane?: () => void;
@@ -68,8 +65,6 @@ export function ToolbarOverflowMenu({
   allCollapsed = false,
   isNotRenewing = false,
   deletingSession = false,
-  placementOpen = false,
-  onTogglePlacement,
   onTriggerExtractAll,
   onRunCompare,
   onToggleReviewPane,
@@ -110,16 +105,6 @@ export function ToolbarOverflowMenu({
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
           <div role="menu" className="absolute right-0 mt-1 z-40 max-h-[75dvh] w-60 overflow-y-auto overscroll-contain rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white py-1 shadow-[var(--rl-shadow-lift)] text-[12px]">
-            {!sampleMode && onTogglePlacement && (
-              <button
-                type="button"
-                onClick={() => { setOpen(false); onTogglePlacement(); }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--rl-text-strong)] hover:bg-[var(--rl-bg)] cursor-pointer"
-              >
-                <UploadSimple size={13} weight="bold" />
-                {placementOpen ? "Hide PDF Upload Boxes" : "Add / Swap PDFs"}
-              </button>
-            )}
             {!sampleMode && uploadedCount >= 1 && onTriggerExtractAll && (
               <>
                 <button

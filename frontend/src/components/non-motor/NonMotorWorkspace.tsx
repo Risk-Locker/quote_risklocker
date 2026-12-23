@@ -1,8 +1,9 @@
 "use client";
 
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { PageLoading } from "@/components/ui/page-loading";
+import { ApprovePolicyDialog } from "./workspace/ApprovePolicyDialog";
 import { GreenLightReadinessBar } from "./workspace/GreenLightReadinessBar";
 import { NonMotorProgressBanner } from "./workspace/NonMotorProgressBanner";
 import { NonMotorToolbar } from "./workspace/NonMotorToolbar";
@@ -13,6 +14,7 @@ import { SLOT_ORDER, type WorkspaceLayoutProps } from "./types";
 
 export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const ctrl = useNonMotorWorkspaceController(sessionId);
+  const [approveOpen, setApproveOpen] = useState(false);
   const sheetPane = !ctrl.isDesktopXl
     ? (!ctrl.sampleMode && ctrl.openPanes.pdf ? "pdf" : ctrl.openPanes.review ? "review" : null)
     : null;
@@ -55,8 +57,8 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
     focusedLabel: ctrl.focusedLabel,
     scrollTargetKey: ctrl.scrollTargetKey,
     scrollTargetNonce: ctrl.scrollTargetNonce,
-    placementOpen: ctrl.placementOpen,
-    onSetPlacementOpen: ctrl.setPlacementOpen,
+    collapseAllNonce: ctrl.collapseAllNonce,
+    allCollapsed: ctrl.allCollapsed,
     onSetMatrixDisplayMode: ctrl.selectMatrixDisplayMode,
     onSetCheckPair: ctrl.setCheckPair,
     onSetIssueSortMode: ctrl.selectIssueSortMode,
@@ -115,6 +117,9 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
   const canApprovePolicy =
     activeSession.documents.renewal_policy?.extraction_status === "ready" &&
     activeSession.workflow_stage !== "verified_complete";
+  const canVerifyQuote =
+    activeSession.documents.renewal_quotation?.extraction_status === "ready" &&
+    !["quote_verified", "policy_uploaded", "verified_complete"].includes(activeSession.workflow_stage);
 
   return (
     <section className="flex flex-col gap-2 lg:h-[calc(100dvh-90px)] lg:min-h-[520px] lg:overflow-hidden">
@@ -123,6 +128,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         sampleMode={ctrl.sampleMode}
         matrixDisplayMode={ctrl.matrixDisplayMode}
         issueSortMode={ctrl.issueSortMode}
+        checkPair={ctrl.checkPair}
         openPanes={ctrl.openPanes}
         visibleSlots={ctrl.visibleSlots}
         allCollapsed={ctrl.allCollapsed}
@@ -136,7 +142,6 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         notesOpen={ctrl.notesOpen}
         hasNotes={Boolean(session.notes?.trim())}
         deletingSession={ctrl.deletingSession}
-        placementOpen={ctrl.placementOpen}
         onTitleDraftChange={ctrl.setTitleDraft}
         onStartEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(true); }}
         onCancelEditTitle={() => { ctrl.setTitleDraft(session.title); ctrl.setEditingTitle(false); }}
@@ -145,7 +150,7 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onRunCompare={ctrl.handleRunCompare}
         onTriggerExtractAll={ctrl.handleTriggerExtractAll}
         onOpenQuickSettings={() => ctrl.setQuickSettingsOpen(true)}
-        onTogglePlacement={() => ctrl.setPlacementOpen((v) => !v)}
+        onOpenApproveDialog={() => setApproveOpen(true)}
         onToggleNotes={() => {
           if (!ctrl.notesOpen) ctrl.setNotesDraft(session.notes || "");
           ctrl.setNotesOpen((v) => !v);
@@ -187,16 +192,16 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
       <GreenLightReadinessBar
         summary={activeSession.comparison_summary?.green_light_summary}
         locked={Boolean(activeSession.final_locked_at)}
+        policyVerified={activeSession.workflow_stage === "verified_complete"}
         canApprovePolicy={canApprovePolicy}
+        canVerifyQuote={canVerifyQuote}
         busy={Boolean(ctrl.mutatingOverride || ctrl.verifyingStage)}
-        showViewControls={ctrl.sampleMode || activeSession.ready_count > 0}
-        matrixDisplayMode={ctrl.matrixDisplayMode}
-        issueSortMode={ctrl.issueSortMode}
-        onSelectMatrixDisplayMode={ctrl.selectMatrixDisplayMode}
-        onSelectIssueSortMode={ctrl.selectIssueSortMode}
         onJumpNextIssue={ctrl.handleJumpNextIssue}
-        onApproveAndLock={() => {
-          if (!ctrl.sampleMode) void ctrl.handleToggleLock(true);
+        onOpenApproveDialog={() => {
+          if (!ctrl.sampleMode) setApproveOpen(true);
+        }}
+        onVerifyQuote={() => {
+          if (!ctrl.sampleMode) void ctrl.handleVerifyStage("quote_verified");
         }}
       />
 
@@ -259,6 +264,16 @@ export function NonMotorWorkspace({ sessionId }: { sessionId: string }) {
         onUpdateSessionClasses={ctrl.sampleMode ? undefined : ctrl.handleUpdateSessionClasses}
         onPatchRowOverride={ctrl.sampleMode ? undefined : ctrl.handlePatchRowOverride}
         onRefreshSession={ctrl.refreshSession}
+      />
+      <ApprovePolicyDialog
+        open={approveOpen}
+        onOpenChange={setApproveOpen}
+        loading={Boolean(ctrl.verifyingStage)}
+        alreadyChained={Boolean(activeSession.next_session_id)}
+        onConfirm={(autoChain) => {
+          setApproveOpen(false);
+          void ctrl.handleVerifyStage("verified_complete", { autoChainNextRenewal: autoChain });
+        }}
       />
     </section>
   );

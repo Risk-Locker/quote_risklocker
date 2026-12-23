@@ -435,9 +435,11 @@ def compute_unified_issue_counts(
     blueprint_sections: list[dict[str, Any]] | None = None,
 ) -> dict[str, int]:
     """Single source of truth for material diff, critical alert & minor wording counts (zero prose inflation)."""
-    peril_mat = sum(1 for p in peril_diffs if p.get("status") in ("dropped", "added", "changed") and p.get("severity") in ("critical", "attention"))
-    peril_crit = sum(1 for p in peril_diffs if p.get("status") in ("dropped", "added", "changed") and p.get("severity") == "critical")
-    prop_mat = sum(1 for p in property_item_diffs if p.get("status") == "changed")
+    visible_perils = [p for p in peril_diffs if not p.get("is_hidden")]
+    visible_props = [p for p in property_item_diffs if not p.get("is_hidden")]
+    peril_mat = sum(1 for p in visible_perils if p.get("status") in ("dropped", "added", "changed") and p.get("severity") in ("critical", "attention"))
+    peril_crit = sum(1 for p in visible_perils if p.get("status") in ("dropped", "added", "changed") and p.get("severity") == "critical")
+    prop_mat = sum(1 for p in visible_props if p.get("status") == "changed")
 
     if blueprint_sections:
         bp_rows = [r for sec in blueprint_sections for r in (sec.get("rows") or []) if not r.get("is_hidden") and r.get("status") != "info"]
@@ -445,7 +447,7 @@ def compute_unified_issue_counts(
         bp_crit = sum(1 for r in bp_rows if r.get("status") in ("mismatch", "missing") and r.get("is_must_check"))
         structured_mat = bp_mat + peril_mat + prop_mat
         structured_crit = bp_crit + peril_crit
-        minor = sum(1 for r in (*bp_rows, *peril_diffs, *property_item_diffs) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
+        minor = sum(1 for r in (*bp_rows, *visible_perils, *visible_props) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
     else:
         mc_keys = {str(r.get("key") or "") for r in must_check_rows}
         mc_scalar = [r for r in must_check_rows if r.get("key") not in ("property_insured_items", "chargeable_perils") and r.get("status") != "info"]
@@ -455,7 +457,7 @@ def compute_unified_issue_counts(
         structured_mat = mc_mat + peril_mat + prop_mat + extra_fd_mat
         structured_crit = mc_crit + peril_crit
         extra_fd = [f for f in field_diffs if str(f.get("key") or "") not in mc_keys]
-        minor = sum(1 for r in (*mc_scalar, *extra_fd, *peril_diffs, *property_item_diffs) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
+        minor = sum(1 for r in (*mc_scalar, *extra_fd, *visible_perils, *visible_props) if r.get("status") == "review" or r.get("semantic_verdict") == "minor_wording")
 
     findings = ((ai_comp or {}).get("crucial_findings") or []) if isinstance(ai_comp, dict) else []
     ai_warn = sum(1 for f in findings if isinstance(f, dict) and str(f.get("severity") or "").lower() in ("critical", "warning"))

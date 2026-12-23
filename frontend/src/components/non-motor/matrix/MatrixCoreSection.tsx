@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+  NonMotorCheckPair,
   NonMotorComparisonSummary,
   NonMotorDocumentDetail,
   NonMotorExtractedPayload,
@@ -43,6 +44,8 @@ export function MatrixCoreSection({
   baselineSlot,
   gridTemplateColumns,
   displayMode,
+  checkPair = "all",
+  hasBaselineDoc = true,
   documents,
   summary,
   mustCheckRows,
@@ -52,6 +55,8 @@ export function MatrixCoreSection({
   focusedLabel,
   scrollTargetKey,
   scrollTargetNonce,
+  allCollapsed = false,
+  collapseAllNonce = 0,
   locked = false,
   busy = false,
   onInspectPage,
@@ -61,6 +66,8 @@ export function MatrixCoreSection({
   baselineSlot: NonMotorSlotKey;
   gridTemplateColumns: string;
   displayMode: NonMotorMatrixDisplayMode;
+  checkPair?: NonMotorCheckPair;
+  hasBaselineDoc?: boolean;
   documents: Record<NonMotorSlotKey, NonMotorDocumentDetail | null>;
   summary?: NonMotorComparisonSummary;
   mustCheckRows: NonMotorMustCheckRow[];
@@ -70,6 +77,8 @@ export function MatrixCoreSection({
   focusedLabel?: string | null;
   scrollTargetKey?: string | null;
   scrollTargetNonce?: number;
+  allCollapsed?: boolean;
+  collapseAllNonce?: number;
   locked?: boolean;
   busy?: boolean;
   onInspectPage: (slot: NonMotorSlotKey, page?: number, opts?: NonMotorPdfInspectOptions) => void;
@@ -86,15 +95,20 @@ export function MatrixCoreSection({
   }) => Promise<boolean>;
 }) {
   const payloads = Object.fromEntries(shownSlots.map((s) => [s, extractDisplayPayload(documents[s]).payload])) as Record<NonMotorSlotKey, NonMotorExtractedPayload | null>;
-  const basePayload = extractDisplayPayload(documents.existing_policy).payload;
+  const basePayload = extractDisplayPayload(documents[baselineSlot]).payload;
   const mcByKey = Object.fromEntries(mustCheckRows.map((r) => [r.key, r])) as Record<string, NonMotorMustCheckRow>;
 
   const quoteMcByKey = Object.fromEntries(
     (summary?.pair_views?.existing_vs_quote?.must_check_rows || []).map((r) => [r.key, r]),
   ) as Record<string, NonMotorMustCheckRow>;
+  const policyPairSource =
+    checkPair === "quote_vs_policy" && summary?.pair_views?.quote_vs_policy
+      ? summary.pair_views.quote_vs_policy
+      : summary?.pair_views?.existing_vs_policy;
   const policyMcByKey = Object.fromEntries(
-    (summary?.pair_views?.existing_vs_policy?.must_check_rows || []).map((r) => [r.key, r]),
+    (policyPairSource?.must_check_rows || []).map((r) => [r.key, r]),
   ) as Record<string, NonMotorMustCheckRow>;
+  const effDisplayMode: NonMotorMatrixDisplayMode = hasBaselineDoc ? displayMode : "values";
 
   const scalarKeys = TOP_11_ORDER.filter((k) => k !== "property_insured_items" && k !== "chargeable_perils");
 
@@ -160,12 +174,16 @@ export function MatrixCoreSection({
           sections={blueprintSections}
           shownSlots={shownSlots}
           gridTemplateColumns={gridTemplateColumns}
-          displayMode={displayMode}
+          displayMode={effDisplayMode}
+          checkPair={checkPair}
+          pairViews={summary?.pair_views}
           documents={documents}
           issueSortMode={issueSortMode}
           focusedLabel={focusedLabel}
           scrollTargetKey={scrollTargetKey}
           scrollTargetNonce={scrollTargetNonce}
+          allCollapsed={allCollapsed}
+          collapseAllNonce={collapseAllNonce}
           locked={locked}
           busy={busy}
           onInspectPage={onInspectPage}
@@ -173,7 +191,8 @@ export function MatrixCoreSection({
         />
         <MatrixPropertyAndBenefits
           shownSlots={shownSlots}
-          displayMode={displayMode}
+          displayMode={effDisplayMode}
+          checkPair={checkPair}
           documents={documents}
           payloads={payloads}
           summary={summary}
@@ -181,7 +200,10 @@ export function MatrixCoreSection({
           perilDiffs={perilDiffs}
           gridTemplateColumns={gridTemplateColumns}
           issueSortMode={issueSortMode}
+          locked={locked}
+          busy={busy}
           onInspectPage={onInspectPage}
+          onPatchRowOverride={onPatchRowOverride}
         />
       </div>
     );
@@ -196,7 +218,7 @@ export function MatrixCoreSection({
           label={cfg.label}
           gridTemplateColumns={gridTemplateColumns}
           cells={cells}
-          displayMode={displayMode}
+          displayMode={effDisplayMode}
           isMaterial={hasHardDiff}
           semanticVerdict={row?.semantic_verdict}
           semanticReason={row?.semantic_reason}
@@ -208,7 +230,8 @@ export function MatrixCoreSection({
 
       <MatrixPropertyAndBenefits
         shownSlots={shownSlots}
-        displayMode={displayMode}
+        displayMode={effDisplayMode}
+        checkPair={checkPair}
         documents={documents}
         payloads={payloads}
         summary={summary}
@@ -216,7 +239,10 @@ export function MatrixCoreSection({
         perilDiffs={perilDiffs}
         gridTemplateColumns={gridTemplateColumns}
         issueSortMode={issueSortMode}
+        locked={locked}
+        busy={busy}
         onInspectPage={onInspectPage}
+        onPatchRowOverride={onPatchRowOverride}
       />
     </div>
   );

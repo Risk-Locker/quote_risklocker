@@ -174,6 +174,8 @@ def non_motor_delete_session(session_id: str, _op: Any = Depends(require_nonmoto
 async def non_motor_smart_upload_documents(
     session_id: str,
     files: list[UploadFile] = File(...),
+    auto_extract: bool = Query(default=False),
+    allow_overwrite: bool = Query(default=False),
     op: Any = Depends(require_nonmotor_operator),
     settings: Settings = Depends(settings_dep),
     db: Session = Depends(get_nonmotor_db),
@@ -189,6 +191,8 @@ async def non_motor_smart_upload_documents(
         files=loaded,
         user_id=str(op.id),
         user_email=op.email,
+        allow_overwrite=allow_overwrite,
+        auto_extract=auto_extract,
     )
 
 
@@ -212,12 +216,23 @@ async def non_motor_upload_document(
     session_id: str,
     slot: str,
     file: UploadFile = File(...),
+    auto_extract: bool = Query(default=False),
     op: Any = Depends(require_nonmotor_operator),
     settings: Settings = Depends(settings_dep),
     db: Session = Depends(get_nonmotor_db),
 ) -> dict[str, Any]:
     raw_bytes = await file.read()
-    return upload_slot_document(db, settings, session_id=session_id, slot=slot, filename=file.filename or "document.pdf", raw_bytes=raw_bytes, user_id=str(op.id), user_email=op.email)
+    return upload_slot_document(
+        db,
+        settings,
+        session_id=session_id,
+        slot=slot,
+        filename=file.filename or "document.pdf",
+        raw_bytes=raw_bytes,
+        user_id=str(op.id),
+        user_email=op.email,
+        auto_extract=auto_extract,
+    )
 
 
 @sessions_router.delete("/sessions/{session_id}/documents/{slot}")

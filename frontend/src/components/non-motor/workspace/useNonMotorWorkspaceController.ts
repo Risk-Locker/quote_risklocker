@@ -33,7 +33,6 @@ export function useNonMotorWorkspaceController(sessionId: string) {
   const [inspectTarget, setInspectTarget] = useState<PdfInspectTarget>({ nonce: 0 });
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
-  const [placementOpen, setPlacementOpen] = useState(false);
   const [scrollTargetKey, setScrollTargetKey] = useState<string | null>(null);
   const [scrollTargetNonce, setScrollTargetNonce] = useState(0);
   const [issueJumpIdx, setIssueJumpIdx] = useState(0);
@@ -235,7 +234,6 @@ export function useNonMotorWorkspaceController(sessionId: string) {
     editingTitle, setEditingTitle, titleDraft, setTitleDraft, savingTitle,
     notesOpen, setNotesOpen, notesDraft, setNotesDraft, savingNotes,
     quickSettingsOpen, setQuickSettingsOpen,
-    placementOpen, setPlacementOpen,
     scrollTargetKey, scrollTargetNonce, handleJumpNextIssue, refreshSession,
     inspectedSlot, setInspectedSlot, inspectedPage, setInspectedPage,
     inspectTarget, clearInspectTargetAndSelectSlot, focusedLabel, setFocusedLabel,

@@ -114,6 +114,7 @@ const nonMotorNavSections: NavSection[] = [
     title: "NON-MOTOR OPERATIONS",
     items: [
       { href: "/non-motor" as Route, label: "Renewal Ledger", icon: CalendarBlank },
+      { href: "/non-motor/intake" as Route, label: "Bulk Upload", icon: Upload },
       { href: "/non-motor/clients" as Route, label: "Clients", icon: Users },
       { href: "/non-motor/activity" as Route, label: "Activity", icon: ClockCounterClockwise },
       { href: "/non-motor/compare" as Route, label: "Comparison Workspace", icon: Columns },

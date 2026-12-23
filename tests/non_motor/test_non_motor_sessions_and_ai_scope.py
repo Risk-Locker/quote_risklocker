@@ -3000,3 +3000,153 @@ def test_v36_2_endorsement_mortgagee_guard_piam_equiv_and_peril_title_matching()
     assert not [p for p in bundle["peril_diffs"] if p["charge_type"] == "chargeable" and p["status"] == "dropped"]
 
 
+def test_v36_3_three_slot_auto_extract_locks_overrides_and_autolink(monkeypatch):
+    import pytest
+    from app.core.errors import AppError
+    from app.non_motor.comparison.baseline_diff_engine import build_baseline_comparison_bundle
+    from app.non_motor.comparison.blueprint_diff_engine import compute_green_light_summary
+    from app.non_motor.ledger.ledger_sync_service import sync_session_ledger_fields
+    from app.non_motor.ledger.renewal_workflow_service import verify_session_stage
+    from app.non_motor.models import NonMotorSession, NonMotorSessionDocument
+    from app.non_motor.sessions.session_crud_service import list_sessions_ledger
+    from app.non_motor.sessions.slot_document_service import remove_slot_document, upload_slot_document
+    from app.non_motor.sessions.smart_slot_service import smart_upload_session_documents
+    from app.non_motor.studio import ensure_studio_seeded
+
+    primary_engine, primary_db, nm_engine, nm_factory, _nm_admin, _nm_staff, _motor_only = _setup_phase2_env(monkeypatch)
+    with nm_factory() as seed_db:
+        ensure_studio_seeded(seed_db)
+
+    pdf_existing = _make_sample_pdf(["POLICY SCHEDULE", "Policy No: FR-2025-99", "Period: 01/01/2025 to 31/12/2025"])
+    pdf_quote = _make_sample_pdf(["RENEWAL INVITATION QUOTATION", "Quotation No: QTN-2026-99", "Period: 01/01/2026 to 31/12/2026"])
+    pdf_renewal = _make_sample_pdf(["POLICY SCHEDULE", "Policy No: FR-2026-99", "Period: 01/01/2026 to 31/12/2026"])
+
+    monkeypatch.setattr(
+        "app.non_motor.sessions.extraction_orchestrator.threading.Thread",
+        lambda **kw: SimpleNamespace(start=lambda: None),
+    )
+
+    try:
+        client = TestClient(app)
+        created = client.post("/api/non-motor/sessions", json={"title": "3-Slot Deal", "policy_class": "Fire & Property"})
+        assert created.status_code == 200
+        sid = created.json()["id"]
+
+        # 1. Uploading with auto_extract=true queues extraction immediately & returns full available_classes
+        up1 = client.post(
+            f"/api/non-motor/sessions/{sid}/documents/existing_policy?auto_extract=true",
+            files={"file": ("existing.pdf", pdf_existing, "application/pdf")},
+        )
+        assert up1.status_code == 200
+        b1 = up1.json()
+        assert b1["documents"]["existing_policy"]["extraction_status"] == "extracting"
+        assert len(b1["available_classes"]) > 0
+
+        # Seed comparison_payload so we prove additive non-master upload preserves it
+        with nm_factory() as ddb:
+            sess_row = ddb.get(NonMotorSession, sid)
+            ex_row = ddb.query(NonMotorSessionDocument).filter_by(session_id=sid, slot="existing_policy", deleted_at=None).first()
+            ex_row.extraction_status = "ready"
+            ex_row.extracted_payload = {
+                "policy_summary": {"insured_name": "Meridian AutoLink Sdn Bhd", "policy_or_quote_no": "FR-2025-99", "period_from": "01/01/2025", "period_to": "31/12/2025", "total_sum_insured": "RM 500,000.00"},
+                "perils_covered": [{"code": "FP003", "title": "Storm, Tempest"}],
+                "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 500,000.00"}],
+            }
+            sess_row.comparison_status = "ready"
+            sess_row.comparison_payload = {"executive_verdict": "Keep me"}
+            sync_session_ledger_fields(ddb, sess_row)
+            ddb.commit()
+            assert sess_row.client_id is not None
+            assert sess_row.program_id is not None
+
+        # 2. Additive non-master upload preserves existing comparison_payload until new doc finishes reading
+        up2 = client.post(
+            f"/api/non-motor/sessions/{sid}/documents/renewal_quotation?auto_extract=true",
+            files={"file": ("quote.pdf", pdf_quote, "application/pdf")},
+        )
+        assert up2.status_code == 200
+        assert up2.json()["comparison_status"] == "ready"
+        assert up2.json()["comparison_payload"]["executive_verdict"] == "Keep me"
+        assert up2.json()["documents"]["renewal_quotation"]["extraction_status"] == "extracting"
+
+        # 3. Smart upload refuses to silently overwrite an occupied slot unless allow_overwrite=true
+        smart_conflict = client.post(
+            f"/api/non-motor/sessions/{sid}/documents/smart-upload",
+            files=[("files", ("quote_copy.pdf", pdf_quote, "application/pdf"))],
+        )
+        assert smart_conflict.status_code == 409
+
+        # 4. Unified verify_session_stage locks on verified_complete and unlocks on policy_uploaded
+        with nm_factory() as ddb:
+            verify_session_stage(ddb, sid, stage="verified_complete", actor_email="admin@rl.test", auto_chain_next_renewal=False)
+            s_locked = ddb.get(NonMotorSession, sid)
+            assert s_locked.final_locked_at is not None
+
+            # Direct upload & remove are blocked 409 when locked
+            with pytest.raises(AppError) as up_exc:
+                upload_slot_document(
+                    ddb, replace(get_settings(), non_motor_storage_bucket="risklocker-nonmotor-pdfs", require_malware_scanner=False),
+                    session_id=sid, slot="renewal_policy", filename="new.pdf", raw_bytes=pdf_renewal,
+                    user_id="u1", user_email="admin@rl.test",
+                )
+            assert up_exc.value.status_code == 409
+            with pytest.raises(AppError) as rm_exc:
+                remove_slot_document(ddb, session_id=sid, slot="existing_policy")
+            assert rm_exc.value.status_code == 409
+
+            # Unlocking via policy_uploaded clears final_locked_at too
+            verify_session_stage(ddb, sid, stage="policy_uploaded", actor_email="admin@rl.test", auto_chain_next_renewal=False)
+            assert ddb.get(NonMotorSession, sid).final_locked_at is None
+
+            # Single-query list_sessions_ledger returns valid counts
+            led = list_sessions_ledger(ddb)
+            assert led["counts"]["all"] == 1
+
+        # 5. Green Light missing_master_key & awaiting guards
+        gl_missing_master = compute_green_light_summary(
+            ready_slots=["renewal_quotation", "renewal_policy"],
+            blueprint_sections=None,
+            must_check_rows=[{"key": "gross_premium", "label": "Gross Premium", "status": "match"}],
+            property_item_diffs=[],
+            peril_diffs=[],
+        )
+        assert gl_missing_master["missing_master_key"] is True
+        assert gl_missing_master["awaiting_renewal_doc"] is False
+
+        gl_single_quote = compute_green_light_summary(
+            ready_slots=["renewal_quotation"],
+            blueprint_sections=None,
+            must_check_rows=[],
+            property_item_diffs=[],
+            peril_diffs=[],
+        )
+        assert gl_single_quote["awaiting_renewal_doc"] is True
+
+        # 6. Property & Peril row_overrides (kept=True) resolve diffs to Green Light
+        base_doc = {
+            "policy_summary": {"policy_or_quote_no": "P1", "period_from": "01/01/2025", "period_to": "31/12/2025"},
+            "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 500,000.00"}],
+            "perils_covered": [{"code": "FP003", "title": "Storm, Tempest"}],
+        }
+        quote_doc = {
+            "policy_summary": {"policy_or_quote_no": "Q1", "period_from": "01/01/2026", "period_to": "31/12/2026"},
+            "coverage_items": [{"item_no": "1", "title": "Building", "sum_insured": "RM 600,000.00"}],
+            "perils_covered": [],
+        }
+        b_raw = build_baseline_comparison_bundle({"existing_policy": base_doc, "renewal_quotation": quote_doc})
+        assert b_raw["comparison_summary"]["green_light_summary"]["ready_to_send"] is False
+
+        b_kept = build_baseline_comparison_bundle(
+            {"existing_policy": base_doc, "renewal_quotation": quote_doc},
+            row_overrides={"prop:NO:1": {"kept": True}, "peril:FP003": {"kept": True}},
+        )
+        assert b_kept["comparison_summary"]["green_light_summary"]["ready_to_send"] is True
+        assert b_kept["comparison_summary"]["base_slot"] == "existing_policy"
+    finally:
+        app.dependency_overrides.clear()
+        primary_db.close()
+        primary_engine.dispose()
+        nm_engine.dispose()
+
+
+

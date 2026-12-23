@@ -173,20 +173,10 @@ export function LedgerUrgencyFilterBar({
               aria-label="Filter by insurer"
               value={insurerFilter}
               onChange={(e) => onInsurerFilterChange(e.target.value)}
-              className="h-8 max-w-[155px] rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
+              className="h-8 max-w-[180px] rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
             >
               <option value="all">All Insurers</option>
               {insurerOptions.map((ins) => <option key={ins} value={ins}>{ins}</option>)}
-            </select>
-
-            <select
-              aria-label="Filter by policy class"
-              value={classFilter}
-              onChange={(e) => onClassFilterChange(e.target.value)}
-              className="h-8 max-w-[155px] rounded-[var(--rl-radius-sm)] border border-[#d8dae0] bg-[#f4f5f7]/70 px-2 text-[11.5px] font-medium text-[#111318] cursor-pointer"
-            >
-              <option value="all">All Classes</option>
-              {classOptions.map((cls) => <option key={cls} value={cls}>{cls}</option>)}
             </select>
           </div>
         </div>

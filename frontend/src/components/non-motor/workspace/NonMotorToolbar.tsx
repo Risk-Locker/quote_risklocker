@@ -2,18 +2,18 @@
 
 import Link from "next/link";
 import type { Route } from "next";
-import { useState } from "react";
 import { ArrowCounterClockwise, FilePdf, LockOpen, ShieldCheck, SlidersHorizontal, Sparkle } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import {
   SLOT_ORDER,
+  type NonMotorCheckPair,
   type NonMotorIssueSortMode,
   type NonMotorMatrixDisplayMode,
   type NonMotorSessionDetail,
   type NonMotorSlotKey,
   type NonMotorWorkflowStage,
 } from "../types";
-import { ApprovePolicyDialog } from "./ApprovePolicyDialog";
+import { CopyIssuesButton } from "./CopyIssuesButton";
 import { ToolbarIdentityGroup } from "./ToolbarIdentityGroup";
 import { ToolbarOverflowMenu } from "./ToolbarOverflowMenu";
 import type { NonMotorDockPaneId } from "./useNonMotorWorkspaceLayout";
@@ -25,6 +25,7 @@ type NonMotorToolbarProps = {
   sampleMode: boolean;
   matrixDisplayMode: NonMotorMatrixDisplayMode;
   issueSortMode: NonMotorIssueSortMode;
+  checkPair?: NonMotorCheckPair;
   openPanes: Record<NonMotorDockPaneId, boolean>;
   visibleSlots: NonMotorSlotKey[];
   allCollapsed: boolean;
@@ -38,7 +39,6 @@ type NonMotorToolbarProps = {
   notesOpen: boolean;
   hasNotes: boolean;
   deletingSession?: boolean;
-  placementOpen?: boolean;
   onTitleDraftChange: (v: string) => void;
   onStartEditTitle: () => void;
   onCancelEditTitle: () => void;
@@ -47,7 +47,7 @@ type NonMotorToolbarProps = {
   onRunCompare: () => void;
   onTriggerExtractAll?: (options?: { skipTriage?: boolean; onlyUnextracted?: boolean }) => void;
   onOpenQuickSettings?: () => void;
-  onTogglePlacement?: () => void;
+  onOpenApproveDialog?: () => void;
   onToggleNotes: () => void;
   onSelectMatrixDisplayMode: (m: NonMotorMatrixDisplayMode) => void;
   onSelectIssueSortMode: (m: NonMotorIssueSortMode) => void;
@@ -85,17 +85,16 @@ function PrimaryToolbarAction({
     return st === "uploaded" || st === "failed";
   }).length;
 
-  if (pendingCount > 0 && onTriggerExtractAll && !isLocked) {
+  if (pendingCount > 0 && !anyExtracting && onTriggerExtractAll && !isLocked) {
     return (
       <Button
         size="sm"
         variant="primary"
         loading={extractingAll}
-        disabled={anyExtracting}
         icon={<Sparkle size={12} weight="fill" />}
         onClick={() => onTriggerExtractAll({ onlyUnextracted: true })}
       >
-        Extract with AI ({pendingCount})
+        Read Pending ({pendingCount})
       </Button>
     );
   }
@@ -138,25 +137,24 @@ function PrimaryToolbarAction({
 }
 
 export function NonMotorToolbar(props: NonMotorToolbarProps) {
-  const [approveOpen, setApproveOpen] = useState(false);
   const isLocked = Boolean(props.session.final_locked_at);
 
   return (
     <header data-testid="nm-top-chrome" className="rounded-[var(--rl-radius)] border border-[var(--rl-border)] bg-white px-3 py-2 shrink-0">
-      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+      <div className="flex flex-wrap min-[1360px]:flex-nowrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <ToolbarIdentityGroup {...props} />
           {props.session.next_session_id && (
             <Link
               href={`/non-motor/sessions/${props.session.next_session_id}` as Route}
-              className="rounded-[4px] border border-[var(--rl-black)] bg-[var(--rl-black)] px-2 py-0.5 text-[11px] font-semibold text-white hover:opacity-90 shrink-0"
+              className="rounded-[4px] border border-[var(--rl-black)] bg-[var(--rl-black)] px-2 py-0.5 text-[11px] font-semibold text-white hover:opacity-90 shrink-0 whitespace-nowrap"
             >
               Open Next Cycle
             </Link>
           )}
         </div>
 
-        <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap min-[1360px]:flex-nowrap items-center gap-1.5 min-w-0 max-w-full">
           <PrimaryToolbarAction
             session={props.session}
             sampleMode={props.sampleMode}
@@ -166,18 +164,41 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
             verifyingStage={props.verifyingStage}
             onTriggerExtractAll={props.onTriggerExtractAll}
             onVerifyStage={props.onVerifyStage}
-            onOpenApprove={() => setApproveOpen(true)}
+            onOpenApprove={() => props.onOpenApproveDialog?.()}
           />
+          {!props.sampleMode && props.session.ready_count >= 2 && (
+            <CopyIssuesButton
+              session={props.session}
+              sampleMode={props.sampleMode}
+              checkPair={props.checkPair || "all"}
+              compact
+            />
+          )}
+          {props.session.ready_count >= 2 && (
+            <button
+              type="button"
+              onClick={() => props.onTogglePane("review")}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                props.openPanes.review
+                  ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white"
+                  : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
+              }`}
+            >
+              <Sparkle size={13} weight={props.openPanes.review ? "fill" : "bold"} />
+              AI Review
+            </button>
+          )}
           {props.onOpenQuickSettings && (
             <Button size="sm" variant="secondary" icon={<SlidersHorizontal size={12} weight="bold" />} onClick={props.onOpenQuickSettings}>
-              Customize Checks
+              <span className="hidden 2xl:inline">Customize Checks</span>
+              <span className="2xl:hidden">Checks</span>
             </Button>
           )}
           {!props.sampleMode && (
             <button
               type="button"
               onClick={() => props.onTogglePane("pdf")}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 text-[12px] font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[var(--rl-radius-sm)] border px-2.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 props.openPanes.pdf
                   ? "border-[var(--rl-black)] bg-[var(--rl-black)] text-white"
                   : "border-[var(--rl-border)] bg-white text-[var(--rl-text-strong)] hover:border-[var(--rl-black)]"
@@ -202,8 +223,6 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
             allCollapsed={props.allCollapsed}
             isNotRenewing={props.session.workflow_stage === "not_renewing"}
             deletingSession={props.deletingSession}
-            placementOpen={props.placementOpen}
-            onTogglePlacement={props.onTogglePlacement}
             onTriggerExtractAll={props.onTriggerExtractAll}
             onRunCompare={props.onRunCompare}
             onToggleReviewPane={() => props.onTogglePane("review")}
@@ -219,17 +238,6 @@ export function NonMotorToolbar(props: NonMotorToolbarProps) {
           />
         </div>
       </div>
-
-      <ApprovePolicyDialog
-        open={approveOpen}
-        onOpenChange={setApproveOpen}
-        loading={Boolean(props.verifyingStage)}
-        alreadyChained={Boolean(props.session.next_session_id)}
-        onConfirm={(autoChain) => {
-          setApproveOpen(false);
-          props.onVerifyStage?.("verified_complete", { autoChainNextRenewal: autoChain });
-        }}
-      />
     </header>
   );
 }

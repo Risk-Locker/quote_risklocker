@@ -8,10 +8,7 @@ import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/page-loading";
 import { api } from "@/lib/api";
-import type {
-  NonMotorSessionDetail,
-  NonMotorSessionListItem,
-} from "@/components/non-motor/types";
+import type { NonMotorSessionListItem } from "@/components/non-motor/types";
 
 const LAST_SESSION_STORAGE_KEY = "rl_nm_last_session_id";
 
@@ -44,14 +41,8 @@ export default function NonMotorCompareLauncherPage() {
       }
 
       if (!targetId) {
-        const created = await api<NonMotorSessionDetail>("/non-motor/sessions", {
-          method: "POST",
-          body: JSON.stringify({
-            title: "New Comparison",
-            policy_class: null,
-          }),
-        });
-        targetId = created.id;
+        router.replace("/non-motor" as Route);
+        return;
       }
 
       router.replace(`/non-motor/sessions/${targetId}` as Route);

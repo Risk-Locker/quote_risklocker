@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { Clock, Stop } from "@phosphor-icons/react";
 import { Spinner } from "@/components/ui/spinner";
-import { SLOT_ORDER, type NonMotorDocumentDetail, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
+import { SLOT_META, SLOT_ORDER, type NonMotorDocumentDetail, type NonMotorSessionDetail, type NonMotorSlotKey } from "../types";
 import { formatClock, useElapsedSeconds } from "./progress-primitives";
 
 export { computeEtaText, ExtractionDoneBadge, formatClock, PagePill, useElapsedSeconds } from "./progress-primitives";
@@ -37,19 +37,19 @@ export function NonMotorProgressBanner({
 
   if (!active) return null;
 
-  const avgPct = extractingDocs.length > 0
-    ? Math.round(
-        extractingDocs.reduce((sum, x) => sum + (x.doc.extraction_meta?.progress?.progress_pct ?? 5), 0) /
-          extractingDocs.length,
-      )
-    : session.comparison_meta?.progress?.progress_pct ?? 55;
+  const activeItem = activeReadingDocs[0] || null;
+  const activePct = activeItem
+    ? Math.max(6, Math.min(98, activeItem.doc.extraction_meta?.progress?.progress_pct ?? 12))
+    : extractingDocs.length > 0
+      ? 6
+      : Math.max(6, Math.min(98, session.comparison_meta?.progress?.progress_pct ?? 55));
 
   const headline =
     extractingDocs.length > 0
-      ? activeReadingDocs.length > 0
+      ? activeItem
         ? queuedCount > 0
-          ? `Reading ${activeReadingDocs.length} PDF (${queuedCount} queued)…`
-          : `Reading ${activeReadingDocs.length} PDF${activeReadingDocs.length === 1 ? "" : "s"} in the background…`
+          ? `Reading ${SLOT_META[activeItem.slot].step} ${SLOT_META[activeItem.slot].shortLabel} (${queuedCount} queued)…`
+          : `Reading ${SLOT_META[activeItem.slot].step} ${SLOT_META[activeItem.slot].label}…`
         : `${queuedCount} PDF${queuedCount === 1 ? "" : "s"} queued — waiting turn…`
       : "Comparing policies and preparing your summary…";
 
@@ -63,7 +63,12 @@ export function NonMotorProgressBanner({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span className="font-semibold text-[var(--rl-text-strong)]">{headline}</span>
-            <span className="font-mono text-[11px] font-bold text-[var(--rl-red)] tabular-nums">{avgPct}%</span>
+            {activeItem && (
+              <span className="hidden lg:inline truncate max-w-[200px] text-[11px] text-[var(--rl-text-muted)]" title={activeItem.doc.original_filename}>
+                {activeItem.doc.original_filename}
+              </span>
+            )}
+            <span className="font-mono text-[11px] font-bold text-[var(--rl-red)] tabular-nums">{activePct}%</span>
             <span className="hidden md:inline text-[11px] text-[var(--rl-text-muted)]">
               Check progress anytime in{" "}
               <Link href={"/non-motor/activity" as Route} className="font-semibold text-[var(--rl-text-strong)] underline">
@@ -74,7 +79,7 @@ export function NonMotorProgressBanner({
           <div className="h-1.5 w-full max-w-md rounded-full bg-[var(--rl-border)]/70 overflow-hidden">
             <div
               className="h-full rounded-full bg-[var(--rl-red)] transition-all duration-300"
-              style={{ width: `${Math.max(6, Math.min(98, avgPct))}%` }}
+              style={{ width: `${activePct}%` }}
             />
           </div>
         </div>

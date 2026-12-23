@@ -27,7 +27,6 @@ from app.non_motor.sessions.comparison_orchestrator import (
     is_compare_active,
     mark_compare_cancelled,
 )
-from app.non_motor.sessions.serializers import serialize_session_detail
 from app.non_motor.sessions.session_crud_service import get_active_session, validate_slot
 from app.shared.text_utils import strip_nul_bytes
 from app.storage.supabase import SupabaseStorage
@@ -205,7 +204,9 @@ def cancel_slot_extraction(db: Session, *, session_id: str, slot: str) -> dict[s
         db.flush()
         sync_session_ledger_fields(db, session_obj)
         db.commit()
-    return serialize_session_detail(get_active_session(db, session_id))
+    from app.non_motor.sessions.session_crud_service import get_session_detail
+
+    return get_session_detail(db, session_id)
 
 
 def cancel_all_running_activity(db: Session, *, session_id: str | None = None) -> dict[str, Any]:
@@ -548,7 +549,9 @@ def start_slot_extraction(
         _run_background_extraction(**kwargs)
     else:
         threading.Thread(target=_run_background_extraction, kwargs=kwargs, daemon=True, name=f"nm-extract-{str(doc.id)[:8]}").start()
-    return serialize_session_detail(get_active_session(db, session_id))
+    from app.non_motor.sessions.session_crud_service import get_session_detail
+
+    return get_session_detail(db, session_id)
 
 
 def start_all_slots_extraction(
