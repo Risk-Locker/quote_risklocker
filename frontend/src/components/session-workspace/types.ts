@@ -29,6 +29,7 @@ export type BenefitCardSummary = {
   asset_id?: string | null;
   asset_url?: string | null;
   is_detected?: boolean;
+  is_custom?: boolean;
   group_id?: string | null;
   sort_order?: number;
   typed_value?: Record<string, unknown> | null;

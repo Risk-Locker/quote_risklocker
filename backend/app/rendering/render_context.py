@@ -922,6 +922,10 @@ def _card(
             if bundle_eff.get("display_description"):
                 resolved_desc = str(bundle_eff["display_description"]).strip()
 
+    is_custom_selection = bool(
+        getattr(selection, "item_kind", None) == "custom"
+        or str(getattr(selection, "selection_key", "") or "").startswith("custom:")
+    )
     is_bundle_effect_card = bundle_eff is not None
     card_payload = {
         "card_key": f"{getattr(selection, 'id', 'offer')}:{offering.id}:{facet_id or 'parent'}",
@@ -939,6 +943,7 @@ def _card(
         "has_manual_value_override": has_selection_value_override,
         "hide_coverage": False if (is_bundle_effect_card and not is_manual_target_edit) else is_limit_hidden,
         "description": resolved_desc,
+        "is_custom": is_custom_selection,
         "is_custom_description": is_custom_desc or is_bundle_effect_card,
         "description_override": offering_desc,
         "conditional_description": cond_desc if cond_desc else None,
@@ -1554,7 +1559,11 @@ def resolve_benefit_cards(
             offered_ids.add(first.id)
 
     for item in sorted(available_selected, key=lambda row: (int(row.sort_order or 0), str(row.selection_key))):
-        if item.concept_id and (str(item.concept_id) in active_concepts or str(item.concept_id) in removed_concepts or str(item.concept_id) in disabled_concept_ids):
+        is_freeform_custom = (
+            getattr(item, "item_kind", None) == "custom"
+            and str(getattr(item, "selection_key", "") or "").startswith("custom:")
+        )
+        if not is_freeform_custom and item.concept_id and (str(item.concept_id) in active_concepts or str(item.concept_id) in removed_concepts or str(item.concept_id) in disabled_concept_ids):
             continue
         if getattr(item, "item_kind", None) == "custom":
             concept = concepts_by_id.get(str(item.concept_id))
@@ -1661,6 +1670,26 @@ def resolve_benefit_cards(
 
     current_cards = _dedupe_legacy_accidental_death(current_cards)
 
+    all_sel_by_id = {str(getattr(s, "id", "") or ""): s for s in selections if getattr(s, "id", None)}
+
+    def _is_custom_card(card: dict) -> bool:
+        if card.get("is_custom") is True:
+            return True
+        for k in ("offering_id", "offering_key", "concept_key", "card_key"):
+            raw_v = str(card.get(k) or "")
+            if raw_v.startswith("custom:"):
+                return True
+        if ":custom:" in str(card.get("card_key") or ""):
+            return True
+        sid = str(card.get("selection_id") or "")
+        sel_obj = all_sel_by_id.get(sid)
+        if sel_obj is not None and (
+            getattr(sel_obj, "item_kind", None) == "custom"
+            or str(getattr(sel_obj, "selection_key", "") or "").startswith("custom:")
+        ):
+            return True
+        return False
+
     # Age- and insurer-driven Betterment Waiver placement (DB policy_rules + tracked/draft vehicle age)
     if betterment_policy_context is not None:
         from app.domain.benefits import benefit_auto_coverage_domain
@@ -1668,9 +1697,11 @@ def resolve_benefit_cards(
         def _is_bet_card_or_concept(concept_key: str | None, label: str | None) -> bool:
             return benefit_auto_coverage_domain(concept_key, label) == "betterment"
 
-        sel_by_id = {str(getattr(s, "id", "") or ""): s for s in selections if getattr(s, "id", None)}
+        sel_by_id = all_sel_by_id
 
         def _is_explicit_bet_card(card_dict: dict) -> bool:
+            if _is_custom_card(card_dict):
+                return True
             sid = str(card_dict.get("selection_id") or "")
             sel_obj = sel_by_id.get(sid)
             if sel_obj is None:
@@ -1884,7 +1915,7 @@ def resolve_benefit_cards(
                     available_cards.append(bet_card)
 
             for c in available_cards:
-                if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")):
+                if _is_bet_card_or_concept(c.get("concept_key"), c.get("label")) and not _is_explicit_bet_card(c):
                     if not c.get("has_manual_value_override"):
                         c["value"] = ""
                     if pol_desc and not c.get("is_custom_description"):
@@ -2009,7 +2040,7 @@ def resolve_benefit_cards(
         def _is_towing_or_roadside_card(card: dict) -> bool:
             ck = str(card.get("concept_key") or "").lower()
             lbl = str(card.get("label") or card.get("title") or "").lower()
-            if str(card.get("card_key") or "").startswith("custom:"):
+            if _is_custom_card(card):
                 return False
             return any(tok in f"{ck} {lbl}" for tok in ("towing", "roadside assistance", "battery depletion"))
 
@@ -2024,6 +2055,13 @@ def resolve_benefit_cards(
     deduped_available_cards: list[dict] = []
     seen_addon_keys: set[str] = set()
     for card in available_cards:
+        if _is_custom_card(card):
+            dedup_key = f"custom:{card.get('selection_id') or card.get('card_key') or ''}"
+            if dedup_key in seen_addon_keys:
+                continue
+            seen_addon_keys.add(dedup_key)
+            deduped_available_cards.append(card)
+            continue
         cid = str(card.get("concept_id") or "")
         ckey = str(card.get("concept_key") or "")
         lbl_norm = re.sub(r"[^a-z0-9]+", " ", str(card.get("label") or "").lower()).strip()

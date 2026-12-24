@@ -692,13 +692,9 @@ def _apply_custom_benefit(db, draft: QuotationDraft, user, operation: dict) -> t
 
     source_line_id = _safe_source_line_id(db, operation.get("source_line_id"))
     explicit_concept = bool(operation.get("concept_id") or operation.get("concept_key"))
-    concept_id = operation.get("concept_id")
-    if not concept_id and operation.get("concept_key"):
+    concept_id = operation.get("concept_id") if explicit_concept else None
+    if explicit_concept and not concept_id and operation.get("concept_key"):
         matched_concept = db.scalar(select(BenefitConcept).where(BenefitConcept.concept_key == operation.get("concept_key")))
-        if matched_concept:
-            concept_id = matched_concept.id
-    if not concept_id:
-        matched_concept = db.scalar(select(BenefitConcept).where(func.lower(BenefitConcept.label) == label.lower()))
         if matched_concept:
             concept_id = matched_concept.id
     concept_id = _safe_concept_id(db, concept_id)
