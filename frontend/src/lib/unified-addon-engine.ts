@@ -655,12 +655,11 @@ const CONCEPT_KEY_ICON_HINTS: Record<string, string> = {
 
 function isCustomUserCard(raw: any): boolean {
   if (!raw || typeof raw !== "object") return false;
-  if (raw.is_custom === true || raw.item_kind === "custom") return true;
-  for (const k of ["offering_id", "offering_key", "concept_key", "card_key", "selection_key"]) {
-    const val = String(raw[k] || "");
-    if (val.startsWith("custom:") || val.includes(":custom:")) return true;
-  }
-  return false;
+  if ("is_custom" in raw) return Boolean(raw.is_custom);
+  return (
+    String(raw.selection_key || "").startsWith("custom:") ||
+    String(raw.concept_key || "").startsWith("custom:")
+  );
 }
 
 function inferIconHint(item: any, matchedCat: any): string {
@@ -1018,9 +1017,15 @@ export function extractFreeCoverageItems(
     if (isCustom) {
       let title = String(raw?.title || raw?.label || "").trim();
       if (!title) continue;
-      const cVal = isHideCov ? "" : String(raw?.value || raw?.display_value || raw?.coverage_limit || "").trim();
-      if (!isHideCov && cVal && cVal.length <= 40 && !title.toLowerCase().includes(cVal.toLowerCase())) {
-        title = `${title} (${cVal})`;
+      const ckeyLow = String(raw?.concept_key || "").trim().toLowerCase();
+      const isBetFree = ckeyLow.includes("betterment") || title.toLowerCase().includes("betterment");
+      if (isBetFree) {
+        title = "Waiver of Betterment";
+      } else {
+        const cVal = isHideCov ? "" : String(raw?.value || raw?.display_value || raw?.coverage_limit || "").trim();
+        if (!isHideCov && cVal && cVal.length <= 40 && !title.toLowerCase().includes(cVal.toLowerCase())) {
+          title = `${title} (${cVal})`;
+        }
       }
       const norm = normalizeCode(title);
       if (seen.has(norm)) continue;

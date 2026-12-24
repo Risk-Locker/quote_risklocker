@@ -644,13 +644,12 @@ CONCEPT_KEY_ICON_HINTS: dict[str, str] = {
 def _is_custom_user_card(raw: dict[str, Any] | None) -> bool:
     if not isinstance(raw, dict):
         return False
-    if raw.get("is_custom") is True or raw.get("item_kind") == "custom":
-        return True
-    for k in ("offering_id", "offering_key", "concept_key", "card_key", "selection_key"):
-        val = str(raw.get(k) or "")
-        if val.startswith("custom:") or ":custom:" in val:
-            return True
-    return False
+    if "is_custom" in raw:
+        return bool(raw.get("is_custom"))
+    return (
+        str(raw.get("selection_key") or "").startswith("custom:")
+        or str(raw.get("concept_key") or "").startswith("custom:")
+    )
 
 
 def _infer_icon_hint(item: dict[str, Any], matched_cat: dict[str, Any] | None) -> str:
@@ -1072,9 +1071,14 @@ def extract_free_coverage_items(
             title = str(raw.get("title") or raw.get("label") or "").strip()
             if not title:
                 continue
-            c_val = "" if is_hide_cov else str(raw.get("value") or raw.get("display_value") or raw.get("coverage_limit") or "").strip()
-            if not is_hide_cov and c_val and len(c_val) <= 40 and c_val.lower() not in title.lower():
-                title = f"{title} ({c_val})"
+            ckey_low = str(raw.get("concept_key") or "").strip().lower()
+            is_bet_free = "betterment" in ckey_low or "betterment" in title.lower()
+            if is_bet_free:
+                title = "Waiver of Betterment"
+            else:
+                c_val = "" if is_hide_cov else str(raw.get("value") or raw.get("display_value") or raw.get("coverage_limit") or "").strip()
+                if not is_hide_cov and c_val and len(c_val) <= 40 and c_val.lower() not in title.lower():
+                    title = f"{title} ({c_val})"
             norm_title = _normalize_benefit_code(title)
             if norm_title in seen_titles:
                 continue

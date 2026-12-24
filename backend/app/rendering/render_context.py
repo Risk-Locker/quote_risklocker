@@ -923,8 +923,7 @@ def _card(
                 resolved_desc = str(bundle_eff["display_description"]).strip()
 
     is_custom_selection = bool(
-        getattr(selection, "item_kind", None) == "custom"
-        or str(getattr(selection, "selection_key", "") or "").startswith("custom:")
+        str(getattr(selection, "selection_key", "") or "").startswith("custom:")
     )
     is_bundle_effect_card = bundle_eff is not None
     card_payload = {
@@ -1673,22 +1672,16 @@ def resolve_benefit_cards(
     all_sel_by_id = {str(getattr(s, "id", "") or ""): s for s in selections if getattr(s, "id", None)}
 
     def _is_custom_card(card: dict) -> bool:
-        if card.get("is_custom") is True:
-            return True
-        for k in ("offering_id", "offering_key", "concept_key", "card_key"):
-            raw_v = str(card.get(k) or "")
-            if raw_v.startswith("custom:"):
-                return True
-        if ":custom:" in str(card.get("card_key") or ""):
-            return True
+        if "is_custom" in card:
+            return bool(card.get("is_custom"))
         sid = str(card.get("selection_id") or "")
         sel_obj = all_sel_by_id.get(sid)
-        if sel_obj is not None and (
-            getattr(sel_obj, "item_kind", None) == "custom"
-            or str(getattr(sel_obj, "selection_key", "") or "").startswith("custom:")
-        ):
-            return True
-        return False
+        if sel_obj is not None:
+            return str(getattr(sel_obj, "selection_key", "") or "").startswith("custom:")
+        return (
+            str(card.get("concept_key") or "").startswith("custom:")
+            or str(card.get("card_key") or "").startswith("custom:")
+        )
 
     # Age- and insurer-driven Betterment Waiver placement (DB policy_rules + tracked/draft vehicle age)
     if betterment_policy_context is not None:
