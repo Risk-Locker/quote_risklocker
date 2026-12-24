@@ -1594,6 +1594,173 @@ def test_design2_free8_variants_and_existing_templates_untouched():
     assert "Add-On" not in html_tpo
 
 
+def test_custom_towing_benefit_persists_on_motorcycle_lorry_and_private_car():
+    """User-added custom benefits (e.g. 'Emergency Towing Assistance (RM500)') must survive
+    save, reload, resolve_benefit_cards, Box 1 extraction, and Box 2 matrix rendering across
+    Motorcycle, Commercial/Lorry, Private Car (even with seeded Towing), and MMIP quotes.
+    """
+    from types import SimpleNamespace
+    from app.services import workspace_patch_service as wps
+
+    custom_label = "Emergency Towing Assistance (RM500)"
+    custom_desc = "Emergency accident and breakdown towing assistance up to RM500."
+
+    # 1. _apply_custom_benefit does NOT auto-bind free-form custom benefits to BenefitConcept by label
+    added_rows = []
+    class _FakeDb:
+        def get(self, _model, _pk):
+            return None
+        def scalar(self, _stmt):
+            raise AssertionError("Free-form custom benefit must not query BenefitConcept by label")
+        def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: [])
+        def add(self, obj):
+            added_rows.append(obj)
+        def flush(self):
+            pass
+
+    fake_draft = SimpleNamespace(id="draft-1", company_id=None)
+    fake_user = SimpleNamespace(id="user-1")
+    _, sel_created = wps._apply_custom_benefit(
+        _FakeDb(),
+        fake_draft,
+        fake_user,
+        {
+            "op": "create_custom_benefit",
+            "selection_key": "custom:towing-rm500",
+            "label": custom_label,
+            "description": custom_desc,
+            "typed_value": {"type": "text", "display_text": "", "hide_limit": True},
+            "cost_status": "included",
+            "state": "current",
+        },
+    )
+    assert sel_created.item_kind == "custom"
+    assert sel_created.concept_id is None
+    assert sel_created.label_override == custom_label
+    assert (sel_created.typed_value_override or {}).get("description") == custom_desc
+
+    # 2. resolve_benefit_cards preserves custom towing in Box 1, Box 2 ticked, and Box 2 optional
+    #    even when is_towing_excluded=True (Motorcycle / Commercial / Lorry)
+    c_towing = _make_concept("c-towing", "towing", "Emergency Towing Assistance", "Standard towing")
+    o_towing = _make_offering("o-towing", "c-towing", "etiqa-towing", "base", "included", "200 km", "24/7 towing up to 200 km.", 10)
+    sel_seeded_towing = _make_selection("s-seeded-towing", "c-towing", "o-towing", "current", "included")
+
+    bet_hidden_ctx = {"placement": "hidden", "is_commercial_or_moto": True}
+
+    def _make_custom_sel(sel_id, state, cost_status, price=None):
+        return SimpleNamespace(
+            id=sel_id,
+            selection_key=f"custom:{sel_id}",
+            concept_id=None,
+            catalog_offering_id=None,
+            item_kind="custom",
+            state=state,
+            cost_status=cost_status,
+            label_override=custom_label,
+            typed_value_override={"type": "text", "display_text": "", "hide_limit": True, "description": custom_desc},
+            evidence_snapshot={"source": "manual", "manually_edited": True},
+            price=price,
+            sort_order=20,
+            package_plan_id=None,
+        )
+
+    for state, cost_status, price, bucket in [
+        ("current", "included", None, "current_benefits"),
+        ("current", "paid", {"amount": "50.00", "currency": "MYR"}, "current_benefits"),
+        ("available_addon", "paid", {"amount": "50.00", "currency": "MYR"}, "available_addons"),
+    ]:
+        csel = _make_custom_sel(f"uuid-{state}-{cost_status}", state, cost_status, price=price)
+        resolved = resolve_benefit_cards(
+            selections=[sel_seeded_towing, csel],
+            offerings=[o_towing],
+            concepts=[c_towing],
+            relations=[],
+            facets=[],
+            is_towing_excluded=True,
+            betterment_policy_context=bet_hidden_ctx,
+        )
+        # Seeded towing MUST still be excluded on Moto/Lorry
+        assert not any(c.get("selection_id") == "s-seeded-towing" for c in resolved["current_benefits"])
+        # Custom towing MUST survive with exact label, description, and is_custom=True
+        found = next((c for c in resolved[bucket] if c.get("selection_id") == csel.id), None)
+        assert found is not None, f"Custom benefit vanished from {bucket} ({state}/{cost_status})"
+        assert found["is_custom"] is True
+        assert found["label"] == custom_label
+        assert found["description"] == custom_desc
+
+    # 3. Unified addon engine (Box 1 & Box 2) preserves exact custom title & description on Moto, Lorry, Car, and MMIP
+    box1_custom = {
+        "card_key": "uuid-1:custom:uuid-1:parent",
+        "selection_id": "uuid-1",
+        "offering_id": "custom:uuid-1",
+        "offering_key": "custom:uuid-1",
+        "concept_key": "custom:towing-rm500",
+        "label": custom_label,
+        "description": custom_desc,
+        "value": "",
+        "hide_coverage": True,
+        "cost_status": "included",
+        "is_extra": False,
+        "is_custom": True,
+    }
+    seeded_box1 = {
+        "card_key": "s-seeded-towing:o-towing:parent",
+        "selection_id": "s-seeded-towing",
+        "offering_id": "o-towing",
+        "concept_key": "towing",
+        "label": "Emergency Towing Assistance",
+        "description": "24/7 towing up to 200 km.",
+        "value": "200 km",
+        "cost_status": "included",
+        "is_extra": False,
+    }
+    for vt, ins in [("Motorcycle", "Etiqa"), ("Lorry", "Etiqa"), ("Car", "Etiqa"), ("Car", "MMIP")]:
+        free_items = extract_free_coverage_items([seeded_box1, box1_custom], insurer_name=ins, vehicle_type=vt, limit=8)
+        matched = next((fi for fi in free_items if fi["title"] == custom_label), None)
+        assert matched is not None, f"Box 1 dropped custom towing for {vt}/{ins}: {free_items}"
+        assert matched["description"] == custom_desc
+
+    box2_custom_ticked = {
+        **box1_custom,
+        "cost_status": "paid",
+        "is_extra": True,
+        "price": {"amount": "50.00", "currency": "MYR"},
+    }
+    for vt, ins in [("Motorcycle", "Etiqa"), ("Lorry", "Etiqa"), ("Car", "Etiqa"), ("Car", "MMIP")]:
+        matrix = build_unified_matrix_cards(
+            active_benefits=[seeded_box1, box2_custom_ticked],
+            available_addons=[],
+            insurer_name=ins,
+            vehicle_type=vt,
+        )
+        matched = next((c for c in matrix if c["title"] == custom_label), None)
+        assert matched is not None, f"Box 2 dropped custom towing for {vt}/{ins}: {matrix}"
+        assert matched["is_selected"] is True
+        assert matched["is_custom"] is True
+        assert matched["description"] == custom_desc
+        assert matched["icon_hint"] == "towing"
+
+    # Optional Box 2 custom benefit on Motorcycle
+    box2_custom_opt = {
+        **box2_custom_ticked,
+        "selection_id": "uuid-opt",
+        "card_key": "uuid-opt:custom:uuid-opt:parent",
+        "offering_id": "custom:uuid-opt",
+    }
+    matrix_opt = build_unified_matrix_cards(
+        active_benefits=[],
+        available_addons=[box2_custom_opt],
+        insurer_name="Etiqa",
+        vehicle_type="Motorcycle",
+    )
+    matched_opt = next((c for c in matrix_opt if c["title"] == custom_label), None)
+    assert matched_opt is not None
+    assert matched_opt["is_selected"] is False
+    assert matched_opt["description"] == custom_desc
+
+
+
 
 
 
