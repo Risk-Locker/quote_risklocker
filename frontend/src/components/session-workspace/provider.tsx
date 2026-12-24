@@ -241,6 +241,7 @@ function applyWorkingOperation(snapshot: WorkspaceSnapshot, operation: Workspace
       typed_value: typed || null,
       hide_coverage: hideCov,
       has_manual_value_override: Boolean(value.trim()),
+      is_custom: true,
       is_extra: costStatus === "paid",
       cost_status: costStatus,
       ...(iconHint ? { icon_hint: iconHint } : {}),

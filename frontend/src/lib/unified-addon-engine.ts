@@ -25,6 +25,7 @@ export interface UnifiedAddonCard {
   price?: any;
   concept_key?: string;
   asset_id?: string;
+  is_custom?: boolean;
 }
 
 export interface FreeCoverageItem {
@@ -652,6 +653,16 @@ const CONCEPT_KEY_ICON_HINTS: Record<string, string> = {
   overturning: "overturning",
 };
 
+function isCustomUserCard(raw: any): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  if (raw.is_custom === true || raw.item_kind === "custom") return true;
+  for (const k of ["offering_id", "offering_key", "concept_key", "card_key", "selection_key"]) {
+    const val = String(raw[k] || "");
+    if (val.startsWith("custom:") || val.includes(":custom:")) return true;
+  }
+  return false;
+}
+
 function inferIconHint(item: any, matchedCat: any): string {
   const txt = `${item?.id || ""} ${item?.concept_key || ""} ${item?.title || item?.label || ""}`.toLowerCase();
   if (item?.icon_hint && item.icon_hint !== "generic") return String(item.icon_hint);
@@ -663,6 +674,10 @@ function inferIconHint(item: any, matchedCat: any): string {
     return CONCEPT_KEY_ICON_HINTS[ckey];
   }
   if (matchedCat?.icon_hint) return String(matchedCat.icon_hint);
+  if (txt.includes("towing") && !txt.includes("battery") && !txt.includes("international")) return "towing";
+  if (txt.includes("windscreen")) return "windscreen";
+  if (txt.includes("betterment")) return "betterment";
+  if (txt.includes("special peril")) return "special_perils";
   if (txt.includes("ncd") || txt.includes("cashback")) return "ncd";
   if (txt.includes("detail") || txt.includes("clean") || txt.includes("respray") || txt.includes("paint")) return "respray";
   if (txt.includes("out of pocket") || txt.includes("cart") || txt.includes("allowance") || txt.includes("courtesy")) return "cart";
@@ -878,7 +893,7 @@ export function extractFreeCoverageItems(
 
   const insLow = insNameStr.trim().toLowerCase();
   if (insLow.includes("mmip") || insLow.includes("motor insurance pool")) {
-    return [
+    const mmipItems: FreeCoverageItem[] = [
       {
         title: "Third Party Bodily Injury",
         description: "Covers legal liability for death or bodily injury to any third party caused by your vehicle.",
@@ -887,7 +902,30 @@ export function extractFreeCoverageItems(
         title: "Third Party Property Damage",
         description: "Covers legal liability for accidental loss or damage to third-party property up to RM 3,000,000.",
       },
-    ].slice(0, finalLimit);
+    ];
+    const seenMmip = new Set(mmipItems.map((i) => normalizeCode(i.title)));
+    for (const raw of activeBenefits || []) {
+      if (!isCustomUserCard(raw)) continue;
+      if (
+        raw?.promoted_to_addon ||
+        raw?.is_bundle ||
+        raw?.is_bundle_effect ||
+        raw?.cost_status === "bundle_included" ||
+        raw?.is_extra ||
+        raw?.cost_status === "paid" ||
+        hasPositivePrice(raw)
+      ) continue;
+      const cTitle = String(raw?.title || raw?.label || "").trim();
+      if (!cTitle) continue;
+      const cNorm = normalizeCode(cTitle);
+      if (seenMmip.has(cNorm)) continue;
+      seenMmip.add(cNorm);
+      mmipItems.push({
+        title: cTitle,
+        description: String(raw?.description || raw?.short_description || "").trim(),
+      });
+    }
+    return mmipItems.slice(0, finalLimit);
   }
 
   const seen = new Set<string>();
@@ -973,8 +1011,25 @@ export function extractFreeCoverageItems(
       hasPositivePrice(raw)
     ) continue;
 
+    const isCustom = isCustomUserCard(raw);
     const isHideCov = isCoverageHiddenOrCleared(raw);
     const hasManualValOvr = hasManualValueOverride(raw);
+
+    if (isCustom) {
+      let title = String(raw?.title || raw?.label || "").trim();
+      if (!title) continue;
+      const cVal = isHideCov ? "" : String(raw?.value || raw?.display_value || raw?.coverage_limit || "").trim();
+      if (!isHideCov && cVal && cVal.length <= 40 && !title.toLowerCase().includes(cVal.toLowerCase())) {
+        title = `${title} (${cVal})`;
+      }
+      const norm = normalizeCode(title);
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      const desc = String(raw?.description || raw?.short_description || "").trim();
+      items.push({ title, description: desc });
+      if (items.length >= finalLimit) break;
+      continue;
+    }
 
     if (isBaseTowingCard(raw)) {
       if (isComm || isMoto) continue;
@@ -1134,8 +1189,17 @@ export function buildUnifiedMatrixCards(
   excludeBetterment: boolean = false
 ): UnifiedAddonCard[] {
   const insLow = (insurerName || "").trim().toLowerCase();
+  let effectiveActive = activeBenefits || [];
+  let effectiveAvailable = availableAddons || [];
+  let effectiveFillToSlots = fillToSlots;
   if (insLow.includes("mmip") || insLow.includes("motor insurance pool")) {
-    return [];
+    const hasMmipCustom = effectiveActive.some(isCustomUserCard) || effectiveAvailable.some(isCustomUserCard);
+    if (!hasMmipCustom) {
+      return [];
+    }
+    effectiveFillToSlots = 0;
+    effectiveActive = effectiveActive.filter(isCustomUserCard);
+    effectiveAvailable = effectiveAvailable.filter(isCustomUserCard);
   }
   const isComm = isCommercialVehicle(vehicleType, carModel, fields);
   const isMoto = isMotorcycleVehicle(vehicleType, carModel, fields) && !isComm;
@@ -1271,11 +1335,13 @@ export function buildUnifiedMatrixCards(
       price: isBundleEff ? undefined : (item.price ?? item.optional_price),
       concept_key: item.concept_key || catId,
       asset_id: assetId || undefined,
+      is_custom: isCustomUserCard(item),
     };
   };
 
   const pushItem = (item: any, sourceKind: "active" | "available") => {
-    let matched = matchCatalogItem(item);
+    const isCustom = isCustomUserCard(item);
+    let matched = isCustom ? null : matchCatalogItem(item);
     if (matched && Boolean(item?.is_bundle) && !Boolean(item?.is_bundle_effect)) {
       matched = null;
     }
@@ -1286,7 +1352,19 @@ export function buildUnifiedMatrixCards(
       return;
     }
 
-    const catId = matched?.id || normalizeCode(String(item.concept_key || item.id || item.title || item.label || ""));
+    const catId = isCustom && !matched
+      ? normalizeCode(
+          String(
+            item.selection_id ||
+            item.card_key ||
+            item.offering_id ||
+            item.concept_key ||
+            item.title ||
+            item.label ||
+            ""
+          )
+        )
+      : (matched?.id || normalizeCode(String(item.concept_key || item.id || item.title || item.label || "")));
     if (!catId) return;
 
     if (matched) {
@@ -1317,10 +1395,10 @@ export function buildUnifiedMatrixCards(
     }
   };
 
-  for (const item of activeBenefits || []) {
+  for (const item of effectiveActive) {
     pushItem(item, "active");
   }
-  for (const item of availableAddons || []) {
+  for (const item of effectiveAvailable) {
     pushItem(item, "available");
   }
 
@@ -1377,18 +1455,20 @@ export function buildUnifiedMatrixCards(
   for (const custom of customCards) {
     const cId = custom.id || custom.concept_key;
     if (cId && !seenInOutput.has(cId)) {
-      const cLow = String(cId).toLowerCase();
-      if ((isComm || isMoto) && (cLow.includes("towing") || cLow.includes("roadside") || cLow.includes("betterment"))) {
-        continue;
+      if (!custom.is_custom) {
+        const cLow = String(cId).toLowerCase();
+        if ((isComm || isMoto) && (cLow.includes("towing") || cLow.includes("roadside") || cLow.includes("betterment"))) {
+          continue;
+        }
+        if (isEngineMismatched(custom)) continue;
       }
-      if (isEngineMismatched(custom)) continue;
       seenInOutput.add(cId);
       processed.push(custom);
     }
   }
 
   // 4. Fill remaining slots up to fillToSlots from CANONICAL_24_CATALOG and FALLBACK_ICE_PERKS_CATALOG
-  if (fillToSlots > 0) {
+  if (effectiveFillToSlots > 0) {
     const paBundleKeys = new Set([
       "motor-pa-plus",
       "driver-passenger-protector",
@@ -1399,7 +1479,7 @@ export function buildUnifiedMatrixCards(
       (c) => paBundleKeys.has(String(c.concept_key || "").trim().toLowerCase()) || c.id === "motor_pa_plus"
     );
     for (const cat of [...CANONICAL_24_CATALOG, ...FALLBACK_ICE_PERKS_CATALOG]) {
-      if (processed.length >= fillToSlots) {
+      if (processed.length >= effectiveFillToSlots) {
         break;
       }
       if (excludedIds.has(cat.id)) {
@@ -1430,11 +1510,11 @@ export function buildUnifiedMatrixCards(
   }
 
   const sortedCards = sortUnifiedAddons(processed, selSet);
-  if (maxSlots > 0 && fillToSlots > 0) {
-    return sortedCards.slice(0, Math.min(fillToSlots, maxSlots));
+  if (maxSlots > 0 && effectiveFillToSlots > 0) {
+    return sortedCards.slice(0, Math.min(effectiveFillToSlots, maxSlots));
   }
-  if (fillToSlots > 0) {
-    return sortedCards.slice(0, fillToSlots);
+  if (effectiveFillToSlots > 0) {
+    return sortedCards.slice(0, effectiveFillToSlots);
   }
   if (maxSlots > 0) {
     return sortedCards.slice(0, maxSlots);
