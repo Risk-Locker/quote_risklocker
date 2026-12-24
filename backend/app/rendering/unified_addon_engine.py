@@ -641,6 +641,18 @@ CONCEPT_KEY_ICON_HINTS: dict[str, str] = {
 }
 
 
+def _is_custom_user_card(raw: dict[str, Any] | None) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("is_custom") is True or raw.get("item_kind") == "custom":
+        return True
+    for k in ("offering_id", "offering_key", "concept_key", "card_key", "selection_key"):
+        val = str(raw.get(k) or "")
+        if val.startswith("custom:") or ":custom:" in val:
+            return True
+    return False
+
+
 def _infer_icon_hint(item: dict[str, Any], matched_cat: dict[str, Any] | None) -> str:
     txt = f"{item.get('id') or ''} {item.get('concept_key') or ''} {item.get('title') or item.get('label') or ''}".lower()
     if item.get("icon_hint") and item["icon_hint"] != "generic":
@@ -652,6 +664,14 @@ def _infer_icon_hint(item: dict[str, Any], matched_cat: dict[str, Any] | None) -
         return CONCEPT_KEY_ICON_HINTS[ckey]
     if matched_cat and matched_cat.get("icon_hint"):
         return matched_cat["icon_hint"]
+    if "towing" in txt and "battery" not in txt and "international" not in txt:
+        return "towing"
+    if "windscreen" in txt:
+        return "windscreen"
+    if "betterment" in txt:
+        return "betterment"
+    if "special peril" in txt:
+        return "special_perils"
     if "ncd" in txt or "cashback" in txt:
         return "ncd"
     if "detail" in txt or "clean" in txt or "respray" in txt or "paint" in txt:
@@ -914,7 +934,7 @@ def extract_free_coverage_items(
 
     ins_low = (insurer_name or "").strip().lower()
     if "mmip" in ins_low or "motor insurance pool" in ins_low:
-        return [
+        mmip_items: list[dict[str, str]] = [
             {
                 "title": "Third Party Bodily Injury",
                 "description": "Covers legal liability for death or bodily injury to any third party caused by your vehicle.",
@@ -923,7 +943,33 @@ def extract_free_coverage_items(
                 "title": "Third Party Property Damage",
                 "description": "Covers legal liability for accidental loss or damage to third-party property up to RM 3,000,000.",
             },
-        ][:limit]
+        ]
+        seen_mmip = {_normalize_benefit_code(i["title"]) for i in mmip_items}
+        for raw in active_benefits or []:
+            if not _is_custom_user_card(raw):
+                continue
+            if (
+                raw.get("promoted_to_addon")
+                or raw.get("is_bundle")
+                or raw.get("is_bundle_effect")
+                or raw.get("cost_status") == "bundle_included"
+                or raw.get("is_extra")
+                or raw.get("cost_status") == "paid"
+                or _positive_price(raw)
+            ):
+                continue
+            ctitle = str(raw.get("title") or raw.get("label") or "").strip()
+            if not ctitle:
+                continue
+            cnorm = _normalize_benefit_code(ctitle)
+            if cnorm in seen_mmip:
+                continue
+            seen_mmip.add(cnorm)
+            mmip_items.append({
+                "title": ctitle,
+                "description": str(raw.get("description") or raw.get("short_description") or "").strip(),
+            })
+        return mmip_items[:limit]
 
     is_comm = is_commercial_vehicle(vehicle_type, car_model, fields)
     is_moto = is_motorcycle_vehicle(vehicle_type, car_model, fields) and not is_comm
@@ -1018,8 +1064,26 @@ def extract_free_coverage_items(
         ):
             continue
 
+        is_custom = _is_custom_user_card(raw)
         is_hide_cov = _is_coverage_hidden_or_cleared(raw)
         has_manual_val_ovr = _has_manual_value_override(raw)
+
+        if is_custom:
+            title = str(raw.get("title") or raw.get("label") or "").strip()
+            if not title:
+                continue
+            c_val = "" if is_hide_cov else str(raw.get("value") or raw.get("display_value") or raw.get("coverage_limit") or "").strip()
+            if not is_hide_cov and c_val and len(c_val) <= 40 and c_val.lower() not in title.lower():
+                title = f"{title} ({c_val})"
+            norm_title = _normalize_benefit_code(title)
+            if norm_title in seen_titles:
+                continue
+            seen_titles.add(norm_title)
+            desc = str(raw.get("description") or raw.get("short_description") or "").strip()
+            items.append({"title": title, "description": desc})
+            if len(items) >= limit:
+                break
+            continue
 
         if _is_base_towing_card(raw):
             if is_comm or is_moto:
@@ -1168,8 +1232,16 @@ def build_unified_matrix_cards(
     4. Floats selected cards to the front while preserving canonical ordering.
     """
     ins_low = (insurer_name or "").strip().lower()
-    if "mmip" in ins_low or "motor insurance pool" in ins_low:
-        return []
+    is_mmip = "mmip" in ins_low or "motor insurance pool" in ins_low
+    if is_mmip:
+        has_mmip_custom = any(_is_custom_user_card(it) for it in (active_benefits or [])) or any(
+            _is_custom_user_card(it) for it in (available_addons or [])
+        )
+        if not has_mmip_custom:
+            return []
+        fill_to_slots = 0
+        active_benefits = [it for it in (active_benefits or []) if _is_custom_user_card(it)]
+        available_addons = [it for it in (available_addons or []) if _is_custom_user_card(it)]
     is_comm = is_commercial_vehicle(vehicle_type, car_model, fields)
     is_moto = is_motorcycle_vehicle(vehicle_type, car_model, fields) and not is_comm
     is_ev = is_ev_vehicle(vehicle_type, car_model, fields)
@@ -1291,10 +1363,12 @@ def build_unified_matrix_cards(
             "price": None if is_bundle_eff else (item.get("price") or item.get("optional_price")),
             "concept_key": str(item.get("concept_key") or cat_id),
             "asset_id": item.get("asset_id") or (matched_cat.get("default_asset_id") if matched_cat else None),
+            "is_custom": _is_custom_user_card(item),
         }
 
     def _push_item(item: dict[str, Any], source_kind: str) -> None:
-        matched_cat = _match_catalog_item(item)
+        is_custom = _is_custom_user_card(item)
+        matched_cat = None if is_custom else _match_catalog_item(item)
         if matched_cat is not None and bool(item.get("is_bundle")) and not bool(item.get("is_bundle_effect")):
             # Parent bundles (e.g. Breakdown Towing Assistance) must stay separate from the unlocked Box 2 target slot
             matched_cat = None
@@ -1309,11 +1383,24 @@ def build_unified_matrix_cards(
         if source_kind == "active" and not sel:
             return
 
-        cat_id = (
-            matched_cat["id"]
-            if matched_cat
-            else _normalize_benefit_code(str(item.get("concept_key") or item.get("id") or item.get("title") or item.get("label") or ""))
-        )
+        if is_custom and matched_cat is None:
+            cat_id = _normalize_benefit_code(
+                str(
+                    item.get("selection_id")
+                    or item.get("card_key")
+                    or item.get("offering_id")
+                    or item.get("concept_key")
+                    or item.get("title")
+                    or item.get("label")
+                    or ""
+                )
+            )
+        else:
+            cat_id = (
+                matched_cat["id"]
+                if matched_cat
+                else _normalize_benefit_code(str(item.get("concept_key") or item.get("id") or item.get("title") or item.get("label") or ""))
+            )
         if not cat_id:
             return
 
@@ -1398,10 +1485,11 @@ def build_unified_matrix_cards(
     for custom in custom_cards:
         c_id = custom.get("id") or custom.get("concept_key")
         if c_id and c_id not in seen_in_output:
-            if (is_comm or is_moto) and any(k in str(c_id).lower() for k in ("towing", "roadside", "betterment")):
-                continue
-            if _is_engine_mismatched(custom):
-                continue
+            if not custom.get("is_custom"):
+                if (is_comm or is_moto) and any(k in str(c_id).lower() for k in ("towing", "roadside", "betterment")):
+                    continue
+                if _is_engine_mismatched(custom):
+                    continue
             seen_in_output.add(c_id)
             processed_cards.append(custom)
 
